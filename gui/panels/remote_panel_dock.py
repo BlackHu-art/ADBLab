@@ -1,4 +1,4 @@
-"""把逐台遥控侧栏绑定到外部投屏窗口，并管理独立遥控器的视图寿命。"""
+"""管理逐台遥控侧栏与外部投屏窗口的绑定和释放。"""
 
 import sys
 import time
@@ -8,11 +8,8 @@ from typing import Any
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QDialog, QLabel, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QWidget
 
-from gui.i18n import tr
-from gui.styles import BaseStyles, FontRole
-from gui.styles.fluent import apply_label_role
 from gui.widgets.remote_toolbar import RemoteToolbar
 from services.remote.window_tracking import create_window_tracker
 
@@ -307,44 +304,3 @@ class RemotePanelDock(QObject):
         for device in tuple(self.entries):
             self._remove(device)
         self._retired.clear()
-
-
-class RemoteControllerWindow(QDialog):
-    """独立遥控器复用原按键区；关闭只隐藏视图，不停止任何投屏。"""
-
-    def __init__(self, content: QWidget, parent: QWidget):
-        super().__init__(parent, Qt.WindowType.Tool)
-        self.setObjectName("remoteControllerWindow")
-        self.setWindowTitle(tr("独立遥控器"))
-        self.setMinimumSize(200, 200)
-        self.resize(760, 410)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        self.target_label = apply_label_role(QLabel(), FontRole.UI, color_key="TEXT_PRIMARY")
-        self.target_label.setWordWrap(True)
-        layout.addWidget(self.target_label)
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        self.control_content = content
-        body = QWidget(scroll)
-        body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(0, 0, 0, 0)
-        body_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        body_layout.addWidget(content, 0, Qt.AlignmentFlag.AlignTop)
-        scroll.setWidget(body)
-        layout.addWidget(scroll)
-        self._refresh_style()
-        BaseStyles.theme_changed.connect(self._refresh_style)
-
-    def _refresh_style(self, *_args) -> None:
-        self.setStyleSheet(
-            f"QDialog#remoteControllerWindow {{ background: {BaseStyles.color('PANEL_BG')}; }}",
-        )
-
-    def set_target_count(self, count: int) -> None:
-        """操作范围明确展示当前在线选择，允许未投屏时独立使用。"""
-        self.target_label.setText(
-            tr("操作当前已选的 {count} 台在线设备 · 与投屏侧栏的单台控制独立").format(count=count)
-            if count else tr("请在主窗口选择在线设备；无需先启动投屏。"),
-        )

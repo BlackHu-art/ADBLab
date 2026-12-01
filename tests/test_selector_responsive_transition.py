@@ -27,7 +27,7 @@ def selector_frame(request, monkeypatch):
 
 
 @pytest.mark.parametrize("route,feature", [
-    ("devices", "remote"), ("apps", "overview"), ("system", "overview"),
+    ("devices", "files"), ("apps", "overview"), ("system", "overview"),
 ])
 def test_selector_defers_workspace_planning_until_transition_finishes(
     selector_frame, qt_application, monkeypatch, route, feature,
@@ -102,7 +102,7 @@ def test_transition_applies_final_width_font_and_theme_after_resume(
     selector_frame, qt_application, monkeypatch,
 ):
     frame = selector_frame
-    frame._open_workspace_feature("devices", "remote")
+    frame._open_workspace_feature("apps", "overview")
     panel = frame.left_panel
     coordinator = panel._responsive_coordinator
     wait_until(qt_application, lambda: (
@@ -127,7 +127,7 @@ def test_transition_applies_final_width_font_and_theme_after_resume(
     bar._selector_animation.setCurrentTime(bar._selector_animation.duration())
     wait_until(qt_application, lambda: coordinator.diagnostics.stable)
     assert collect.call_count > 0
-    assert panel.remote_panel.responsive_geometry_is_applied()
+    assert panel.app_panel.responsive_geometry_is_applied()
     assert bar.targets_button.font().pointSize() == 22
     assert coordinator.diagnostics.fallback_reason is None
 
@@ -136,7 +136,7 @@ def test_shutdown_finishes_selector_before_stopping_layout_timers(
     selector_frame, qt_application,
 ):
     frame = selector_frame
-    frame._open_workspace_feature("devices", "remote")
+    frame._open_workspace_feature("apps", "overview")
     panel = frame.left_panel
     wait_until(qt_application, lambda: panel._responsive_coordinator.diagnostics.stable)
     bar = frame._global_device_bar

@@ -174,6 +174,7 @@ def test_remote_selection_change_cancels_queued_input_even_after_reselection():
 
 def test_remote_batch_start_snapshots_configs_for_every_selected_device():
     panel = RemotePanel.__new__(RemotePanel)
+    panel.task_snapshot = Mock(return_value=None)
     panel.panel = Mock(selected_devices=["device-1", "device-2"])
     panel._process = None
     panel._launch_worker = None
@@ -199,6 +200,7 @@ def test_remote_batch_start_snapshots_configs_for_every_selected_device():
 
 def _remote_batch_panel():
     panel = RemotePanel.__new__(RemotePanel)
+    panel.task_snapshot = Mock(return_value=None)
     panel.panel = Mock(selected_devices=["device-1", "device-2"])
     panel._target_devices = ("device-1", "device-2")
     panel._session_devices = panel._target_devices
@@ -1327,6 +1329,7 @@ def test_remote_panel_launch_failure_returns_controls_to_idle():
 
 def test_remote_panel_worker_start_failure_returns_to_idle():
     panel = RemotePanel.__new__(RemotePanel)
+    panel.task_snapshot = Mock(return_value=None)
     panel._process = None
     panel._launch_worker = None
     panel._scrcpy_service = Mock()
@@ -2620,7 +2623,7 @@ def test_remote_panel_controls_follow_full_session_state(qt_application):
         assert remote.btn_start.isEnabled() is True
         assert remote.btn_start.text() == "选择设备"
         assert remote.btn_stop.isEnabled() is False
-        assert all(not button.isEnabled() for button in remote._remote_control_buttons)
+        assert not remote.device_list.rows
 
         with patch(
             "gui.panels.device_manager_view.DeviceStore.get_full_devices_info", return_value=[],
@@ -2630,7 +2633,8 @@ def test_remote_panel_controls_follow_full_session_state(qt_application):
         remote.update_action_states()
 
         assert remote.btn_start.isEnabled() is True
-        assert all(button.isEnabled() for button in remote._remote_control_buttons)
+        row = remote.device_list.rows["device-1"]
+        assert row.operation_button.isEnabled() and row.action == "start"
 
         session = RemoteDeviceSession(ScrcpyConfig(
             exe="scrcpy", adb="adb", device="device-1", maxsize="1024", fps="30",
@@ -2640,26 +2644,26 @@ def test_remote_panel_controls_follow_full_session_state(qt_application):
         remote._set_session_state(RemotePanel._SESSION_STARTING)
         assert remote.btn_start.isEnabled() is False
         assert remote.btn_stop.isEnabled() is True
-        assert all(button.isEnabled() for button in remote._remote_control_buttons)
+        assert row.operation_button.isEnabled() and row.action == "stop"
 
         session.state = "ready"
         session.resource_owned = True
         remote._set_session_state(RemotePanel._SESSION_RUNNING)
         assert remote.btn_start.isEnabled() is False
         assert remote.btn_stop.isEnabled() is True
-        assert all(button.isEnabled() for button in remote._remote_control_buttons)
+        assert row.operation_button.isEnabled() and row.action == "stop"
 
         remote._set_session_state(RemotePanel._SESSION_STOPPING)
         assert remote.btn_start.isEnabled() is False
         assert remote.btn_stop.isEnabled() is False
-        assert all(button.isEnabled() for button in remote._remote_control_buttons)
+        assert not row.operation_button.isEnabled()
 
         session.state = "stopped"
         session.resource_owned = False
         remote._set_session_state(RemotePanel._SESSION_IDLE)
         assert remote.btn_start.isEnabled() is True
         assert remote.btn_stop.isEnabled() is False
-        assert all(button.isEnabled() for button in remote._remote_control_buttons)
+        assert row.operation_button.isEnabled() and row.action == "start"
     finally:
         side_panel.close()
 
@@ -2781,6 +2785,7 @@ def test_remote_background_preflight_reports_missing_executable():
 
 def test_remote_panel_start_ignores_shortcut_while_stopping_after_worker_exits():
     panel = RemotePanel.__new__(RemotePanel)
+    panel._target_devices = ["device-under-stop"]
     panel._session_state = RemotePanel._SESSION_STOPPING
     panel._process = None
     old_worker = Mock()

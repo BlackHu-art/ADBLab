@@ -7509,6 +7509,10 @@ Android 设备管理、应用操作与诊断工作台</translation>
             <translation>帧率</translation>
         </message>
         <message>
+            <source>帧率上限</source>
+            <translation>帧率上限</translation>
+        </message>
+        <message>
             <source>视频缓冲</source>
             <translation>视频缓冲</translation>
         </message>
@@ -8233,6 +8237,130 @@ Android 设备管理、应用操作与诊断工作台</translation>
         <message>
             <source>镜像批次运行中</source>
             <translation>镜像批次运行中</translation>
+        </message>
+        <message>
+            <source>{total} 台设备 · 已选 {selected} 台</source>
+            <translation>{total} 台设备 · 已选 {selected} 台</translation>
+        </message>
+        <message>
+            <source>{value} 可用</source>
+            <translation>{value} 可用</translation>
+        </message>
+        <message>
+            <source>{value} 总量</source>
+            <translation>{value} 总量</translation>
+        </message>
+        <message>
+            <source>停止全部投屏后可修改</source>
+            <translation>停止全部投屏后可修改</translation>
+        </message>
+        <message>
+            <source>停止投屏</source>
+            <translation>停止投屏</translation>
+        </message>
+        <message>
+            <source>内存 {value}</source>
+            <translation>内存 {value}</translation>
+        </message>
+        <message>
+            <source>启动所选 {count} 台</source>
+            <translation>启动所选 {count} 台</translation>
+        </message>
+        <message>
+            <source>启动投屏</source>
+            <translation>启动投屏</translation>
+        </message>
+        <message>
+            <source>声音与录制</source>
+            <translation>声音与录制</translation>
+        </message>
+        <message>
+            <source>屏幕分辨率</source>
+            <translation>屏幕分辨率</translation>
+        </message>
+        <message>
+            <source>展开</source>
+            <translation>展开</translation>
+        </message>
+        <message>
+            <source>录屏文件</source>
+            <translation>录屏文件</translation>
+        </message>
+        <message>
+            <source>总内存</source>
+            <translation>总内存</translation>
+        </message>
+        <message>
+            <source>投屏设置</source>
+            <translation>投屏设置</translation>
+        </message>
+        <message>
+            <source>投屏设置分类</source>
+            <translation>投屏设置分类</translation>
+        </message>
+        <message>
+            <source>机身存储</source>
+            <translation>机身存储</translation>
+        </message>
+        <message>
+            <source>正在扫描设备…</source>
+            <translation>正在扫描设备…</translation>
+        </message>
+        <message>
+            <source>画质预设</source>
+            <translation>画质预设</translation>
+        </message>
+        <message>
+            <source>画面</source>
+            <translation>画面</translation>
+        </message>
+        <message>
+            <source>窗口与设备</source>
+            <translation>窗口与设备</translation>
+        </message>
+        <message>
+            <source>系统版本</source>
+            <translation>系统版本</translation>
+        </message>
+        <message>
+            <source>设备声音</source>
+            <translation>设备声音</translation>
+        </message>
+        <message>
+            <source>设备详情</source>
+            <translation>设备详情</translation>
+        </message>
+        <message>
+            <source>请先勾选这台设备</source>
+            <translation>请先勾选这台设备</translation>
+        </message>
+        <message>
+            <source>请连接设备后刷新</source>
+            <translation>请连接设备后刷新</translation>
+        </message>
+        <message>
+            <source>选择 {device}</source>
+            <translation>选择 {device}</translation>
+        </message>
+        <message>
+            <source>选择或取消选择全部在线设备</source>
+            <translation>选择或取消选择全部在线设备</translation>
+        </message>
+        <message>
+            <source>镜像窗口</source>
+            <translation>镜像窗口</translation>
+        </message>
+        <message>
+            <source>停止全部 {count} 台</source>
+            <translation>停止全部 {count} 台</translation>
+        </message>
+        <message>
+            <source>手动</source>
+            <translation>手动</translation>
+        </message>
+        <message>
+            <source>API 级别</source>
+            <translation>API 级别</translation>
         </message>
     </context>
 </TS>

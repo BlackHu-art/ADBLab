@@ -7509,6 +7509,10 @@ Android device management, apps and diagnostics</translation>
             <translation>Frame rate</translation>
         </message>
         <message>
+            <source>帧率上限</source>
+            <translation>Frame rate limit</translation>
+        </message>
+        <message>
             <source>视频缓冲</source>
             <translation>Video buffer</translation>
         </message>
@@ -8233,6 +8237,130 @@ If shutdown or saving fails, the installer will not run. The downloaded installe
         <message>
             <source>镜像批次运行中</source>
             <translation>Mirroring sessions running</translation>
+        </message>
+        <message>
+            <source>{total} 台设备 · 已选 {selected} 台</source>
+            <translation>{total} devices · {selected} selected</translation>
+        </message>
+        <message>
+            <source>{value} 可用</source>
+            <translation>{value} free</translation>
+        </message>
+        <message>
+            <source>{value} 总量</source>
+            <translation>{value} total</translation>
+        </message>
+        <message>
+            <source>停止全部投屏后可修改</source>
+            <translation>Stop all mirroring sessions to edit</translation>
+        </message>
+        <message>
+            <source>停止投屏</source>
+            <translation>Stop mirroring</translation>
+        </message>
+        <message>
+            <source>内存 {value}</source>
+            <translation>{value} RAM</translation>
+        </message>
+        <message>
+            <source>启动所选 {count} 台</source>
+            <translation>Start {count} selected</translation>
+        </message>
+        <message>
+            <source>启动投屏</source>
+            <translation>Start mirroring</translation>
+        </message>
+        <message>
+            <source>声音与录制</source>
+            <translation>Audio and recording</translation>
+        </message>
+        <message>
+            <source>屏幕分辨率</source>
+            <translation>Screen resolution</translation>
+        </message>
+        <message>
+            <source>展开</source>
+            <translation>Expand</translation>
+        </message>
+        <message>
+            <source>录屏文件</source>
+            <translation>Recording file</translation>
+        </message>
+        <message>
+            <source>总内存</source>
+            <translation>Total RAM</translation>
+        </message>
+        <message>
+            <source>投屏设置</source>
+            <translation>Mirroring settings</translation>
+        </message>
+        <message>
+            <source>投屏设置分类</source>
+            <translation>Mirroring settings categories</translation>
+        </message>
+        <message>
+            <source>机身存储</source>
+            <translation>Internal storage</translation>
+        </message>
+        <message>
+            <source>正在扫描设备…</source>
+            <translation>Scanning for devices…</translation>
+        </message>
+        <message>
+            <source>画质预设</source>
+            <translation>Quality preset</translation>
+        </message>
+        <message>
+            <source>画面</source>
+            <translation>Video</translation>
+        </message>
+        <message>
+            <source>窗口与设备</source>
+            <translation>Window and device</translation>
+        </message>
+        <message>
+            <source>系统版本</source>
+            <translation>System version</translation>
+        </message>
+        <message>
+            <source>设备声音</source>
+            <translation>Device audio</translation>
+        </message>
+        <message>
+            <source>设备详情</source>
+            <translation>Device details</translation>
+        </message>
+        <message>
+            <source>请先勾选这台设备</source>
+            <translation>Select this device first</translation>
+        </message>
+        <message>
+            <source>请连接设备后刷新</source>
+            <translation>Connect a device, then refresh</translation>
+        </message>
+        <message>
+            <source>选择 {device}</source>
+            <translation>Select {device}</translation>
+        </message>
+        <message>
+            <source>选择或取消选择全部在线设备</source>
+            <translation>Select or deselect all online devices</translation>
+        </message>
+        <message>
+            <source>镜像窗口</source>
+            <translation>Mirroring window</translation>
+        </message>
+        <message>
+            <source>停止全部 {count} 台</source>
+            <translation>Stop all {count}</translation>
+        </message>
+        <message>
+            <source>手动</source>
+            <translation>Manual</translation>
+        </message>
+        <message>
+            <source>API 级别</source>
+            <translation>API level</translation>
         </message>
     </context>
 </TS>

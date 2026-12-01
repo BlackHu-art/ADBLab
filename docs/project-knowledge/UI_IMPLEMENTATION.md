@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-11-08
+last_verified: 2026-12-01
 related: [ARCHITECTURE.md, MODULE_MAP.md, BUSINESS_FLOW.md, RISKS_AND_DEBT.md, ../guides/OPERATION_RESULTS.md, ../guides/TESTING_GUIDE.md]
 ---
 
@@ -45,7 +45,7 @@ flowchart TD
 | 首页 | [HomePage](../../gui/pages/home.py)、[HomeBanner](../../gui/widgets/home_banner.py) | ScrollArea 中放功能入口与摘要；不显示操作设备选择区 |
 | 设备概览 | [DeviceHubPage](../../gui/pages/device_hub.py)、[DeviceConnectionPanel](../../gui/widgets/device_connection.py) | WorkspaceSectionPage 的外层滚动区承载设备卡、连接区和详情；展示缓存快照 |
 | 应用与诊断、系统工具 | [AppPanel](../../gui/panels/app_panel.py)、[SystemPanel](../../gui/panels/system_panel.py)、[AdaptiveCategoryStack](../../gui/widgets/category_stack.py) | BasePanel 工厂和开放内容分区组成表单；主宿主负责页面滚动与宽度 |
-| 远程控制 | [RemotePanel](../../gui/panels/remote_panel.py)、[表单](../../gui/panels/remote_panel_form.py)、[投屏侧栏](../../gui/panels/remote_panel_dock.py) | 主页面承载镜像启动和参数；设备按键与手势由投屏侧栏或便携工具栏提供；不进入按设备创建的 registry |
+| 远程控制 | [RemotePanel](../../gui/panels/remote_panel.py)、[设备行](../../gui/widgets/remote_devices.py)、[设置表单](../../gui/panels/remote_panel_form.py)、[参数旋钮](../../gui/widgets/remote_parameter_dial.py)、[投屏侧栏](../../gui/panels/remote_panel_dock.py) | 主页面常显逐台镜像操作，设置可折叠；设备按键与手势由对应投屏侧栏或便携工具栏提供；不进入按设备创建的 registry |
 | 应用管理、文件管理 | [AppManagerPage](../../gui/features/app_manager/page.py)、[FileExplorerPage](../../gui/features/file_explorer/page.py) | 工具栏与主列表；列表保留自身滚动、选择、右键和传输/批次反馈 |
 | 实时 Logcat | [LiveLogcatPage](../../gui/dialogs/live_logcat.py)、[表单与日志视口](../../gui/dialogs/live_logcat_form.py) | 筛选及命令栏与日志阅读区分开；换行、跟随、空态和横向滚条由日志视口管理 |
 | 性能采集 | [PerformancePage](../../gui/features/performance/page.py)、[采集状态](../../gui/widgets/performance_sessions.py) | 配置、当前设备会话、指标/输出与归档入口分别组织；多选目标不等于自动批量启动 |
@@ -321,7 +321,7 @@ QAction 保存状态，开启时图标使用应用强调色，文字和底色沿
 | QPlainTextEdit 和按项滚动视图 | 关闭旧缓动后保留原生步长 | 日志滚条可能使用行单位，不应直接套像素动画；跟随、选区、换行由专用阅读代码维护 |
 | 图片画布、菜单及兼容横向工具条 | 使用各自输入与导航规则 | 图片滚轮缩放/翻页不是页面纵向滚动，不强制统一 |
 | 主导航与工作区功能切换 | [PageTransition](../../gui/widgets/page_transition.py) 合并同步路由、设备栏与布局提交；关闭 Fluent 位移动画，内容在最终几何上以 320ms OutQuad 从 0.15 淡入到 1 | 共用材质和设备栏不参与淡入，不截取云母背景；重复路由不重播，快速导航从统一起点替换前次过渡 |
-| 可选正文与明细展开 | [ContentReveal](../../gui/widgets/collapsible_tools.py) 保持内容完整布局，默认以 240ms InOutSine 改变裁剪高度；中途反向按剩余距离续接 | 性能 Monkey、Intent 高级参数、Monkey 设备明细、远控原因、结果详情、截图信息、二维码和通用折叠区共用；焦点进入时提前展开，收起不清空输入 |
+| 可选正文与明细展开 | [ContentReveal](../../gui/widgets/collapsible_tools.py) 保持内容完整布局，默认以 240ms InOutSine 改变裁剪高度；中途反向按剩余距离续接 | 性能 Monkey、Intent 高级参数、Monkey 设备明细、投屏设置、远控原因、结果详情、截图信息、二维码和通用折叠区共用；焦点进入时提前展开，收起不清空输入 |
 | 设备选择/连接/详情、两张 ADB 设置卡与像素滚动 | [FrameAnimation](../../gui/widgets/frame_animation.py) 使用 PreciseTimer 和真实经过时间；QVariantAnimation 仅用于停止态插值 | 屏幕刷新率只决定近似采样间隔；跨屏不重置进度，不代表垂直同步或实测帧率 |
 
 FrameAnimation 空闲不启动计时器，隐藏、最小化和关闭时停止；终态几何由控件提交。它只弱引用

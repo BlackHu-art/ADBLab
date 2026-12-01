@@ -226,24 +226,23 @@ def test_performance_picker_keeps_multiple_targets_without_second_selector(frame
     assert picker.session_box.isHidden()
 
 
-def test_remote_picker_updates_all_targets_and_keeps_empty_page(frame, qt_application):
+def test_remote_device_rows_update_all_targets_and_keep_empty_page(frame, qt_application):
     frame.show()
     frame._on_devices_updated(["demo-a", "demo-b"])
     frame._open_workspace_feature("devices", "remote")
     host = frame._workspace_feature_hosts["devices"]
     page = host.stack.currentWidget()
     remote = frame.left_panel._scrcpy_tab
-    bar = frame._global_device_bar
-    bar.open_picker()
-    picker = bar._picker
+    device_list = remote.device_list
     assert remote.selected_devices == []
     assert remote._connected_remote_devices == frozenset({"demo-a", "demo-b"})
-    assert not picker.select_all_button.isHidden()
-    picker.select_all_button.click()
+    for row in device_list.rows.values():
+        assert row.check_box.isVisibleTo(frame)
+        row.check_box.click()
     assert remote.selected_devices == ["demo-a", "demo-b"]
-    picker.device_list.item(0).setCheckState(Qt.CheckState.Unchecked)
+    device_list.rows["demo-a"].check_box.click()
     assert remote.selected_devices == ["demo-b"]
-    picker.clear_button.click()
+    device_list.rows["demo-b"].check_box.click()
     assert remote.selected_devices == []
     assert remote._connected_remote_devices == frozenset({"demo-a", "demo-b"})
     frame.left_panel.set_device_discovery_state("unavailable")
@@ -377,7 +376,10 @@ def test_selector_visibility_matches_existing_pages(frame, qt_application):
         assert bar.isVisibleTo(frame)
         assert not bar.is_selector_expanded
         bar.open_picker()
-        assert bar.is_selector_expanded
+        assert bar.is_selector_expanded == (feature != "remote")
+        assert bar.targets_button.isVisibleTo(frame) == (feature != "remote")
+        if feature == "remote":
+            assert frame.left_panel.remote_panel.device_list.isVisibleTo(frame)
     for route in ("home", "devices", "tasks", "settings"):
         frame._on_nav_requested(route)
         assert bar.isHidden()
@@ -388,9 +390,9 @@ def test_selector_visibility_matches_existing_pages(frame, qt_application):
 def test_all_page_selectors_keep_columns_actions_and_fonts_consistent(
     frame, qt_application, isolated_app_settings, theme, font_size,
 ):
-    """已有八个入口复用同一布局，真实字体通知和换页不能留下旧列宽或按钮样式。"""
+    """使用共享选择器的页面复用同一布局，真实字体通知和换页不能留下旧列宽或按钮样式。"""
     routes = (
-        ("devices", "files"), ("devices", "remote"), ("apps", "manager"),
+        ("devices", "files"), ("apps", "manager"),
         ("apps", "overview"), ("apps", "media"), ("system", "overview"),
         ("system", "logcat"), ("system", "performance"),
     )
@@ -555,8 +557,12 @@ def test_picker_has_no_close_action_for_features_without_one(
     bar = frame._global_device_bar
     bar.open_picker()
     picker = bar._picker
-    assert picker.isVisible()
     assert host.close_session_button.isHidden()
+    if feature == "remote":
+        assert not bar.is_selector_expanded
+        assert frame.left_panel.remote_panel.device_list.isVisibleTo(frame)
+        return
+    assert picker.isVisible()
     assert not picker.close_button.isVisible()
     assert picker.clear_button.isVisible()
 

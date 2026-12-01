@@ -63,7 +63,10 @@ class AdaptiveCategoryStack(QWidget):
     current_changed = Signal(str)
     COMPACT_WIDTH = 620
 
-    def __init__(self, route_prefix: str, parent: QWidget | None = None) -> None:
+    def __init__(
+        self, route_prefix: str, parent: QWidget | None = None, *,
+        minimum_pivot_width: int = COMPACT_WIDTH,
+    ) -> None:
         super().__init__(parent)
         prefix = str(route_prefix).strip()
         if not prefix:
@@ -76,7 +79,7 @@ class AdaptiveCategoryStack(QWidget):
         self._navigation_visible = True
 
         self.navigation = AdaptiveNavigation(
-            prefix, minimum_pivot_width=self.COMPACT_WIDTH, parent=self
+            prefix, minimum_pivot_width=minimum_pivot_width, parent=self
         )
         self.pivot = self.navigation.pivot
         self.pivot.setObjectName(f"{prefix}CategoryPivot")

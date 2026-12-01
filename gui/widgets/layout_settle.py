@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QScrollArea, QWidget
 
 
 def settle_widget_layout(widget: QWidget | None, *, rounds: int = 2) -> None:
@@ -58,4 +58,14 @@ def settle_responsive_layout(
         settle_widget_layout(widget)
 
 
-__all__ = ["settle_responsive_layout", "settle_widget_layout"]
+def settle_scroll_content_height(content: QWidget) -> None:
+    """将内容换行产生的布局请求由内向外传到滚动区，在首帧前同步滚动范围。"""
+    widget: QWidget | None = content
+    while widget is not None and not isinstance(widget, QScrollArea):
+        QApplication.sendPostedEvents(widget, QEvent.Type.LayoutRequest)
+        widget = widget.parentWidget()
+    if widget is not None:
+        QApplication.sendEvent(widget, QEvent(QEvent.Type.LayoutRequest))
+
+
+__all__ = ["settle_responsive_layout", "settle_scroll_content_height", "settle_widget_layout"]

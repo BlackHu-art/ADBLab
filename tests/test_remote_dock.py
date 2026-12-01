@@ -564,35 +564,11 @@ def test_main_form_omits_standalone_controller_button_and_entry_section(
         assert not any(button.text() == tr("打开独立遥控器")
                        for button in content.findChildren(QAbstractButton))
         assert content.findChild(QWidget, "remoteControllerEntry") is None
-        assert not remote._standalone_remote.isVisible()
-        assert len(remote._remote_control_buttons) == 23
-        assert all(button.window() is remote._standalone_remote
-                   for button in remote._remote_control_buttons)
-        assert remote.maxsize.isVisibleTo(content)
-    finally:
-        _close_feature_panel(panel)
-
-
-def test_controller_resize_alone_reflows_without_resizing_main_page(
-    qt_application, monkeypatch, isolated_app_settings,
-):
-    from tests.test_responsive_panels import _close_feature_panel, _show_feature_panel
-    from tests.ui_geometry_helpers import wait_until
-
-    panel, remote, _scroll, _content = _show_feature_panel(
-        "remote", 780, 12, qt_application, monkeypatch,
-    )
-    try:
-        window = remote._standalone_remote
-        window.show()
-        qt_application.processEvents()
-        window.resize(1100, 500)
-        wait_until(qt_application, lambda: panel._responsive_coordinator.diagnostics.stable)
-        initial_columns = remote._remote_navigation_binding.applied_plan.mode.columns
-        window.resize(270, 500)
-        wait_until(qt_application, lambda: (
-            remote._remote_navigation_binding.applied_plan.mode.columns < initial_columns
-        ))
-        assert remote._remote_navigation_binding.applied_plan.mode.columns < initial_columns
+        assert content.findChild(QWidget, "remoteControllerWindow") is None
+        assert not any(button.property("remoteKey") or button.property("remoteAction")
+                       for button in content.findChildren(QAbstractButton))
+        assert remote.settings_toggle.isVisibleTo(content)
+        remote.settings_toggle.click()
+        assert remote.parameter_dials["maxsize"].isVisibleTo(content)
     finally:
         _close_feature_panel(panel)

@@ -30,13 +30,19 @@ def navigation_frame(qt_application, monkeypatch):
         settings=settings,
         screen_adapter=_FakeScreenAdapter(_FakeScreen("focus", QSize(1920, 1080))),
     )
+    # macOS 默认仅允许 Tab 停在文本输入框；本用例验证开启完整键盘导航的控件焦点链。
+    hints = qt_application.styleHints()
+    previous_focus = hints.tabFocusBehavior()
+    hints.setTabFocusBehavior(Qt.TabFocusBehavior.TabFocusAllControls)
     frame.show()
     frame.activateWindow()
+    qt_application.setActiveWindow(frame)
     frame.resize(860, 640)
     yield frame
     frame._unbind_window_screen()
     frame._close_ready = True
     frame.close()
+    hints.setTabFocusBehavior(previous_focus)
 
 
 def _open_navigation(frame, qt_application):
@@ -47,6 +53,10 @@ def _open_navigation(frame, qt_application):
         panel.displayMode == NavigationDisplayMode.MENU
         and panel.expandAni.state() == QAbstractAnimation.State.Stopped
     ))
+    # Cocoa 工具窗的异步激活可留在上一用例；明确本次交互从已展开菜单移交焦点。
+    qt_application.setActiveWindow(frame)
+    panel.menuButton.setFocus(Qt.FocusReason.MouseFocusReason)
+    assert panel.menuButton.hasFocus()
     return panel
 
 
@@ -76,6 +86,14 @@ def test_mouse_navigation_does_not_paint_device_focus_frame(
         QTest.mouseMove(frame, QPoint(frame.width() - 1, frame.height() - 1))
         button = frame._global_device_bar.targets_button
         assert panel.currentItem().property("routeKey") == route
+        if route == "remotePage":
+            # 空设备的远控页把焦点交给行内列表，Tab 可继续到可用的远控配置。
+            device_list = frame.left_panel.remote_panel.device_list
+            assert not button.isVisibleTo(frame)
+            assert device_list.hasFocus()
+            QTest.keyClick(device_list, Qt.Key.Key_Tab)
+            assert frame.focusWidget() is not None and frame.focusWidget() is not device_list
+            continue
         assert button.hasFocus()
         assert _focus_border(button) != QColor(BaseStyles.color("BORDER_FOCUS")), (
             route, button.property("adblabKeyboardFocus"),

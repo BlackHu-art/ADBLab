@@ -2,27 +2,30 @@
 
 import pytest
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt
-from PySide6.QtGui import QGuiApplication
-from PySide6.QtTest import QTest
-from qfluentwidgets import SwitchButton, TransparentPushButton, TransparentToolButton
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QRegion
+from PySide6.QtTest import QSignalSpy, QTest
+from PySide6.QtWidgets import QWidget
+from qfluentwidgets import TransparentPushButton, TransparentToolButton, themeColor
 
 from gui.styles import BaseStyles
 from gui.styles.typography import FontConfig, typography_manager
 from tests import test_remote_layout
-from tests.test_responsive_panels import _show_remote_controller
+from tests.test_responsive_panels import _resize_feature_viewport
 from tests.ui_geometry_helpers import mapped_rect, wait_for_stable_geometry, wait_until
 
 pytestmark = pytest.mark.ui
 remote_layout = test_remote_layout.remote_layout
 
-_SWITCHES = (
-    "chk_aot", "chk_fullscreen", "chk_record", "chk_noaudio", "chk_showtouches",
-    "chk_stayawake", "chk_turnscreenoff", "chk_noplayback",
-)
+_OPTION_NAMES = test_remote_layout._OPTION_ORDER
 
 
 def _geometry(widgets, root):
     return tuple(mapped_rect(widget, root).getRect() for widget in widgets)
+
+
+def _icon_center(button):
+    text_width = button.fontMetrics().horizontalAdvance(button.text())
+    return QPoint((button.width() - text_width) // 2, button.height() // 2)
 
 
 class _PaintGeometry(QObject):
@@ -61,99 +64,227 @@ def _move_pointer(window, point):
 
 
 @pytest.mark.parametrize("theme", ("Light", "Dark"))
-def test_window_switches_keep_native_indicator_through_pointer_and_keyboard_states(
+def test_option_buttons_show_checked_and_disabled_states(remote_layout, qt_application, theme):
+    _panel, remote, scroll, content, _settings = remote_layout
+    BaseStyles.switch_theme(theme)
+    qt_application.setActiveWindow(scroll.window())
+    for name in ("chk_aot", "chk_fullscreen", "chk_showtouches"):
+        button = getattr(remote, name)
+        assert isinstance(button, TransparentPushButton) and button.isCheckable()
+        scroll.ensureWidgetVisible(button)
+        button.setChecked(False)
+        button.clearFocus()
+        QTest.mouseMove(content, QPoint(0, 0))
+        wait_for_stable_geometry(qt_application, button)
+        size, bounds = button.minimumSizeHint(), button.geometry()
+        button.setFocus(Qt.FocusReason.TabFocusReason)
+        assert button.hasFocus()
+        idle = button.grab().toImage()
+        QTest.keyClick(button, Qt.Key.Key_Space)
+        assert button.isChecked()
+        QTest.qWait(150)
+        assert button.grab().toImage() != idle
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton, pos=_icon_center(button))
+        assert not button.isChecked()
+        button.setEnabled(False)
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton, pos=_icon_center(button))
+        assert not button.isChecked()
+        assert button.minimumSizeHint() == size and button.geometry() == bounds
+
+
+def _option_image(button):
+    # 渲染按钮自身；若合成宿主底色，就无法区分透明表面和涂成同色的实心表面。
+    image = QImage(button.size(), QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    button.render(image, QPoint(), QRegion(), QWidget.RenderFlag.DrawChildren)
+    return image
+
+
+def _assert_option_colors(button, accent, *, highlighted):
+    image = _option_image(button)
+    width, height = image.width(), image.height()
+    for x, y in ((3, height // 2), (width - 4, height // 2),
+                 (width // 2, 3), (width // 2, height - 4)):
+        assert image.pixelColor(x, y).alpha() == 0, (button.text(), x, y)
+    # Fluent 将图标和文字作为一组居中，分开检查两块笔画，防止只有其中一项变色。
+    split = (width - button.fontMetrics().horizontalAdvance(button.text())
+             + button.iconSize().width()) // 2
+    opacity = []
+    for columns in (range(split), range(split, width)):
+        pixels = [image.pixelColor(x, y) for x in columns for y in range(3, height - 3)]
+        ink = [color for color in pixels if color.alpha() >= 48]
+        assert ink, button.text()
+        opacity.append(max(color.alpha() for color in ink))
+        colored = sum(
+            max(abs(actual - expected)
+                for actual, expected in zip(color.getRgb()[:3], accent.getRgb()[:3])) <= 10
+            for color in ink
+        )
+        if highlighted:
+            assert 2 * colored >= len(ink), (button.text(), colored, len(ink))
+        else:
+            assert colored == 0, (button.text(), colored)
+    return opacity
+
+
+@pytest.mark.parametrize("theme", ("Light", "Dark"))
+def test_option_icon_and_text_follow_accent_on_a_transparent_surface(
     remote_layout, qt_application, theme,
 ):
-    _panel, remote, _scroll, content, _settings = remote_layout
-    BaseStyles.switch_theme(theme)
-    for name in ("chk_aot", "chk_fullscreen", "chk_showtouches"):
-        switch = getattr(remote, name)
-        assert isinstance(switch, SwitchButton)
-        switch.setChecked(False)
-        switch.indicator.clearFocus()
-        QTest.mouseMove(content, QPoint(0, 0))
-        wait_for_stable_geometry(qt_application, switch)
-        widgets = (switch, switch.indicator, switch.label)
-        original_hint, original_geometry = switch.minimumSizeHint(), _geometry(widgets, content)
-        idle = switch.indicator.grab().toImage()
-        switch.indicator.setFocus(Qt.FocusReason.TabFocusReason)
-        assert switch.indicator.hasFocus()
-        QTest.keyClick(switch.indicator, Qt.Key.Key_Space)
-        assert switch.isChecked()
-        QTest.qWait(150)
-        assert switch.indicator.grab().toImage() != idle
-        QTest.mouseClick(switch.indicator, Qt.MouseButton.LeftButton)
-        assert not switch.isChecked()
-        QTest.qWait(150)
-        assert switch.minimumSizeHint() == original_hint
-        assert _geometry(widgets, content) == original_geometry
-        switch.setEnabled(False)
-        QTest.mouseClick(switch.indicator, Qt.MouseButton.LeftButton)
-        assert not switch.isChecked()
-        switch.setEnabled(True)
+    _panel, remote, scroll, _content, _settings = remote_layout
+    original = BaseStyles.accent_color()
+    try:
+        BaseStyles.switch_theme(theme)
+        BaseStyles.set_accent_color("#0078d4")
+        _move_pointer(scroll.window(), QPoint(1, 1))
+        remote.settings_toggle.setFocus(Qt.FocusReason.TabFocusReason)
+        for name in _OPTION_NAMES:
+            button = getattr(remote, name)
+            assert isinstance(button, TransparentPushButton) and not button.icon().isNull()
+            assert button.text() == button.accessibleName()
+            assert button.toolTip() and button.accessibleDescription()
+            button.setChecked(False)
+            _assert_option_colors(button, themeColor(), highlighted=False)
+            button.setChecked(True)
+            _assert_option_colors(button, themeColor(), highlighted=True)
+            button.setChecked(False)
+        button = remote.chk_aot
+        button.setChecked(True)
+        for color in ("#0078d4", "#c23963"):
+            BaseStyles.set_accent_color(color)
+            qt_application.processEvents()
+            active_opacity = _assert_option_colors(button, themeColor(), highlighted=True)
+        remote._set_session_state(remote._SESSION_RUNNING)
+        assert button.isChecked() and not button.isEnabled()
+        muted = _assert_option_colors(button, themeColor(), highlighted=True)
+        assert all(0 < dim < normal for dim, normal in zip(muted, active_opacity))
+        _assert_option_colors(remote.chk_fullscreen, themeColor(), highlighted=False)
+    finally:
+        BaseStyles.set_accent_color(original)
+
+
+@pytest.mark.parametrize("theme", ("Light", "Dark"))
+def test_custom_accent_collision_keeps_option_and_focus_visible(
+    remote_layout, qt_application, theme,
+):
+    _panel, remote, scroll, _content, _settings = remote_layout
+    original = BaseStyles.accent_color()
+    window = scroll.window()
+    button = remote.chk_aot
+    try:
+        BaseStyles.switch_theme(theme)
+        window.raise_()
+        window.activateWindow()
+        assert QTest.qWaitForWindowActive(window)
+        scroll.ensureWidgetVisible(button)
+        _move_pointer(window, QPoint(1, 1))
+        wait_until(qt_application, lambda: not button.underMouse())
+        fallback = QColor(BaseStyles.color("GROUP_TITLE_COLOR"))
+        for custom in ("#000000", "#ffffff", "#f5f6f8"):
+            BaseStyles.set_accent_color(custom)
+            remote.settings_toggle.setFocus(Qt.FocusReason.TabFocusReason)
+            qt_application.processEvents()
+            button.setChecked(False)
+            _assert_option_colors(button, fallback, highlighted=False)
+            button.setChecked(True)
+            normal = _assert_option_colors(button, fallback, highlighted=True)
+            button.setFocus(Qt.FocusReason.TabFocusReason)
+            edge = QPoint(button.width() // 2, 1)
+            assert _option_image(button).pixelColor(edge) == fallback
+            remote.settings_toggle.setFocus(Qt.FocusReason.TabFocusReason)
+            remote._set_session_state(remote._SESSION_RUNNING)
+            muted = _assert_option_colors(button, fallback, highlighted=True)
+            assert all(0 < dim < active for dim, active in zip(muted, normal))
+            remote._set_session_state(remote._SESSION_IDLE)
+        scroll.ensureWidgetVisible(button)
+        wait_for_stable_geometry(qt_application, (scroll, button))
+        target = button.mapTo(window, button.rect().center())
+        assert window.childAt(target) is button
+        _move_pointer(window, target)
+        wait_until(qt_application, lambda: button.underMouse() and button.isHover)
+        hover = _option_image(button)
+        button.setChecked(False)
+        assert _option_image(button) != hover
+    finally:
+        BaseStyles.set_accent_color(original)
 
 
 @pytest.mark.parametrize("font_size", (12, 22))
-def test_switch_clicks_preserve_every_row_geometry_and_unclipped_text(
-    remote_layout, qt_application, font_size,
+@pytest.mark.parametrize("width", (420, 1280))
+def test_option_button_geometry_and_text_stay_stable_across_mouse_and_keyboard_toggles(
+    remote_layout, qt_application, font_size, width,
 ):
-    _panel, remote, _scroll, content, _settings = remote_layout
-    test_remote_layout.expand_remote_options(remote, content, qt_application)
+    panel, remote, scroll, content, _settings = remote_layout
     current = BaseStyles.current_font_config()
-    config = FontConfig(
-        ui_family="Arial", ui_size=font_size,
-        log_size=current.log_size, mono_family=current.mono_family,
-    )
+    config = FontConfig(ui_family="Arial", ui_size=font_size,
+                        log_size=current.log_size, mono_family=current.mono_family)
     BaseStyles._sync_legacy_values(config)
     typography_manager.apply(config)
-    QTest.qWait(200)
-    switches = tuple(getattr(remote, name) for name in _SWITCHES)
-    widgets = tuple(child for switch in switches for child in (
-        switch, switch.label, switch.indicator,
-    ))
-    wait_for_stable_geometry(qt_application, widgets)
-    before = _geometry(widgets, content)
-    probe = _PaintGeometry(widgets, content)
-    for switch in switches:
-        _scroll.ensureWidgetVisible(switch)
-        wait_for_stable_geometry(qt_application, switch)
-        checked = switch.isChecked()
-        QTest.mouseClick(switch.indicator, Qt.MouseButton.LeftButton)
-        assert switch.isChecked() != checked
-        QTest.qWait(150)
-        assert _geometry(widgets, content) == before
-        switch.indicator.setFocus(Qt.FocusReason.TabFocusReason)
-        assert switch.indicator.hasFocus()
-        QTest.keyClick(switch.indicator, Qt.Key.Key_Space)
-        assert switch.isChecked() == checked
-        QTest.qWait(150)
-        assert _geometry(widgets, content) == before
-        assert switch.label.font().pointSize() == font_size
-        assert switch.label.width() >= switch.label.fontMetrics().horizontalAdvance(
-            switch.label.text(),
-        )
-        assert switch.label.height() >= switch.label.fontMetrics().height()
-        assert switch.indicator.geometry().right() < switch.label.geometry().left()
-        assert 4 <= switch.label.geometry().left() - switch.indicator.geometry().right() <= 12
-    assert probe.samples
-    assert all(sample == before for sample in probe.samples)
-    common = switches[:6]
-    rows = {}
-    for switch in common:
-        rows.setdefault(mapped_rect(switch, content).top(), []).append(switch)
-    for row in rows.values():
-        assert len({mapped_rect(s.indicator, content).top() for s in row}) == 1
+    _resize_feature_viewport(qt_application, panel, remote, scroll, width)
+    buttons = tuple(getattr(remote, name) for name in _OPTION_NAMES)
+    assert all(button.isVisibleTo(content) for button in buttons)
+    qt_application.setActiveWindow(scroll.window())
+    wait_for_stable_geometry(qt_application, buttons)
+    before = _geometry(buttons, content)
+    probe = _PaintGeometry(buttons, content)
+    for button in buttons:
+        scroll.ensureWidgetVisible(button)
+        checked = button.isChecked()
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton, pos=_icon_center(button))
+        assert button.isChecked() != checked
+        qt_application.processEvents()
+        assert _geometry(buttons, content) == before
+        button.setFocus(Qt.FocusReason.TabFocusReason)
+        assert button.hasFocus()
+        QTest.keyClick(button, Qt.Key.Key_Space)
+        assert button.isChecked() == checked
+        qt_application.processEvents()
+        assert _geometry(buttons, content) == before
+        assert button.font().pointSize() == font_size
+        assert button.height() >= button.fontMetrics().height()
+        required = button.fontMetrics().horizontalAdvance(button.text()) + button.iconSize().width()
+        assert button.width() >= required
+    assert probe.samples and all(sample == before for sample in probe.samples)
 
 
-def test_switch_keyboard_focus_has_visible_text_feedback(remote_layout):
+@pytest.mark.parametrize("name", ("chk_showtouches", "chk_record"))
+def test_option_button_label_click_toggles_once_and_respects_active_session(remote_layout, name):
     _panel, remote, _scroll, content, _settings = remote_layout
-    switch = remote.chk_stayawake
-    switch.indicator.clearFocus()
+    button = getattr(remote, name)
+    changed = QSignalSpy(button.toggled)
+    checked = button.isChecked()
+    # 点击选项文字所在位置，与点击左侧图标走相同的原生切换语义。
+    label = button.rect().center() + QPoint(button.iconSize().width() // 2, 0)
+    QTest.mouseClick(button, Qt.MouseButton.LeftButton, pos=label)
+    assert changed.count() == 1 and button.isChecked() != checked
+    if name == "chk_record":
+        assert remote.record_path.isVisibleTo(content)
+        assert mapped_rect(remote.record_path, content).top() > max(
+            mapped_rect(getattr(remote, key), content).bottom() for key in _OPTION_NAMES
+        )
+    remote._set_session_state(remote._SESSION_RUNNING)
+    assert not button.isEnabled()
+    QTest.mouseClick(button, Qt.MouseButton.LeftButton, pos=label)
+    QTest.keyClick(button, Qt.Key.Key_Space)
+    assert changed.count() == 1 and button.isChecked() != checked
+
+
+def test_option_button_keyboard_focus_is_visible(remote_layout, qt_application):
+    _panel, remote, scroll, content, _settings = remote_layout
+    button = remote.chk_stayawake
+    qt_application.setActiveWindow(scroll.window())
+    scroll.ensureWidgetVisible(button)
+    button.clearFocus()
     QTest.mouseMove(content, QPoint(0, 0))
-    idle = switch.label.grab().toImage()
-    switch.indicator.setFocus(Qt.FocusReason.TabFocusReason)
-    assert switch.indicator.hasFocus()
-    assert switch.label.grab().toImage() != idle
+    idle = _option_image(button)
+    button.setFocus(Qt.FocusReason.TabFocusReason)
+    assert button.hasFocus()
+    focused = _option_image(button)
+    edge = QPoint(button.width() // 2, 1)
+    assert focused.pixelColor(edge).alpha() > idle.pixelColor(edge).alpha()
+    button.clearFocus()
+    button.setFocus(Qt.FocusReason.MouseFocusReason)
+    assert _option_image(button).pixelColor(edge) == idle.pixelColor(edge)
 
 
 @pytest.mark.parametrize("theme", ("Light", "Dark"))
@@ -197,35 +328,16 @@ def test_session_surface_follows_mica_backdrop_changes(qt_application, theme):
 
 
 @pytest.mark.parametrize("theme", ("Light", "Dark"))
-def test_remote_actions_are_transparent_without_idle_borders(remote_layout, qt_application, theme):
-    _panel, remote, _scroll, _content, _settings = remote_layout
-    BaseStyles.switch_theme(theme)
-    remote.set_target_devices(["synthetic-device"])
-    window, scroll, _ = _show_remote_controller(qt_application, remote, 760)
-    for button in remote._remote_control_buttons:
-        assert isinstance(button, (TransparentPushButton, TransparentToolButton))
-        assert button.property("adblabKeyboardFocusOnly")
-        scroll.ensureWidgetVisible(button)
-        button.clearFocus()
-        _move_pointer(window, QPoint(2, 2))
-        wait_until(qt_application, lambda: not button.underMouse())
-        _assert_no_rectangular_border(button)
-
-
-@pytest.mark.parametrize("theme", ("Light", "Dark"))
-@pytest.mark.parametrize("surface", ("page", "controller"))
+@pytest.mark.parametrize("target", ("device", "settings"))
 def test_remote_actions_show_native_hover_and_focus_without_changing_geometry(
-    remote_layout, qt_application, theme, surface,
+    remote_layout, qt_application, theme, target,
 ):
     _panel, remote, scroll, _content, _settings = remote_layout
     BaseStyles.switch_theme(theme)
     remote.set_target_devices(["synthetic-device"])
-    if surface == "controller":
-        window, scroll, _ = _show_remote_controller(qt_application, remote, 760)
-        buttons = remote._remote_control_buttons
-    else:
-        window = scroll.window()
-        buttons = (remote.btn_start, remote.btn_stop)
+    window = scroll.window()
+    buttons = (remote.device_list.rows["synthetic-device"].details_button
+               if target == "device" else remote.settings_toggle,)
     window.raise_()
     window.activateWindow()
     assert QTest.qWaitForWindowActive(window)

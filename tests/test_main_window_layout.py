@@ -1220,7 +1220,7 @@ def test_workspace_status_stays_visible_above_full_height_overview_content(qt_ap
 def test_remote_workspace_uses_shared_multi_selection_and_keeps_running_targets(
     qt_application, monkeypatch,
 ):
-    """空选择主动作展开共享列表，勾选变化不改写已有镜像目标。"""
+    """空选择主动作定位行内列表，勾选变化不改写已有镜像目标。"""
     monkeypatch.setattr("models.device_store.DeviceStore.get_basic_devices_info", lambda: [])
     monkeypatch.setattr(
         "models.device_store.DeviceStore.get_full_devices_info", lambda _devices: [],
@@ -1241,24 +1241,24 @@ def test_remote_workspace_uses_shared_multi_selection_and_keeps_running_targets(
         qt_application.processEvents()
         assert remote.selected_devices == []
         assert remote.category_stack.current_key == "mirroring"
-        assert remote.btn_start.isVisible()
+        assert remote.btn_start.isHidden()
         assert remote.btn_start.isEnabled()
         assert remote.btn_start.text() == "选择设备"
         assert remote.remote_status_badge.text() == "未选择"
 
         bar = frame._global_device_bar
         assert not bar.is_selector_expanded
-        QTest.mouseClick(remote.btn_start, Qt.MouseButton.LeftButton)
+        remote._start_scrcpy()
         qt_application.processEvents()
-        assert bar.is_selector_expanded
-        picker = bar._picker
-        assert picker is not None and picker.isVisibleTo(frame)
+        assert not bar.is_selector_expanded
+        devices = remote.device_list
+        assert frame.focusWidget() is devices.rows["device-1"].check_box
         assert remote.selected_devices == []
         start_scrcpy.assert_not_called()
-        assert not picker.select_all_button.isHidden()
-        picker.select_all_button.click()
+        for row in devices.rows.values():
+            row.check_box.click()
         assert remote.selected_devices == ["device-1", "device-2"]
-        assert remote.btn_start.isEnabled()
+        assert remote.btn_start.isVisible() and remote.btn_start.isEnabled()
         assert remote.remote_status_badge.text() == "可启动"
         assert bar.session_hint.isHidden()
         assert bar.device_label("device-1") != "device-1"
@@ -1266,20 +1266,22 @@ def test_remote_workspace_uses_shared_multi_selection_and_keeps_running_targets(
         remote._session_devices = ("device-1",)
         remote._set_session_state(remote._SESSION_RUNNING)
         assert remote.btn_stop.isEnabled()
-        assert not remote.fps.isEnabled()
+        assert not remote.parameter_dials["fps"].isEnabled()
         assert not host.is_device_selection_locked()
-        picker.clear_button.click()
+        for row in devices.rows.values():
+            row.check_box.click()
         assert remote.selected_devices == []
         assert remote.get_remote_session_devices() == ["device-1"]
         assert remote.btn_stop.isEnabled()
-        picker.select_all_button.click()
+        for row in devices.rows.values():
+            row.check_box.click()
         assert remote.selected_devices == ["device-1", "device-2"]
         assert remote.get_remote_session_devices() == ["device-1"]
         assert host.stack.currentWidget() is page
 
         remote._session_devices = ()
         remote._set_session_state(remote._SESSION_IDLE)
-        assert remote.fps.isEnabled()
+        assert remote.parameter_dials["fps"].isEnabled()
         frame._on_devices_updated([])
         assert remote.selected_devices == []
         assert remote.btn_start.isEnabled()
@@ -1288,14 +1290,12 @@ def test_remote_workspace_uses_shared_multi_selection_and_keeps_running_targets(
         assert remote.remote_status_badge.text() == "未选择"
         bar.collapse_selector()
         assert not bar.is_selector_expanded
-        QTest.mouseClick(remote.btn_start, Qt.MouseButton.LeftButton)
+        remote._start_scrcpy()
         qt_application.processEvents()
-        assert bar.is_selector_expanded
-        assert picker.isVisibleTo(frame)
-        assert not any(
-            picker.device_list.item(index).flags() & Qt.ItemFlag.ItemIsUserCheckable
-            for index in range(picker.device_list.count())
-        )
+        assert not bar.is_selector_expanded
+        assert devices.isVisibleTo(frame)
+        assert not devices.rows
+        assert frame.focusWidget() is devices
         start_scrcpy.assert_not_called()
         assert host.stack.currentWidget() is page
     finally:
@@ -3449,7 +3449,7 @@ def test_inline_selector_reallocates_workspace_height_and_restores_after_collaps
     try:
         frame.show()
         frame._on_devices_updated([f"demo-{index}" for index in range(20)])
-        frame._open_workspace_feature("devices", "remote")
+        frame._open_workspace_feature("apps", "overview")
         bar = frame._global_device_bar
         surface = frame._content_surface
         stack = frame.stackedWidget

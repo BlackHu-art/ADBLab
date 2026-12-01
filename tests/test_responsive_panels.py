@@ -5,7 +5,16 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QLocale, QPoint, QRect, QSize, Qt
+from PySide6.QtCore import (
+    QAbstractAnimation,
+    QCoreApplication,
+    QEvent,
+    QLocale,
+    QPoint,
+    QRect,
+    QSize,
+    Qt,
+)
 from PySide6.QtGui import QDoubleValidator, QFont, QIntValidator, QRegularExpressionValidator
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import (
@@ -22,7 +31,6 @@ from PySide6.QtWidgets import (
     QStyle,
     QStyleOptionComboBox,
     QStyleOptionViewItem,
-    QToolButton,
     QWidget,
 )
 from qfluentwidgets import FluentSystemColor, HeaderCardWidget
@@ -286,54 +294,17 @@ def _resize_feature_viewport(
     return actual
 
 
-def _expand_remote_settings(qt_application, remote, *, advanced=False, more=False):
-    """等待常显参数就绪；保留调用签名以表达测试关注的参数范围。"""
-
-    controls = [remote.maxsize, remote.fps, remote.bitrate_slider]
-    if advanced:
-        controls.extend((remote.advanced_options, remote.buffer, remote.orientation))
-    if more:
-        controls.extend((remote.more_options, remote.chk_turnscreenoff, remote.chk_noplayback))
-    for content in controls:
-        assert not content.isHidden()
-    wait_until(qt_application, lambda: remote.panel._responsive_coordinator.diagnostics.stable)
-    wait_for_stable_geometry(qt_application, tuple(controls))
-
-
-def _show_remote_controller(qt_application, remote, width, *, height=400):
-    """直接显示保留的内部窗口，仅用于原操作区的滚动与几何回归。"""
-    window = remote._standalone_remote
-    window.show()
-    qt_application.processEvents()
-    scroll = window.findChild(QScrollArea)
-    assert scroll is not None
-    assert window.isVisible()
-    _resize_remote_controller(qt_application, remote, width, height=height)
-    return window, scroll, window.control_content
-
-
-def _resize_remote_controller(qt_application, remote, width, *, height=None):
-    """只调整工具窗外框，不修改生产最小尺寸或直接挪动滚动区。"""
-    window = remote._standalone_remote
-    scroll = window.findChild(QScrollArea)
-    assert scroll is not None
-    for _attempt in range(8):
-        actual = scroll.viewport().size()
-        window.resize(
-            window.width() + int(width) - actual.width(),
-            window.height() if height is None else window.height() + int(height) - actual.height(),
-        )
-        qt_application.processEvents()
-        wait_until(qt_application, lambda: remote.panel._responsive_coordinator.diagnostics.stable)
-        wait_for_stable_geometry(
-            qt_application, (window, scroll, scroll.widget(), window.control_content),
-        )
-        if scroll.viewport().width() == width and (
-            height is None or scroll.viewport().height() == height
-        ):
-            return scroll.viewport().width()
-    assert scroll.viewport().width() == width, (width, scroll.viewport().size(), window.size())
-    assert height is None or scroll.viewport().height() == height
+def _expand_remote_settings(qt_application, remote):
+    """通过真实入口展开单页设置，等待动画与响应式布局同时收敛。"""
+    if not remote.settings_toggle.isChecked():
+        remote.settings_toggle.click()
+    reveal = remote.settings_reveal
+    wait_until(qt_application, lambda: (
+        reveal.animation.state() == QAbstractAnimation.State.Stopped
+        and remote.panel._responsive_coordinator.diagnostics.stable
+    ))
+    assert remote.mirror_settings.isVisibleTo(reveal)
+    wait_for_stable_geometry(qt_application, (remote.mirror_settings, reveal))
 
 
 def _validator_signature(widget) -> tuple | None:
@@ -613,6 +584,15 @@ def _feature_category_slices(feature_panel, content: QWidget) -> tuple:
                     category_bindings.append(binding)
         slices.append((category_key, category_page, tuple(category_bindings)))
 
+    settings = getattr(feature_panel, "mirror_settings", None)
+    if settings is not None:
+        # 同一页同时覆盖折叠时的会话操作与展开后的全部设置行。
+        settings_bindings = tuple(binding for binding in bindings if all(
+            settings.isAncestorOf(widget) for widget in binding.widgets()
+        ))
+        assert settings_bindings
+        slices.append(("expanded-settings", settings, settings_bindings))
+
     screen_bindings = []
     screen_tools = getattr(feature_panel, "text_screen_tools", None)
     if screen_tools is not None:
@@ -643,20 +623,7 @@ def _feature_category_slices(feature_panel, content: QWidget) -> tuple:
             )),
         }
 
-    controller_bindings = []
-    controller = getattr(feature_panel, "_standalone_remote", None)
-    if controller is not None:
-        for binding in bindings:
-            membership = tuple(controller.isAncestorOf(widget) for widget in binding.widgets())
-            if any(membership):
-                assert all(membership)
-                controller_bindings.append(binding)
-        # 原操作行由独立工具窗承担；下方专项测试继续覆盖四档字体、双主题及滚动几何。
-        assert set(controller_bindings) == set(feature_panel.remote_control_bindings)
-        assert len(controller_bindings) == 3
-        assert sum(len(binding.widgets()) for binding in controller_bindings) == 23
-
-    covered = (*assigned, *screen_bindings, *controller_bindings)
+    covered = (*assigned, *screen_bindings)
     assert len(covered) == len(bindings)
     assert len({id(binding) for binding in covered}) == len(covered)
     assert {id(binding) for binding in covered} == {id(binding) for binding in bindings}
@@ -674,7 +641,9 @@ def _activate_feature_category(
     """显示 binding 所属分类，并让响应式计划收敛到目标 viewport。"""
 
     category_stack = getattr(feature_panel, "category_stack", None)
-    if category_key is not None:
+    if category_key == "expanded-settings":
+        _expand_remote_settings(qt_application, feature_panel)
+    elif category_key is not None:
         assert category_stack is not None
         assert category_stack.set_current(category_key) is True
     _resize_feature_viewport(
@@ -684,7 +653,9 @@ def _activate_feature_category(
         scroll,
         viewport_width,
     )
-    if category_key is not None:
+    if category_key == "expanded-settings":
+        assert feature_panel.settings_toggle.isChecked()
+    elif category_key is not None:
         assert category_stack.current_key == category_key
 
 
@@ -907,24 +878,25 @@ def test_responsive_spacing_tracks_viewport_without_replacing_widgets(
         panel_name, 292, 22, qt_application, monkeypatch
     )
     try:
+        if panel_name == "remote":
+            _expand_remote_settings(qt_application, feature_panel)
         identities = tuple(
             tuple(map(id, binding.widgets())) for binding in feature_panel._responsive_rows
         )
         state = _binding_widget_state(feature_panel)
         narrow = tuple(binding.applied_plan.spacing for binding in feature_panel._responsive_rows)
-        assert 2 in narrow
         if panel_name == "remote":
-            assert feature_panel._remote_workspace_binding.applied_plan.mode.columns == 1
+            assert feature_panel.parameter_binding.applied_plan.mode.columns < 5
+        else:
+            assert 2 in narrow
 
         _resize_feature_viewport(
             qt_application, panel, feature_panel, scroll, 1280 if panel_name == "remote" else 900,
         )
         wide = tuple(binding.applied_plan.spacing for binding in feature_panel._responsive_rows)
         if panel_name == "remote":
-            # 设置始终在上方；控制区内部双组按可用宽度展开。
             assert feature_panel._remote_workspace_binding.applied_plan.mode.columns == 1
-            assert all(binding.applied_plan.mode.columns == 2
-                       for _row, binding in feature_panel._remote_split_groups)
+            assert feature_panel.parameter_binding.applied_plan.mode.columns == 5
         else:
             assert 6 in wide
             assert wide != narrow
@@ -2380,7 +2352,11 @@ def test_real_feature_viewport_resize_uses_one_generation_and_ignores_feedback(
             narrow_width = candidate_narrow_width or candidate_samples[0][0]
             if candidate_narrow_width is not None:
                 break
-        assert category_key == category_stack.current_key
+        if category_key == "expanded-settings":
+            assert category_stack.current_key == "mirroring"
+            assert feature_panel.settings_toggle.isChecked()
+        else:
+            assert category_key == category_stack.current_key
         assert category_bindings
         assert narrow_width is not None, category_attempts
         assert samples[-1][0] == 900
@@ -2559,7 +2535,7 @@ def test_runtime_12_to_22_font_metrics_match_fresh_remote_panel(
         patch_font_factory=False,
     )
     try:
-        _expand_remote_settings(qt_application, remote, advanced=True)
+        _expand_remote_settings(qt_application, remote)
         before_generation = panel._responsive_coordinator.diagnostics.generation
         apply_font_size(22)
         wait_until(
@@ -2572,19 +2548,11 @@ def test_runtime_12_to_22_font_metrics_match_fresh_remote_panel(
         wait_for_stable_geometry(qt_application, (panel, scroll, content))
         runtime_snapshot = tuple(
             (binding.applied_plan.mode.name, binding.applied_plan.metrics)
-            for binding in (remote.preset_binding, remote.parameter_binding)
+            for binding in (remote.option_binding, remote.parameter_binding)
         )
-        runtime_combo_minimums = tuple(
-            combo.minimumWidth()
-            for combo in (
-                remote.preset,
-                remote.maxsize,
-                remote.fps,
-                remote.buffer,
-                remote.bitrate,
-                remote.orientation,
-            )
-        )
+        runtime_minimums = {
+            key: dial.minimumSizeHint() for key, dial in remote.parameter_dials.items()
+        }
     finally:
         _close_feature_panel(panel)
 
@@ -2597,22 +2565,15 @@ def test_runtime_12_to_22_font_metrics_match_fresh_remote_panel(
         patch_font_factory=False,
     )
     try:
-        _expand_remote_settings(qt_application, fresh_remote, advanced=True)
+        _expand_remote_settings(qt_application, fresh_remote)
         fresh_snapshot = tuple(
             (binding.applied_plan.mode.name, binding.applied_plan.metrics)
-            for binding in (fresh_remote.preset_binding, fresh_remote.parameter_binding)
+            for binding in (fresh_remote.option_binding, fresh_remote.parameter_binding)
         )
         assert runtime_snapshot == fresh_snapshot
-        fresh_combos = (
-            fresh_remote.preset,
-            fresh_remote.maxsize,
-            fresh_remote.fps,
-            fresh_remote.buffer,
-            fresh_remote.bitrate,
-            fresh_remote.orientation,
-        )
-        assert runtime_combo_minimums == tuple(combo.minimumWidth() for combo in fresh_combos)
-        assert all(combo.minimumWidth() >= combo.sizeHint().width() for combo in fresh_combos)
+        assert runtime_minimums == {
+            key: dial.minimumSizeHint() for key, dial in fresh_remote.parameter_dials.items()
+        }
     finally:
         _close_feature_panel(fresh_panel)
 
@@ -2649,8 +2610,8 @@ def test_large_font_static_semantic_labels_are_not_clipped_after_runtime_change(
                 *feature_panel._monkey_pct_labels.values(),
             )
         else:
-            labels = tuple(feature_panel._parameter_labels)
-            _expand_remote_settings(qt_application, feature_panel, advanced=True)
+            labels = tuple(feature_panel.parameter_dials.values())
+            _expand_remote_settings(qt_application, feature_panel)
         assert labels
         _show_widget_category(qt_application, feature_panel, labels[0])
         _resize_feature_viewport(
@@ -2665,8 +2626,8 @@ def test_large_font_static_semantic_labels_are_not_clipped_after_runtime_change(
                 feature_panel,
                 labels[0],
             )
-            text = label.text()
-            if label.wordWrap() and " " in text:
+            text = label.accessibleName() if panel_name == "remote" else label.text()
+            if panel_name == "apps" and label.wordWrap() and " " in text:
                 # 含空格的标签允许按词折行（wordWrap 设计行为）；契约是
                 # 每个词都能在行宽内完整显示，不发生横向裁剪。
                 required = max(
@@ -2698,9 +2659,13 @@ def test_remote_overflow_row_constraints_clear_when_viewport_grows(
         monkeypatch,
     )
     try:
-        _window, scroll, _content = _show_remote_controller(qt_application, remote, 292)
-        binding = remote._remote_action_binding
-        target = remote._remote_action_buttons[0]
+        _expand_remote_settings(qt_application, remote)
+        binding = remote.parameter_binding
+        target = binding.widgets()[0]
+        original_minimum = target.minimumWidth()
+        container = binding._container_ref()
+        assert container is not None
+        original_row_minimum = container.minimumWidth()
         target.setMinimumWidth(scroll.viewport().contentsRect().width() + 120)
         before_generation = panel._responsive_coordinator.diagnostics.generation
         panel.request_responsive_reflow(ReflowReason.EXPLICIT)
@@ -2716,29 +2681,26 @@ def test_remote_overflow_row_constraints_clear_when_viewport_grows(
         narrow_plan = binding.applied_plan
         assert narrow_plan is not None and narrow_plan.overflow_required
         assert narrow_plan.required_width > narrow_plan.available_width
-        container = binding._container_ref()
-        assert container is not None
         assert container.minimumWidth() == narrow_plan.required_width
         assert container.maximumWidth() == narrow_plan.required_width
 
-        _resize_remote_controller(qt_application, remote, 900)
+        _resize_feature_viewport(qt_application, panel, remote, scroll, 900)
         wait_until(qt_application, lambda: panel._responsive_coordinator.diagnostics.stable)
         wait_for_stable_geometry(qt_application, (panel, scroll, container))
 
         wide_plan = binding.applied_plan
         assert wide_plan is not None and not wide_plan.overflow_required
-        # 工具栏保留当前网格的自然下限，固定溢出宽度必须放开为可用宽度。
-        assert container.minimumWidth() == container.layout().minimumSize().width()
+        assert container.minimumWidth() == original_row_minimum
         assert container.minimumWidth() < container.maximumWidth()
         assert container.maximumWidth() == wide_plan.available_width
         assert scroll.horizontalScrollBar().maximum() == 0
 
-        wide_minimum = container.minimumWidth()
-        target.setMinimumWidth(56)
-        _resize_remote_controller(qt_application, remote, 292)
+        target.setMinimumWidth(original_minimum)
+        _resize_feature_viewport(qt_application, panel, remote, scroll, 292)
         assert not binding.applied_plan.overflow_required
-        assert container.minimumWidth() == container.layout().minimumSize().width()
-        assert container.minimumWidth() < wide_minimum
+        assert container.minimumWidth() == original_row_minimum
+        assert container.maximumWidth() == binding.applied_plan.available_width
+        assert container.maximumWidth() < wide_plan.available_width
         assert scroll.horizontalScrollBar().maximum() == 0
     finally:
         _close_feature_panel(panel)
@@ -2975,11 +2937,11 @@ def _expected_grid_placement(index: int, item_count: int, columns: int, span_tai
     return (tail_row, column, 1, span)
 
 
-def test_remote_control_real_viewport_scan_uses_group_specific_columns(
+def test_remote_picture_settings_use_group_specific_columns(
     qt_application,
     monkeypatch,
 ):
-    """真实窗口缩放时各组按内容重排，末行保留连续位置且按钮不重叠。"""
+    """真实窗口缩放时各组按内容重排，画质字段保留连续位置且不重叠。"""
 
     panel, remote, scroll, content = _show_feature_panel(
         "remote",
@@ -2988,39 +2950,29 @@ def test_remote_control_real_viewport_scan_uses_group_specific_columns(
         qt_application,
         monkeypatch,
     )
-    observed_toolbar_columns = {binding: set() for binding in remote.remote_control_bindings}
     expected_columns = {
-        remote._remote_navigation_binding: {1, 2, 4, 8},
-        remote._remote_media_binding: {1, 5},
-        remote._remote_action_binding: {1, 2, 5, 10},
+        remote.parameter_binding: 5,
+        remote.option_binding: 4,
     }
-    assert set(remote.remote_control_bindings) == set(expected_columns)
+    observed = {binding: set() for binding in expected_columns}
     try:
-        _activate_feature_category(
-            qt_application,
-            panel,
-            remote,
-            scroll,
-            "mirroring",
-            292,
-        )
-        _window, scroll, content = _show_remote_controller(qt_application, remote, 292)
-        for width in range(180, 901, 8):
-            _resize_remote_controller(qt_application, remote, width)
+        _expand_remote_settings(qt_application, remote)
+        for width in (180, 240, 292, 360, 480, 640, 760, 900, 1120, 1280, 292):
+            _resize_feature_viewport(qt_application, panel, remote, scroll, width)
             assert remote.category_stack.current_key == "mirroring"
             assert remote._remote_workspace_binding.applied_plan.mode.columns == 1
-            for binding, allowed in expected_columns.items():
+            for binding, maximum in expected_columns.items():
                 plan = binding.applied_plan
                 assert plan is not None
                 columns = plan.mode.columns
-                observed_toolbar_columns[binding].add(columns)
-                assert columns in allowed
+                observed[binding].add(columns)
+                assert 1 <= columns <= maximum
 
                 widgets = binding.widgets()
                 assert widgets
                 layout = widgets[0].parentWidget().layout()
                 assert isinstance(layout, QGridLayout)
-                assert layout.columnCount() <= max(allowed)
+                assert layout.columnCount() <= maximum
                 span_tail = bool(getattr(plan.mode, "span_tail", False))
                 for index, widget in enumerate(widgets):
                     item_index = layout.indexOf(widget)
@@ -3033,79 +2985,51 @@ def test_remote_control_real_viewport_scan_uses_group_specific_columns(
                     assert_positive_geometry(widget, content)
                 assert_non_overlapping(widgets, content)
 
-        # 三组工具栏随宽度整体回流，不再保留左右分组的占位。
-        assert all(len(columns) >= 2 for columns in observed_toolbar_columns.values())
+        for binding, maximum in expected_columns.items():
+            assert max(observed[binding]) == maximum and min(observed[binding]) < maximum
     finally:
         _close_feature_panel(panel)
 
 
 @pytest.mark.parametrize("font_size", [8, 12, 18, 22])
 @pytest.mark.parametrize("theme", ["Light", "Dark"])
-def test_remote_control_groups_preserve_compact_targets_without_clipping(
+def test_remote_toolbar_commands_remain_reachable_at_each_page_width(
     qt_application, monkeypatch, font_size, theme,
 ):
-    """文字行等宽、图标按钮方形；窄屏和大字体仍保持完整、独立的点击面。"""
+    """主页面缩放不影响投屏侧栏，更多面板继续为当前会话提供完整按键与手势。"""
+    from tests.test_remote_toolbar import EXPECTED_ACTIONS, EXPECTED_KEYS, _buttons, _show_more
+
     BaseStyles.switch_theme(theme)
     panel, remote, scroll, content = _show_feature_panel(
         "remote", 760, font_size, qt_application, monkeypatch,
     )
     try:
-        _window, scroll, content = _show_remote_controller(qt_application, remote, 760)
+        assert not any(
+            button.property("remoteKey") or button.property("remoteAction")
+            for button in content.findChildren(QAbstractButton)
+        )
+        toolbar = _attach_session_toolbar(remote)
+        buttons = _buttons(toolbar)
+        for prop, commands in (("remoteKey", EXPECTED_KEYS), ("remoteAction", EXPECTED_ACTIONS)):
+            actual = {button.property(prop) for button in buttons if button.property(prop)}
+            assert actual == commands
         for width in (760, 1200, 320, 292, 760):
-            _resize_remote_controller(qt_application, remote, width)
+            _resize_feature_viewport(qt_application, panel, remote, scroll, width)
+            _show_more(toolbar, qt_application)
+            assert buttons == _buttons(toolbar)
+            rail_buttons = tuple(toolbar._common_buttons)
+            menu_buttons = tuple(toolbar._popup_content.findChildren(QPushButton))
+            assert rail_buttons and menu_buttons
+            assert_non_overlapping(rail_buttons, toolbar)
+            assert_non_overlapping(menu_buttons, toolbar._popup_content)
+            for button in (*rail_buttons, *menu_buttons):
+                assert button.isVisible() and button.isEnabled()
+                assert button.accessibleName()
+                assert button.height() >= button.fontMetrics().height()
+            for button in rail_buttons:
+                assert button.width() == button.height()
+            assert_scroll_target_reachable(toolbar._popup_scroll, menu_buttons[-1])
             assert remote.category_stack.current_key == "mirroring"
-            rows = []
-            for binding in remote.remote_control_bindings:
-                buttons = binding.widgets()
-                columns = binding.applied_plan.mode.columns
-                row = buttons[0].parentWidget()
-                rows.append(row)
-                assert binding.applied_plan.available_width <= row.contentsRect().width()
-                widths = [button.width() for button in buttons]
-                if binding in (remote._remote_navigation_binding, remote._remote_key_binding):
-                    assert max(widths) - min(widths) <= 2, widths
-                grid = row.layout()
-                assert isinstance(grid, QGridLayout)
-                cells = []
-                occupied_rows = set()
-                for index, button in enumerate(buttons):
-                    position = grid.getItemPosition(grid.indexOf(button))
-                    occupied_rows.add(position[0])
-                    assert position == (index // columns, index % columns, 1, 1)
-                    assert_contained(button, row)
-                    cell = grid.cellRect(position[0], position[1])
-                    cells.append(cell)
-                    assert cell.contains(button.geometry())
-                    assert abs(button.geometry().center().y() - cell.center().y()) <= 1
-                    if isinstance(button, (QPushButton, QToolButton)):
-                        assert button.height() >= button.sizeHint().height()
-                        assert button.height() >= 36
-                        assert button.accessibleName()
-                        if not button.text():
-                            assert abs(button.width() - button.height()) <= 2
-                assert cells[0].top() == row.contentsRect().top()
-                # 回流后仅检查有控件的行，不能以 Qt 留存的空行索引判断间距。
-                visible_rows = sorted(occupied_rows)
-                for before, after in zip(visible_rows, visible_rows[1:]):
-                    assert after == before + 1
-                    gap = grid.cellRect(after, 0).top() - grid.cellRect(
-                        before, 0,
-                    ).bottom() - 1
-                    assert gap == grid.verticalSpacing()
-                for button in buttons:
-                    assert button.width() + 2 >= button.sizeHint().width()
-                    assert_positive_geometry(button, content)
-                assert_non_overlapping(buttons, content)
-            assert_non_overlapping(rows, content)
-            _assert_feature_binding_geometry(
-                remote, scroll, content, remote.remote_control_bindings,
-            )
-            assert scroll.horizontalScrollBar().maximum() == 0
-            navigation, commands, media = [
-                QRect(row.mapTo(content, QPoint()), row.size()) for row in rows
-            ]
-            assert navigation.bottom() < commands.top()
-            assert commands.bottom() < media.top()
     finally:
         _close_feature_panel(panel)
 
@@ -3124,8 +3048,7 @@ def test_remote_reflow_preserves_session_values_identity_and_single_action(
         monkeypatch,
     )
     try:
-        _expand_remote_settings(qt_application, remote, advanced=True, more=True)
-        _show_remote_controller(qt_application, remote, 292)
+        _expand_remote_settings(qt_application, remote)
         current_device = "current-device"
         active_device = "session-device"
         monkeypatch.setattr(
@@ -3144,14 +3067,11 @@ def test_remote_reflow_preserves_session_values_identity_and_single_action(
         remote._loading = True
         try:
             remote.preset.setCurrentIndex(2)
-            for combo, text in (
-                (remote.maxsize, "1920"),
-                (remote.fps, "120"),
-                (remote.buffer, "150"),
-                (remote.bitrate, "24"),
-                (remote.orientation, "270"),
-            ):
-                combo.setCurrentText(text)
+            for key, raw in (("maxsize", "1920"), ("fps", "120"), ("buffer", "150"),
+                             ("bitrate", "24"), ("orientation", "270")):
+                dial = remote.parameter_dials[key]
+                dial.setValue(next(i for i, (value, _, _) in enumerate(dial.options)
+                                   if value == raw))
             for checkbox, checked in (
                 (remote.chk_record, True),
                 (remote.chk_fullscreen, True),
@@ -3198,16 +3118,10 @@ def test_remote_reflow_preserves_session_values_identity_and_single_action(
                 "binding_identity": tuple(id(widget) for widget in binding_widgets),
                 "binding_parents": tuple(id(widget.parentWidget()) for widget in binding_widgets),
                 "binding_state": _binding_widget_state(remote),
-                "combo_values": tuple(
-                    (combo.currentIndex(), combo.currentText())
-                    for combo in (
-                        remote.preset,
-                        remote.maxsize,
-                        remote.fps,
-                        remote.buffer,
-                        remote.bitrate,
-                        remote.orientation,
-                    )
+                "preset": remote.preset.currentData(),
+                "parameters": tuple(
+                    (key, dial.value(), dial.options[dial.value()][0])
+                    for key, dial in remote.parameter_dials.items()
                 ),
                 "checks": tuple(
                     checkbox.isChecked()
@@ -3249,7 +3163,6 @@ def test_remote_reflow_preserves_session_values_identity_and_single_action(
                         remote.btn_start,
                         remote.btn_stop,
                         *configuration_controls,
-                        *remote._remote_control_buttons,
                     )
                 ),
                 "tooltip": tuple(control.toolTip() for control in configuration_controls),
@@ -3264,9 +3177,7 @@ def test_remote_reflow_preserves_session_values_identity_and_single_action(
             remote._set_session_state(state)
             before = snapshot()
             _resize_feature_viewport(qt_application, panel, remote, scroll, 900)
-            _resize_remote_controller(qt_application, remote, 900)
             _resize_feature_viewport(qt_application, panel, remote, scroll, 292)
-            _resize_remote_controller(qt_application, remote, 292)
             after = snapshot()
             assert after == before
             assert remote._session_config is session_config
@@ -3279,11 +3190,11 @@ def test_remote_reflow_preserves_session_values_identity_and_single_action(
         _close_feature_panel(panel)
 
 
-def test_remote_preset_status_queue_align_with_mirroring_options(
+def test_remote_preset_and_device_status_align_with_mirroring_options(
     qt_application,
     monkeypatch,
 ):
-    """展开参数后，状态与队列在宽窄单页中完整可达且不与配置区覆盖。"""
+    """展开参数后，设备状态和画面配置在宽窄单页中完整可达且不重叠。"""
 
     panel, remote, scroll, _content = _show_feature_panel(
         "remote",
@@ -3293,33 +3204,24 @@ def test_remote_preset_status_queue_align_with_mirroring_options(
         monkeypatch,
     )
     try:
-        _expand_remote_settings(qt_application, remote, advanced=True)
-        _window, controller_scroll, controller_content = _show_remote_controller(
-            qt_application, remote, 292,
-        )
+        _expand_remote_settings(qt_application, remote)
         remote.set_target_devices(["synthetic-device"])
-        status, queue = remote._status_label, remote._remote_queue_label
-        assert status.text() == "待启动 1 台"
-        assert status.accessibleName() == "远程会话状态"
-        assert status.toolTip() == "状态：待启动 1 台"
+        status = remote._status_label
+        assert "已选 1 台" in status.text()
+        assert remote.device_list.rows["synthetic-device"].status_label.isVisibleTo(_content)
+        assert "状态：待启动 1 台" in status.toolTip()
         assert status.accessibleDescription() == "状态：待启动 1 台"
-        assert queue.accessibleDescription() == "排队：0 · 已发送：0 · 失败：0"
         for width in (292, 420, 700, 1280):
             _resize_feature_viewport(qt_application, panel, remote, scroll, width)
-            _resize_remote_controller(qt_application, remote, width)
             visible = (
-                status, remote.maxsize, remote.codec, remote.buffer, remote.orientation,
+                status, remote.device_list.rows["synthetic-device"].status_label,
+                remote.codec, *remote.parameter_dials.values(),
             )
             for widget in visible:
                 assert widget.isVisibleTo(_content)
                 assert_positive_geometry(widget, _content)
                 assert_scroll_target_reachable(scroll, widget)
             assert_non_overlapping(visible, _content)
-            assert queue.isVisibleTo(controller_content)
-            assert_positive_geometry(queue, controller_content)
-            assert_scroll_target_reachable(controller_scroll, queue)
-            assert_non_overlapping((queue, *remote._remote_navigation_binding.widgets()),
-                                   controller_content)
             assert any(widget.isVisibleTo(_content) for widget in (
                 remote.preset_selector, remote.preset,
             ))
@@ -3357,8 +3259,8 @@ def test_remote_status_wraps_or_keeps_full_accessible_text_at_large_font(
             remote._set_session_state(state)
             qt_application.processEvents()
             text = f"状态：{localized}"
-            assert remote._status_label.text() == localized
-            assert remote._status_label.toolTip() == text
+            assert "已选 1 台" in remote.device_list.count_label.text()
+            assert text in remote._status_label.toolTip()
             assert remote._status_label.accessibleDescription() == text
 
         label = remote._status_label
@@ -3368,20 +3270,20 @@ def test_remote_status_wraps_or_keeps_full_accessible_text_at_large_font(
             label.text(),
         )
         if label.contentsRect().height() < wrapped.height():
-            assert label.toolTip() == f"状态：{label.text()}"
-            assert label.accessibleDescription() == label.toolTip()
+            assert label.accessibleDescription() in label.toolTip()
+            assert "已选 1 台" in label.text()
         assert scroll.viewport().contentsRect().width() == 292
     finally:
         _close_feature_panel(panel)
 
 
 @pytest.mark.parametrize("font_size", (8, 12, 18, 22))
-def test_remote_combo_closed_values_stay_readable_across_viewports(
+def test_remote_dial_values_stay_readable_across_viewports(
     qt_application,
     monkeypatch,
     font_size,
 ):
-    """可见下拉字段在窄窗和大字下保持完整文本，预设与 FPS 的可见入口可达。"""
+    """最长档位值在窄窗与大字号下完整可读，旋钮与预设均可滚动到达。"""
 
     panel, remote, scroll, content = _show_feature_panel(
         "remote",
@@ -3391,63 +3293,27 @@ def test_remote_combo_closed_values_stay_readable_across_viewports(
         monkeypatch,
     )
     try:
-        _expand_remote_settings(qt_application, remote, advanced=True)
-        representatives = (
-            (remote.maxsize, "Default"),
-            (remote.buffer, "200"),
-            (remote.orientation, "270"),
-        )
-        for combo, text in representatives:
-            blocked = combo.blockSignals(True)
-            try:
-                combo.setCurrentText(text)
-            finally:
-                combo.blockSignals(blocked)
-            assert combo.currentText() == text
-
-        expected_state = tuple(
-            (id(combo), combo.currentIndex(), combo.currentText())
-            for combo, _text in representatives
-        )
+        _expand_remote_settings(qt_application, remote)
+        for key, raw in (("maxsize", "Default"), ("fps", "120"), ("bitrate", "32"),
+                         ("buffer", "200"), ("orientation", "270")):
+            dial = remote.parameter_dials[key]
+            dial.setValue(next(i for i, option in enumerate(dial.options) if option[0] == raw))
+        def snapshot():
+            return tuple((id(dial), dial.value(), dial.accessibleDescription())
+                         for dial in remote.parameter_dials.values())
+        expected_state = snapshot()
         for width in (180, 240, 292, 420, 560, 700, 900):
             _resize_feature_viewport(qt_application, panel, remote, scroll, width)
-            plan = remote.mirroring_binding.applied_plan
-            assert plan is not None
-            for combo, text in representatives:
-                edit_rect = _combo_edit_field_rect(combo)
-                required_width = combo.fontMetrics().horizontalAdvance(text)
-                assert edit_rect.width() > 0, (
-                    font_size,
-                    width,
-                    text,
-                    combo.geometry(),
-                    edit_rect,
-                )
-                assert required_width <= edit_rect.width(), (
-                    font_size,
-                    width,
-                    text,
-                    required_width,
-                    edit_rect,
-                    combo.minimumWidth(),
-                    combo.sizeHint(),
-                    plan.mode.name,
-                )
-                assert combo.width() >= combo.minimumWidth()
-                assert combo.width() >= combo.sizeHint().width()
-                assert combo.isVisibleTo(content)
-                assert_positive_geometry(combo, content)
-                assert_scroll_target_reachable(scroll, combo)
-            for selector, combo in (
-                (remote.preset_selector, remote.preset), (remote.fps_selector, remote.fps),
-            ):
-                shown = [widget for widget in (selector, combo) if widget.isVisibleTo(content)]
-                assert len(shown) == 1
-                assert_scroll_target_reachable(scroll, shown[0])
-            assert tuple(
-                (id(combo), combo.currentIndex(), combo.currentText())
-                for combo, _text in representatives
-            ) == expected_state
+            for dial in remote.parameter_dials.values():
+                assert dial.size().expandedTo(dial.minimumSizeHint()) == dial.size()
+                assert dial.accessibleDescription()
+                assert dial.isVisibleTo(content)
+                assert_positive_geometry(dial, content)
+                assert_scroll_target_reachable(scroll, dial)
+            shown = [w for w in (remote.preset_selector, remote.preset) if w.isVisibleTo(content)]
+            assert len(shown) == 1
+            assert_scroll_target_reachable(scroll, shown[0])
+            assert snapshot() == expected_state
     finally:
         _close_feature_panel(panel)
 
@@ -3473,11 +3339,12 @@ def test_remote_record_text_keeps_full_help_at_large_font(
         wait_for_stable_geometry(qt_application, (panel, scroll, content))
 
         label = remote.record_path
-        assert label.wordWrap() is False
+        assert label.wordWrap()
         assert label.accessibleName() == "录屏保存路径"
         assert label.text() == hint
         assert label.toolTip() == hint
         assert label.accessibleDescription() == hint
+        assert label.height() >= label.heightForWidth(label.width())
         assert_positive_geometry(label, content)
         assert_scroll_target_reachable(scroll, label)
 
@@ -3487,9 +3354,13 @@ def test_remote_record_text_keeps_full_help_at_large_font(
         qt_application.processEvents()
 
         assert label.text() != normalized
-        assert label.text().startswith("…/")
+        assert "…" in label.text() and label.text().endswith(".mp4")
+        assert label.fontMetrics().horizontalAdvance(label.text()) <= label.contentsRect().width()
         assert label.toolTip() == normalized
         assert label.accessibleDescription() == normalized
+
+        _resize_feature_viewport(qt_application, panel, remote, scroll, 2200)
+        assert label.text() == normalized
 
         remote._on_record_toggled(False)
         assert label.text() == ""
@@ -3585,86 +3456,65 @@ def test_long_card_title_uses_reference_geometry_and_accessible_fallback(
     finally:
         _close_feature_panel(panel)
 
+def _attach_session_toolbar(remote, device="session-device"):
+    """用已就绪的模拟进程触发真正的会话侧栏；不查找桌面或连接外部设备。"""
+    from gui.panels.remote_panel_scrcpy import RemoteDeviceSession
+    from services.remote import ScrcpyConfig
+    from tests.test_remote_dock import Tracker
+
+    config = ScrcpyConfig("", "", device, "1024", "30", "4M", "auto", "0", "")
+    session = RemoteDeviceSession(
+        config, state="ready", resource_owned=True,
+        process=SimpleNamespace(pid=1234, poll=lambda: None),
+    )
+    remote._device_sessions = {device: session}
+    remote.set_connected_devices([device])
+    dock = remote._dock_controller
+    dock._tracker_factory = Tracker
+    dock.sync()
+    assert dock.entries[device].tracker.positions
+    return dock.entries[device].toolbar
+
+
 def test_remote_key_and_action_each_submit_once_after_real_reflow(
-    qt_application,
-    monkeypatch,
+    qt_application, monkeypatch,
 ):
-    """真实 Remote 按钮连接在往返重排后仍保持一次点击一次 executor 提交。"""
-
-    class InlineExecutor:
-        def __init__(self):
-            self.tasks = []
-            self.shutdown_calls = []
-
-        def submit(self, task):
-            self.tasks.append(task)
-            task()
-            return Mock()
-
-        def shutdown(self, **kwargs):
-            self.shutdown_calls.append(kwargs)
+    """主页面缩放和勾选变化后，侧栏点击仍恰好向其所属投屏会话提交一次。"""
+    from tests.test_remote_toolbar import _buttons, _show_more
 
     panel, remote, scroll, _content = _show_feature_panel(
-        "remote",
-        292,
-        12,
-        qt_application,
-        monkeypatch,
+        "remote", 292, 12, qt_application, monkeypatch,
     )
     try:
-        device = "selected-device"
-        monkeypatch.setattr(
-            type(panel._devices_tab),
-            "selected_devices",
-            property(lambda _manager: [device]),
-        )
-        remote.set_target_devices([device])
-        _window, scroll, _content = _show_remote_controller(qt_application, remote, 292)
-        _resize_remote_controller(qt_application, remote, 900)
-        _resize_remote_controller(qt_application, remote, 292)
-        remote._set_session_state(RemotePanel._SESSION_IDLE)
-
-        original_executor = remote._remote_executor
-        original_executor.shutdown(wait=False, cancel_futures=True)
-        executor = InlineExecutor()
-        remote._remote_executor = executor
-        remote._remote_control = Mock()
+        device = "session-device"
+        toolbar = _attach_session_toolbar(remote, device)
+        remote.set_target_devices(["other-device"])
+        for width in (900, 292):
+            _resize_feature_viewport(qt_application, panel, remote, scroll, width)
+        executor = remote._remote_executor
+        submit = Mock(wraps=executor.submit)
+        monkeypatch.setattr(executor, "submit", submit)
         remote._remote_control.send_keyevent.return_value = True
         remote._remote_control.perform_action.return_value = True
-
-        key_button = next(
-            button
-            for binding in remote.remote_control_bindings
-            for button in binding.widgets()
-            if button.property("remoteKey") == "HOME"
+        key = next(button for button in _buttons(toolbar) if button.property("remoteKey") == "HOME")
+        swipe = next(
+            button for button in _buttons(toolbar) if button.property("remoteAction") == "swipe_up"
         )
-        action_button = next(
-            button
-            for binding in remote.remote_control_bindings
-            for button in binding.widgets()
-            if button.property("remoteAction") == "swipe_up"
-        )
-        assert key_button.isEnabled() and action_button.isEnabled()
-        assert key_button.isVisibleTo(_content) and action_button.isVisibleTo(_content)
-
-        key_button.click()
-        action_button.click()
-        qt_application.processEvents()
-
-        assert len(executor.tasks) == 2
-        remote._remote_control.send_keyevent.assert_called_once_with(
-            device, "HOME", cancelled=remote._input_controller._input_closing,
-        )
-        remote._remote_control.perform_action.assert_called_once_with(
-            device, "swipe_up", cancelled=remote._input_controller._input_closing,
-        )
-        assert not remote._input_controller._input_closing()
-        assert (
-            remote._remote_submitted,
-            remote._remote_completed,
-            remote._remote_sent,
-            remote._remote_failed,
-        ) == (2, 2, 2, 0)
+        assert key.isEnabled() and key.isVisible()
+        key.click()
+        _show_more(toolbar, qt_application)
+        assert swipe.isEnabled() and swipe.isVisible()
+        swipe.click()
+        wait_until(qt_application, lambda: remote._remote_completed == 2)
+        assert submit.call_count == 2
+        for method, command in (
+            (remote._remote_control.send_keyevent, "HOME"),
+            (remote._remote_control.perform_action, "swipe_up"),
+        ):
+            method.assert_called_once()
+            assert method.call_args.args == (device, command)
+            assert not method.call_args.kwargs["cancelled"]()
+        assert (remote._remote_submitted, remote._remote_sent, remote._remote_failed) == (2, 2, 0)
     finally:
         _close_feature_panel(panel)
 

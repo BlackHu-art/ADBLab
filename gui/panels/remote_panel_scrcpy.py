@@ -327,7 +327,6 @@ class RemotePanelScrcpy:
             if frame._session_process_keys or worker is not None or busy_threads:
                 frame._set_session_state(frame._SESSION_STOPPING)
                 frame._watchdog.start(100)
-                self._refresh_session_rows()
                 return
             frame._stop_all_pending = False
         if frame._session_process_keys:
@@ -348,12 +347,6 @@ class RemotePanelScrcpy:
             frame._watchdog.stop()
         # 行状态已由上面的 _set_session_state 刷新；这里不再重复整表重写。
         frame._update_status(status, None)
-
-    def _refresh_session_rows(self) -> None:
-        form = getattr(self._frame, "_form_controller", None)
-        if form is not None:
-            form.refresh_session_rows()
-        self._refresh_encoding_status()
 
     def _refresh_encoding_status(self) -> None:
         """只读显示已接纳的逐台计划，旧设备结果不能覆盖当前选择。"""
@@ -935,40 +928,30 @@ class RemotePanelScrcpy:
                 for device in selected_devices
             )
         self._frame._set_button_enabled(btn_start, can_start)
-        if sessions is not None and btn_start is not None:
-            btn_start.setText(tr("开始镜像"))
         self._frame._set_button_enabled(
             btn_stop,
             state in {RemotePanel._SESSION_STARTING, RemotePanel._SESSION_RUNNING},
         )
-        if selected_devices is None:
-            can_control = running
-        else:
-            can_control = bool(selected_devices)
-        can_control = can_control and not getattr(self._frame, "_closing", False)
-        controller_window = getattr(self._frame, "_standalone_remote", None)
-        if controller_window is not None:
-            controller_window.set_target_count(len(selected_devices or ()))
-        for button in getattr(self._frame, "_remote_control_buttons", ()):
-            self._frame._set_button_enabled(button, can_control)
         locked = state != RemotePanel._SESSION_IDLE
         for control in RemotePanel._startup_configuration_controls(self._frame):
             control.setEnabled(not locked)
         if sessions is not None:
-            self._refresh_session_rows()
+            self._refresh_encoding_status()
 
     def _scrcpy_config(self, exe: str, device: str) -> ScrcpyConfig:
         adb = ScrcpyService.require_client(self._frame._adb.path)
+        values = {key: dial.options[dial.value()][0]
+                  for key, dial in self._frame.parameter_dials.items()}
         return ScrcpyConfig(
             exe=exe,
             adb=adb,
             device=device,
-            maxsize=self._frame.maxsize.currentData(),
-            fps=self._frame.fps.currentData(),
-            bitrate=self._frame.bitrate.currentData(),
+            maxsize=values["maxsize"],
+            fps=values["fps"],
+            bitrate=values["bitrate"],
             codec="auto",
-            buffer=self._frame.buffer.currentData(),
-            orientation=self._frame.orientation.currentData(),
+            buffer=values["buffer"],
+            orientation=values["orientation"],
             prefer_text=True,
             window_title=self._frame._input_engine.window_title(device),
             fullscreen=self._frame.chk_fullscreen.isChecked(),

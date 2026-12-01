@@ -1398,6 +1398,7 @@ class DeviceContextBar(QWidget):
         status: InfoBadge | None = None,
         *, single: bool | None = None, selection_locked: bool = False,
         close_scope: Literal["session", "page"] = "session",
+        show_selector: bool = True,
     ) -> None:
         """投影宿主的候选、锁、状态和关闭动作，不接管会话生命周期。
 
@@ -1411,7 +1412,7 @@ class DeviceContextBar(QWidget):
         self._selection_locked = selection_locked
         self._close_scope = close_scope
         signature = (
-            self._single_selection, selection_locked, close_scope,
+            self._single_selection, selection_locked, close_scope, show_selector,
             tuple((source.itemText(i), source.itemData(i)) for i in range(source.count()))
             if source is not None
             else None,
@@ -1440,7 +1441,9 @@ class DeviceContextBar(QWidget):
                 self.session_combo.addItem(tr("请先连接设备"), userData="")
             self.session_combo.setEnabled(source.isEnabled())
         del blocker
-        self.target_row.show()
+        self.target_row.setVisible(show_selector)
+        if not show_selector and self.is_selector_expanded:
+            self.collapse_selector(animated=False)
         self.session_target.hide()
         self.session_combo.hide()
         self.session_hint.hide()
@@ -1511,7 +1514,7 @@ class DeviceContextBar(QWidget):
     def open_picker(self) -> None:
         """幂等展开唯一页内选择区；程序准入入口不会把已展开列表误收起。"""
 
-        if self.is_selector_expanded:
+        if self.target_row.isHidden() or self.is_selector_expanded:
             return
         if self._connection_flyout is not None:
             self._connection_flyout.close()
@@ -1552,6 +1555,8 @@ class DeviceContextBar(QWidget):
 
     def locate_device(self, device: str) -> bool:
         """只展开并聚焦已有设备行；不提交勾选、会话切换或设备操作。"""
+        if self.target_row.isHidden():
+            return False
         self.open_picker()
         assert self._picker is not None
         row = self._picker._rows.get(device)
@@ -1823,7 +1828,7 @@ class DeviceContextBar(QWidget):
         )) + text_padding
         height = max(32, self.session_combo.fontMetrics().height() + 14)
         title_width = self.page_title.sizeHint().width() + 24
-        self.page_title.setVisible(width >= natural + title_width)
+        self.page_title.setVisible(self.target_row.isHidden() or width >= natural + title_width)
         available = max(72, width - (title_width if self.page_title.isVisible() else 0))
         self.targets_button.setFixedWidth(min(natural, available))
         self.targets_button.setFixedHeight(height)

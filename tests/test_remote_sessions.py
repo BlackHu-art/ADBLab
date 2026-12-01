@@ -27,6 +27,11 @@ def _wait(app, predicate, timeout=2):
     return bool(predicate())
 
 
+def _session_summary(remote):
+    lines = remote.device_list.count_label.accessibleDescription().splitlines()
+    return lines[0].removeprefix("状态：")
+
+
 @pytest.mark.parametrize("tool", ["adb", "server (portable)", "icon (portable)"])
 def test_scrcpy_tool_discovery_logs_remove_derived_runtime_paths(remote_session, tool):
     remote, _service = remote_session
@@ -183,7 +188,7 @@ def test_launch_bar_opens_selector_when_empty_and_publishes_stable_operations(re
     remote.btn_start.click()
     assert selected.count() == 1
     remote.set_target_devices(["first", "second"])
-    assert remote.btn_start.text() == "启动 2 台"
+    assert remote.btn_start.text() == "启动所选 2 台"
     before = changed.count()
     remote.update_action_states()
     assert changed.count() == before
@@ -199,18 +204,33 @@ def test_launch_bar_locks_preparation_and_reports_partial_failure(remote_session
     assert remote.is_mirror_selection_locked()
     assert not remote.btn_start.isEnabled()
     assert remote.btn_stop.isEnabled()
-    assert remote.btn_stop.text() == "停止全部"
+    active = sum(op.retain for op in remote.device_operations().values())
+    assert remote.btn_stop.text() == f"停止全部 {active} 台"
     remote._on_scrcpy_output(service.processes["fast"], "INFO: Texture: 1080x2400")
-    assert "镜像中 1 台" in remote._status_label.text()
+    assert "镜像中 1 台" in _session_summary(remote)
     gate.set()
     assert _wait(qt_application, lambda: remote._launch_worker is None)
     assert not remote.is_mirror_selection_locked()
     assert remote.btn_start.text() == "重试 1 台"
-    assert remote.btn_stop.text() == "停止全部"
-    assert "失败 1 台" in remote._status_label.text()
+    assert remote.btn_stop.text() == "停止全部 2 台"
+    assert "失败 1 台" in _session_summary(remote)
     assert remote.btn_mirror_diagnostics.isVisibleTo(remote.btn_start.parentWidget().window())
     assert remote.device_operations()["failed"].action == "retry"
     assert remote.device_operations()["fast"].status == "镜像中"
+
+
+def test_starting_one_selected_row_never_starts_its_neighbor(remote_session, qt_application):
+    remote, service = remote_session
+    remote.set_target_devices(["first", "second"])
+    row = remote.device_list.rows["second"]
+    row.operation_button.click()
+    assert _wait(qt_application, lambda: service.started == ["second"])
+    remote.request_device_operation("second", "start")
+    remote.request_device_operation("third", "start")
+    remote.set_target_devices(["second"])
+    remote.request_device_operation("first", "start")
+    assert service.prepared == ["second"]
+    assert row.operation_button.text() == "停止投屏"
 
 
 def test_row_operation_revalidates_selection_and_keeps_stop_ownership(
@@ -249,7 +269,7 @@ def test_single_stop_pending_keeps_owned_session_visible(remote_session, qt_appl
     try:
         remote.request_device_operation("first", "stop")
         assert _wait(qt_application, entered.is_set)
-        assert remote._status_label.text() == "正在停止… 1 台"
+        assert _session_summary(remote) == "正在停止… 1 台"
         assert remote.btn_start.text() == "正在停止…"
         assert not remote.btn_start.isEnabled()
         assert not remote.btn_stop.isEnabled()
@@ -257,7 +277,7 @@ def test_single_stop_pending_keeps_owned_session_visible(remote_session, qt_appl
         assert not remote.device_operations()["first"].enabled
         release.set()
         assert _wait(qt_application, lambda: remote._session_state == remote._SESSION_IDLE)
-        assert remote._status_label.text() == "待启动 1 台"
+        assert _session_summary(remote) == "待启动 1 台"
     finally:
         release.set()
 
@@ -281,7 +301,7 @@ def test_encoding_display_keeps_each_device_detection(remote_session, qt_applica
     assert "H.264" in remote.codec.toolTip() and "H.265" in remote.codec.toolTip()
     assert "c2.fixture.one.encoder" in remote.codec.toolTip()
     assert "c2.fixture.two.encoder" in remote.codec.toolTip()
-    assert not remote.advanced_options.isHidden()
+    assert all(not dial.isEnabled() for dial in remote.parameter_dials.values())
     assert remote.codec.accessibleDescription() == remote.codec.toolTip()
     remote.set_target_devices([])
     assert remote.codec.text() == "自动视频编码"
@@ -306,7 +326,7 @@ def test_compact_header_tracks_readiness_and_keeps_stop_after_deselection(
 ):
     remote, service = remote_session
     remote.set_target_devices([])
-    assert remote._status_label.text() == "未选设备"
+    assert _session_summary(remote) == "未选设备"
     assert remote.btn_start.isEnabled()
     assert remote.btn_start.text() == "选择设备"
     assert "选择" in remote._mirror_hint.text()
@@ -314,20 +334,21 @@ def test_compact_header_tracks_readiness_and_keeps_stop_after_deselection(
     remote.set_target_devices(["private-device"])
     remote.btn_start.click()
     assert _wait(qt_application, lambda: "private-device" in service.started)
-    assert remote._status_label.text() == "连接中 1 台"
+    assert _session_summary(remote) == "连接中 1 台"
     assert remote.btn_stop.text() == "停止全部"
-    assert "private-device" not in remote._mirror_device_label.text()
-    assert remote._session_list.isHidden()
+    row = remote.device_list.rows["private-device"]
+    assert "private-device" not in row.accessibleName()
+    assert not row.isHidden() and not row.operation_button.isHidden()
     remote._on_scrcpy_output(service.processes["private-device"], "INFO: Texture: 1080x2400")
-    assert remote._status_label.text() == "镜像中 1 台"
+    assert _session_summary(remote) == "镜像中 1 台"
     assert remote.btn_stop.text() == "停止全部"
 
     remote.set_target_devices([])
     assert remote.btn_stop.isEnabled()
     assert remote.btn_start.isEnabled()
     assert remote.btn_start.text() == "选择设备"
-    assert remote._mirror_device_label.isHidden()
-    assert remote._status_label.text() == "镜像中 1 台"
+    assert not row.check_box.isChecked() and row.operation_button.isEnabled()
+    assert _session_summary(remote) == "镜像中 1 台"
 
 
 def test_compact_failure_details_collapse_when_retry_begins(remote_session, qt_application):
@@ -339,9 +360,9 @@ def test_compact_failure_details_collapse_when_retry_begins(remote_session, qt_a
         remote._device_sessions["private-device"].state == "failed"
         and remote._launch_worker is None
     ))
-    assert "失败" in remote._status_label.text()
+    assert "失败" in _session_summary(remote)
     assert remote.btn_start.text() == "重试 1 台"
-    assert remote._mirror_error_label.text() in remote._mirror_hint.text()
+    assert not remote._mirror_hint.isHidden() and remote._mirror_hint.text()
     assert not remote.btn_mirror_diagnostics.isHidden()
     assert remote._mirror_diagnostic_label.isHidden()
     remote.btn_mirror_diagnostics.click()
@@ -351,7 +372,7 @@ def test_compact_failure_details_collapse_when_retry_begins(remote_session, qt_a
 
     service.failures.clear()
     remote.btn_start.click()
-    assert remote._mirror_error_label.isHidden()
+    assert remote.btn_mirror_diagnostics.isHidden()
     assert remote._mirror_diagnostic_label.isHidden()
     assert _wait(qt_application, lambda: "private-device" in service.started)
 
@@ -364,11 +385,11 @@ def test_icon_warning_does_not_replace_real_mirror_readiness(remote_session, qt_
     process = service.processes["first"]
     remote._on_scrcpy_output(process, "ERROR: [FFmpeg] Invalid PNG signature")
     remote._on_scrcpy_output(process, "ERROR: Could not load icon")
-    assert remote._status_label.text() == "连接中 1 台"
-    assert remote._mirror_error_label.isHidden()
+    assert _session_summary(remote) == "连接中 1 台"
+    assert remote.btn_mirror_diagnostics.isHidden()
     remote._on_scrcpy_output(process, "INFO: Texture: 470x1024")
-    assert remote._status_label.text() == "镜像中 1 台"
-    assert remote._mirror_error_label.isHidden()
+    assert _session_summary(remote) == "镜像中 1 台"
+    assert remote.btn_mirror_diagnostics.isHidden()
 
 
 def test_configuration_failure_after_stopped_session_remains_visible(
@@ -384,12 +405,12 @@ def test_configuration_failure_after_stopped_session_remains_visible(
 
     monkeypatch.setattr(remote, "_scrcpy_config", Mock(side_effect=ValueError("invalid config")))
     remote.btn_start.click()
-    assert "失败" in remote._status_label.text()
+    assert "失败" in _session_summary(remote)
     assert remote.btn_start.text() == "重试 1 台"
-    assert remote._mirror_error_label.text() in remote._mirror_hint.text()
+    assert not remote._mirror_hint.isHidden() and remote._mirror_hint.text()
     remote.set_target_devices(["second"])
-    assert remote._status_label.text() == "待启动 1 台"
-    assert remote._mirror_error_label.isHidden()
+    assert _session_summary(remote) == "待启动 1 台"
+    assert remote.btn_mirror_diagnostics.isHidden()
 
 
 def test_cancelled_new_target_does_not_inherit_an_unselected_failure(
@@ -411,9 +432,9 @@ def test_cancelled_new_target_does_not_inherit_an_unselected_failure(
     assert _wait(qt_application, lambda: remote._session_state == remote._SESSION_IDLE)
     assert remote._device_sessions["first"].state == "failed"
     assert remote._device_sessions["second"].state == "stopped"
-    assert remote._status_label.text() == "待启动 1 台"
-    assert remote._mirror_error_label.isHidden()
-    assert remote.btn_start.text() == "启动 1 台"
+    assert _session_summary(remote) == "待启动 1 台"
+    assert remote.btn_mirror_diagnostics.isHidden()
+    assert remote.btn_start.text() == "启动所选 1 台"
 
 
 def test_preflight_limits_parallelism_to_three_devices(remote_session, qt_application):
@@ -439,7 +460,7 @@ def test_append_uses_frozen_configuration_without_restarting_existing_device(
     remote._start_scrcpy()
     assert _wait(qt_application, lambda: service.started == ["first"])
     first_process = service.processes["first"]
-    assert not remote.fps.isEnabled()
+    assert not remote.parameter_dials["fps"].isEnabled()
     remote.set_target_devices(["first", "second"])
     assert remote.btn_start.isEnabled()
     remote.btn_start.click()
@@ -448,7 +469,7 @@ def test_append_uses_frozen_configuration_without_restarting_existing_device(
     assert Counter(service.started) == {"first": 1, "second": 1}
     assert service.processes["first"] is first_process
     assert service.configs[0].fps == service.configs[1].fps
-    assert not remote.fps.isEnabled()
+    assert not remote.parameter_dials["fps"].isEnabled()
 
 
 def test_single_stop_and_retry_preserve_other_mirror(remote_session, qt_application):
@@ -472,16 +493,17 @@ def test_mirror_ready_requires_explicit_video_output_and_exit_exposes_retry(
     remote.set_target_devices(["first"])
     remote._start_scrcpy()
     assert _wait(qt_application, lambda: service.started == ["first"])
-    assert remote._session_rows["first"][1].text() == "连接中"
+    assert remote.device_list.rows["first"].status_label.text() == "连接中"
     process = service.processes["first"]
     process.output_lines.put("INFO: Renderer: direct3d")
     process.output_lines.put("INFO: Texture: 1080x2400")
-    assert _wait(qt_application, lambda: remote._session_rows["first"][1].text() == "就绪")
+    status = remote.device_list.rows["first"].status_label
+    assert _wait(qt_application, lambda: status.text() == "镜像中")
     process.finish(1)
     remote._poll_process()
-    assert remote._session_rows["first"][1].text() == "失败"
-    assert remote._session_rows["first"][2].isEnabled()
-    assert remote._session_rows["first"][2].text() == "重试"
+    assert remote.device_list.rows["first"].status_label.text() == "失败"
+    assert remote.device_list.rows["first"].operation_button.isEnabled()
+    assert remote.device_list.rows["first"].operation_button.text() == "重试"
 
 
 def test_selection_change_revokes_unsent_launch_but_keeps_existing_process(
@@ -521,7 +543,7 @@ def test_stop_all_keeps_start_locked_until_focus_thread_exits(remote_session, qt
         assert _wait(qt_application, lambda: not remote._processes)
         assert remote._session_state == remote._SESSION_STOPPING
         assert not remote.btn_start.isEnabled()
-        assert not remote.fps.isEnabled()
+        assert not remote.parameter_dials["fps"].isEnabled()
         remote._start_scrcpy()
         assert service.started == ["first"]
         release.set()
@@ -562,9 +584,9 @@ def test_preflight_failure_has_retry_without_stopping_successful_device(
     remote._start_scrcpy()
     assert _wait(qt_application, lambda: remote._launch_worker is None)
     assert service.started == ["fast"]
-    assert remote._session_rows["failed"][1].text() == "失败"
+    assert remote.device_list.rows["failed"].status_label.text() == "失败"
     service.failures.clear()
-    remote._session_rows["failed"][2].click()
+    remote.device_list.rows["failed"].operation_button.click()
     assert _wait(qt_application, lambda: len(service.started) == 2)
     assert service.processes["fast"].poll() is None
 
@@ -601,10 +623,10 @@ def test_shutdown_keeps_probe_residual_after_launch_worker_finished(remote_sessi
     from core.tasks.supervision import StopDisposition, TaskSupervisor
 
     remote, service = remote_session
-    residual = [True]
-    service.encoder_probes_running = lambda: residual[0]
+    drained = threading.Event()
+    service.encoder_probes_running = lambda: not drained.is_set()
     service.request_stop_encoder_probes = Mock()
-    service.wait_encoder_probes = lambda timeout: not residual[0]
+    service.wait_encoder_probes = drained.wait
     assert remote._launch_worker is None
     supervisor = TaskSupervisor()
     assert remote.register_shutdown_task(supervisor, owner_id="test", task_id="remote")
@@ -612,7 +634,8 @@ def test_shutdown_keeps_probe_residual_after_launch_worker_finished(remote_sessi
     assert service.request_stop_encoder_probes.called
     result = supervisor.stop_all(deadline=0.02)
     assert result[0].disposition is StopDisposition.TIMED_OUT
-    residual[0] = False
+    drained.set()
+    assert remote._remote_input_shutdown.wait(1)
     result = supervisor.stop_all(deadline=0.2)
     assert result[0].disposition is StopDisposition.ALREADY_STOPPED
 
@@ -736,14 +759,18 @@ def test_parent_exit_retains_process_key_until_helper_cleanup_finishes(
     service.processes["first"].finish(1)
     remote._poll_process()
     assert key in remote._scrcpy_process_keys()
+    row = remote.device_list.rows["first"]
+    assert row.action == "stop" and row.operation_button.isEnabled()
     assert not remote.btn_start.isEnabled()
     assert remote.btn_stop.isEnabled()
     assert remote.btn_stop.text() == "停止全部"
-    assert not remote.fps.isEnabled()
+    assert not remote.parameter_dials["fps"].isEnabled()
     service.cleanup_pending.clear()
     remote._poll_process()
-    assert remote._session_rows["first"][1].text() == "失败"
-    assert remote.btn_start.isEnabled()
+    assert row.status_label.text() == "失败"
+    assert row.action == "retry" and row.operation_button.isEnabled()
+    # 启动 worker 的 finished 信号可迟于行更新；批量入口在 worker 退出后恢复。
+    assert _wait(qt_application, remote.btn_start.isEnabled)
 
 
 def test_start_exception_after_spawn_keeps_resources_stoppable(remote_session, qt_application):
@@ -776,17 +803,17 @@ def test_late_fps_from_stopped_process_cannot_replace_idle_status(remote_session
     process = service.processes["first"]
     remote._on_scrcpy_output(process, "INFO: Texture: 1080x2400")
     remote._on_scrcpy_output(process, "60 fps")
-    assert remote._status_label.text() == "镜像中 1 台"
+    assert _session_summary(remote) == "镜像中 1 台"
     assert "60 fps" in remote._status_label.toolTip()
     assert "60 fps" in remote._status_label.accessibleDescription()
     remote._scrcpy_controller._poll_process()
     assert "60 fps" in remote._status_label.toolTip()
     remote._stop_scrcpy()
     assert _wait(qt_application, lambda: remote._session_state == remote._SESSION_IDLE)
-    status = remote._status_label.text()
+    status = _session_summary(remote)
     remote._scrcpy_controller._read_process_output(process, io.StringIO("60 fps"))
     qt_application.processEvents()
-    assert remote._status_label.text() == status
+    assert _session_summary(remote) == status
     assert "fps" not in remote._status_label.toolTip()
 
     remote.btn_start.click()
@@ -794,7 +821,7 @@ def test_late_fps_from_stopped_process_cannot_replace_idle_status(remote_session
     current = service.processes["first"]
     remote._on_scrcpy_output(current, "INFO: Texture: 1080x2400")
     remote._on_scrcpy_output(process, "60 fps")
-    assert remote._status_label.text() == "镜像中 1 台"
+    assert _session_summary(remote) == "镜像中 1 台"
     assert "fps" not in remote._status_label.toolTip()
 
 
@@ -818,7 +845,8 @@ def test_recording_start_confirms_record_only_mode_and_redacts_output_path(
         process, io.StringIO(f"INFO: Recording started to matroska file: {private_path}"),
     )
     qt_application.processEvents()
-    assert remote._session_rows["first"][1].text() == ("就绪" if no_window else "连接中")
+    expected = "录制中" if no_window else "连接中"
+    assert remote.device_list.rows["first"].status_label.text() == expected
     assert any("Recording started" in message for message in messages)
     assert all("private-example" not in message for message in messages)
 
@@ -830,21 +858,21 @@ def test_successful_stop_retry_clears_previous_stop_error(remote_session, qt_app
     assert _wait(qt_application, lambda: service.started == ["first"])
     original = service.stop
     service.stop = Mock(side_effect=OSError("synthetic stop failure"))
-    remote._session_rows["first"][2].click()
-    assert _wait(qt_application, lambda: remote._session_rows["first"][1].text() == "停止失败")
-    assert remote._status_label.text() == "停止失败"
+    remote.device_list.rows["first"].operation_button.click()
+    status = remote.device_list.rows["first"].status_label
+    assert _wait(qt_application, lambda: status.text() == "停止失败")
+    assert _session_summary(remote) == "停止失败"
     assert remote.btn_stop.text() == "停止全部"
     assert "准备" not in remote._mirror_hint.text()
-    assert remote._mirror_error_label.text() in remote._mirror_hint.text()
+    assert not remote._mirror_hint.isHidden() and remote._mirror_hint.text()
     service.stop = original
-    remote._session_rows["first"][2].click()
+    remote.device_list.rows["first"].operation_button.click()
     assert _wait(qt_application, lambda: not remote._processes)
-    assert remote._session_rows["first"][1].text() == "已停止"
-    assert remote._session_rows["first"][2].text() == "重试"
-    assert remote._status_label.text() == "待启动 1 台"
-    assert remote._mirror_error_label.isHidden()
-    assert remote._mirror_diagnostic_label.isHidden()
+    assert remote.device_list.rows["first"].status_label.text() == "已停止"
+    assert remote.device_list.rows["first"].operation_button.text() == "启动投屏"
+    assert _session_summary(remote) == "待启动 1 台"
     assert remote.btn_mirror_diagnostics.isHidden()
+    assert remote._mirror_diagnostic_label.isHidden()
 
 
 @pytest.mark.parametrize(("width", "font_size"), [(420, 12), (640, 22), (1024, 12)])
@@ -882,10 +910,9 @@ def test_real_session_actions_keep_visible_parameter_geometry(
     scroll.resize(width, 1600)
     scroll.show()
     remote.apply_responsive_width(scroll.viewport().width())
-    toolbar = remote._session_list.parentWidget()
-    watched = (remote.btn_start, remote.btn_stop, remote.preset_selector,
-               remote.maxsize, remote.fps, remote.bitrate_slider, remote.buffer,
-               remote.orientation, remote.more_options)
+    toolbar = remote.device_list.parentWidget()
+    row = remote.device_list.rows[device]
+    watched = (row.check_box, row.operation_button, row.details_button, remote.settings_toggle)
     assert _wait(qt_application, lambda: toolbar.isVisibleTo(scroll))
     assert _wait(
         qt_application, lambda: remote.panel._responsive_coordinator.diagnostics.stable,
@@ -910,25 +937,25 @@ def test_real_session_actions_keep_visible_parameter_geometry(
 
     try:
         assert_visible_phase()
-        remote.btn_start.click()
+        row.operation_button.click()
         assert _wait(qt_application, lambda: device in service.prepared)
         assert remote._session_state == remote._SESSION_STARTING
         assert_visible_phase()
         launch_gate.set()
         assert _wait(qt_application, lambda: device in service.started)
-        assert remote._session_rows[device][1].text() == "连接中"
+        assert remote.device_list.rows[device].status_label.text() == "连接中"
         assert_visible_phase()
         service.processes[device].output_lines.put("INFO: Texture: 1080x2400")
-        assert _wait(qt_application, lambda: remote._session_rows[device][1].text() == "就绪")
-        assert remote._status_label.text() == "镜像中 1 台"
+        assert _wait(qt_application, lambda: row.status_label.text() == "镜像中")
+        assert _session_summary(remote) == "镜像中 1 台"
         assert_visible_phase()
-        remote.btn_stop.click()
+        row.operation_button.click()
         assert _wait(qt_application, stop_entered.is_set)
-        assert remote._session_state == remote._SESSION_STOPPING
+        assert remote._device_sessions[device].stop_inflight
         assert_visible_phase()
         stop_gate.set()
         assert _wait(qt_application, lambda: remote._session_state == remote._SESSION_IDLE)
-        assert remote._session_rows[device][1].text() == "已停止"
+        assert remote.device_list.rows[device].status_label.text() == "已停止"
         assert not remote._processes
         assert_visible_phase()
         assert scroll.horizontalScrollBar().maximum() == 0
@@ -968,8 +995,8 @@ def test_session_summary_and_shared_row_snapshot_fit_narrow_width_and_large_font
     assert _wait(qt_application, lambda: service.started == ["synthetic-ready"])
     service.processes["synthetic-ready"].output_lines.put("INFO: Texture: 1080x2400")
     assert _wait(qt_application, lambda: (
-        remote._session_rows["synthetic-ready"][1].text() == "就绪"
-        and remote._session_rows["synthetic-failed"][1].text() == "失败"
+        remote.device_list.rows["synthetic-ready"].status_label.text() == "镜像中"
+        and remote.device_list.rows["synthetic-failed"].status_label.text() == "失败"
     ))
     scroll = remote.panel._tab_scroll_areas[2]
     scroll.resize(width, 800)
@@ -980,20 +1007,22 @@ def test_session_summary_and_shared_row_snapshot_fit_narrow_width_and_large_font
     scroll.viewport().setAutoFillBackground(True)
     scroll.show()
     remote.apply_responsive_width(scroll.viewport().width())
-    toolbar = remote._session_list.parentWidget()
+    toolbar = remote.device_list.parentWidget()
     assert _wait(qt_application, lambda: toolbar.isVisibleTo(scroll))
     wait_for_stable_geometry(qt_application, (scroll, toolbar))
-    assert remote._session_list.isHidden()
+    assert all(not row.isHidden() for row in remote.device_list.rows.values())
     operations = remote.device_operations()
     assert operations["synthetic-ready"].status == "镜像中"
     assert operations["synthetic-preparing"].action == "stop"
     assert operations["synthetic-failed"].action == "retry"
-    controls = (remote._status_label, remote.btn_start, remote.btn_stop,
+    controls = (remote.device_list.count_label, remote.btn_stop,
+                *(row.operation_button for row in remote.device_list.rows.values()),
                 remote._mirror_hint, remote.btn_mirror_diagnostics)
     assert_non_overlapping(controls, toolbar)
     for control in controls:
         assert_contained(control, toolbar)
-        assert control.font().pointSizeF() >= font_size
+        expected = typography_manager.font_for_role(control.property("fontRole") or "ui")
+        assert control.font().pointSizeF() >= expected.pointSizeF()
         assert_scroll_target_reachable(scroll, control)
     scroll.ensureWidgetVisible(toolbar)
     qt_application.processEvents()

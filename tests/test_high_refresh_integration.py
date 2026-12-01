@@ -102,7 +102,7 @@ def test_minimize_finishes_transitions_and_releases_layout_gate(
         window._device_hub.connect_button.click()
         animations = [card._details_animation, window._connection_panel._reveal_animation]
     elif surface == "selector":
-        window._open_workspace_feature("devices", "remote")
+        window._open_workspace_feature("apps", "overview")
         wait_until(qt_application, lambda: (
             window._page_transition.animation.state() == QAbstractAnimation.State.Stopped
             and coordinator.diagnostics.stable

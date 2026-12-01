@@ -6,23 +6,21 @@ import threading
 import time
 import weakref
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from dataclasses import replace
 from typing import TYPE_CHECKING, cast
 from uuid import uuid4
 
 from PySide6.QtCore import QCoreApplication, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (  # noqa: F401  测试补丁 remote_panel 的 QWidget.closeEvent。
-    QAbstractButton,
     QComboBox,
     QLabel,
     QPushButton,
-    QSizePolicy,
+    QScrollArea,
     QWidget,
 )
-from qfluentwidgets import BodyLabel, InfoBadge, InfoLevel, SwitchButton
+from qfluentwidgets import BodyLabel, InfoBadge, InfoLevel
 from shiboken6 import isValid
 
 from core.adb_bridge import ADBBridge
@@ -40,7 +38,8 @@ from services.remote.types import ScrcpyToolError
 
 if TYPE_CHECKING:
     from gui.widgets.category_stack import AdaptiveCategoryStack
-    from gui.widgets.responsive_binding import ResponsiveGridBinding
+    from gui.widgets.remote_devices import RemoteDevicesWidget
+    from gui.widgets.remote_parameter_dial import RemoteParameterDial
 
 
 class _RemoteInputShutdown:
@@ -296,6 +295,7 @@ class RemotePanel(BasePanel):
     _scrcpy_output_requested = Signal(object, str)
     workspace_target_lock_changed = Signal(bool)
     device_selection_requested = Signal()
+    device_targets_requested = Signal(list)
     device_operations_changed = Signal()
     _SESSION_IDLE = "idle"
     _SESSION_STARTING = "starting"
@@ -310,9 +310,6 @@ class RemotePanel(BasePanel):
     _mirror_diagnostic_reveal: ContentReveal
     category_stack: "AdaptiveCategoryStack"
     _remote_section_groups: list[QWidget]
-    _remote_action_binding: "ResponsiveGridBinding"
-    _remote_control_buttons: list[QAbstractButton]
-    _remote_action_buttons: list[QAbstractButton]
     _IGNORED_SCRCPY_LOG_PATTERNS = (
         "Could not inject char u+",
         "libpng warning: iCCP: known incorrect sRGB profile",
@@ -326,59 +323,25 @@ class RemotePanel(BasePanel):
     }
 
     _PRESET_NAMES = ["Smooth", "Balanced", "Quality", "Low Latency"]
+    _MANUAL_PRESET = "Custom"
 
     _SIZES = ["1024", "1280", "1920", "480p", "720p", "1080p", "Default"]
     _FPS = ["24", "30", "60", "120"]
     _BUFFERS = ["0", "10", "20", "30", "50", "100", "150", "200"]
     _BITRATES = ["2", "4", "6", "8", "12", "16", "24", "32"]
     _ORIENTATIONS = ["0", "90", "180", "270"]
-    _KEY_ICONS = {
-        "HOME": "house.svg",
-        "BACK": "arrow-left.svg",
-        "RECENTS": "remote-recents.svg",
-        "MENU": "list.svg",
-        "POWER": "power.svg",
-        "SETTINGS": "gear.svg",
-        "CAMERA": "camera.svg",
-        "SEARCH": "magnifying-glass.svg",
-        "ENTER": "remote-enter.svg",
-        "DEL": "remote-backspace.svg",
-        "VOL_DOWN": "remote-volume-down.svg",
-        "VOL_UP": "remote-volume-up.svg",
-        "MEDIA_PLAY": "remote-play-pause.svg",
-        "MEDIA_PREV": "remote-media-prev.svg",
-        "MEDIA_NEXT": "remote-media-next.svg",
-    }
-    _ACTION_ICONS = {
-        "swipe_up": "arrow-up.svg",
-        "swipe_down": "arrow-down.svg",
-        "swipe_left": "arrow-left.svg",
-        "swipe_right": "arrow-right.svg",
-        "notif_expand": "remote-notification-expand.svg",
-        "notif_collapse": "remote-notification-collapse.svg",
-        "rotate_portrait": "remote-portrait.svg",
-        "rotate_landscape": "remote-landscape.svg",
-    }
-
     # 表单控件由 RemotePanelForm 控制器创建，此处提供类级类型声明供跨控制器解析。
     btn_start: QPushButton
     btn_stop: QPushButton
     preset: QComboBox
-    maxsize: QComboBox
-    fps: QComboBox
     codec: QLabel
-    buffer: QComboBox
-    bitrate: QComboBox
-    orientation: QComboBox
+    parameter_dials: dict[str, "RemoteParameterDial"]
     _status_label: QLabel
-    _mirror_device_label: BodyLabel
-    _mirror_connection_label: BodyLabel
-    _mirror_error_label: BodyLabel
     _mirror_diagnostic_label: BodyLabel
     btn_mirror_diagnostics: QPushButton
-    chk_noplayback: SwitchButton
+    chk_noplayback: QPushButton
     _mirror_hint: BodyLabel
-    _session_list: QWidget
+    device_list: "RemoteDevicesWidget"
 
     def __init__(self, panel, parent=None):
         super().__init__(panel, parent)
@@ -386,12 +349,17 @@ class RemotePanel(BasePanel):
         self._workspace_device_connected: bool | None = None
         self._target_devices: tuple[str, ...] | None = None
         self._connected_remote_devices: frozenset[str] | None = None
+        self._device_list_context: tuple[
+            Sequence[str], Sequence[str], Mapping[str, Mapping[str, object]], Mapping[str, str]
+        ] | None = None
+        self._discovery_state = "ready"
         self._session_devices: tuple[str, ...] = ()
         self._session_process_keys: tuple[str, ...] = ()
         self._processes: dict[str, object] = {}
         self._scrcpy_threads: list[threading.Thread] = []
         self._device_selected = True
         self._device_admission_revision = 0
+        self.device_operations_changed.connect(self._sync_device_list)
         self._form_controller = RemotePanelForm(self)
         self._scrcpy_controller = RemotePanelScrcpy(self)
         self._input_controller = RemotePanelInput(self)
@@ -450,14 +418,8 @@ class RemotePanel(BasePanel):
         self.btn_stop.clicked.connect(self._stop_scrcpy)
         self.preset.currentIndexChanged.connect(self._on_preset_changed)
         # 任一参数变化后切换为自定义配置。
-        for combo in (
-            self.maxsize,
-            self.fps,
-            self.buffer,
-            self.bitrate,
-            self.orientation,
-        ):
-            combo.currentTextChanged.connect(self._on_custom_setting_changed)
+        for dial in self.parameter_dials.values():
+            dial.valueChanged.connect(self._on_custom_setting_changed)
         # 协调器本身隐藏；快捷键归属可见页面，随页面显隐和销毁自动停止响应。
         QShortcut(QKeySequence("Ctrl+Return"), self.category_stack).activated.connect(
             self._start_scrcpy
@@ -476,6 +438,8 @@ class RemotePanel(BasePanel):
     def _update_action_states(self) -> None:
         self._refresh_remote_status_badge()
         self._set_session_state(getattr(self, "_session_state", self._SESSION_IDLE))
+        if hasattr(self, "device_list") and self._device_list_context is None:
+            self._sync_device_list()
 
     def update_action_states(self) -> None:
         """供设备选择协调层刷新 Remote Start 的可用状态。"""
@@ -519,21 +483,49 @@ class RemotePanel(BasePanel):
         if dock is not None:
             dock.tick()
 
+    def set_device_list_context(
+        self, connected: Sequence[str], selected: Sequence[str],
+        metadata: Mapping[str, Mapping[str, object]], labels: Mapping[str, str], *,
+        discovery_state: str = "ready",
+    ) -> None:
+        """显示主窗口已缓存的设备资料，操作目标仍由选择协调器统一确认。"""
+        self._device_list_context = (connected, selected, metadata, labels)
+        self._discovery_state = discovery_state
+        self._sync_device_list()
+
+    def _sync_device_list(self) -> None:
+        if not hasattr(self, "device_list"):
+            return
+        context = self._device_list_context
+        if context is None:
+            selected = self.selected_devices
+            connected = self._connected_remote_devices
+            context = (sorted(connected) if connected is not None else selected, selected, {}, {})
+        self.device_list.set_context(
+            *context, self.device_operations(), locked=self.is_mirror_selection_locked(),
+            discovery_state=self._discovery_state,
+        )
+
+    def locate_device(self, device: str | None = None) -> bool:
+        """任务返回定位原设备；空目标快捷键聚焦首台可勾选设备，无可选行时回到列表开头。"""
+        if device:
+            return self.device_list.locate_device(device)
+        target = self.device_list.selection_focus_target()
+        target.setFocus(Qt.FocusReason.OtherFocusReason)
+        anchor = self.device_list.count_label if target is self.device_list else target
+        scroll = anchor.parentWidget()
+        while scroll is not None:
+            if isinstance(scroll, QScrollArea):
+                scroll.ensureWidgetVisible(anchor)
+                break
+            scroll = scroll.parentWidget()
+        return True
+
     def _close_remote_views(self) -> None:
         """GUI 关闭屏障先收回工具窗，计时器与输入同步停止接纳。"""
         dock = getattr(self, "_dock_controller", None)
         if dock is not None and isValid(dock):
             dock.close()
-        window = getattr(self, "_standalone_remote", None)
-        if window is not None and isValid(window):
-            window.close()
-
-    def activate_responsive_bindings(self) -> None:
-        """在通用页面预处理后保留按钮自然宽度下限，并允许等宽网格扩展。"""
-        for button in self._remote_control_buttons:
-            button.setSizePolicy(QSizePolicy.Policy.MinimumExpanding, QSizePolicy.Policy.Fixed)
-        super().activate_responsive_bindings()
-        self._form_controller.refresh_session_summary()
 
     def refresh_responsive_metrics(self) -> bool:
         """复合控件也参与宿主的统一字体刷新，挂载后恢复其内容宽度下限。"""
@@ -541,31 +533,8 @@ class RemotePanel(BasePanel):
         previous = tuple(widget.minimumWidth() for widget in widgets)
         self._form_controller.refresh_control_metrics()
         changed = super().refresh_responsive_metrics()
-        self._form_controller.refresh_session_summary()
+        self._form_controller.refresh_settings_summary()
         return changed or previous != tuple(widget.minimumWidth() for widget in widgets)
-
-    def _responsive_context(self, container):
-        """仅操作区的内部双组分配列宽，设置区始终使用整页可用空间。"""
-        context = super()._responsive_context(container)
-        for outer, binding in getattr(self, "_remote_split_groups", ()):
-            if container is outer:
-                for region in binding.widgets():
-                    required = max((
-                        nested.conservative_responsive_plan(context).required_width
-                        for nested, (row, _widgets) in zip(
-                            self._responsive_rows, self._responsive_row_owners,
-                        ) if region.isAncestorOf(row)
-                    ), default=0)
-                    region.setMinimumWidth(max(min(context.width, 280), required))
-                return context
-            for region in binding.widgets():
-                if region.isAncestorOf(container):
-                    outer_context = self._responsive_context(outer)
-                    plan = binding.responsive_plan(outer_context)
-                    width = max(0, (outer_context.width - plan.spacing *
-                                    (plan.mode.columns - 1)) // plan.mode.columns)
-                    return replace(context, width=min(context.width, width))
-        return context
 
     def get_remote_session_devices(self) -> list[str]:
         """返回正在预检或运行的镜像批次设备，不受当前复选变化影响。"""
@@ -669,7 +638,7 @@ class RemotePanel(BasePanel):
     # ── 状态指示 ────────────────────────────────────────────────────────
 
     def _update_status(self, text: str, color: str | None):
-        if hasattr(self, "_mirror_device_label"):
+        if hasattr(self, "device_list"):
             self._last_mirror_status = text
             self._refresh_mirror_presentation()
             return
@@ -699,10 +668,13 @@ class RemotePanel(BasePanel):
 
     def _mirror_device_name(self, device: str) -> str:
         """复用设备栏缓存的展示名称，禁止为界面刷新执行查询或暴露设备身份。"""
+        if hasattr(self, "device_list"):
+            row = self.device_list.rows.get(device)
+            if row is not None and row.accessibleName():
+                return row.accessibleName()
         bar = getattr(self.panel.window(), "_global_device_bar", None)
-        if bar is not None:
-            return bar.device_display_name(device)
-        return tr("Android 设备")
+        name = bar.device_display_name(device) if bar is not None else ""
+        return name if name and device.casefold() not in name.casefold() else tr("Android 设备")
 
     def is_mirror_selection_locked(self) -> bool:
         """准备请求未提交或全停未排空时锁定手动选择，发现变更仍由既有准入撤销。"""
@@ -728,6 +700,7 @@ class RemotePanel(BasePanel):
         operations = {}
         locked = self.is_mirror_selection_locked()
         closing = bool(getattr(self, "_closing", False))
+        selected = set(self.selected_devices)
         stopping = self._session_state == self._SESSION_STOPPING
         for device, session in getattr(self, "_device_sessions", {}).items():
             active = session.resource_owned or session.state == "preparing"
@@ -739,15 +712,21 @@ class RemotePanel(BasePanel):
                 "stopping": tr("正在停止…"),
             }.get(session.state, tr("待启动"))
             enabled = not closing and not stopping and not session.stop_inflight
-            enabled = enabled and (active or (device in self.selected_devices and not locked))
+            enabled = enabled and (active or (device in selected and not locked))
             detail = self._mirror_failure_reason(session.error_type) if (
                 failed_stop or session.state == "failed"
             ) else ""
-            if not active and device not in self.selected_devices:
-                detail = tr("请先勾选在线设备，再重试")
+            if not active and device not in selected:
+                detail = (tr("请先勾选在线设备，再重试") if session.state == "failed"
+                          else tr("请先勾选这台设备"))
+            if active:
+                action, text = "stop", tr("停止")
+            elif session.state == "failed":
+                action, text = "retry", tr("重试")
+            else:
+                action, text = "start", tr("启动投屏")
             operations[device] = DeviceRowOperation(
-                status=status, action="stop" if active else "retry",
-                action_text=tr("停止") if active else tr("重试"),
+                status=status, action=action, action_text=text,
                 enabled=enabled, retain=active, detail=detail,
             )
         return operations
@@ -954,21 +933,23 @@ class RemotePanel(BasePanel):
     def request_device_operation(self, device: str, action: str) -> None:
         """行按钮按点击时状态重新准入，拒绝旧快照或错误动作且不改变勾选。"""
         operation = self.device_operations().get(device)
-        if operation is None or not operation.enabled or operation.action != action:
-            self.device_operations_changed.emit()
+        expected = operation.action if operation else "start"
+        if action != expected or (operation is not None and not operation.enabled):
             return
-        previous = getattr(self, "_device_operations_projection", None)
         if action == "stop":
             self._stop_device_scrcpy(device)
-        elif action == "retry":
+        else:
+            connected = self._connected_remote_devices
+            if (self._closing or self.is_mirror_selection_locked()
+                    or self._discovery_state != "ready"
+                    or device not in self.selected_devices
+                    or (connected is not None and device not in connected)):
+                return
             self._retry_device_scrcpy(device)
-        # 配置校验可在会话变化前同步失败；仍须确认本次点击已结束，释放共享列表的防重入。
-        if previous == getattr(self, "_device_operations_projection", None):
-            self.device_operations_changed.emit()
 
     def _refresh_mirror_presentation(self) -> None:
         """投影启动候选、真实就绪数量和行操作，不改变原会话的资源归属。"""
-        if not hasattr(self, "_mirror_device_label"):
+        if not hasattr(self, "device_list"):
             return
         sessions = getattr(self, "_device_sessions", {})
         selected = self.selected_devices
@@ -1010,16 +991,10 @@ class RemotePanel(BasePanel):
             status = tr("待启动 {count} 台").format(count=len(candidates))
         else:
             status = tr("未选设备")
-        self._status_label.setText(status)
         description = tr("状态：{localized}").format(localized=status)
         if len(ready) == 1 and ready[0].last_fps:
             description += f"\n{ready[0].last_fps}"
         self._status_label.setAccessibleDescription(description)
-        devices = list(active) or selected
-        self._mirror_device_label.setText(self._mirror_device_name(devices[0])
-                                          if len(devices) == 1 else "")
-        self._mirror_device_label.hide()
-        self._mirror_connection_label.hide()
         if stopping:
             hint = tr("正在释放镜像资源，请稍候")
         elif stop_failed:
@@ -1044,6 +1019,7 @@ class RemotePanel(BasePanel):
         elif failed or generic_error:
             error = (tr("{count} 台连接失败，其余镜像继续运行。").format(count=len(failed))
                      if ready else tr("未能建立镜像连接，请重试。"))
+        self._mirror_hint.setVisible(bool(error))
         self._mirror_hint.setText(error or hint)
         self._mirror_hint.setToolTip(error or hint)
         self._mirror_hint.setAccessibleDescription(error or hint)
@@ -1056,12 +1032,14 @@ class RemotePanel(BasePanel):
         elif retry:
             action = tr("重试 {count} 台").format(count=len(candidates))
         elif candidates:
-            action = (tr("追加启动 {count} 台") if active else tr("启动 {count} 台")).format(
+            action = tr("启动所选 {count} 台").format(
                 count=len(candidates))
         elif stopping_devices:
             action = tr("正在停止…")
         else:
             action = tr("已全部启动")
+        self.btn_start.setVisible(len(candidates) > 1)
+        self.btn_stop.setVisible(len(active) > 1)
         self.btn_start.setText(action)
         self.btn_start.setAccessibleName(action)
         self.btn_start.setToolTip(tr("展开操作设备列表") if not selected else
@@ -1069,15 +1047,19 @@ class RemotePanel(BasePanel):
         busy = self.is_mirror_selection_locked() or self._session_state == self._SESSION_STARTING
         self.btn_start.setEnabled(not getattr(self, "_closing", False) and not busy
                                   and (not selected or bool(candidates)))
-        self.btn_stop.setText(tr("正在停止…") if stopping else
-                             tr("取消启动") if preparing and not any(
-                                 session.resource_owned for session in active.values())
-                             else tr("停止全部"))
+        if stopping:
+            stop_text = tr("正在停止…")
+        elif preparing and not any(session.resource_owned for session in active.values()):
+            stop_text = tr("取消启动")
+        elif len(active) > 1:
+            stop_text = tr("停止全部 {count} 台").format(count=len(active))
+        else:
+            stop_text = tr("停止全部")
+        self.btn_stop.setText(stop_text)
         if active and all(session.stop_inflight for session in active.values()):
             self.btn_stop.setEnabled(False)
         self.btn_stop.setAccessibleName(self.btn_stop.text())
         self.btn_stop.setToolTip(tr("停止全部已启动或准备中的镜像，不受当前勾选影响"))
-        self._session_list.hide()
         details = [f"{self._mirror_device_name(device)}："
                    f"{self._mirror_failure_reason(session.error_type)}"
                    for device, session in failed.items()]
@@ -1088,15 +1070,15 @@ class RemotePanel(BasePanel):
             self._mirror_diagnostic_reveal.set_expanded(False, animated=False)
             self.btn_mirror_diagnostics.setChecked(False)
             self.btn_mirror_diagnostics.setText(tr("查看原因"))
-        self._mirror_error_label.setText(error)
-        self._mirror_error_label.hide()
         self.btn_mirror_diagnostics.setVisible(bool(error))
         self._mirror_diagnostic_label.setText(diagnostic)
-        self._status_label.setToolTip("\n".join(filter(None, (description, error, diagnostic))))
-        layout_state = (status, hint, error, diagnostic, action, self.btn_stop.text())
+        tooltip = "\n".join(filter(None, (description, error or hint, diagnostic)))
+        self._status_label.setToolTip(tooltip)
+        layout_state = (status, hint, error, diagnostic, action, self.btn_stop.text(),
+                        self.preset.isEnabled())
         if layout_state != getattr(self, "_mirror_layout_state", None):
             self._mirror_layout_state = layout_state
-            self._form_controller.refresh_session_summary()
+            self._form_controller.refresh_settings_summary()
         projection = (self.device_operations(), self.is_mirror_selection_locked())
         if projection != getattr(self, "_device_operations_projection", None):
             self._device_operations_projection = projection
@@ -1737,24 +1719,6 @@ class RemotePanel(BasePanel):
     def _build_mirroring(self):
         return (getattr(self, "_form_controller", None) or RemotePanelForm(self))._build_mirroring()
 
-    def _create_checkbox(self, text: str):
-        return (getattr(self, "_form_controller", None) or RemotePanelForm(self))._create_checkbox(
-            text
-        )
-
-    def _build_control(self):
-        return (getattr(self, "_form_controller", None) or RemotePanelForm(self))._build_control()
-
-    def _remote_key_button(self, label: str, code: str, tooltip: str):
-        return (
-            getattr(self, "_form_controller", None) or RemotePanelForm(self)
-        )._remote_key_button(label, code, tooltip)
-
-    def _remote_action_button(self, label: str, action: str, tooltip: str):
-        return (
-            getattr(self, "_form_controller", None) or RemotePanelForm(self)
-        )._remote_action_button(label, action, tooltip)
-
     def _startup_configuration_controls(self):
         return (
             getattr(self, "_form_controller", None) or RemotePanelForm(self)
@@ -1764,9 +1728,6 @@ class RemotePanel(BasePanel):
         return (
             getattr(self, "_form_controller", None) or RemotePanelForm(self)
         )._on_custom_setting_changed(_value)
-
-    def _save(self, key: str, value: str):
-        return (getattr(self, "_form_controller", None) or RemotePanelForm(self))._save(key, value)
 
     def _save_all(self):
         return (getattr(self, "_form_controller", None) or RemotePanelForm(self))._save_all()
@@ -1800,10 +1761,13 @@ class RemotePanel(BasePanel):
         )._display_record_path(path)
 
     def _start_scrcpy(self):
-        if self.is_mirror_selection_locked() or getattr(self, "_closing", False):
+        if getattr(self, "_closing", False):
             return
         if not self.selected_devices:
             self.device_selection_requested.emit()
+            return
+        if (self.is_mirror_selection_locked()
+                or getattr(self, "_discovery_state", "ready") != "ready"):
             return
         # 新资源加入前观察旧批次是否已排空，不能依赖两次点击之间恰好有轮询。
         self.task_snapshot()

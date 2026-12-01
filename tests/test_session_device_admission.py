@@ -184,7 +184,8 @@ def test_remote_deselection_keeps_existing_session_stop_available(qt_application
         assert page.btn_stop.isEnabled()
         assert page.btn_start.isEnabled()
         assert page.btn_start.text() == tr("选择设备")
-        assert all(not button.isEnabled() for button in page._remote_control_buttons)
+        assert page.selected_devices == []
+        assert page.btn_start.isHidden()
         page._launch_worker = Mock()
         page._launch_worker.isRunning.return_value = True
         page._stop_scrcpy()

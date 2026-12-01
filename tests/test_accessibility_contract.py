@@ -209,7 +209,7 @@ def visible_remote_shortcuts(qt_application, monkeypatch):
     monkeypatch.setattr(RemotePanel, "_stop_scrcpy", stop)
     panel = SidePanel()
     remote = panel._ensure_tab_loaded(2)
-    remote.set_target_devices(["demo-remote"])
+    remote.set_target_devices(["demo-first", "demo-second"])
     view = panel._tab_scroll_areas[2].takeWidget()
     window = QWidget()
     stack = QStackedWidget(window)
@@ -247,11 +247,11 @@ def test_remote_stop_shortcut_remains_available_when_start_is_disabled(
 ):
     remote, _view, _stack, _other, start, stop = visible_remote_shortcuts
     remote.btn_start.setEnabled(False)
-    remote.btn_stop.setEnabled(True)
-    remote.btn_stop.setFocus()
-    wait_until(qt_application, remote.btn_stop.hasFocus)
+    target = remote.device_list.selection_focus_target()
+    target.setFocus()
+    wait_until(qt_application, target.hasFocus)
     QTest.keyClick(
-        remote.btn_stop, Qt.Key.Key_Return,
+        target, Qt.Key.Key_Return,
         Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier,
     )
     stop.assert_called_once_with()

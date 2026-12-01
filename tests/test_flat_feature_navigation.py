@@ -638,9 +638,8 @@ def test_localized_options_preserve_remote_settings_and_system_commands(
     ):
         remote.preset.setCurrentIndex(remote.preset.findData(preset))
         config = remote._scrcpy_config("scrcpy", "demo-a")
-        assert all(getattr(remote, key).currentData() for key in (
-            "maxsize", "fps", "bitrate", "buffer", "orientation",
-        ))
+        assert all(dial.options[dial.value()][0] == getattr(config, key)
+                   for key, dial in remote.parameter_dials.items())
         args = build_scrcpy_args(config)
         assert args[args.index("-m") + 1] == maximum
         assert (config.fps, config.bitrate, config.codec, config.buffer) == (
@@ -654,8 +653,11 @@ def test_localized_options_preserve_remote_settings_and_system_commands(
     assert remote.preset.currentText() == quality
     assert settings.get("scrcpy_preset") == "Quality"
     assert settings.get("scrcpy_maxsize") == "1920"
-    remote.maxsize.setCurrentIndex(remote.maxsize.findData("Default"))
-    assert remote.maxsize.currentText() == default_size
+    size_dial = remote.parameter_dials["maxsize"]
+    default_index = next(i for i, option in enumerate(size_dial.options) if option[0] == "Default")
+    size_dial.setValue(default_index)
+    assert size_dial.options[size_dial.value()][1] == default_size
+    assert default_size in size_dial.accessibleDescription()
     assert settings.get("scrcpy_maxsize") == "Default"
     assert settings.get("scrcpy_preset") == "Custom"
     config = remote._scrcpy_config("scrcpy", "demo-a")
@@ -665,10 +667,10 @@ def test_localized_options_preserve_remote_settings_and_system_commands(
     settings.values.update(scrcpy_preset="Quality", scrcpy_maxsize="1280")
     assert remote.reload_from_settings()
     assert remote.preset.currentText() == quality
-    assert remote.maxsize.currentData() == "1280"
+    assert size_dial.options[size_dial.value()][0] == "1280"
     settings.values["scrcpy_maxsize"] = "obsolete-size"
     assert remote.reload_from_settings()
-    assert remote.maxsize.currentData() == "1280"
+    assert size_dial.options[size_dial.value()][0] == "1280"
 
     window.navigationInterface.widget("systemPage").click()
     system = window.left_panel._advanced_tab
