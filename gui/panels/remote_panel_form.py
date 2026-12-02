@@ -28,6 +28,7 @@ from gui.feedback import report_feedback
 from gui.i18n import tr
 from gui.panels.remote_panel_controls import (
     RemoteChoiceEditor,
+    RemoteDisclosureButton,
     RemoteOptionButton,
     RemoteSection,
     RemoteSessionHint,
@@ -214,6 +215,11 @@ class RemotePanelForm(QObject):
             dial.refresh_metrics()
         for button in self._option_buttons:
             button.refresh_style()
+        # 等宽内容块在各列居中，每个按钮仍保留自然宽度，使两行的图标共用左边线。
+        option_widths = [button.sizeHint().width() for button in self._option_buttons]
+        block_width = max(option_widths)
+        for button, width in zip(self._option_buttons, option_widths):
+            button.parentWidget().layout().setContentsMargins(0, 0, block_width - width, 0)
         self._elide_record_path()
         self._sync_control_heights()
         self._layout_settings_header()
@@ -231,10 +237,9 @@ class RemotePanelForm(QObject):
             control.setFixedHeight(height)
         frame._mirror_hint.refresh_height(height)
         toggle = frame.settings_toggle
-        metrics = toggle.fontMetrics()
-        width = toggle.sizeHint().width() - metrics.horizontalAdvance(toggle.text())
-        self._toggle_text_width = width + max(metrics.horizontalAdvance(tr(label))
-                                              for label in ("展开", "收起"))
+        self._toggle_text_width = max(
+            toggle.width_for_text(tr("展开")), toggle.width_for_text(tr("收起")),
+        )
         self._settings_section.headerView.setFixedHeight(height)
 
     @Slot()
@@ -350,17 +355,16 @@ class RemotePanelForm(QObject):
         frame.settings_summary.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred,
         )
-        frame.codec = frame._status_text(tr("自动视频编码"))
+        frame.codec = apply_label_role(
+            BodyLabel(tr("自动视频编码"), section.headerView),
+            FontRole.UI, color_key="TEXT_SECONDARY",
+        )
         frame.codec.setWordWrap(False)
         frame.codec.setAccessibleName(tr("自动视频编码"))
         frame.codec.setToolTip(tr("启动时按设备能力自动选择视频编码与编码器"))
         frame.codec.setAccessibleDescription(frame.codec.toolTip())
         frame.codec.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        frame.settings_toggle = TransparentPushButton(
-            get_fluent_icon("arrow-down.svg"), tr("展开"), section.headerView,
-        )
-        frame.settings_toggle.setCheckable(True)
-        frame.settings_toggle.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        frame.settings_toggle = RemoteDisclosureButton(tr("展开"), section.headerView)
         self._toggle_buttons.append(frame.settings_toggle)
         frame.preset = frame._combo(frame._PRESET_NAMES)
         frame.preset.addItem(tr("手动"), userData=frame._MANUAL_PRESET)
@@ -493,8 +497,9 @@ class RemotePanelForm(QObject):
                 # 尺寸按数值排列，旧配置无效时仍遵循原首档回退规则。
                 raw = frame._SIZES[0]
             self._set_dial_option(dial, raw)
+        cells = [self._centered_cell(dial) for dial in frame.parameter_dials.values()]
         frame.parameter_binding = frame._add_responsive_row(
-            layout, *frame.parameter_dials.values(), spacing=8, adaptive_spacing=False,
+            layout, *cells, spacing=8, adaptive_spacing=False,
             policies=(WidthPolicy.NATURAL,) * 5, modes=self._grid_modes((5, 3, 2, 1)),
         )
 
@@ -513,16 +518,11 @@ class RemotePanelForm(QObject):
             ("chk_record", "保存录屏", "video-camera.svg", "将镜像画面录制到文件"),
             ("chk_noplayback", "仅录制", "record.svg", "只录制文件，不显示镜像窗口"),
         ):
-            # 等宽列占满页面，内部按钮按文字宽度靠列首，两行不同长度的图标仍能对齐。
-            cell = QWidget()
-            line = QHBoxLayout(cell)
-            line.setContentsMargins(0, 0, 0, 0)
-            button = RemoteOptionButton(tr(title), ResourceIcon(icon), cell)
+            button = RemoteOptionButton(tr(title), ResourceIcon(icon))
             set_function_tooltip(button, tooltip)
-            line.addWidget(button, 0, Qt.AlignmentFlag.AlignLeft)
             setattr(frame, name, button)
             self._option_buttons.append(button)
-            cells.append(cell)
+            cells.append(self._centered_cell(button))
         frame.chk_noaudio.setChecked(True)
         frame.option_binding = frame._add_responsive_row(
             layout, *cells, spacing=6, adaptive_spacing=False,
@@ -556,8 +556,6 @@ class RemotePanelForm(QObject):
     def _set_settings_expanded(self, expanded: bool) -> None:
         """折叠时保留参数、选项状态与录制路径。"""
         frame = self._frame
-        icon = "arrow-up.svg" if expanded else "arrow-down.svg"
-        frame.settings_toggle.setIcon(get_fluent_icon(icon))
         focused = QApplication.focusWidget()
         if not expanded and focused is not None and self._preset_strip.isAncestorOf(focused):
             frame.settings_toggle.setFocus(Qt.FocusReason.OtherFocusReason)
@@ -607,6 +605,15 @@ class RemotePanelForm(QObject):
         frame.settings_toggle.setAccessibleName(f"{title} · {action}")
         frame.settings_toggle.setAccessibleDescription(text)
         frame.settings_toggle.setToolTip(" · ".join(filter(None, (action, text))))
+
+    @staticmethod
+    def _centered_cell(control: QWidget) -> QWidget:
+        """列占满可用空间，控件居中并保留自身的点击区域与键盘焦点边界。"""
+        cell = QWidget()
+        row = QHBoxLayout(cell)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(control, 0, Qt.AlignmentFlag.AlignCenter)
+        return cell
 
     @staticmethod
     def _grid_modes(counts: tuple[int, ...]) -> tuple[GridMode, ...]:

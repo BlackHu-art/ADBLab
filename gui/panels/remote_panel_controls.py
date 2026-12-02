@@ -8,6 +8,8 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QSizePolicy,
     QStackedLayout,
+    QStyle,
+    QStyleOptionButton,
     QVBoxLayout,
     QWidget,
 )
@@ -33,6 +35,41 @@ from gui.styles.fluent import (
 )
 from gui.styles.icon_loader import ResourceIcon
 from gui.styles.material import ensure_material_observer
+
+
+class RemoteDisclosureButton(TransparentPushButton):
+    """在文字右侧显示开合方向，紧凑布局只保留居中的折角。"""
+
+    _down = ResourceIcon("caret-down.svg")
+    _up = ResourceIcon("caret-up.svg")
+
+    def __init__(self, text: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setText(text)
+        self.setCheckable(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def initStyleOption(self, option: QStyleOptionButton) -> None:
+        super().initStyleOption(option)
+        # 只反转当前按钮的图文排列，由 Qt 统一处理焦点、按压以及仅有图标时的居中。
+        setattr(option, "direction", Qt.LayoutDirection.RightToLeft)
+        setattr(option, "icon", (self._up if self.isChecked() else self._down).icon())
+
+    def width_for_text(self, label: str) -> int:
+        """按当前字体和按钮盒模型测量完整动作文案，收起或窄窗时也可直接调用。"""
+        self.ensurePolished()
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        setattr(option, "text", label)
+        size = self.fontMetrics().size(Qt.TextFlag.TextShowMnemonic, label)
+        size.setWidth(size.width() + self.iconSize().width() + 4)
+        return self.style().sizeFromContents(QStyle.ContentsType.CT_PushButton,
+                                             option, size, self).width()
+
+    def sizeHint(self) -> QSize:
+        size = super().sizeHint()
+        size.setWidth(self.width_for_text(self.text()) if self.text() else size.height())
+        return size
 
 
 def _option_accent() -> QColor:

@@ -281,8 +281,10 @@ def test_tab_from_mirror_start_visits_every_single_page_setting(
             break
         visited.append(qt_application.focusWidget())
     assert entry.hasFocus()
-    controls = (*remote.parameter_dials.values(), *(getattr(remote, k) for k in _OPTION_ORDER))
-    assert remote.settings_toggle in visited
+    presets = (tuple(remote.preset_selector.items.values()) if remote.preset_selector.isVisible()
+               else (remote.preset,))
+    controls = (remote.settings_toggle, *presets, *remote.parameter_dials.values(),
+                *(getattr(remote, k) for k in _OPTION_ORDER))
     assert [w for w in visited if w in controls] == list(controls)
 
 
@@ -327,8 +329,16 @@ def test_wide_form_shows_five_aligned_dials_over_two_rows_of_option_buttons(
     assert all(w.isVisibleTo(content) for w in (*dials, *options))
     assert_non_overlapping((*dials, *options), content)
     assert len({mapped_rect(w, content).top() for w in dials}) == 1
-    section_left = mapped_rect(remote.mirror_settings, content).left()
-    assert mapped_rect(options[0], content).left() == section_left
+    area = mapped_rect(remote.mirror_settings, content)
+    dial_centers = [mapped_rect(w, content).center().x() for w in dials]
+    option_width = max(w.width() for w in options)
+    option_centers = [mapped_rect(w, content).left() + (option_width - 1) // 2
+                      for w in options[:4]]
+    for centers in (dial_centers, option_centers):
+        # 两种列数各自等距排布，首尾列的共同中线与正文中线重合。
+        gaps = [b - a for a, b in zip(centers, centers[1:])]
+        assert max(gaps) - min(gaps) <= 2
+        assert abs(centers[0] + centers[-1] - 2 * area.center().x()) <= 3
     for row in (options[:4], options[4:]):
         assert len({mapped_rect(w, content).center().y() for w in row}) == 1
     for upper, lower in zip(options[:4], options[4:]):

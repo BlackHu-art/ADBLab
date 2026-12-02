@@ -171,8 +171,16 @@ def test_english_header_and_encoding_fit_after_narrowing(qt_application, monkeyp
                 assert remote.codec.height() >= remote.codec.heightForWidth(remote.codec.width())
             if width < 500:
                 assert not header.isAncestorOf(remote.codec)
-            else:
+            elif width == 2200:
                 assert header.isAncestorOf(remote.codec)
+            if header.isAncestorOf(remote.codec):
+                assert (mapped_rect(remote.codec, content).right()
+                        < mapped_rect(remote.settings_toggle, content).left())
+            else:
+                preset = (remote.preset if remote.preset.isVisibleTo(content)
+                          else remote.preset_selector)
+                assert (mapped_rect(remote.codec, content).bottom()
+                        < mapped_rect(preset, content).top())
         assert empty_heights[1] > empty_heights[2]
     finally:
         if panel is not None:
