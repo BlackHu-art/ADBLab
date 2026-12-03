@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 
+import pytest
 from PySide6.QtCore import QRect, QSize
 from PySide6.QtTest import QTest
 
@@ -14,6 +15,94 @@ def _assert_fills_video(window, frame):
     width, height = frame
     assert abs(surface.width() - surface.height() * width / height) <= 2
     assert window.screen().availableGeometry().contains(window.frameGeometry())
+
+
+def test_cocoa_toolbar_tracks_native_drag_before_qt_move_delivery(qt_application):
+    if qt_application.platformName() != "cocoa":
+        pytest.skip("需要真实的 Cocoa 父子窗口")
+
+    import objc
+    from PySide6.QtCore import QEvent, QObject, Qt
+
+    class HoldMoveEvent(QObject):
+        def eventFilter(self, watched, event):
+            return event.type() == QEvent.Type.Move
+
+    backend = SimpleNamespace(frame_size=(0, 0))
+    window, other = _PreviewWindow(backend), _PreviewWindow(backend)
+    toolbar = window.controls
+
+    def native(widget):
+        return objc.objc_object(c_void_p=int(widget.winId())).window()
+
+    def top(native_window):
+        frame = native_window.frame()
+        return frame.origin.y + frame.size.height
+
+    for widget in (window, toolbar, other, other.controls):
+        widget.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        # 原生窗口接受真实移动通知，透明且鼠标穿透，避免占用测试机的桌面交互。
+        native(widget).setAlphaValue_(0.0)
+        native(widget).setIgnoresMouseEvents_(True)
+    owner, rail = native(window), native(toolbar)
+    other_owner, other_rail = native(other), native(other.controls)
+    hold_move = HoldMoveEvent(window)
+
+    def assert_native_motion(dx, dy):
+        before = rail.frame().origin
+        origin = owner.frame().origin
+        # 系统拖动可能早于 Qt 消费 Move；必须在任何下一次事件处理前保持相对位置。
+        window.installEventFilter(hold_move)
+        try:
+            owner.setFrameOrigin_((origin.x + dx, origin.y + dy))
+            after = rail.frame().origin
+            assert (after.x - before.x, after.y - before.y) == pytest.approx((dx, dy))
+        finally:
+            window.removeEventFilter(hold_move)
+
+    try:
+        work = window.screen().availableGeometry()
+        window.resize(min(260, work.width() // 3), min(400, work.height() // 2))
+        window.move(work.center().x() - window.width() // 2, work.center().y() - 100)
+        other.resize(window.size())
+        other.move(work.left() + 10, work.top() + 10)
+        other.show()
+        window.show()
+        qt_application.processEvents()
+        other_placement = other_rail.frame()
+        assert rail.frame().origin.x == pytest.approx(
+            owner.frame().origin.x + owner.frame().size.width,
+        )
+        assert top(rail) == pytest.approx(top(owner))
+        assert_native_motion(13, 4)
+        # AppKit 以左下为原点。固定底边升高顶边时，工具窗必须继续对齐新的顶边。
+        frame = owner.frame()
+        owner.setFrame_display_((frame.origin, (frame.size.width, frame.size.height + 24)), True)
+        qt_application.processEvents()
+        assert top(rail) == pytest.approx(top(owner))
+        window.move(work.right() - window.frameGeometry().width() + 1, window.y())
+        qt_application.processEvents()
+        assert rail.frame().origin.x + rail.frame().size.width == pytest.approx(
+            owner.frame().origin.x,
+        )
+        assert top(rail) == pytest.approx(top(owner))
+        assert_native_motion(-3, -5)
+        window.hide()
+        qt_application.processEvents()
+        assert rail.parentWindow() is None and not rail.isVisible()
+        window.show()
+        qt_application.processEvents()
+        assert rail.parentWindow() == owner
+        assert_native_motion(-2, 3)
+        window.close()
+        qt_application.processEvents()
+        assert rail.parentWindow() is None and not rail.isVisible()
+        assert other_rail.isVisible() and other_rail.parentWindow() == other_owner
+        assert other_rail.frame() == other_placement
+    finally:
+        window.close()
+        other.close()
+        qt_application.processEvents()
 
 
 def test_controls_follow_their_own_window_outside_native_video(qt_application):

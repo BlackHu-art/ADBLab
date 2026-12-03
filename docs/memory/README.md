@@ -12,6 +12,7 @@
 
 | 日期 | 主题 | 接续提示 |
 | --- | --- | --- |
+| 2026-12-03 | [macOS 拖动 iOS 镜像时同步移动侧栏](2026-12-03/ios-sidebar-native-drag-memory-2026-12-03.md) | Cocoa 使用原生父子窗跟随；真实标题栏拖动已做窗口位置对照 |
 | 2026-12-03 | [iOS 侧栏对齐安卓、复制截图与手机媒体音量](2026-12-03/ios-media-volume-sidebar-clipboard-memory-2026-12-03.md) | 两种平台共用投屏工具栏样式；XR 的手机音量随采集输出方式变化 |
 | 2026-12-03 | [iOS 预览响应、主页横条与设备侧栏](2026-12-03/ios-mirror-controls-latency-memory-2026-12-03.md) | XR 已验即时显示与主页横条；Android 参数按所选平台显示 |
 | 2026-12-03 | [iOS 单指手势与投屏设置排版](2026-12-03/ios-gestures-and-mirror-layout-memory-2026-12-03.md) | XR 已验证 HID 长按与拖滑；投屏标题与编码同排，沿用原预设控件 |

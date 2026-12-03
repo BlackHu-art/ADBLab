@@ -9,6 +9,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
+from typing import Any, cast
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QImage, QKeyEvent, QKeySequence, QShortcut
@@ -52,6 +53,7 @@ class _PreviewWindow(QWidget):
         self.controls.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.controls.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.controls.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
+        self._cocoa_windows: tuple[Any, Any] | None = None
         self._focus_entry: tuple[QToolButton, Qt.FocusReason] | None = None
         self.controls.installEventFilter(self)
         self._buttons: dict[str, QToolButton] = {}
@@ -164,11 +166,38 @@ class _PreviewWindow(QWidget):
         if self.isVisible():
             self._sync_controls()
 
+    def _attach_cocoa_controls(self) -> None:
+        """将本预览的两个 Cocoa 窗口原生关联，标题栏拖动期间由窗口系统一起移动。"""
+        if QApplication.platformName() != "cocoa":
+            return
+        import AppKit
+        import objc
+
+        # Cocoa 插件的两个 winId 均来自本进程已显示的 QWidget，指向各自的 NSView。
+        nsview = cast(Any, objc).objc_object
+        owner = nsview(c_void_p=int(self.winId())).window()
+        tool = nsview(c_void_p=int(self.controls.winId())).window()
+        if owner is None or tool is None or tool == owner:
+            return
+        if tool.parentWindow() is None:
+            owner.addChildWindow_ordered_(tool, cast(Any, AppKit).NSWindowAbove)
+        if tool.parentWindow() == owner:
+            self._cocoa_windows = owner, tool
+
+    def _hide_controls(self) -> None:
+        """先解除本预览拥有的原生关联，再按 Qt 生命周期隐藏工具窗。"""
+        if self._cocoa_windows is not None:
+            owner, tool = self._cocoa_windows
+            self._cocoa_windows = None
+            if tool.parentWindow() == owner:
+                owner.removeChildWindow_(tool)
+        self.controls.hide()
+
     def _sync_controls(self) -> None:
         from gui.widgets.remote_toolbar import dock_geometry
 
         if not self.isVisible() or self.isMinimized() or self.windowOpacity() == 0:
-            self.controls.hide()
+            self._hide_controls()
             return
         frame = self.frameGeometry()
         work = self.screen().availableGeometry()
@@ -177,7 +206,7 @@ class _PreviewWindow(QWidget):
             (frame.x(), frame.y(), frame.width(), frame.height()),
             (work.x(), work.y(), work.width(), work.height()), size,
         ))
-        if self.controls.geometry() != rect:
+        if self._cocoa_windows is None and self.controls.geometry() != rect:
             self.controls.setGeometry(rect)
         # 最大化或恰好贴住两侧时，给工作区内的工具窗留出宽度，按键不挡住画面。
         client = QRect(self.mapToGlobal(QPoint()), self.size())
@@ -186,6 +215,29 @@ class _PreviewWindow(QWidget):
             self._video_row.setContentsMargins(0, 0, overlap, 0)
         if self.controls.isHidden():
             self.controls.show()
+            self._attach_cocoa_controls()
+            if self._cocoa_windows is not None:
+                # 首次 showEvent 时 AppKit 可能仍提供占位外框，保留 Qt 初始定位至显示完成。
+                QTimer.singleShot(0, self, self._sync_controls)
+        elif self._cocoa_windows is not None:
+            if self.controls.size() != rect.size():
+                self.controls.resize(rect.size())
+            owner, tool = self._cocoa_windows
+            outer, rail = owner.frame(), tool.frame()
+            screen = owner.screen()
+            if screen is None:
+                return
+            # 全程使用 AppKit 的屏幕点数。反转纵轴后即可复用贴边规则，避免混用 Qt 缩放单位。
+            visible = screen.visibleFrame()
+            x, top, _, _ = dock_geometry(
+                (outer.origin.x, -outer.origin.y - outer.size.height,
+                 outer.size.width, outer.size.height),
+                (visible.origin.x, -visible.origin.y - visible.size.height,
+                 visible.size.width, visible.size.height), (rail.size.width, rail.size.height),
+            )
+            y = -top - rail.size.height
+            if abs(x - rail.origin.x) > 0.5 or abs(y - rail.origin.y) > 0.5:
+                tool.setFrameOrigin_((x, y))
 
     def setWindowOpacity(self, level: float) -> None:
         super().setWindowOpacity(level)
@@ -197,7 +249,7 @@ class _PreviewWindow(QWidget):
 
     def hideEvent(self, event) -> None:
         self._focus_entry = None
-        self.controls.hide()
+        self._hide_controls()
         super().hideEvent(event)
 
     def changeEvent(self, event) -> None:
@@ -327,7 +379,6 @@ class _PreviewWindow(QWidget):
                 break
             desired_width = max_height * ratio
         size = QSize(width, video_height + footer)
-        self._signature = (ratio, size, available, hint, controls)
         center = self.frameGeometry().center() if self._aspect != ratio else None
         self._aspect = ratio
         self._fitted = size
@@ -349,6 +400,11 @@ class _PreviewWindow(QWidget):
             position.setX(available.left())
         if position != self.frameGeometry().topLeft():
             self.move(position)
+        # 系统可能在工作区边缘取整一个逻辑像素；更大幅度的裁剪仍需按实际空间调整画幅。
+        accepted = self.size()
+        if abs(accepted.width() - width) <= 1 and abs(accepted.height() - size.height()) <= 1:
+            self._fitted = accepted
+        self._signature = (ratio, self._fitted, available, hint, controls)
         self._sync_controls()
 
 
