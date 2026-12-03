@@ -40,6 +40,7 @@ def test_worker_prepares_streams_before_argument_parser(monkeypatch):
 class _WindowsPipeHandles:
     """用真实 POSIX/CRT 管道观察句柄转交和关闭，仅替换 Windows 系统调用。"""
 
+    STD_INPUT_HANDLE = -10
     STD_OUTPUT_HANDLE = -11
     STD_ERROR_HANDLE = -12
     DUPLICATE_SAME_ACCESS = 2
@@ -95,7 +96,7 @@ def windows_pipes(monkeypatch):
     monkeypatch.setattr(worker, "sys", streams)
     monkeypatch.setattr(
         worker, "os", SimpleNamespace(
-            O_WRONLY=os.O_WRONLY, O_BINARY=0x8000,
+            O_RDONLY=os.O_RDONLY, O_WRONLY=os.O_WRONLY, O_BINARY=0x8000,
             fdopen=handles.fdopen, close=handles.close,
         ),
     )
@@ -115,6 +116,20 @@ def windows_pipes(monkeypatch):
             except OSError:
                 continue
             os.close(descriptor)
+
+
+def test_windowed_duplex_worker_reads_inherited_input(windows_pipes):
+    worker, handles, streams = windows_pipes
+    handles.pipes[-10] = os.pipe()
+    handles.standard[-10] = handles.pipes[-10][0]
+    streams.stdin = None
+    worker.prepare_worker_stdio(with_input=True)
+    try:
+        os.write(handles.pipes[-10][1], b"focus\n")
+        assert streams.stdin.readline() == "focus\n"
+        assert handles.opened_flags[-1] == os.O_RDONLY | 0x8000
+    finally:
+        streams.stdin.close()
 
 
 def test_windows_streams_preserve_unicode_and_leave_original_handles_open(windows_pipes):

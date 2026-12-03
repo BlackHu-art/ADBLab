@@ -8362,5 +8362,181 @@ Android 裝置管理、應用程式操作與診斷工作台</translation>
             <source>API 级别</source>
             <translation>API 級別</translation>
         </message>
+        <message>
+            <source>设备标识无效，请刷新设备列表。</source>
+            <translation>裝置識別碼無效，請重新整理裝置清單。</translation>
+        </message>
+        <message>
+            <source>当前平台不支持 iOS USB 镜像。</source>
+            <translation>目前平台不支援 iOS USB 鏡像。</translation>
+        </message>
+        <message>
+            <source>缺少 iOS 镜像组件，请检查平台安装说明。</source>
+            <translation>缺少 iOS 鏡像元件，請查看平台安裝說明。</translation>
+        </message>
+        <message>
+            <source>iOS 镜像组件版本或架构不匹配。</source>
+            <translation>iOS 鏡像元件的版本或架構不相符。</translation>
+        </message>
+        <message>
+            <source>请允许当前启动程序使用相机，然后重试镜像。</source>
+            <translation>請允許目前啟動的程式使用相機，然後重試鏡像。</translation>
+        </message>
+        <message>
+            <source>未找到这台设备的屏幕，请解锁设备、信任电脑后重试。</source>
+            <translation>找不到此裝置的螢幕，請解鎖裝置並信任這部電腦後重試。</translation>
+        </message>
+        <message>
+            <source>请检查 Apple USB 支持和镜像采集驱动。</source>
+            <translation>請檢查 Apple USB 支援和鏡像擷取驅動程式。</translation>
+        </message>
+        <message>
+            <source>此设备正在被其他采集程序使用。</source>
+            <translation>另一個擷取程式正在使用此裝置。</translation>
+        </message>
+        <message>
+            <source>等待设备首帧超时，请检查连接和采集权限。</source>
+            <translation>等候裝置首幀逾時，請檢查連線和擷取權限。</translation>
+        </message>
+        <message>
+            <source>镜像采集失败，请检查设备连接后重试。</source>
+            <translation>鏡像擷取失敗，請檢查裝置連線後重試。</translation>
+        </message>
+        <message>
+            <source>镜像资源释放失败，请检查设备连接后重试。</source>
+            <translation>無法釋放鏡像工作階段，請檢查裝置連線後重試。</translation>
+        </message>
+        <message>
+            <source>Android {android} 台 · iPhone / iPad {ios} 台</source>
+            <translation>Android {android} 部 · iPhone / iPad {ios} 部</translation>
+        </message>
+        <message>
+            <source>Android 设备请允许 USB 调试，iPhone 或 iPad 请解锁并信任此电脑。</source>
+            <translation>Android 裝置請允許 USB 偵錯，iPhone 或 iPad 請解鎖並信任這部電腦。</translation>
+        </message>
+        <message>
+            <source>iOS 识别需要 libimobiledevice 工具。</source>
+            <translation>識別 iOS 裝置需要 libimobiledevice 工具。</translation>
+        </message>
+        <message>
+            <source>信任状态待确认</source>
+            <translation>信任狀態待確認</translation>
+        </message>
+        <message>
+            <source>在屏幕镜像中查看设备</source>
+            <translation>在螢幕鏡像中檢視裝置</translation>
+        </message>
+        <message>
+            <source>已信任</source>
+            <translation>已信任</translation>
+        </message>
+        <message>
+            <source>暂时无法发现 iOS 设备。请检查 USB 连接和 Apple 移动设备服务，然后刷新。</source>
+            <translation>暫時無法搜尋 iOS 裝置。請檢查 USB 連線和 Apple 流動裝置服務，然後重新整理。</translation>
+        </message>
+        <message>
+            <source>请解锁设备</source>
+            <translation>請解鎖裝置</translation>
+        </message>
+        <message>
+            <source>请解锁设备并信任此电脑</source>
+            <translation>請解鎖裝置並信任這部電腦</translation>
+        </message>
+        <message>
+            <source>连接第一台设备</source>
+            <translation>連接第一部裝置</translation>
+        </message>
+        <message>
+            <source>Apple 设备</source>
+            <translation>Apple 裝置</translation>
+        </message>
+        <message>
+            <source>查看窗口</source>
+            <translation>檢視視窗</translation>
+        </message>
+        <message>
+            <source>暂不可用</source>
+            <translation>暫時無法使用</translation>
+        </message>
+        <message>
+            <source>等待授权</source>
+            <translation>等候授權</translation>
+        </message>
+        <message>
+            <source>请检查 Apple USB 设备连接后刷新</source>
+            <translation>請檢查 Apple USB 裝置連線後重新整理</translation>
+        </message>
+        <message>
+            <source>此设备的系统按键暂不可用，仍可继续使用屏幕手势。</source>
+            <translation>此裝置的系統按鍵暫時無法使用，仍可繼續使用螢幕手勢。</translation>
+        </message>
+        <message>
+            <source>Android 设备仅录制，iOS 设备将在独立窗口打开镜像</source>
+            <translation>Android 裝置只會錄影，iOS 裝置會在獨立視窗開啟鏡像。</translation>
+        </message>
+        <message>
+            <source>复制截图</source>
+            <translation>複製螢幕截圖</translation>
+        </message>
+        <message>
+            <source>未能复制截图，请在画面更新后重试。</source>
+            <translation>未能複製螢幕截圖，請在畫面更新後重試。</translation>
+        </message>
+        <message>
+            <source>部分机型在 USB 投屏时会将媒体音量固定为 100%。</source>
+            <translation>部分型號在 USB 鏡像期間會將媒體音量固定為 100%。</translation>
+        </message>
+        <message>
+            <source>未能请求手机播放媒体，请检查 iPhoneMirror 的版本和驱动。</source>
+            <translation>未能要求手機播放媒體，請檢查 iPhoneMirror 的版本及驅動程式。</translation>
+        </message>
+        <message>
+            <source>Android 投屏设置</source>
+            <translation>Android 投屏設定</translation>
+        </message>
+        <message>
+            <source>请只连接这台设备并启动一次镜像，然后再接回其他设备。</source>
+            <translation>請只連接這部裝置並啟動一次鏡像，然後再接回其他裝置。</translation>
+        </message>
+        <message>
+            <source>缺少匹配的 iPhoneMirror USB 切换组件，请检查完整安装。</source>
+            <translation>缺少相符的 iPhoneMirror USB 切換元件，請檢查安裝是否完整。</translation>
+        </message>
+        <message>
+            <source>型号标识</source>
+            <translation>型號識別碼</translation>
+        </message>
+        <message>
+            <source>系统构建号</source>
+            <translation>系統建置編號</translation>
+        </message>
+        <message>
+            <source>正在连接触控…</source>
+            <translation>正在連接觸控…</translation>
+        </message>
+        <message>
+            <source>触控服务启动失败。请解锁设备，并检查开发者信任和 WDA 签名后重试。</source>
+            <translation>觸控服務啟動失敗。請解鎖裝置，並檢查開發者信任和 WDA 簽署後重試。</translation>
+        </message>
+        <message>
+            <source>要点击手机屏幕，请在这台设备上启动专用 WebDriverAgent（端口 18100）。</source>
+            <translation>要點按手機螢幕，請在此裝置上啟動專用 WebDriverAgent（連接埠 18100）。</translation>
+        </message>
+        <message>
+            <source>此设备的触控服务正在使用中。请结束占用后再点按。</source>
+            <translation>此裝置的觸控服務使用中。請先結束佔用的工作階段，再點按。</translation>
+        </message>
+        <message>
+            <source>画面尺寸与设备方向尚未同步，请稍后再点按。</source>
+            <translation>畫面尺寸與裝置方向尚未同步，請稍後再點按。</translation>
+        </message>
+        <message>
+            <source>未能确认这次点按。请检查手机画面和 USB 连接。</source>
+            <translation>無法確認這次點按。請檢查裝置畫面與 USB 連線。</translation>
+        </message>
+        <message>
+            <source>触控连接不可用。请确认 Apple 移动设备服务仍能通过 USB 识别这台设备。</source>
+            <translation>觸控連線不可用。請確認 Apple 流動裝置服務仍能透過 USB 辨識此裝置。</translation>
+        </message>
     </context>
 </TS>

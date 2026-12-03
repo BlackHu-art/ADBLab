@@ -3160,7 +3160,7 @@ def test_remote_reflow_preserves_session_values_identity_and_single_action(
                 "enabled": tuple(
                     control.isEnabled()
                     for control in (
-                        remote.btn_start,
+                        *(row.operation_button for row in remote.device_list.rows.values()),
                         remote.btn_stop,
                         *configuration_controls,
                     )

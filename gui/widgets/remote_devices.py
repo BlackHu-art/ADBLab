@@ -25,7 +25,13 @@ from qfluentwidgets import (
 )
 
 from gui.i18n import tr
-from gui.pages.device_hub import _connection_kind, _device_name, _DeviceHeaderLabel, _metadata_text
+from gui.pages.device_hub import (
+    _connection_kind,
+    _device_name,
+    _DeviceHeaderLabel,
+    _metadata_text,
+    _overview_device_name,
+)
 from gui.styles import BaseStyles, FontRole
 from gui.styles.fluent import apply_focus_indicator, apply_font_role, apply_label_role
 from gui.styles.icon_loader import DEVICE_ICON, ResourceIcon
@@ -138,9 +144,10 @@ class _DeviceFields(QWidget):
 
 
 class _RemoteDeviceRow(QWidget):
-    def __init__(self, device: str, parent: QWidget) -> None:
+    def __init__(self, device: str, parent: QWidget, *, ios: bool = False) -> None:
         super().__init__(parent)
         self.device = device
+        self.ios = ios
         self.action = ""
         self._selection_pressed = False
         self._snapshot = None
@@ -173,7 +180,7 @@ class _RemoteDeviceRow(QWidget):
         self.name_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.name_label.setMinimumWidth(1)
         self.number_label = BodyLabel(self)
-        conn = _connection_kind(device)
+        conn = "USB" if ios else _connection_kind(device)
         self.connection_label = BodyLabel(conn, self)
         connection = IconWidget(
             ResourceIcon(
@@ -199,21 +206,33 @@ class _RemoteDeviceRow(QWidget):
         self.details_button = TransparentPushButton(ResourceIcon("info.svg"), tr("详情"), self)
         self.details_button.setCheckable(True)
         self.details_button.toggled.connect(self._toggle_details)
-        self.operation_button = PushButton(ResourceIcon("monitor-play.svg"), tr("启动投屏"), self)
-        for button in (self.operation_button, self.details_button):
-            # Cocoa 的按钮布局矩形默认扣除光学边距；这里的相邻点击面必须按实际外框排列。
-            button.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
         self.controls.addWidget(self.status_label)
         self.controls.addWidget(self.details_button)
+        self.stop_button = None
+        if ios:
+            self.stop_button = TransparentPushButton(
+                ResourceIcon("stop-circle.svg"), tr("停止"), self
+            )
+            self.controls.addWidget(self.stop_button)
+            self.stop_button.hide()
+        self.operation_button = PushButton(ResourceIcon("monitor-play.svg"), tr("启动投屏"), self)
+        self.row_buttons = tuple(
+            btn for btn in (self.details_button, self.stop_button, self.operation_button)
+            if btn is not None
+        )
+        for button in self.row_buttons:
+            # Cocoa 的按钮布局矩形默认扣除光学边距；这里的相邻点击面必须按实际外框排列。
+            button.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
         self.controls.addWidget(self.operation_button)
         self.controls.setAlignment(Qt.AlignmentFlag.AlignLeft)
         self._compact = False
         grid.addLayout(self.controls, 0, 4)
         self.summary = _DeviceFields(
             [
-                (tr("系统版本"), "android-logo.svg"),
+                (tr("系统版本"), "apple-logo.svg" if ios else "android-logo.svg"),
+                (tr("存储"), "hard-drive.svg") if ios else
                 (tr("屏幕分辨率"), "frame-corners.svg"),
-                (tr("总内存"), "memory.svg"),
+                (tr("可用存储"), "folder.svg") if ios else (tr("总内存"), "memory.svg"),
                 (tr("电池"), "battery-medium.svg"),
             ],
             detailed=False,
@@ -233,14 +252,14 @@ class _RemoteDeviceRow(QWidget):
             apply_label_role(label, FontRole.UI_SMALL, color_key="TEXT_SECONDARY")
         apply_label_role(self.status_label, FontRole.UI_SMALL, color_key=self._status_color)
         apply_focus_indicator(self.check_box, keyboard_only=True)
-        for button in (self.details_button, self.operation_button):
+        for button in self.row_buttons:
             apply_focus_indicator(button, keyboard_only=True)
             apply_font_role(button, FontRole.UI_SMALL)
         # 同台投屏在准备、就绪、停止、重试间切换，按钮的自然宽度与装饰边框
         # 不能改变目标位置；按当前字号一次预留各状态的点击面。
         for button, labels in (
             (self.details_button, (tr("详情"), tr("收起"))),
-            (self.operation_button, (tr("启动投屏"), tr("停止投屏"), tr("重试"))),
+            (self.operation_button, (tr("启动投屏"), tr("停止投屏"), tr("查看窗口"), tr("重试"))),
         ):
             metrics = button.fontMetrics()
             hint = button.sizeHint()
@@ -291,7 +310,7 @@ class _RemoteDeviceRow(QWidget):
         return (
             self.check_box.isEnabled() and self.rect().contains(point)
             and not any(button.geometry().contains(point)
-                        for button in (self.check_box, self.details_button, self.operation_button))
+                        for button in (self.check_box, *self.row_buttons) if not button.isHidden())
         )
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
@@ -319,6 +338,11 @@ class _RemoteDeviceRow(QWidget):
             # 首次展开时使用最新快照构建详情，避免设备上线时批量创建隐藏控件和动画。
             self.details = _DeviceFields(
                 [
+                    (tr("型号"), "device-mobile.svg"),
+                    (tr("型号标识"), "barcode.svg"),
+                    (tr("CPU 架构"), "circuitry.svg"),
+                    (tr("系统构建号"), "stack.svg"),
+                ] if self.ios else [
                     (tr("硬件平台"), "cpu.svg"),
                     (tr("CPU 架构"), "circuitry.svg"),
                     (tr("API 级别"), "android-logo.svg"),
@@ -348,17 +372,10 @@ class _RemoteDeviceRow(QWidget):
             filter(None, (level, tr(status) if status in {"充电中", "已充满"} or not level else ""))
         )
         self.summary.cells[3][1].setIcon(ResourceIcon(_battery_icon(level, status)))
-        self.summary.setVisible(
-            self.summary.set_values(
-                (
-                    system,
-                    value("Resolution"),
-                    ram,
-                    battery,
-                )
-            )
-        )
         free, total = value("Storage Available"), value("Storage Total")
+        summary = ((value("system"), total, free, battery) if self.ios
+                   else (system, value("Resolution"), ram, battery))
+        self.summary.setVisible(self.summary.set_values(summary))
         storage = " / ".join(
             filter(
                 None,
@@ -369,6 +386,10 @@ class _RemoteDeviceRow(QWidget):
             )
         )
         self._detail_values = (
+            value("model_name") if value("model_name") != _overview_device_name(self.device, meta)
+            else "",
+            value("Model"), value("CPU Architecture"), value("build_version"),
+        ) if self.ios else (
             value("Hardware"),
             value("CPU Architecture"),
             api if version else "",
@@ -414,6 +435,11 @@ class _RemoteDeviceRow(QWidget):
         with QSignalBlocker(self.check_box):
             self.check_box.setChecked(selected)
         self.action = operation.action if operation else "start"
+        if self.stop_button is not None:
+            self.stop_button.setVisible(self.action == "focus")
+            self.stop_button.setEnabled(bool(operation and operation.enabled))
+            self.stop_button.setAccessibleName(tr("停止投屏") + " · " + human)
+            self.stop_button.setToolTip(self.stop_button.accessibleName())
         status = operation.status if operation else tr("待启动")
         if not online:
             status = tr("离线") + " · " + status
@@ -438,8 +464,9 @@ class _RemoteDeviceRow(QWidget):
         self.operation_button.setText(text)
         self.operation_button.setAccessibleName(f"{text} · {human}")
         enabled = bool(operation.enabled if operation else True) and (
-            self.action == "stop"
-            or (self.action in {"start", "retry"} and online and selectable and selected)
+            self.action in {"stop", "focus"}
+            or (self.action in {"start", "retry"} and online and selectable
+                and selected)
         )
         self.operation_button.setEnabled(enabled)
         tooltip = (
@@ -453,10 +480,10 @@ class _RemoteDeviceRow(QWidget):
         self._arrange_controls()
 
     def _arrange_controls(self) -> None:
-        buttons = (self.status_label, self.details_button, self.operation_button)
-        controls_width = (
-            sum(button.maximumWidth() for button in buttons) + 2 * self.controls.spacing()
-        )
+        buttons = [button for button in self.row_buttons if not button.isHidden()]
+        controls_width = self.status_label.width() + sum(
+            button.sizeHint().width() for button in buttons
+        ) + len(buttons) * self.controls.spacing()
         direction = (
             QBoxLayout.Direction.TopToBottom
             if controls_width > self.width() - 16
@@ -464,7 +491,9 @@ class _RemoteDeviceRow(QWidget):
         )
         if self.controls.direction() != direction:
             self.controls.setDirection(direction)
-        compact = self.width() < self._compact_width
+        extra = (self.stop_button.sizeHint().width() + self.controls.spacing()
+                 if self.stop_button is not None and not self.stop_button.isHidden() else 0)
+        compact = self.width() < self._compact_width + extra
         if self._compact == compact:
             return
         self._compact = compact
@@ -611,7 +640,7 @@ class RemoteDevicesWidget(QWidget):
         controls = [self, *self._batch_buttons]
         for device in devices:
             row = self.rows[device]
-            controls.extend((row.check_box, row.details_button, row.operation_button))
+            controls.extend((row.check_box, *row.row_buttons))
         for before, after in zip(controls, controls[1:]):
             QWidget.setTabOrder(before, after)
         self._focus_signature = signature
@@ -628,6 +657,10 @@ class RemoteDevicesWidget(QWidget):
                 selected.discard(row.device)
             self.selection_requested.emit([d for d in self._connected if d in selected])
 
+    def _stop_ios_row(self, row: _RemoteDeviceRow, _checked: bool = False) -> None:
+        if self.rows.get(row.device) is row and row.action == "focus":
+            self.operation_requested.emit(row.device, "stop")
+
     def _activate(self, row: _RemoteDeviceRow, _checked: bool = False) -> None:
         if self.rows.get(row.device) is row and row.operation_button.isEnabled():
             self.operation_requested.emit(row.device, row.action)
@@ -642,6 +675,8 @@ class RemoteDevicesWidget(QWidget):
         *,
         locked: bool,
         discovery_state: str = "ready",
+        unavailable: set[str] | None = None,
+        ios_discovery: str = "",
     ) -> None:
         """同步已连接候选与仍持有资源的离线行，列表自身不探测设备或启动会话。"""
         self._connected = tuple(dict.fromkeys(connected))
@@ -662,15 +697,23 @@ class RemoteDevicesWidget(QWidget):
         titles = {}
         numbers = {}
         for device in devices:
+            existing = self.rows.get(device)
+            if device not in online and existing is not None:
+                # 已拔线的窗口可能还在退出，保留启动目标的展示名直至清理完成。
+                titles[device] = existing.name_label.text()
+                numbers[device] = existing.number_label.text()
+                continue
             meta = metadata.get(device, {})
             number, _, name = labels.get(device, "").partition(" · ")
             # 历史昵称可能是自动生成的 device_<序列号>，也可能已被上游拼接品牌。
             # 只对名称投影做脱敏，设备路由始终用原始键。
             identity = device.casefold()
-            title = name or _device_name(device, meta)
-            brand = _metadata_text(meta.get("Brand"))
+            apple = meta.get("platform") == "ios"
+            title = (_overview_device_name(device, meta) if apple
+                     else name or _device_name(device, meta))
+            brand = "" if apple else _metadata_text(meta.get("Brand"))
             if identity and identity in title.casefold():
-                title = tr("Android 设备")
+                title = tr("Apple 设备") if apple else tr("Android 设备")
             if identity and identity in number.casefold():
                 number = ""
             if (
@@ -686,27 +729,37 @@ class RemoteDevicesWidget(QWidget):
         for index, device in enumerate(devices):
             row = self.rows.get(device)
             if row is None:
-                row = self.rows[device] = _RemoteDeviceRow(device, self)
+                row = self.rows[device] = _RemoteDeviceRow(
+                    device, self, ios=metadata.get(device, {}).get("platform") == "ios",
+                )
+                if row.stop_button is not None:
+                    row.stop_button.clicked.connect(
+                        partial(self._stop_ios_row, row)
+                    )
                 row.check_box.clicked.connect(partial(self._toggle_row, row))
                 row.operation_button.clicked.connect(partial(self._activate, row))
             row.separator.setVisible(index + 1 < len(devices))
             if self._layout.indexOf(row) != index + 1:
                 self._layout.insertWidget(index + 1, row)
                 row.show()
-            meta = metadata.get(device, {})
+            meta = metadata.get(device, row._meta or {})
             title = titles[device]
             number = (
                 numbers[device]
-                if counts[title.casefold()] > 1 or not _metadata_text(meta.get("Model"))
+                if device not in online or counts[title.casefold()] > 1
+                or not _metadata_text(meta.get("Model"))
                 else ""
             )
+            if row.ios and unavailable and device in unavailable and row._snapshot is not None:
+                number = row.number_label.text()
             row.update_context(
                 title,
                 number,
                 meta,
                 online=device in online,
                 selected=device in picked,
-                selectable=selectable,
+                selectable=(not locked and device not in (unavailable or ()))
+                if row.ios else selectable,
                 operation=operations.get(device),
             )
         self._sync_page_focus(devices)
@@ -722,6 +775,12 @@ class RemoteDevicesWidget(QWidget):
             if discovery_state == "unavailable"
             else tr("请连接设备后刷新")
         )
+        if not devices and ios_discovery == "tools_missing":
+            state_text += "\n" + tr("iOS 识别需要 libimobiledevice 工具。")
+        elif not devices and ios_discovery == "unavailable":
+            state_text += "\n" + tr(
+                "暂时无法发现 iOS 设备。请检查 USB 连接和 Apple 移动设备服务，然后刷新。"
+            )
         self.empty_label.setText(state_text)
         self.empty_label.setVisible(not devices or discovery_state in {"scanning", "unavailable"})
 

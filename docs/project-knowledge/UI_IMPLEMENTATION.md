@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-01
+last_verified: 2026-12-03
 related: [ARCHITECTURE.md, MODULE_MAP.md, BUSINESS_FLOW.md, RISKS_AND_DEBT.md, ../guides/OPERATION_RESULTS.md, ../guides/TESTING_GUIDE.md]
 ---
 
@@ -129,7 +129,8 @@ enabled 状态，也不拦截后台记录、选择或正文更新；独立使用
   [工具栏表面](../../gui/widgets/remote_toolbar.py) 在云母下保留约 1/255 的非零透明度，
   避免 Windows 分层窗口把完全透明的按键空白区当作鼠标穿透区域；不能用纯透明 QSS 替代。
   命中验证使用真实原生窗口及 `WindowFromPoint`，不能只向 Qt 控件直接投递点击。
-  侧栏默认与镜像顶部对齐、零间隙贴边，右侧不足时切到左侧并约束到工作区。
+  Android 与 [iOS 预览](../../gui/workers/ios_mirror_preview.py)共用侧栏的圆角表面、按钮样式和贴边位置计算。
+  iOS 工具窗由本机预览窗口直接拥有。侧栏默认与镜像顶部对齐、零间隙贴边，右侧不足时切到左侧并约束到工作区。
   按钮沿用主窗口 `FontRole.UI` 和 `BaseStyles.control_height()`，图标为 16 个逻辑像素；
   字号变化会重算侧栏和已打开的更多面板，恢复字号后可缩回，DPI 仅由 Qt 换算。
   附着模式控件保留原有 Tab 焦点资格，鼠标不转移宿主焦点，避免菜单关闭或应用切回时

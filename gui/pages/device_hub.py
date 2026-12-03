@@ -80,8 +80,15 @@ def _device_name(device_id: str, metadata: Mapping[str, object]) -> str:
 
 
 def _overview_device_name(device_id: str, metadata: Mapping[str, object]) -> str:
-    """概览独立展示品牌，标题优先用型号，避免把品牌重复拼进卡片标题。"""
+    """设备卡独立展示品牌；Apple 保留自定义名称，系统默认名称优先换成具体机型。"""
     model = _metadata_text(metadata.get("Model"))
+    if metadata.get("platform") == "ios":
+        name = _metadata_text(metadata.get("name"))
+        if name in {device_id, f"device_{device_id}"}:
+            name = ""
+        if name and name.casefold() not in {"iphone", "ipad", "iphone / ipad", "ipod touch"}:
+            return name
+        return _metadata_text(metadata.get("model_name")) or model or name or "iPhone / iPad"
     if model:
         return model
     return _device_name(device_id, metadata)
@@ -235,9 +242,10 @@ class _DeviceCard(QWidget):
     details_transition_changed = Signal(bool)
     details_geometry_changed = Signal()
 
-    def __init__(self, device_id: str, parent: QWidget) -> None:
+    def __init__(self, device_id: str, parent: QWidget, *, ios: bool = False) -> None:
         super().__init__(parent)
         self.device_id = device_id
+        self._ios = ios
         self._selected = False
         self.setObjectName("deviceWorkCard")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
@@ -284,18 +292,24 @@ class _DeviceCard(QWidget):
         self._summary_layout.setContentsMargins(0, 0, 0, 0)
         self._summary_layout.setHorizontalSpacing(0)
         self._summary_layout.setVerticalSpacing(8)
+        device_summary = (
+            (("model_name", tr("型号"), FluentIcon.PHONE),) if ios else (
+                ("screen", tr("屏幕"), FluentIcon.FULL_SCREEN),
+                ("memory", tr("内存"), FluentIcon.SPEED_HIGH),
+            )
+        )
         self.summary_fields = {
             key: _DeviceField(title, self.summary_container, icon=icon)
             for key, title, icon in (
                 ("system", tr("系统"), FluentIcon.APPLICATION),
-                ("screen", tr("屏幕"), FluentIcon.FULL_SCREEN),
-                ("memory", tr("内存"), FluentIcon.SPEED_HIGH),
+                *device_summary,
                 ("storage", tr("存储"), FluentIcon.FOLDER),
             )
         }
         self.details_label = self.summary_fields["system"].value
-        self.screen_label = self.summary_fields["screen"].value
-        self.memory_label = self.summary_fields["memory"].value
+        if not ios:
+            self.screen_label = self.summary_fields["screen"].value
+            self.memory_label = self.summary_fields["memory"].value
         self._details_expanded = False
         self._details_transition_active = False
         self._details_release_pending = False
@@ -311,12 +325,17 @@ class _DeviceCard(QWidget):
         self._details_layout.setContentsMargins(0, 0, 0, 0)
         self._details_layout.setHorizontalSpacing(0)
         self._details_layout.setVerticalSpacing(8)
+        device_details = (
+            (("build_version", tr("系统构建号")),) if ios else (
+                ("Hardware", tr("硬件平台")), ("Density", tr("屏幕密度")),
+                ("Available Memory", tr("可用内存")),
+            )
+        )
         self.detail_fields = {
             key: _DeviceField(title, self.detail_parameters)
             for key, title in (
-                ("Brand", tr("品牌")), ("Model", tr("型号")),
-                ("CPU Architecture", tr("CPU 架构")), ("Hardware", tr("硬件平台")),
-                ("Density", tr("屏幕密度")), ("Available Memory", tr("可用内存")),
+                ("Brand", tr("品牌")), ("Model", tr("型号标识") if ios else tr("型号")),
+                ("CPU Architecture", tr("CPU 架构")), *device_details,
                 ("Storage Available", tr("可用存储")),
             )
         }
@@ -397,9 +416,12 @@ class _DeviceCard(QWidget):
         self._action_layout.addWidget(button)
         return button
 
-    def set_snapshot(self, metadata: Mapping[str, object], selected: bool, state: str) -> None:
+    def set_snapshot(
+        self, metadata: Mapping[str, object], selected: bool, state: str, *, selection_locked=False,
+    ) -> None:
         """接收状态源回传的快照，不在卡片内持久化第二份选中集合。"""
         available = state == "ready"
+        ios = self._ios
         self._selected = selected
         name = _overview_device_name(self.device_id, metadata)
         self.name_label.setText(name)
@@ -411,16 +433,22 @@ class _DeviceCard(QWidget):
         self.brand_label.setToolTip(brand)
         self.brand_label.setVisible(bool(brand))
         self.brand_separator.setVisible(bool(brand))
-        version = (
-            _metadata_text(metadata.get("Aversion"))
-            or _metadata_text(metadata.get("Android Version"))
-        )
-        sdk = _metadata_text(metadata.get("SDK Version"))
-        self.summary_fields["system"].set_value(" · ".join(filter(None, (
-            f"Android {version}" if version else "", f"API {sdk}" if sdk else "",
-        ))))
-        self.summary_fields["screen"].set_value(_metadata_text(metadata.get("Resolution")))
-        self.summary_fields["memory"].set_value(_metadata_text(metadata.get("Total Memory")))
+        if ios:
+            system = _metadata_text(metadata.get("system"))
+            model_name = _metadata_text(metadata.get("model_name"))
+            self.summary_fields["model_name"].set_value(model_name if model_name != name else "")
+        else:
+            version = (
+                _metadata_text(metadata.get("Aversion"))
+                or _metadata_text(metadata.get("Android Version"))
+            )
+            sdk = _metadata_text(metadata.get("SDK Version"))
+            system = " · ".join(filter(None, (
+                f"Android {version}" if version else "", f"API {sdk}" if sdk else "",
+            )))
+            self.summary_fields["screen"].set_value(_metadata_text(metadata.get("Resolution")))
+            self.summary_fields["memory"].set_value(_metadata_text(metadata.get("Total Memory")))
+        self.summary_fields["system"].set_value(system)
         self.summary_fields["storage"].set_value(_metadata_text(metadata.get("Storage Total")))
         for key, field in self.detail_fields.items():
             field.set_value(_metadata_text(metadata.get(key)))
@@ -436,9 +464,16 @@ class _DeviceCard(QWidget):
         self.battery_label.compact_text = battery or charging
         connection_state = {
             "ready": tr("在线"), "scanning": tr("扫描中"), "unavailable": tr("连接待确认"),
+            "tools_missing": tr("连接待确认"),
         }.get(state, tr("已离线"))
+        if ios and available:
+            connection_state = {
+                "trusted": tr("已信任"), "locked": tr("请解锁设备"),
+                "untrusted": tr("请解锁设备并信任此电脑"),
+            }.get(str(metadata.get("trust")), tr("信任状态待确认"))
         self.status_label.setText(" · ".join(filter(None, (
-            _connection_kind(self.device_id), connection_state, tr("已选") if selected else "",
+            "USB" if ios else _connection_kind(self.device_id),
+            connection_state, tr("已选") if selected else "",
         ))))
         self.status_label.compact_text = connection_state
         status_color = {
@@ -452,10 +487,20 @@ class _DeviceCard(QWidget):
         blocker = QSignalBlocker(self.selection)
         self.selection.setChecked(selected)
         del blocker
-        self.selection.setEnabled(available)
+        selectable = available and (not ios or metadata.get("trust") == "trusted")
+        self.selection.setEnabled(selectable and not selection_locked)
+        self.identifier_field.setVisible(not ios)
         for button, action in zip(
             self._buttons, (tr("管理文件"), tr("打开远程控制"), tr("管理应用"))
         ):
+            if ios:
+                is_remote = button is self.remote_button
+                button.setVisible(is_remote)
+                button.setEnabled(selectable and selected and is_remote)
+                button.setToolTip(tr("请先勾选这台设备") if selectable and not selected
+                                  else tr("在屏幕镜像中查看设备"))
+                button.setAccessibleName(f"{name}：{action}")
+                continue
             button.setEnabled(available and selected)
             description = (
                 tr("为 {name} {action}；保留其他已选设备").format(name=name, action=action)
@@ -570,7 +615,7 @@ class _DeviceCard(QWidget):
             return
         entries = [
             (tr("设备名称"), self.name_label.text()),
-            (tr("设备标识"), self.device_id),
+            (tr("设备标识"), self.device_id if not self.identifier_field.isHidden() else ""),
             (tr("连接状态"), self.status_label.text()),
             (tr("电池"), self.battery_label.text()),
         ]
@@ -657,7 +702,9 @@ class _DeviceCard(QWidget):
 
     def _reflow(self) -> None:
         available = max(1, self.width() - 28)
-        action_width = sum(button.sizeHint().width() for button in self._buttons) + 18
+        action_width = 18 + sum(
+            button.sizeHint().width() for button in self._buttons if not button.isHidden()
+        )
         compact = available < self.details_button.sizeHint().width() + action_width + 28
         self._footer_layout.setDirection(
             QBoxLayout.Direction.TopToBottom if compact else QBoxLayout.Direction.LeftToRight
@@ -735,7 +782,9 @@ class _DeviceCard(QWidget):
             )
             for label in labels
         ]
-        identity_fixed = self.selection.width() + self.icon.width() + 16
+        identity_fixed = self.icon.width() + 8
+        if not self.selection.isHidden():
+            identity_fixed += self.selection.width() + 8
         if not self.brand_separator.isHidden():
             identity_fixed += self.brand_separator.width() + 16
         status_fixed = (
@@ -811,6 +860,7 @@ class DeviceHubPage(QWidget):
     refresh_requested = Signal()
     disconnect_requested = Signal()
     selection_requested = Signal(list)
+    ios_selection_requested = Signal(list)
     device_action_requested = Signal(str, str, str)
     details_transition_changed = Signal(bool)
     details_geometry_changed = Signal()
@@ -823,6 +873,10 @@ class DeviceHubPage(QWidget):
         self._connected: tuple[str, ...] = ()
         self._state = "empty"
         self._metadata: dict[str, dict[str, object]] = {}
+        self._ios_metadata: dict[str, dict[str, object]] = {}
+        self._ios_state = ""
+        self._ios_selected: tuple[str, ...] = ()
+        self._ios_selection_locked = False
         self._cards: dict[str, _DeviceCard] = {}
         self._card_signatures: dict[str, tuple] = {}
         self._active_detail_cards: set[_DeviceCard] = set()
@@ -881,6 +935,9 @@ class DeviceHubPage(QWidget):
         self._cards_layout.setContentsMargins(0, 0, 0, 0)
         self._cards_layout.setSpacing(10)
         self._cards_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.ios_hint = CaptionLabel(self)
+        self.ios_hint.setWordWrap(True)
+        layout.addWidget(self.ios_hint)
         layout.addWidget(self.cards_container)
         self.empty_card = QWidget(self)
         empty_layout = QVBoxLayout(self.empty_card)
@@ -902,7 +959,7 @@ class DeviceHubPage(QWidget):
     @property
     def device_cards(self) -> tuple[_DeviceCard, ...]:
         """按当前发现顺序返回可见设备卡，不包含仅存在于历史缓存的设备。"""
-        return tuple(self._cards[device_id] for device_id in self._connected)
+        return tuple(self._cards[device] for device in (*self._connected, *self._ios_metadata))
 
     def prepare_shutdown(self) -> None:
         """保持详情展开意图，先同步结束所有卡片，再允许宿主停止布局与后台协调器。"""
@@ -988,17 +1045,40 @@ class DeviceHubPage(QWidget):
         self._selected = tuple(dict.fromkeys(str(device) for device in selected if device))
         self._connected = tuple(dict.fromkeys(str(device) for device in connected if device))
         self._state = str(state)
+        self._sync_card_list()
+
+    def set_ios_devices(self, records: Mapping, discovery_state: str) -> None:
+        """Apple 设备仅接入可见卡片和投屏入口，操作目标仍由 ADB 上下文持有。"""
+        self._ios_state = discovery_state
+        self._ios_metadata = {
+            device: {key: value for key, value in record.items() if key != "udid"}
+            for device, record in records.items()
+        }
+        self._sync_card_list()
+
+    def set_ios_selection(self, selected: tuple[str, ...], locked: bool) -> None:
+        """投影远控已确认的苹果选择，保持 ADB 操作与断开按钮的目标独立。"""
+        if self._ios_selected == selected and self._ios_selection_locked == locked:
+            return
+        self._ios_selected = selected
+        self._ios_selection_locked = locked
+        self._refresh_cards()
+
+    def _sync_card_list(self) -> None:
+        connected = (*self._connected, *self._ios_metadata)
         for device_id in tuple(self._cards):
-            if device_id not in self._connected:
+            if device_id not in connected:
                 card = self._cards.pop(device_id)
                 self._card_signatures.pop(device_id, None)
                 card.set_snapshot(self._metadata.get(device_id, {}), False, "offline")
                 self._cards_layout.removeWidget(card)
                 card.hide()
                 card.deleteLater()
-        for index, device_id in enumerate(self._connected):
+        for index, device_id in enumerate(connected):
             if device_id not in self._cards:
-                card = _DeviceCard(device_id, self.cards_container)
+                card = _DeviceCard(
+                    device_id, self.cards_container, ios=device_id in self._ios_metadata,
+                )
                 if self._shutdown_prepared:
                     card.prepare_shutdown()
                 card.selection_toggled.connect(self._request_selection)
@@ -1026,6 +1106,9 @@ class DeviceHubPage(QWidget):
     def _card_signature(self, device_id: str) -> tuple:
         """只比较影响卡片呈现的输入，避免同一选择集合反复重排全部卡片。"""
 
+        if device_id in self._ios_metadata:
+            return (repr(self._ios_metadata[device_id]), device_id in self._ios_selected,
+                    self._ios_state, self._ios_selection_locked)
         return (repr(self._metadata.get(device_id, {})), device_id in self._selected, self._state)
 
     def _refresh_cards(self) -> None:
@@ -1035,8 +1118,11 @@ class DeviceHubPage(QWidget):
                 continue
             self._card_signatures[device_id] = signature
             card.set_snapshot(
-                self._metadata.get(device_id, {}), device_id in self._selected,
-                self._state,
+                self._ios_metadata.get(device_id, self._metadata.get(device_id, {})),
+                device_id in self._ios_selected if device_id in self._ios_metadata
+                else device_id in self._selected,
+                self._ios_state if device_id in self._ios_metadata else self._state,
+                selection_locked=device_id in self._ios_metadata and self._ios_selection_locked,
             )
 
     def _refresh_summary(self) -> None:
@@ -1054,6 +1140,11 @@ class DeviceHubPage(QWidget):
                     count=count, selected=selected
                 )
             )
+        if self._ios_metadata:
+            self.summary.setText(tr("Android {android} 台 · iPhone / iPad {ios} 台").format(
+                android=count, ios=len(self._ios_metadata),
+            ))
+        count += len(self._ios_metadata)
         self.empty_card.setVisible(not count)
         self.cards_container.setVisible(bool(count))
         self.empty_title.setText({
@@ -1066,6 +1157,16 @@ class DeviceHubPage(QWidget):
                 "点击设备列表旁的刷新按钮重试；若仍无法发现设备，可在设置中重启 ADB。"
             ),
         }.get(self._state, tr("使用 USB 连接并允许设备上的调试授权，或输入无线调试地址。")))
+        if self._ios_state == "ready" and self._state == "empty":
+            self.empty_title.setText(tr("连接第一台设备"))
+            self.empty_description.setText(
+                tr("Android 设备请允许 USB 调试，iPhone 或 iPad 请解锁并信任此电脑。")
+            )
+        self.ios_hint.setVisible(self._ios_state in {"tools_missing", "unavailable"})
+        self.ios_hint.setText(
+            tr("iOS 识别需要 libimobiledevice 工具。") if self._ios_state == "tools_missing"
+            else tr("暂时无法发现 iOS 设备。请检查 USB 连接和 Apple 移动设备服务，然后刷新。")
+        )
         self.connect_button.setEnabled(self._state != "scanning")
         self.refresh_button.setEnabled(self._state != "scanning")
         # 批量管理沿用已选目标，主窗口提交时再读取当前选择，不缓存旧目标。
@@ -1074,6 +1175,15 @@ class DeviceHubPage(QWidget):
         self.updateGeometry()
 
     def _request_selection(self, device_id: str, checked: bool) -> None:
+        if device_id in self._ios_metadata:
+            if (self._ios_selection_locked or self._ios_state != "ready"
+                    or self._ios_metadata[device_id].get("trust") != "trusted"):
+                return
+            selected = [device for device in self._ios_selected if device != device_id]
+            if checked:
+                selected.append(device_id)
+            self.ios_selection_requested.emit(selected)
+            return
         if device_id not in self._connected or self._state != "ready":
             return
         selected = [
@@ -1084,6 +1194,11 @@ class DeviceHubPage(QWidget):
         self.selection_requested.emit(selected)
 
     def _request_device_action(self, section: str, feature: str, device_id: str) -> None:
+        if device_id in self._ios_metadata:
+            if (self._ios_state == "ready" and device_id in self._ios_selected
+                    and (section, feature) == ("devices", "remote")):
+                self.device_action_requested.emit(section, feature, device_id)
+            return
         if device_id in self._connected and device_id in self._selected and self._state == "ready":
             self.device_action_requested.emit(section, feature, device_id)
 

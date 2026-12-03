@@ -657,7 +657,8 @@ def test_logcat_export_real_main_window_native_exit(tmp_path):
         directory = tmp_path / name
         directory.mkdir()
         env[name] = str(directory)
-    env.update(PYTHONDONTWRITEBYTECODE="1", QT_QPA_PLATFORM="offscreen")
+    env.update(PYTHONDONTWRITEBYTECODE="1",
+               QT_QPA_PLATFORM="cocoa" if sys.platform == "darwin" else "offscreen")
     probe = Path(__file__).with_name("logcat_export_close_probe.py")
     result = subprocess.run(
         [sys.executable, "-B", str(probe)], env=env, cwd=probe.parent.parent,

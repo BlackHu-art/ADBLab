@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -95,7 +96,9 @@ from gui.window_layout import (
 from gui.workers.device_discovery import _ScanDiscoveryState as _ScanDiscoveryState
 from gui.workers.device_discovery import _ScannedDevices as _ScannedDevices
 from gui.workers.device_discovery import _ScanThread as _ScanThread
+from gui.workers.ios_discovery import IOSDiscoveryMonitor
 from models.device_store import DeviceStore
+from services.devices.ios_discovery import IOSDiscoverySnapshot
 from services.run_library import RunLibrary, RunRecord
 from services.task_history import TaskHistoryStore
 from utils.app_icon import load_app_icon
@@ -240,6 +243,13 @@ class MainFrame(FluentWindow):
         self._layout_ready = False
         self._resize_controller = None
         self._scan_thread = None
+        self._ios_discovery = (
+            IOSDiscoveryMonitor(self) if sys.platform in {"darwin", "win32"} else None
+        )
+        if self._ios_discovery is not None:
+            self._ios_discovery.snapshot_ready.connect(self._on_ios_discovery)
+        self._ios_state = ""
+        self._ios_records: dict[str, dict[str, str]] = {}
         self._continuous_scan_enabled = False
         self._closing = False
         self._accent_revision = 0
@@ -399,12 +409,34 @@ class MainFrame(FluentWindow):
         """安排后台环境检查；服务可用即开始发现，不等待原生性能基准。"""
         from gui.adapters.adb_runtime import QtAdbRuntime
 
+        monitor = getattr(self, "_ios_discovery", None)
+        if monitor is not None:
+            settings = AppSettings.instance()
+            monitor.configure(
+                bool(settings.get("continuous_device_scan", True)),
+                int(settings.get("device_scan_interval_ms", 15000)),
+            )
+            monitor.request_refresh()
         self._adb_environment = QtAdbRuntime(self)
         self._adb_environment.ready.connect(self._start_device_discovery)
         self._adb_environment.changed.connect(self._update_adb_environment)
         self._adb_environment.diagnostic.connect(self._log_adb_environment)
         self._update_adb_environment(self._adb_environment.snapshot())
         self._adb_environment.schedule()
+
+    def _on_ios_discovery(self, snapshot: IOSDiscoverySnapshot) -> None:
+        """仅向概览和镜像投影苹果记录；一次发现失败不撤销既有会话。"""
+        if self._closing or snapshot.state == "cancelled":
+            return
+        records = snapshot.records() if snapshot.state == "ready" else self._ios_records
+        if self._ios_state == snapshot.state and records == self._ios_records:
+            return
+        self._ios_records = records
+        self._ios_state = snapshot.state
+        self._device_hub.set_ios_devices(records, snapshot.state)
+        remote = self.left_panel.remote_panel
+        if remote is not None:
+            remote.set_ios_devices(records, snapshot.state)
 
     def _log_adb_environment(self, message: str) -> None:
         """后台诊断经主线程进入诊断记录，源码与打包环境均保留能力和耗时。"""
@@ -555,6 +587,12 @@ class MainFrame(FluentWindow):
 
     def set_continuous_scan(self, enabled: bool):
         self._continuous_scan_enabled = bool(enabled)
+        monitor = getattr(self, "_ios_discovery", None)
+        if monitor is not None:
+            interval = int(AppSettings.instance().get("device_scan_interval_ms", 15000))
+            monitor.configure(bool(enabled), interval)
+            if enabled:
+                monitor.request_refresh()
         if self._continuous_scan_enabled:
             self._start_scan_thread()
         else:
@@ -1197,6 +1235,8 @@ class MainFrame(FluentWindow):
         bar.close_session_requested.connect(self._close_global_session)
         remote_panel.device_selection_requested.connect(self._show_remote_device_selector)
         remote_panel.device_targets_requested.connect(self._select_remote_devices)
+        self._device_hub.ios_selection_requested.connect(remote_panel.set_ios_selection)
+        remote_panel.device_operations_changed.connect(self._sync_ios_mirror_selection)
         self._device_hub.choose_requested.connect(bar.open_picker)
         self._device_hub.connect_requested.connect(self._show_global_connection)
         self._device_hub.refresh_requested.connect(self._request_device_refresh)
@@ -1434,6 +1474,8 @@ class MainFrame(FluentWindow):
         panel = self.left_panel.remote_panel
         if panel is None:
             return device_id
+        if getattr(self, "_ios_state", ""):
+            panel.set_ios_devices(self._ios_records, self._ios_state)
         context = self.left_panel.device_context_snapshot()
         panel.set_connected_devices(
             list(context.connected_devices) if context.discovery_state == "ready" else [],
@@ -2107,6 +2149,13 @@ class MainFrame(FluentWindow):
     def _open_device_tool(self, section: str, feature: str, device_id: str) -> None:
         """概览快捷入口只接受已选在线目标，多选时保持其他目标不变。"""
 
+        if device_id in getattr(self, "_ios_records", {}):
+            remote = self.left_panel.remote_panel
+            if (self._ios_state == "ready" and (section, feature) == ("devices", "remote")
+                    and remote is not None and device_id in remote.ios_selection
+                    and self._open_workspace_feature("devices", "remote")):
+                remote.locate_device(device_id)
+            return
         context = self.left_panel.device_context_snapshot()
         if context.discovery_state != "ready" or device_id not in context.selected_devices:
             return
@@ -2184,6 +2233,14 @@ class MainFrame(FluentWindow):
         remote = self._current_remote_panel()
         if remote is not None and not self._closing:
             remote.locate_device()
+
+    def _sync_ios_mirror_selection(self) -> None:
+        """向概览回传远控确认的勾选和选择锁，不改变 ADB 目标。"""
+        remote = self.left_panel.remote_panel
+        if remote is not None:
+            self._device_hub.set_ios_selection(
+                remote.ios_selection, remote.is_mirror_selection_locked(),
+            )
 
     def _select_remote_devices(self, devices: list[str]) -> None:
         """只接纳当前远控页的行内勾选，沿用共享设备上下文提交。"""
@@ -2391,6 +2448,9 @@ class MainFrame(FluentWindow):
     def _request_device_refresh(self) -> None:
         """让 SidePanel 统一提交扫描状态并抑制重复刷新。"""
 
+        monitor = getattr(self, "_ios_discovery", None)
+        if monitor is not None:
+            monitor.request_refresh()
         self.left_panel.request_device_refresh()
 
     def _on_theme_changed(self, _name: str):

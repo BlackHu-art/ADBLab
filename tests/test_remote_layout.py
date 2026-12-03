@@ -5,7 +5,6 @@ from PySide6.QtWidgets import QDial, QWidget
 from qfluentwidgets import (
     HorizontalSeparator,
     Pivot,
-    PrimaryPushButton,
     TransparentPushButton,
     themeColor,
 )
@@ -165,18 +164,18 @@ def test_english_header_and_encoding_fit_after_narrowing(qt_application, monkeyp
                 label.contentsRect().width() + 1
             )
             assert remote.codec.isVisibleTo(content)
-            full_width = remote.codec.fontMetrics().horizontalAdvance(remote.codec.text())
-            if remote.codec.width() < full_width:
-                assert remote.codec.wordWrap()
-                assert remote.codec.height() >= remote.codec.heightForWidth(remote.codec.width())
+            codec = remote.codec
+            full_text = codec.accessibleName()
+            assert not codec.wordWrap() and full_text in codec.toolTip()
+            assert codec.fontMetrics().horizontalAdvance(codec.text()) <= codec.width() + 1
+            if width == 2200:
+                assert codec.text() == full_text
+            assert header.isAncestorOf(remote.codec)
+            label_rect, codec_rect = (mapped_rect(w, content) for w in (label, codec))
+            assert label_rect.right() < codec_rect.left()
+            assert label_rect.center().y() == codec_rect.center().y()
+            assert_non_overlapping((remote.codec, remote.settings_toggle), content)
             if width < 500:
-                assert not header.isAncestorOf(remote.codec)
-            elif width == 2200:
-                assert header.isAncestorOf(remote.codec)
-            if header.isAncestorOf(remote.codec):
-                assert (mapped_rect(remote.codec, content).right()
-                        < mapped_rect(remote.settings_toggle, content).left())
-            else:
                 preset = (remote.preset if remote.preset.isVisibleTo(content)
                           else remote.preset_selector)
                 assert (mapped_rect(remote.codec, content).bottom()
@@ -570,7 +569,7 @@ def test_mirror_toolbar_keeps_height_across_selection_and_session_states(
         assert tuple(mapped_rect(widget, content).getRect() for widget in watched) == geometry
         assert not remote.device_list.rows
         assert remote.device_list.empty_label.isVisibleTo(content)
-        assert not remote.btn_start.isVisibleTo(content)
+        assert not remote.btn_stop.isVisibleTo(content)
         assert remote.btn_stop.text() == (
             "正在停止…" if state == remote._SESSION_STOPPING else "停止全部"
         )
@@ -842,7 +841,7 @@ def test_remote_controls_keep_existing_toggle_meanings_and_session_locks(remote_
     assert all(isinstance(option, TransparentPushButton) and option.isCheckable()
                and not option.icon().isNull() for option in options)
     assert remote.chk_noaudio.isChecked()
-    assert isinstance(remote.btn_start, PrimaryPushButton)
+    assert isinstance(remote.btn_stop, TransparentPushButton)
     remote.set_target_devices(["synthetic-device"])
     controls = (remote.preset_selector, *remote.parameter_dials.values(), *options)
     for state in (remote._SESSION_STARTING, remote._SESSION_RUNNING, remote._SESSION_STOPPING):

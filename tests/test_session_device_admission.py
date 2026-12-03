@@ -11,6 +11,7 @@ from gui.dialogs.performance_launcher import CurrentPackageWorker as PerfPackage
 from gui.features.performance import PerformancePage
 from gui.i18n import tr
 from gui.panels.remote_panel import RemotePanel
+from gui.panels.remote_panel_ios import IOSMirrors
 
 
 def _remote():
@@ -29,8 +30,9 @@ def _remote():
     panel._log = Mock()
     panel._update_action_states = Mock()
     panel._emit_remote_queue_status = Mock()
-    # 未选择设备时启动按钮是“选择设备”入口；替身必须能接收该信号。
+    # 空选择时批量启动快捷键会引导用户定位设备列表。
     panel.device_selection_requested = Mock()
+    panel._ios_mirrors = IOSMirrors(None)
     return panel
 
 
@@ -140,13 +142,13 @@ def test_main_window_updates_hidden_remote_admission_on_global_selection_changes
         with patch.object(remote._remote_executor, "submit", side_effect=run_input) as submit:
             window.left_panel._devices_tab.set_selected_devices([])
             remote._send_keyevent("HOME")
-            # 取消选择后按钮转为“选择设备”入口，但仍不发送设备命令。
-            assert remote.btn_start.isEnabled()
-            assert remote.btn_start.text() == tr("选择设备")
+            rows = remote.device_list.rows
+            assert all(not row.operation_button.isEnabled() for row in rows.values())
             submit.assert_not_called()
             remote._remote_control.send_keyevent.assert_not_called()
             window.left_panel._devices_tab.set_selected_devices(["demo-b"])
-            assert remote.btn_start.isEnabled()
+            assert rows["demo-b"].operation_button.isEnabled()
+            assert not rows["demo-a"].operation_button.isEnabled()
             remote._send_keyevent("HOME")
             sent = remote._remote_control.send_keyevent
             sent.assert_called_once()
@@ -154,7 +156,8 @@ def test_main_window_updates_hidden_remote_admission_on_global_selection_changes
             assert callable(sent.call_args.kwargs["cancelled"])
             assert not sent.call_args.kwargs["cancelled"]()
             window.left_panel._devices_tab.set_selected_devices(["demo-a"])
-            assert remote.btn_start.isEnabled()
+            assert rows["demo-a"].operation_button.isEnabled()
+            assert not rows["demo-b"].operation_button.isEnabled()
             remote._send_keyevent("HOME")
             assert [entry.args for entry in sent.call_args_list] == [
                 ("demo-b", "HOME"), ("demo-a", "HOME"),
@@ -182,10 +185,8 @@ def test_remote_deselection_keeps_existing_session_stop_available(qt_application
         page._set_session_state(page._SESSION_RUNNING)
         page.set_device_selected(False)
         assert page.btn_stop.isEnabled()
-        assert page.btn_start.isEnabled()
-        assert page.btn_start.text() == tr("选择设备")
         assert page.selected_devices == []
-        assert page.btn_start.isHidden()
+        assert page.device_list.selection_focus_target() is page.device_list
         page._launch_worker = Mock()
         page._launch_worker.isRunning.return_value = True
         page._stop_scrcpy()

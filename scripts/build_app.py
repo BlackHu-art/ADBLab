@@ -62,6 +62,16 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as error:
         parser.error(str(error))
     commands.append(app_command)
+    if sys.platform == "darwin":
+        # PyInstaller 的命令行不接收自定义 plist 字段。写入用途后只重签最外层，
+        # 保留已逐个签好的 Qt 框架和工具，随后由原有制品检查验证整个签名树。
+        bundle = ROOT / "dist" / f"{args.name}.app"
+        commands.extend((
+            ["/usr/bin/plutil", "-replace", "NSCameraUsageDescription", "-string",
+             "ADBLab 使用系统采集接口预览你选中的 USB iPhone 或 iPad 屏幕。",
+             str(bundle / "Contents" / "Info.plist")],
+            ["/usr/bin/codesign", "--force", "--sign", "-", str(bundle)],
+        ))
     if args.dry_run:
         print(json.dumps(commands, ensure_ascii=True))
         return 0

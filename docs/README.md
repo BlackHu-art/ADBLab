@@ -19,6 +19,7 @@
 | 项目专有术语 | [glossary](project-knowledge/glossary.md) |
 | 环境、运行、翻译资源、打包与版本 | [BUILD_AND_RUN](guides/BUILD_AND_RUN.md) |
 | ADB 执行环境自动适配与独立快速命令 | [ADB_FAST](guides/ADB_FAST.md) |
+| iPhone、iPad 的 USB 识别、驱动与逐台镜像 | [iOS USB 镜像](guides/IOS_USB_MIRROR.md) |
 | 操作结果归属、全文与附件交互、应用诊断 | [OPERATION_RESULTS](guides/OPERATION_RESULTS.md) |
 | 测试选择、隔离、质量工具与注释规范 | [TESTING_GUIDE](guides/TESTING_GUIDE.md) |
 | 协作、授权与修改范围 | [AGENTS.md](../AGENTS.md) |

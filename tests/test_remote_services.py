@@ -14,6 +14,7 @@ from core.adb_bridge import ADBBridge, ADBInputSession
 from core.exec import CommandResult, ProcessRunner
 from core.tasks.supervision import StopDisposition, TaskSupervisor
 from gui.panels.remote_panel import RemotePanel
+from gui.panels.remote_panel_ios import IOSMirrors
 from gui.panels.side_panel import SidePanel
 from services.remote import (
     RemoteControlService,
@@ -26,6 +27,13 @@ from services.remote import (
 from services.remote.control_mapping import directional_swipe, notification_swipe
 
 _TEST_ADB = ""
+
+
+def _android_only_panel():
+    """轻量面板保留空的 iOS 会话集合，走真实的跨平台准入判断。"""
+    panel = RemotePanel.__new__(RemotePanel)
+    panel._ios_mirrors = IOSMirrors(None)
+    return panel
 
 
 def test_encoder_probe_device_ownership_is_memory_only_and_released_independently(monkeypatch):
@@ -104,7 +112,7 @@ class _TestSignal:
     ),
 )
 def test_remote_status_badge_matches_selected_device_requirement(devices, text, level):
-    panel = RemotePanel.__new__(RemotePanel)
+    panel = _android_only_panel()
     panel.panel = Mock(selected_devices=devices)
     panel.remote_status_badge = Mock()
 
@@ -173,7 +181,7 @@ def test_remote_selection_change_cancels_queued_input_even_after_reselection():
 
 
 def test_remote_batch_start_snapshots_configs_for_every_selected_device():
-    panel = RemotePanel.__new__(RemotePanel)
+    panel = _android_only_panel()
     panel.task_snapshot = Mock(return_value=None)
     panel.panel = Mock(selected_devices=["device-1", "device-2"])
     panel._process = None
@@ -199,7 +207,7 @@ def test_remote_batch_start_snapshots_configs_for_every_selected_device():
 
 
 def _remote_batch_panel():
-    panel = RemotePanel.__new__(RemotePanel)
+    panel = _android_only_panel()
     panel.task_snapshot = Mock(return_value=None)
     panel.panel = Mock(selected_devices=["device-1", "device-2"])
     panel._target_devices = ("device-1", "device-2")
@@ -1328,7 +1336,7 @@ def test_remote_panel_launch_failure_returns_controls_to_idle():
 
 
 def test_remote_panel_worker_start_failure_returns_to_idle():
-    panel = RemotePanel.__new__(RemotePanel)
+    panel = _android_only_panel()
     panel.task_snapshot = Mock(return_value=None)
     panel._process = None
     panel._launch_worker = None
@@ -2620,8 +2628,7 @@ def test_remote_panel_controls_follow_full_session_state(qt_application):
     try:
         remote = side_panel._ensure_tab_loaded(2)
 
-        assert remote.btn_start.isEnabled() is True
-        assert remote.btn_start.text() == "选择设备"
+        assert remote.device_list.selection_focus_target() is remote.device_list
         assert remote.btn_stop.isEnabled() is False
         assert not remote.device_list.rows
 
@@ -2632,7 +2639,6 @@ def test_remote_panel_controls_follow_full_session_state(qt_application):
         side_panel.set_selected_devices(["device-1"])
         remote.update_action_states()
 
-        assert remote.btn_start.isEnabled() is True
         row = remote.device_list.rows["device-1"]
         assert row.operation_button.isEnabled() and row.action == "start"
 
@@ -2642,26 +2648,22 @@ def test_remote_panel_controls_follow_full_session_state(qt_application):
         ))
         remote._device_sessions = {"device-1": session}
         remote._set_session_state(RemotePanel._SESSION_STARTING)
-        assert remote.btn_start.isEnabled() is False
         assert remote.btn_stop.isEnabled() is True
         assert row.operation_button.isEnabled() and row.action == "stop"
 
         session.state = "ready"
         session.resource_owned = True
         remote._set_session_state(RemotePanel._SESSION_RUNNING)
-        assert remote.btn_start.isEnabled() is False
         assert remote.btn_stop.isEnabled() is True
         assert row.operation_button.isEnabled() and row.action == "stop"
 
         remote._set_session_state(RemotePanel._SESSION_STOPPING)
-        assert remote.btn_start.isEnabled() is False
         assert remote.btn_stop.isEnabled() is False
         assert not row.operation_button.isEnabled()
 
         session.state = "stopped"
         session.resource_owned = False
         remote._set_session_state(RemotePanel._SESSION_IDLE)
-        assert remote.btn_start.isEnabled() is True
         assert remote.btn_stop.isEnabled() is False
         assert row.operation_button.isEnabled() and row.action == "start"
     finally:
@@ -2784,7 +2786,7 @@ def test_remote_background_preflight_reports_missing_executable():
 
 
 def test_remote_panel_start_ignores_shortcut_while_stopping_after_worker_exits():
-    panel = RemotePanel.__new__(RemotePanel)
+    panel = _android_only_panel()
     panel._target_devices = ["device-under-stop"]
     panel._session_state = RemotePanel._SESSION_STOPPING
     panel._process = None

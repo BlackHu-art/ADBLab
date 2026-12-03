@@ -22,6 +22,15 @@ class CloseController:
     def __init__(self, frame):
         self._frame = frame
 
+    def _shutdown_budget_seconds(self) -> float:
+        """为自有 iOS 触控会话释放和 Windows 串行 USB 恢复预留退出时间。"""
+        base = max(0.0, float(self._frame.SHUTDOWN_DEADLINE_SECONDS))
+        remote = getattr(getattr(self._frame, "left_panel", None), "remote_panel", None)
+        budget = getattr(remote, "ios_restore_budget_seconds", None)
+        restore = budget() if callable(budget) else 0.0
+        # 监督器把总时间的七成用于优雅退出。预留原有预算和足够的 USB 恢复时间。
+        return base + 1.5 * restore if isinstance(restore, (int, float)) and restore > 0 else base
+
     def handle_close_event(self, event):
         """启动异步关闭，只在资源停止和最终状态落盘完成后接受事件。"""
         self._frame._unbind_window_screen()
@@ -40,15 +49,13 @@ class CloseController:
         # 选框的嵌套事件循环可在后台关闭任务启动前返回；同步封结果准入，
         # 让 Controller 在选择返回后停止续发任务，不等待资源清理线程。
         self._frame.adb_controller.action_results.close()
-        self._frame._shutdown_deadline_at = time.monotonic() + max(
-            0.0,
-            float(self._frame.SHUTDOWN_DEADLINE_SECONDS),
-        )
+        budget = self._shutdown_budget_seconds()
+        self._frame._shutdown_deadline_at = time.monotonic() + budget
         self._frame.log_service.log(
             "DEBUG",
             (
                 "application shutdown requested: "
-                f"deadline_seconds={float(self._frame.SHUTDOWN_DEADLINE_SECONDS):.1f}"
+                f"deadline_seconds={budget:.1f}"
             ),
         )
         self._frame.setWindowTitle(tr("ADBLab - Closing..."))
@@ -79,6 +86,7 @@ class CloseController:
         """按扫描、面板、内嵌会话和 Controller 顺序注册关闭资源。"""
         supervisor = self._frame.task_supervisor.supervisor
         for attribute, kind in (
+            ("_ios_discovery", "ios_usb_discovery"),
             ("_installer_update", "installer_download"),
             ("_installer_handoff", "installer_handoff_prepare"),
         ):
@@ -244,6 +252,12 @@ class CloseController:
 
     def _prepare_ui_for_shutdown(self):
         """先停止界面定时器并断开生产者信号，再广播资源停止请求。"""
+        ios_discovery = getattr(self._frame, "_ios_discovery", None)
+        if ios_discovery is not None:
+            try:
+                ios_discovery.stop()
+            except RuntimeError as exc:
+                self._record_shutdown_failure("ios_discovery_preparation", exc)
         task_feedback = getattr(self._frame, "_task_feedback", None)
         if task_feedback is not None:
             try:

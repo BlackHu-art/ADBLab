@@ -52,6 +52,7 @@ def _run_entry(argv: list[str]) -> int:
     except InstallationUnavailable as error:
         cli = bool(argv and argv[0] in {
             "--adblab-native-launch", "--mobileperf-worker", "--startup-splash", "--self-check",
+            "--ios-mirror-worker",
         })
         _report_installation_unavailable(error, cli=cli)
         return 73
@@ -97,6 +98,13 @@ def _dispatch_cli(argv: list[str]) -> int | None:
         from core.native_launcher import launch
 
         return launch(argv[1:])
+    if argv[0] == "--ios-mirror-worker":
+        from core.worker_stdio import prepare_worker_stdio
+
+        prepare_worker_stdio(with_input=True)
+        from gui.workers.ios_mirror_preview import run_worker
+
+        return run_worker()
     if argv[0] == "--mobileperf-worker":
         return _run_mobileperf_worker(argv[1:])
     if argv[0] == "--startup-splash":
@@ -215,6 +223,7 @@ def _self_check_packaging() -> int:
     check("resource:icon.ico", Path(resource_path("icon.ico")).is_file())
     check("resource:resources", Path(resource_path("resources")).is_dir())
     for relative_path in (
+        "services/remote/ios_native/hid_worker.py",
         "resources/icons",
         "resources/icons/LICENSE.txt",
         "resources/images/gallery_header.png",

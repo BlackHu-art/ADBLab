@@ -8362,5 +8362,181 @@ If shutdown or saving fails, the installer will not run. The downloaded installe
             <source>API 级别</source>
             <translation>API level</translation>
         </message>
+        <message>
+            <source>设备标识无效，请刷新设备列表。</source>
+            <translation>Invalid device identifier. Refresh the device list.</translation>
+        </message>
+        <message>
+            <source>当前平台不支持 iOS USB 镜像。</source>
+            <translation>iOS USB mirroring is unavailable on this platform.</translation>
+        </message>
+        <message>
+            <source>缺少 iOS 镜像组件，请检查平台安装说明。</source>
+            <translation>The iOS mirroring component is missing. Check the setup guide for your platform.</translation>
+        </message>
+        <message>
+            <source>iOS 镜像组件版本或架构不匹配。</source>
+            <translation>The iOS mirroring component has an incompatible version or architecture.</translation>
+        </message>
+        <message>
+            <source>请允许当前启动程序使用相机，然后重试镜像。</source>
+            <translation>Allow camera access for the app you launched, then retry mirroring.</translation>
+        </message>
+        <message>
+            <source>未找到这台设备的屏幕，请解锁设备、信任电脑后重试。</source>
+            <translation>Screen unavailable. Unlock the device, trust this computer, and try again.</translation>
+        </message>
+        <message>
+            <source>请检查 Apple USB 支持和镜像采集驱动。</source>
+            <translation>Check Apple USB support and the mirroring capture driver.</translation>
+        </message>
+        <message>
+            <source>此设备正在被其他采集程序使用。</source>
+            <translation>Another capture app is using this device.</translation>
+        </message>
+        <message>
+            <source>等待设备首帧超时，请检查连接和采集权限。</source>
+            <translation>Timed out waiting for video. Check the connection and capture permission.</translation>
+        </message>
+        <message>
+            <source>镜像采集失败，请检查设备连接后重试。</source>
+            <translation>Mirroring failed. Check the device connection and try again.</translation>
+        </message>
+        <message>
+            <source>镜像资源释放失败，请检查设备连接后重试。</source>
+            <translation>Could not release the mirroring session. Check the connection and try again.</translation>
+        </message>
+        <message>
+            <source>Android {android} 台 · iPhone / iPad {ios} 台</source>
+            <translation>Android: {android} · iPhone / iPad: {ios}</translation>
+        </message>
+        <message>
+            <source>Android 设备请允许 USB 调试，iPhone 或 iPad 请解锁并信任此电脑。</source>
+            <translation>Allow USB debugging on Android, or unlock your iPhone or iPad and trust this computer.</translation>
+        </message>
+        <message>
+            <source>iOS 识别需要 libimobiledevice 工具。</source>
+            <translation>Install libimobiledevice tools to discover iOS devices.</translation>
+        </message>
+        <message>
+            <source>信任状态待确认</source>
+            <translation>Trust status unknown</translation>
+        </message>
+        <message>
+            <source>在屏幕镜像中查看设备</source>
+            <translation>Show device in Screen Mirroring</translation>
+        </message>
+        <message>
+            <source>已信任</source>
+            <translation>Trusted</translation>
+        </message>
+        <message>
+            <source>暂时无法发现 iOS 设备。请检查 USB 连接和 Apple 移动设备服务，然后刷新。</source>
+            <translation>iOS discovery is unavailable. Check the USB connection and Apple Mobile Device Service, then refresh.</translation>
+        </message>
+        <message>
+            <source>请解锁设备</source>
+            <translation>Unlock the device</translation>
+        </message>
+        <message>
+            <source>请解锁设备并信任此电脑</source>
+            <translation>Unlock the device and trust this computer</translation>
+        </message>
+        <message>
+            <source>连接第一台设备</source>
+            <translation>Connect your first device</translation>
+        </message>
+        <message>
+            <source>Apple 设备</source>
+            <translation>Apple device</translation>
+        </message>
+        <message>
+            <source>查看窗口</source>
+            <translation>Show window</translation>
+        </message>
+        <message>
+            <source>暂不可用</source>
+            <translation>Unavailable</translation>
+        </message>
+        <message>
+            <source>等待授权</source>
+            <translation>Waiting for authorization</translation>
+        </message>
+        <message>
+            <source>请检查 Apple USB 设备连接后刷新</source>
+            <translation>Check the Apple USB connection, then refresh</translation>
+        </message>
+        <message>
+            <source>此设备的系统按键暂不可用，仍可继续使用屏幕手势。</source>
+            <translation>System buttons are unavailable on this device. You can still use screen gestures.</translation>
+        </message>
+        <message>
+            <source>Android 设备仅录制，iOS 设备将在独立窗口打开镜像</source>
+            <translation>Android devices will only record. iOS devices will open in separate mirror windows.</translation>
+        </message>
+        <message>
+            <source>复制截图</source>
+            <translation>Copy screenshot</translation>
+        </message>
+        <message>
+            <source>未能复制截图，请在画面更新后重试。</source>
+            <translation>Couldn’t copy the screenshot. Try again after the picture updates.</translation>
+        </message>
+        <message>
+            <source>部分机型在 USB 投屏时会将媒体音量固定为 100%。</source>
+            <translation>Some devices lock media volume at 100% during USB mirroring.</translation>
+        </message>
+        <message>
+            <source>未能请求手机播放媒体，请检查 iPhoneMirror 的版本和驱动。</source>
+            <translation>Could not request media playback on the phone. Check the iPhoneMirror version and driver.</translation>
+        </message>
+        <message>
+            <source>Android 投屏设置</source>
+            <translation>Android mirroring settings</translation>
+        </message>
+        <message>
+            <source>请只连接这台设备并启动一次镜像，然后再接回其他设备。</source>
+            <translation>Connect only this device and start mirroring once, then reconnect the other devices.</translation>
+        </message>
+        <message>
+            <source>缺少匹配的 iPhoneMirror USB 切换组件，请检查完整安装。</source>
+            <translation>The matching iPhoneMirror USB configuration helper is missing. Check your installation.</translation>
+        </message>
+        <message>
+            <source>型号标识</source>
+            <translation>Model identifier</translation>
+        </message>
+        <message>
+            <source>系统构建号</source>
+            <translation>OS build</translation>
+        </message>
+        <message>
+            <source>正在连接触控…</source>
+            <translation>Connecting touch control…</translation>
+        </message>
+        <message>
+            <source>触控服务启动失败。请解锁设备，并检查开发者信任和 WDA 签名后重试。</source>
+            <translation>Touch control could not start. Unlock the device, check developer trust and WDA signing, then try again.</translation>
+        </message>
+        <message>
+            <source>要点击手机屏幕，请在这台设备上启动专用 WebDriverAgent（端口 18100）。</source>
+            <translation>To tap the screen, start the dedicated WebDriverAgent on this device (port 18100).</translation>
+        </message>
+        <message>
+            <source>此设备的触控服务正在使用中。请结束占用后再点按。</source>
+            <translation>Touch control is in use on this device. End the other session before tapping again.</translation>
+        </message>
+        <message>
+            <source>画面尺寸与设备方向尚未同步，请稍后再点按。</source>
+            <translation>The preview and device orientation are still syncing. Tap again once they match.</translation>
+        </message>
+        <message>
+            <source>未能确认这次点按。请检查手机画面和 USB 连接。</source>
+            <translation>The tap could not be confirmed. Check the device screen and USB connection.</translation>
+        </message>
+        <message>
+            <source>触控连接不可用。请确认 Apple 移动设备服务仍能通过 USB 识别这台设备。</source>
+            <translation>Touch control is unavailable. Check that Apple Mobile Device Service can still see this device over USB.</translation>
+        </message>
     </context>
 </TS>

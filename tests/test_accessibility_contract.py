@@ -206,7 +206,7 @@ def visible_remote_shortcuts(qt_application, monkeypatch):
     monkeypatch.setattr("models.device_store.DeviceStore.get_basic_devices_info", lambda: [])
     start, stop = Mock(), Mock()
     monkeypatch.setattr(RemotePanel, "_start_scrcpy", start)
-    monkeypatch.setattr(RemotePanel, "_stop_scrcpy", stop)
+    monkeypatch.setattr(RemotePanel, "_stop_all_mirrors", stop)
     panel = SidePanel()
     remote = panel._ensure_tab_loaded(2)
     remote.set_target_devices(["demo-first", "demo-second"])
@@ -220,8 +220,9 @@ def visible_remote_shortcuts(qt_application, monkeypatch):
     window.resize(1000, 800)
     window.show()
     window.activateWindow()
-    remote.btn_start.setFocus()
-    wait_until(qt_application, lambda: remote.btn_start.hasFocus())
+    row_action = remote.device_list.rows["demo-first"].operation_button
+    row_action.setFocus()
+    wait_until(qt_application, row_action.hasFocus)
     try:
         yield remote, view, stack, other, start, stop
     finally:
@@ -246,7 +247,10 @@ def test_remote_stop_shortcut_remains_available_when_start_is_disabled(
     qt_application, visible_remote_shortcuts,
 ):
     remote, _view, _stack, _other, start, stop = visible_remote_shortcuts
-    remote.btn_start.setEnabled(False)
+    remote.set_connected_devices(["demo-first", "demo-second"])
+    remote.set_target_devices([])
+    assert len(remote.device_list.rows) == 2
+    assert all(not row.operation_button.isEnabled() for row in remote.device_list.rows.values())
     target = remote.device_list.selection_focus_target()
     target.setFocus()
     wait_until(qt_application, target.hasFocus)
@@ -272,7 +276,8 @@ def test_remote_shortcuts_dispatch_only_while_the_real_page_is_visible(
         )
         qt_application.processEvents()
 
-    press_both(remote.btn_start)
+    row_action = remote.device_list.rows["demo-first"].operation_button
+    press_both(row_action)
     start.assert_called_once_with()
     stop.assert_called_once_with()
     stack.setCurrentWidget(other)
@@ -281,9 +286,9 @@ def test_remote_shortcuts_dispatch_only_while_the_real_page_is_visible(
     press_both(other)
     assert start.call_count == stop.call_count == 1
     stack.setCurrentWidget(view)
-    remote.btn_start.setFocus()
-    wait_until(qt_application, remote.btn_start.hasFocus)
-    press_both(remote.btn_start)
+    row_action.setFocus()
+    wait_until(qt_application, row_action.hasFocus)
+    press_both(row_action)
     assert start.call_count == stop.call_count == 2
 
     shortcuts = view.findChildren(QShortcut)

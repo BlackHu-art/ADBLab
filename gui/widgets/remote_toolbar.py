@@ -93,6 +93,60 @@ _MORE_GROUPS = (
 )
 
 
+RAIL_WIDTH_PADDING = 12
+
+
+def dock_geometry(
+    window: tuple[int, int, int, int], work: tuple[int, int, int, int],
+    size: tuple[int, int], *, gap: int = 0, inset: int = 0,
+) -> tuple[int, int, int, int]:
+    """默认沿镜像右侧贴边且顶部对齐；空间不足改左侧或约束到工作区内。"""
+    x, y, width, _height = window
+    left, top, available_width, available_height = work
+    tool_width, tool_height = size
+    right, bottom = left + available_width, top + available_height
+    if x + width + gap + tool_width <= right:
+        target_x = x + width + gap
+    elif x - gap - tool_width >= left:
+        target_x = x - gap - tool_width
+    else:
+        target_x = right - tool_width - gap
+    target_x = max(left, min(target_x, right - tool_width))
+    target_y = max(top, min(y + inset, bottom - tool_height))
+    return target_x, target_y, tool_width, tool_height
+
+
+def configure_remote_rail(layout: QVBoxLayout, indicator: QLabel) -> None:
+    """两端投屏使用相同的顶部标记、紧凑按钮间距和轨道留白。"""
+    layout.setContentsMargins(5, 7, 5, 7)
+    layout.setSpacing(4)
+    indicator.setObjectName("remoteToolbarIndicator")
+    indicator.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    indicator.setFixedHeight(12)
+    layout.addWidget(indicator)
+
+
+def remote_rail_style(background: str) -> str:
+    """按宿主实际材质生成投屏轨道、操作按钮及键盘焦点的共用样式。"""
+    color = BaseStyles.color
+    return f"""
+        QWidget#remoteToolbar, QWidget#iosPreviewControls {{
+            background: {background}; border: 1px solid {color("BORDER_COLOR")};
+            border-radius: 10px; }}
+        QLabel#remoteToolbarIndicator {{ color: {color("BORDER_FOCUS")};
+            background: transparent; border: none; }}
+        QToolButton, QPushButton {{ color: {color("TEXT_PRIMARY")}; background: transparent;
+            border: 1px solid transparent; border-radius: 6px; padding: 4px; }}
+        QToolButton:hover, QPushButton:hover {{ background: {color("BUTTON_HOVER")};
+            border-color: {color("BORDER_COLOR")}; }}
+        QToolButton:pressed, QPushButton:pressed {{ background: {color("BUTTON_PRESSED")}; }}
+        QToolButton[adblabKeyboardFocus="true"]:focus,
+        QToolButton[remoteKeyboardFocus="true"]:focus,
+        QPushButton[remoteKeyboardFocus="true"]:focus {{ border-color: {color("BORDER_FOCUS")}; }}
+        QToolButton:disabled, QPushButton:disabled {{ color: {color("TEXT_DISABLED")}; }}
+    """
+
+
 def _paint_floating_surface(widget: QWidget) -> None:
     """透明顶层显式绘制 QSS 表面，保留主题底色且不填满四角透明区域。"""
     option = QStyleOption()
@@ -264,7 +318,14 @@ class _PowerButton(QToolButton):
         return super().event(event)
 
 
-class RemoteToolbar(QWidget):
+class RemoteToolbarSurface(QWidget):
+    """以相同方式为独立工具窗绘制圆角底面与透明四角。"""
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        _paint_floating_surface(self)
+
+
+class RemoteToolbar(RemoteToolbarSurface):
     """单个会话的紧凑操作入口，不查询设备或管理 scrcpy 窗口。
 
     调用方负责按固定会话目标解释信号，并提供不含设备标识的友好标签。侧栏初始不可用；
@@ -308,17 +369,12 @@ class RemoteToolbar(QWidget):
             outer.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
             outer.addWidget(self._rail, 0, Qt.AlignmentFlag.AlignTop)
         layout = QVBoxLayout(self._rail)
-        layout.setContentsMargins(5, 7, 5, 7)
-        layout.setSpacing(4)
         self._indicator = _DragHandle("•", self._rail) if portable else QLabel("•", self)
-        self._indicator.setObjectName("remoteToolbarIndicator")
-        self._indicator.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._indicator.setFixedHeight(12)
+        configure_remote_rail(layout, self._indicator)
         if portable:
             self._indicator.setCursor(Qt.CursorShape.OpenHandCursor)
             self._indicator.setToolTip(self._target_label)
             self._indicator.setAccessibleName(tr("设备操作"))
-        layout.addWidget(self._indicator)
         self._common_buttons = []
         for command in _COMMON:
             button = self._make_button(command, self._rail, compact=True)
@@ -665,7 +721,7 @@ class RemoteToolbar(QWidget):
         for button in (*self._common_buttons, self._more_button):
             button.setFixedSize(height, height)
         self._collapse_button.setFixedSize(20 if self._collapsed else height, height)
-        self._rail.setFixedWidth(32 if self._collapsed else height + 12)
+        self._rail.setFixedWidth(32 if self._collapsed else height + RAIL_WIDTH_PADDING)
         for _command, button in self._commands.values():
             if isinstance(button, QPushButton):
                 button.setFixedHeight(max(height, button.minimumSizeHint().height()))
@@ -684,8 +740,6 @@ class RemoteToolbar(QWidget):
         toolbar_background = mica_background if self.isMicaEffectEnabled() else background
         popup_background = mica_background if self._popup.isMicaEffectEnabled() else background
         border = BaseStyles.color("BORDER_COLOR")
-        hover = BaseStyles.color("BUTTON_HOVER")
-        pressed = BaseStyles.color("BUTTON_PRESSED")
         accent = BaseStyles.color("BORDER_FOCUS")
         # 展开态轻染当前强调色；不借用固定蓝色的全局文本选区颜色。
         selection = QColor(accent)
@@ -693,30 +747,18 @@ class RemoteToolbar(QWidget):
         selected = (
             f"rgba({selection.red()}, {selection.green()}, {selection.blue()}, {selection.alpha()})"
         )
-        disabled = BaseStyles.color("TEXT_DISABLED")
         scroll_background = BaseStyles.color("SCROLLBAR_BG")
         scroll_handle = BaseStyles.color("SCROLLBAR_HANDLE")
         scroll_hover = BaseStyles.color("SCROLLBAR_HANDLE_HOVER")
-        style = f"""
-        QWidget#remoteToolbar {{
-            background: {toolbar_background}; border: 1px solid {border}; border-radius: 10px;
-        }}
+        style = remote_rail_style(toolbar_background) + f"""
         QFrame#remoteToolbarPopup {{
             background: {popup_background}; border: 1px solid {border}; border-radius: 10px;
         }}
         QLabel {{ color: {foreground}; background: transparent; border: none; }}
         QLabel#remoteToolbarTarget, QLabel#remoteToolbarGroup {{ color: {secondary}; }}
-        QLabel#remoteToolbarIndicator {{ color: {accent}; }}
-        QToolButton, QPushButton {{ color: {foreground}; background: transparent;
-            border: 1px solid transparent; border-radius: 6px; padding: 4px; }}
         QToolButton#remoteToolbarCollapse {{ padding: 0; }}
         QPushButton {{ text-align: left; padding: 4px 9px; border-color: {border}; }}
-        QToolButton:hover, QPushButton:hover {{ background: {hover}; border-color: {border}; }}
-        QToolButton:pressed, QPushButton:pressed {{ background: {pressed}; }}
         QToolButton#remoteToolbarMore:checked {{ background: {selected}; }}
-        QToolButton[remoteKeyboardFocus="true"]:focus,
-        QPushButton[remoteKeyboardFocus="true"]:focus {{ border-color: {accent}; }}
-        QToolButton:disabled, QPushButton:disabled {{ color: {disabled}; }}
         QScrollArea, QScrollArea > QWidget > QWidget {{
             background: {popup_background}; border: none;
         }}
@@ -771,9 +813,6 @@ class RemoteToolbar(QWidget):
         elif event.type() == QEvent.Type.ApplicationDeactivate:
             self.dismiss_popup()
         return super().eventFilter(watched, event)
-
-    def paintEvent(self, event: QPaintEvent) -> None:
-        _paint_floating_surface(self)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if self._portable and event.key() == Qt.Key.Key_Escape and self._popup.isVisible():

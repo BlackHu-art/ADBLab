@@ -905,29 +905,8 @@ class RemotePanelScrcpy:
         running = state == RemotePanel._SESSION_RUNNING
         self._frame._running = running
 
-        btn_start = getattr(self._frame, "btn_start", None)
         btn_stop = getattr(self._frame, "btn_stop", None)
-        try:
-            selected_devices = self._frame.selected_devices
-        except AttributeError:
-            selected_devices = None
-        can_start = (
-            not getattr(self._frame, "_closing", False)
-            and state != RemotePanel._SESSION_STOPPING
-            and (selected_devices is None or bool(selected_devices))
-        )
         sessions = getattr(self._frame, "_device_sessions", None)
-        if sessions is None:
-            can_start = can_start and state == RemotePanel._SESSION_IDLE
-        elif selected_devices is not None:
-            can_start = can_start and any(
-                device not in sessions or (
-                    sessions[device].state in {"failed", "stopped"}
-                    and not sessions[device].resource_owned
-                )
-                for device in selected_devices
-            )
-        self._frame._set_button_enabled(btn_start, can_start)
         self._frame._set_button_enabled(
             btn_stop,
             state in {RemotePanel._SESSION_STARTING, RemotePanel._SESSION_RUNNING},

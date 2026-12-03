@@ -12,6 +12,13 @@
 
 | 日期 | 主题 | 接续提示 |
 | --- | --- | --- |
+| 2026-12-03 | [iOS 侧栏对齐安卓、复制截图与手机媒体音量](2026-12-03/ios-media-volume-sidebar-clipboard-memory-2026-12-03.md) | 两种平台共用投屏工具栏样式；XR 的手机音量随采集输出方式变化 |
+| 2026-12-03 | [iOS 预览响应、主页横条与设备侧栏](2026-12-03/ios-mirror-controls-latency-memory-2026-12-03.md) | XR 已验即时显示与主页横条；Android 参数按所选平台显示 |
+| 2026-12-03 | [iOS 单指手势与投屏设置排版](2026-12-03/ios-gestures-and-mirror-layout-memory-2026-12-03.md) | XR 已验证 HID 长按与拖滑；投屏标题与编码同排，沿用原预设控件 |
+| 2026-12-02 | [iOS HID 优先、可见画面延迟与两页勾选](2026-12-02/ios-hid-latency-and-selection-memory-2026-12-02.md) | XR 实测 HID 与 USB 画面可共存；概览与远控共用 iOS 投屏选择 |
+| 2026-12-02 | [iOS 镜像黑边与触控冷启动](2026-12-02/ios-mirror-fit-and-touch-start-memory-2026-12-02.md) | 普通窗口按视频自适应；已登记的 Mac 从设备行自动启动专用 WDA |
+| 2026-12-02 | [iOS 设备信息与镜像窗口点按](2026-12-02/ios-device-info-and-touch-memory-2026-12-02.md) | 设备卡使用同一份硬件读数；iOS 点按使用设备端口 18100 的专用 WDA |
+| 2026-12-02 | [iOS USB 发现与逐台镜像](2026-12-02/ios-usb-mirroring-memory-2026-12-02.md) | Mac 单机真机启停和重开已验证，Windows 实机与双机验收待做 |
 | 2026-12-02 | [投屏设置对齐和开合图标](2026-12-02/remote-settings-alignment-memory-2026-12-02.md) | 宽窗画质预设保留在原页头位置，旋钮和开关按各自列对齐 |
 | 2026-12-01 | [远控五项参数使用分段档位旋钮](2026-12-01/remote-segmented-dials-memory-2026-12-01.md) | 参考稿已接入正式界面，连续调档从当前高亮位置续播 |
 | 2026-12-01 | [远控设备和投屏设置的六项检查修复](2026-12-01/remote-review-fixes-memory-2026-12-01.md) | 详情首次展开后创建，窄窗锁定和编码说明、强调色、Tab 与旋钮辅助读数已修正；六种外观供选 |

@@ -10,28 +10,8 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QWidget
 
-from gui.widgets.remote_toolbar import RemoteToolbar
+from gui.widgets.remote_toolbar import RemoteToolbar, dock_geometry
 from services.remote.window_tracking import create_window_tracker
-
-
-def dock_geometry(
-    window: tuple[int, int, int, int], work: tuple[int, int, int, int],
-    size: tuple[int, int], *, gap: int = 0, inset: int = 0,
-) -> tuple[int, int, int, int]:
-    """默认沿镜像右侧贴边且顶部对齐；空间不足改左侧或约束到工作区内。"""
-    x, y, width, _height = window
-    left, top, available_width, available_height = work
-    tool_width, tool_height = size
-    right, bottom = left + available_width, top + available_height
-    if x + width + gap + tool_width <= right:
-        target_x = x + width + gap
-    elif x - gap - tool_width >= left:
-        target_x = x - gap - tool_width
-    else:
-        target_x = right - tool_width - gap
-    target_x = max(left, min(target_x, right - tool_width))
-    target_y = max(top, min(y + inset, bottom - tool_height))
-    return target_x, target_y, tool_width, tool_height
 
 
 @dataclass

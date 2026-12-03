@@ -598,3 +598,39 @@ def test_task_page_is_owned_when_its_gallery_constructor_fails(
     wait_until(qt_application, lambda: aborted.count() == 1)
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     assert all(not isValid(widget) for widget in unmounted)
+
+
+def test_abort_waits_for_ios_scan_before_destroying_window(startup, qt_application, monkeypatch):
+    """已启动的 USB 查询仍拥有线程，窗口中止不得越过该线程的返回。"""
+    from gui.workers import ios_discovery
+    from services.devices.ios_discovery import IOSDiscoverySnapshot
+
+    entered = threading.Event()
+    release = threading.Event()
+    cancelled_at_return = []
+
+    def scan(cancelled):
+        entered.set()
+        release.wait(3)
+        cancelled_at_return.append(cancelled())
+        return IOSDiscoverySnapshot("ready")
+
+    monkeypatch.setattr(ios_discovery, "discover_ios_devices", scan)
+    create, _bootstrap, _detection, _controllers = startup
+    frame = create()
+    if frame._ios_discovery is None:
+        frame._ios_discovery = ios_discovery.IOSDiscoveryMonitor(frame)
+    monitor = frame._ios_discovery
+    monitor.request_refresh()
+    try:
+        assert entered.wait(1)
+        aborted = QSignalSpy(frame.startup_aborted)
+        snapshots = QSignalSpy(monitor.snapshot_ready)
+        frame.abort_startup()
+        qt_application.processEvents()
+        assert aborted.count() == 0
+        release.set()
+        wait_until(qt_application, lambda: aborted.count() == 1)
+        assert snapshots.count() == 0 and cancelled_at_return == [True]
+    finally:
+        release.set()

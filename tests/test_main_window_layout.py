@@ -1241,9 +1241,9 @@ def test_remote_workspace_uses_shared_multi_selection_and_keeps_running_targets(
         qt_application.processEvents()
         assert remote.selected_devices == []
         assert remote.category_stack.current_key == "mirroring"
-        assert remote.btn_start.isHidden()
-        assert remote.btn_start.isEnabled()
-        assert remote.btn_start.text() == "选择设备"
+        devices = remote.device_list
+        assert not devices.rows["device-1"].operation_button.isEnabled()
+        assert devices.selection_focus_target() is devices.rows["device-1"].check_box
         assert remote.remote_status_badge.text() == "未选择"
 
         bar = frame._global_device_bar
@@ -1251,14 +1251,14 @@ def test_remote_workspace_uses_shared_multi_selection_and_keeps_running_targets(
         remote._start_scrcpy()
         qt_application.processEvents()
         assert not bar.is_selector_expanded
-        devices = remote.device_list
         assert frame.focusWidget() is devices.rows["device-1"].check_box
         assert remote.selected_devices == []
         start_scrcpy.assert_not_called()
         for row in devices.rows.values():
             row.check_box.click()
         assert remote.selected_devices == ["device-1", "device-2"]
-        assert remote.btn_start.isVisible() and remote.btn_start.isEnabled()
+        assert all(row.operation_button.isVisibleTo(page) and row.operation_button.isEnabled()
+                   for row in devices.rows.values())
         assert remote.remote_status_badge.text() == "可启动"
         assert bar.session_hint.isHidden()
         assert bar.device_label("device-1") != "device-1"
@@ -1284,8 +1284,7 @@ def test_remote_workspace_uses_shared_multi_selection_and_keeps_running_targets(
         assert remote.parameter_dials["fps"].isEnabled()
         frame._on_devices_updated([])
         assert remote.selected_devices == []
-        assert remote.btn_start.isEnabled()
-        assert remote.btn_start.text() == "选择设备"
+        assert devices.selection_focus_target() is devices
         assert not remote.btn_stop.isEnabled()
         assert remote.remote_status_badge.text() == "未选择"
         bar.collapse_selector()

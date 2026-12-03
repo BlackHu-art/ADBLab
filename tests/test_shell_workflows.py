@@ -56,7 +56,7 @@ def test_home_remote_card_opens_existing_page_and_preserves_targets(
     assert frame.navigationInterface.panel.currentItem() is (
         frame.navigationInterface.widget("remotePage")
     )
-    assert remote.btn_start.isVisibleTo(frame)
+    assert remote.device_list.isVisibleTo(frame)
     assert frame.left_panel.remote_panel is remote
     assert frame.left_panel.selected_devices == selected_devices
     assert remote.selected_devices == selected_devices

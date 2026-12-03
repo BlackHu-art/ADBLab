@@ -97,3 +97,40 @@ AAPT2 源码，也不要求终端用户安装 Android SDK 或 Java。
 [ChkBugReport](https://github.com/sonyxperiadev/ChkBugReport) 项目。当前仓库尚未保存能与该
 预编译 JAR 精确对应的官方许可文本和源码版本，因此不能把它标记为已完成分发合规；该缺口记录在
 [`RISKS_AND_DEBT.md`](docs/project-knowledge/RISKS_AND_DEBT.md)，发布前必须闭环。
+
+## iOS USB 设备工具与可选 Windows 镜像后端
+
+iOS 发现调用运行环境中已安装的 [libimobiledevice](https://github.com/libimobiledevice/libimobiledevice)
+命令行工具。Windows x64 镜像适配器通过
+[iPhoneMirror v1.8.5-pre7 的公开原生接口](https://github.com/RayrenSX/iPhoneMirror/blob/v1.8.5-pre7/src/Core/include/iPhoneMirror/CoreApi.h)
+使用用户提供的核心库。该项目采用 [GPL-3.0-only](https://github.com/RayrenSX/iPhoneMirror/blob/v1.8.5-pre7/LICENSE)。
+现行构建未收集第三方采集 DLL、Apple 软件或 USB 驱动。打算一并分发时须按选定版本核验源码、许可证、
+随附依赖及驱动的分发条件。配置方法见 [iOS USB 镜像](docs/guides/IOS_USB_MIRROR.md)。
+
+## AppleDB 机型名称
+
+iPhone 与 iPad 的离线机型对照表提取自 [AppleDB 的设备记录](https://github.com/littlebyteorg/appledb/tree/35118e4e010a0fa53170b0b378a0272553e681d8/deviceFiles)，保留已发售机型的产品标识与名称，并合并同一机型的地区、网络和存储版本名称。原始数据采用 [MIT 许可](https://github.com/littlebyteorg/appledb/blob/35118e4e010a0fa53170b0b378a0272553e681d8/LICENSE)。
+
+```text
+MIT License
+
+Copyright (c) 2022 emiyl
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

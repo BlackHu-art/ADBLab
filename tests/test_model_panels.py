@@ -672,11 +672,10 @@ def test_remote_status_style_does_not_override_global_font():
     assert "font-weight: bold" in style
 
 
-def test_remote_start_stop_buttons_follow_running_state():
+def test_remote_session_lock_and_stop_button_follow_running_state():
     _app = QApplication.instance() or QApplication([])
     owner = QWidget()
     remote = SimpleNamespace(
-        btn_start=PrimaryPushButton(owner),
         btn_stop=PrimaryPushButton(owner),
         _SESSION_IDLE=RemotePanel._SESSION_IDLE,
         workspace_target_lock_changed=Mock(),
@@ -688,17 +687,17 @@ def test_remote_start_stop_buttons_follow_running_state():
     try:
         RemotePanel._set_running(remote, False)
 
-        assert remote.btn_start.isEnabled() is True
+        assert not remote._running
         assert remote.btn_stop.isEnabled() is False
 
         RemotePanel._set_running(remote, True)
 
-        assert remote.btn_start.isEnabled() is False
+        assert remote._running
         assert remote.btn_stop.isEnabled() is True
 
         RemotePanel._set_running(remote, False)
 
-        assert remote.btn_start.isEnabled() is True
+        assert not remote._running
         assert remote.btn_stop.isEnabled() is False
         assert remote.workspace_target_lock_changed.emit.call_args_list == [
             call(False),

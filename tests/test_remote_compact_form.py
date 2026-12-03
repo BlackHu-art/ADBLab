@@ -4,8 +4,8 @@ import pytest
 from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QLabel, QWidget
-from qfluentwidgets import PrimaryPushButton, TransparentPushButton
+from PySide6.QtWidgets import QAbstractButton, QLabel, QWidget
+from qfluentwidgets import TransparentPushButton
 
 from gui.styles import BaseStyles
 from tests.test_remote_layout import _OPTION_ORDER, choose_dial_value, dial_value
@@ -55,6 +55,10 @@ def test_device_list_header_releases_height_after_large_font(compact_remote, qt_
     remote.set_target_devices(["fixture-alpha", "fixture-beta"])
     header = remote.device_list
     label = header.count_label
+    first_row = header.rows["fixture-alpha"]
+    assert header.findChildren(
+        QAbstractButton, options=Qt.FindChildOption.FindDirectChildrenOnly,
+    ) == [remote.btn_stop]
     current = BaseStyles.current_font_config()
     heights = []
     for size in (12, 22, 12):
@@ -62,11 +66,11 @@ def test_device_list_header_releases_height_after_large_font(compact_remote, qt_
                             mono_family=current.mono_family)
         BaseStyles._sync_legacy_values(config)
         typography_manager.apply(config)
-        wait_for_stable_geometry(qt_application, (header, label, remote.btn_start))
-        assert label.isVisibleTo(content) and remote.btn_start.isVisibleTo(content)
+        wait_for_stable_geometry(qt_application, (header, label, first_row))
+        assert label.isVisibleTo(content) and first_row.operation_button.isVisibleTo(content)
         assert label.height() >= label.fontMetrics().height()
         assert header.rect().contains(mapped_rect(label, header))
-        assert_non_overlapping((label, remote.btn_start), header)
+        assert_non_overlapping((label, first_row), header)
         heights.append(mapped_rect(header.rows["fixture-alpha"], header).top())
     assert heights[1] >= heights[0]
     assert heights[2] == heights[0]
@@ -100,7 +104,7 @@ def test_session_actions_span_settings_without_controller_entry(compact_remote):
     assert session_rect.bottom() < settings_rect.top()
     assert session_rect.left() <= settings_rect.left()
     assert session_rect.right() >= settings_rect.right()
-    assert session.isAncestorOf(remote.btn_start)
+    assert session.isAncestorOf(remote.device_list.rows["synthetic-device"].operation_button)
     assert session.isAncestorOf(remote.btn_stop)
     assert not hasattr(remote, "btn_open_controller")
     assert session.isAncestorOf(remote._status_label)
@@ -136,7 +140,6 @@ def test_mirror_actions_reflow_without_controller_entry_or_bottom_section(
     row = remote.device_list.rows["synthetic-device"]
     for width in (292, 420, 780, 1280, 780):
         _resize_feature_viewport(qt_application, remote.panel, remote, scroll, width)
-        assert not remote.btn_start.isVisibleTo(session)
         assert not remote.btn_stop.isVisibleTo(session)
         for button in (row.details_button, row.operation_button):
             assert button.isVisibleTo(content)
@@ -163,7 +166,7 @@ def test_remote_transparent_buttons_only_outline_for_keyboard(
     remote.set_target_devices(["synthetic-device"])
     session = content.findChild(QWidget, "remoteMirrorSession")
     assert not session.property("remoteSectionSurface")
-    assert isinstance(remote.btn_start, PrimaryPushButton)
+    assert isinstance(remote.btn_stop, TransparentPushButton)
     remote.set_device_list_context(
         ["synthetic-device"], ["synthetic-device"],
         {"synthetic-device": {"Hardware": "tensor"}}, {},

@@ -65,10 +65,10 @@ def test_only_individual_device_rows_change_remote_targets(frame, qt_application
     assert frame.left_panel.selected_devices == ["demo-a"]
     QTest.keyClick(second, Qt.Key.Key_Space)
     assert frame.left_panel.selected_devices == ["demo-a", "demo-b"]
-    assert remote.btn_start.isVisibleTo(frame) and remote.btn_start.isEnabled()
+    assert all(row.operation_button.isEnabled() for row in (first_row, second_row))
     QTest.keyClick(first, Qt.Key.Key_Space)
     assert frame.left_panel.selected_devices == ["demo-b"]
-    assert not remote.btn_start.isVisibleTo(frame)
+    assert not first_row.operation_button.isEnabled() and second_row.operation_button.isEnabled()
     assert not bar.is_selector_expanded
 
     frame._open_workspace_feature("apps", "overview")

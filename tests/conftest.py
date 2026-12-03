@@ -26,6 +26,17 @@ def isolated_local_emulator_discovery(monkeypatch):
     monkeypatch.setattr(adb_discovery, "_listening_emulator_ports", lambda: set())
 
 
+@pytest.fixture(autouse=True)
+def isolated_ios_usb_discovery(monkeypatch):
+    """常规窗口测试不接触真实 USB 设备；协议和线程专项使用各自的合成输入。"""
+    from gui.workers import ios_discovery
+    from services.devices.ios_discovery import IOSDiscoverySnapshot
+
+    monkeypatch.setattr(
+        ios_discovery, "discover_ios_devices", lambda _cancelled: IOSDiscoverySnapshot("ready"),
+    )
+
+
 @pytest.fixture
 def isolated_app_settings(tmp_path, monkeypatch):
     """保留真实设置行为，隔离配置、迁移来源、单例和延迟写入生命周期。"""
@@ -185,6 +196,8 @@ _UI_TEST_FILES = frozenset(
         "test_flat_feature_navigation.py",
         "test_device_hub_page.py",
         "test_global_device_context.py",
+        "test_ios_mirror_clipboard.py",
+        "test_ios_preview_geometry.py",
         "test_device_context_bar_presentation.py",
         "test_inline_device_selector.py",
         "test_session_status_bar.py",
