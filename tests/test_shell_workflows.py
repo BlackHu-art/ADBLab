@@ -31,19 +31,21 @@ def frame(qt_application, monkeypatch):
 
 
 @pytest.mark.parametrize("selected_devices", ([], ["demo-a", "demo-b"]))
-def test_home_remote_card_opens_existing_page_and_preserves_targets(
+def test_home_device_card_opens_merged_page_and_preserves_targets(
     frame, qt_application, selected_devices,
 ):
-    """首页必须能直达远程页，无设备也可进入，已有选择不因导航而改变。"""
+    """首页使用单一设备入口，进入概览可直接操作镜像且保留已有勾选。"""
     frame._on_devices_updated(selected_devices)
     frame._global_device_bar.selection_requested.emit(selected_devices)
     frame._on_nav_requested("home")
     qt_application.processEvents()
     home = frame._home_page
-    card = home.tool_cards.get("remote")
-    assert card is not None, "首页常用工具缺少远程控制入口"
+    from gui.pages.home import ActionCard
+
+    assert "remote" not in home.tool_cards
+    card, = (item for item in home.findChildren(ActionCard) if item.accessibleName() == "设备列表")
     assert card.isVisibleTo(frame) and card.isEnabled()
-    assert card.accessibleName() == "远程控制"
+    assert card.accessibleName() == "设备列表"
     remote = frame.left_panel.remote_panel
     assert remote is not None
     card.setFocus(Qt.FocusReason.TabFocusReason)
@@ -52,11 +54,12 @@ def test_home_remote_card_opens_existing_page_and_preserves_targets(
     qt_application.processEvents()
 
     assert frame.stackedWidget.currentWidget() is frame._devices_page
-    assert frame._devices_page.current_route == WorkspaceRoute("devices", "remote")
+    assert frame._devices_page.current_route == WorkspaceRoute("devices", "overview")
     assert frame.navigationInterface.panel.currentItem() is (
-        frame.navigationInterface.widget("remotePage")
+        frame.navigationInterface.widget("devicesPage")
     )
-    assert remote.device_list.isVisibleTo(frame)
+    assert frame._device_hub.isVisibleTo(frame)
+    assert remote.settings_toggle.isVisibleTo(frame)
     assert frame.left_panel.remote_panel is remote
     assert frame.left_panel.selected_devices == selected_devices
     assert remote.selected_devices == selected_devices

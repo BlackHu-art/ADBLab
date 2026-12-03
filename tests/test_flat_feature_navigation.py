@@ -46,9 +46,8 @@ def frame(qt_application):
 @pytest.mark.parametrize(
     ("section", "feature", "key", "title"),
     (
-        ("devices", "overview", "devicesPage", "设备概览"),
+        ("devices", "overview", "devicesPage", "设备列表"),
         ("devices", "files", "filesPage", "文件管理"),
-        ("devices", "remote", "remotePage", "远程控制"),
         ("apps", "manager", "appManagerPage", "应用管理"),
         ("apps", "overview", "appsPage", "应用与诊断"),
         ("apps", "media", "screenshotsPage", "截图与屏幕"),
@@ -620,7 +619,7 @@ def localized_tools(qt_application, monkeypatch, request):
     indirect=["localized_tools"],
 )
 def test_localized_options_preserve_remote_settings_and_system_commands(
-    localized_tools, quality, default_size, recovery, automatic_codec,
+    localized_tools, qt_application, quality, default_size, recovery, automatic_codec,
 ):
     from services.remote.scrcpy_args import build_scrcpy_args
 
@@ -628,8 +627,11 @@ def test_localized_options_preserve_remote_settings_and_system_commands(
     settings.values["scrcpy_codec"] = "h265"
     window._on_devices_updated(["demo-a"])
     window._global_device_bar.selection_requested.emit(["demo-a"])
-    window.navigationInterface.widget("remotePage").click()
+    window.navigationInterface.widget("devicesPage").click()
     remote = window.left_panel._scrcpy_tab
+    from tests.test_responsive_panels import _expand_remote_settings
+
+    _expand_remote_settings(qt_application, remote)
     for preset, maximum, fps, bitrate, buffer in (
         ("Smooth", "1024", "30", "4", "50"),
         ("Balanced", "1280", "30", "8", "20"),
@@ -645,7 +647,8 @@ def test_localized_options_preserve_remote_settings_and_system_commands(
         assert (config.fps, config.bitrate, config.codec, config.buffer) == (
             fps, bitrate, "auto", buffer,
         )
-        assert remote.codec.text() == automatic_codec
+        assert remote.codec.accessibleName() == automatic_codec
+        assert remote.codec.text() and automatic_codec in remote.codec.toolTip()
         assert settings.get("scrcpy_codec") == "h265"
         assert settings.get("scrcpy_preset") == preset
         assert settings.get("scrcpy_maxsize") == config.maxsize

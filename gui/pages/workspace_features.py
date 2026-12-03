@@ -111,7 +111,7 @@ class _NoDevicePage(QWidget):
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Preferred,
         )
-        self.choose_button = PrimaryPushButton(DEVICE_ICON, tr("前往设备概览"), self.card)
+        self.choose_button = PrimaryPushButton(DEVICE_ICON, tr("前往设备列表"), self.card)
         self.choose_button.clicked.connect(self.manage_devices_requested)
 
         layout = QVBoxLayout(self.card)
@@ -140,12 +140,12 @@ class _NoDevicePage(QWidget):
 
         if available:
             self.message_label.setText(
-                tr("请在上方设备选项中明确选择当前查看的一台，或在设备概览中选择操作设备。")
+                tr("请在上方设备选项中明确选择当前查看的一台，或在设备列表中选择操作设备。")
             )
             self.choose_button.setVisible(False)
             return
         self.message_label.setText(
-            tr("当前没有可用设备。请前往设备概览连接或刷新设备，再打开此功能。")
+            tr("当前没有可用设备。请前往设备列表连接或刷新设备，再打开此功能。")
         )
         self.choose_button.setVisible(True)
 
@@ -1087,7 +1087,7 @@ class WorkspaceFeatureHost(QWidget):
         show_close = closable and definition.show_close_action
         self.close_session_button.setVisible(show_close)
         self.close_session_button.setEnabled(show_close and not disposing)
-        # 外置设备栏和设备概览摘要已呈现目标数量，徽标只保留会话相关状态。
+        # 外置设备栏和设备列表摘要已呈现目标数量，徽标只保留会话相关状态。
         self.session_badge.setVisible(
             requires_device or closable or (is_overview and not self._external_device_controls)
         )

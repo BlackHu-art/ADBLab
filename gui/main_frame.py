@@ -22,7 +22,6 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QCloseEvent, QFocusEvent, QRegion, QResizeEvent
 from PySide6.QtWidgets import (
     QApplication,
-    QFrame,
     QVBoxLayout,
     QWidget,
 )
@@ -36,7 +35,6 @@ from qfluentwidgets import (
     NavigationDisplayMode,
     NavigationItemPosition,
     NavigationPanel,
-    SmoothScrollArea,
     setCustomStyleSheet,
 )
 from shiboken6 import isValid
@@ -82,7 +80,7 @@ from gui.task_feedback import TaskFeedbackCoordinator
 from gui.widgets.device_context_bar import DeviceContextBar
 from gui.widgets.frame_animation import FrameAnimation
 from gui.widgets.frameless_resize import FramelessResizeController
-from gui.widgets.layout_settle import settle_responsive_layout, settle_scroll_content_height
+from gui.widgets.layout_settle import settle_responsive_layout
 from gui.widgets.navigation_theme import NavigationThemeToggle
 from gui.widgets.page_transition import PageTransition
 from gui.widgets.responsive_controller import ReflowReason
@@ -109,7 +107,6 @@ from .styles.fluent import (
     font_qss,
     refresh_fluent_widget_style,
     set_fluent_font_rule,
-    use_smooth_scroll,
 )
 from .styles.theme import apply_dark_title_bar
 
@@ -215,7 +212,6 @@ class MainFrame(FluentWindow):
         )
         self._device_scroll_vertical_maximum = 0
         self._device_metadata: dict[str, dict[str, str]] = {}
-        self._device_view_records: dict[str, dict[str, object]] = {}
         self._pending_package_device = ""
         self._package_query_invalidated = False
         self.task_supervisor = QtTaskSupervisor()
@@ -437,6 +433,7 @@ class MainFrame(FluentWindow):
         remote = self.left_panel.remote_panel
         if remote is not None:
             remote.set_ios_devices(records, snapshot.state)
+            self._sync_device_labels()
 
     def _log_adb_environment(self, message: str) -> None:
         """后台诊断经主线程进入诊断记录，源码与打包环境均保留能力和耗时。"""
@@ -1036,24 +1033,6 @@ class MainFrame(FluentWindow):
         self.left_panel.device_widget.setParent(self.left_panel)
         self.left_panel.device_widget.hide()
 
-        device_scroll = use_smooth_scroll(SmoothScrollArea(self))
-        device_scroll.setObjectName("deviceScrollArea")
-        device_scroll.setWidgetResizable(True)
-        device_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        device_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        device_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._device_scroll_area = device_scroll
-        device_scroll.verticalScrollBar().rangeChanged.connect(
-            self._on_device_scroll_range_changed
-        )
-
-        devices_overview = WorkspaceSectionPage(
-            "devicesOverviewPage",
-            self._device_hub,
-            scroll_area=device_scroll,
-            parent=self,
-        )
-
         def build_overview(
             index: int,
             route: str,
@@ -1072,7 +1051,16 @@ class MainFrame(FluentWindow):
         yield WindowStartupStage.APPS_OVERVIEW
         system_overview = build_overview(1, "system")
         yield WindowStartupStage.SYSTEM_OVERVIEW
-        remote_overview = build_overview(2, "remote")
+        # 镜像表单和设备卡共用一个滚动视口，响应式协调器继续观察这一个实际视口。
+        device_scroll, mirror_controls = self.left_panel.take_overview_content(2)
+        if mirror_controls is None:
+            raise RuntimeError("device mirroring controls were not initialized")
+        device_scroll.setObjectName("deviceScrollArea")
+        self._device_scroll_area = device_scroll
+        device_scroll.verticalScrollBar().rangeChanged.connect(self._on_device_scroll_range_changed)
+        devices_overview = WorkspaceSectionPage(
+            "devicesOverviewPage", self._device_hub, scroll_area=device_scroll, parent=self,
+        )
         yield WindowStartupStage.REMOTE_OVERVIEW
 
         apps_panel = self.left_panel.app_panel
@@ -1080,13 +1068,16 @@ class MainFrame(FluentWindow):
         remote_panel = self.left_panel.remote_panel
         if apps_panel is None or system_panel is None or remote_panel is None:
             raise RuntimeError("workspace overview panel was not initialized")
-        for panel in (apps_panel, system_panel, remote_panel):
+        self._device_hub.set_mirror_controls(mirror_controls, remote_panel.settings_toggle)
+        remote_panel.bind_mirror_shortcuts(self._device_hub)
+        remote_panel.settings_reveal.geometry_changed.connect(self._sync_device_reveal_geometry)
+        for panel in (apps_panel, system_panel):
             panel.panel_header.hide()
             panel.category_stack.set_navigation_visible(False)
 
         devices_host = WorkspaceFeatureHost(
             "devices",
-            tr("设备概览"),
+            tr("设备列表"),
             devices_overview,
             self,
         )
@@ -1103,18 +1094,8 @@ class MainFrame(FluentWindow):
             ),
             close_label=tr("关闭文件管理"),
         )
-        devices_host.register_overview_category(
-            "remote",
-            tr("远程控制"),
-            FluentIcon.PROJECTOR,
-            page=remote_overview,
-            requires_device=False,
-            activate=lambda device_id: self._activate_remote_workspace(
-                "mirroring",
-                device_id,
-            ),
-        )
-        devices_host.register_alias("remote-control", "remote")
+        devices_host.register_alias("remote", "overview")
+        devices_host.register_alias("remote-control", "overview")
         yield WindowStartupStage.DEVICES_HOST
 
         apps_host = WorkspaceFeatureHost(
@@ -1234,21 +1215,19 @@ class MainFrame(FluentWindow):
         bar.session_requested.connect(self._choose_global_session)
         bar.close_session_requested.connect(self._close_global_session)
         remote_panel.device_selection_requested.connect(self._show_remote_device_selector)
-        remote_panel.device_targets_requested.connect(self._select_remote_devices)
+        self._device_hub.mirror_operation_requested.connect(remote_panel.request_device_operation)
         self._device_hub.ios_selection_requested.connect(remote_panel.set_ios_selection)
-        remote_panel.device_operations_changed.connect(self._sync_ios_mirror_selection)
+        remote_panel.device_operations_changed.connect(self._sync_mirror_operations)
         self._device_hub.choose_requested.connect(bar.open_picker)
         self._device_hub.connect_requested.connect(self._show_global_connection)
         self._device_hub.refresh_requested.connect(self._request_device_refresh)
-        self._device_hub.selection_requested.connect(
-            self.left_panel.set_selected_devices
-        )
+        self._device_hub.selection_requested.connect(self._select_operation_devices)
         self._device_hub.device_action_requested.connect(self._open_device_tool)
 
         self._devices_page = WorkspaceAreaPage(
             "devicesPage",
             "devices",
-            tr("设备概览"),
+            tr("设备列表"),
             tr("双击设备行选择或取消操作目标，右侧按钮打开该设备工具"),
             devices_host,
             feature_host=devices_host,
@@ -1349,12 +1328,10 @@ class MainFrame(FluentWindow):
         self._workspace_navigation_page_keys: dict[str, str] = {}
         self._workspace_navigation_keys: dict[tuple[str, str], str] = {}
         workspace_navigation = (
-            ("devices", "overview", "devicesPage", DEVICE_ICON, tr("设备概览"),
+            ("devices", "overview", "devicesPage", DEVICE_ICON, tr("设备列表"),
              tr("双击设备行选择或取消操作目标，右侧按钮打开该设备工具")),
             ("devices", "files", "filesPage", FluentIcon.FOLDER, tr("文件管理"),
              tr("浏览、传输和管理当前设备的文件")),
-            ("devices", "remote", "remotePage", FluentIcon.PROJECTOR, tr("远程控制"),
-             tr("屏幕镜像、按键和手势在同一页面操作")),
             ("apps", "manager", "appManagerPage", FluentIcon.APPLICATION, tr("应用管理"),
              tr("查看已安装应用，管理列表中的应用")),
             ("apps", "overview", "appsPage", FluentIcon.CODE, tr("应用与诊断"),
@@ -1468,23 +1445,6 @@ class MainFrame(FluentWindow):
         self._sync_plain_container_palettes()
         self._sync_device_context()
 
-    def _activate_remote_workspace(self, category: str, device_id: str) -> str:
-        """远程页面使用全部已选在线目标，已有镜像的停止归属由面板保存。"""
-
-        panel = self.left_panel.remote_panel
-        if panel is None:
-            return device_id
-        if getattr(self, "_ios_state", ""):
-            panel.set_ios_devices(self._ios_records, self._ios_state)
-        context = self.left_panel.device_context_snapshot()
-        panel.set_connected_devices(
-            list(context.connected_devices) if context.discovery_state == "ready" else [],
-        )
-        panel.set_target_devices(self._remote_operation_devices())
-        panel.category_stack.set_current(category)
-        panel.apply_responsive_width(0)
-        return ""
-
     def _remote_operation_devices(self) -> list[str]:
         """发现状态不可靠时撤销新操作准入，但不停止已有远程会话。"""
         context = self.left_panel.device_context_snapshot()
@@ -1539,10 +1499,10 @@ class MainFrame(FluentWindow):
         remote = self.left_panel.remote_panel
         if remote is not None and isValid(remote):
             if any(snapshot.key == owner_key for snapshot in remote.task_snapshots()):
-                opened = self._open_workspace_feature("devices", "remote")
+                opened = self._open_workspace_feature("devices", "overview")
                 device = remote.task_device(owner_key)
                 if opened and device is not None:
-                    remote.locate_device(device)
+                    self._device_hub.locate_device(device)
                 return opened
         return False
 
@@ -1715,10 +1675,6 @@ class MainFrame(FluentWindow):
         self._navigation_reopen_after_collapse = False
         self._navigation_reopen_requires_wide = False
         self._collapse_navigation_menu_after_switch()
-        remote = self._current_remote_panel()
-        if remote is not None and not self._closing:
-            # 多台设备从隐藏期窄行变为可见宽行后，滚动条应在首次绘制时采用最终行高。
-            settle_scroll_content_height(remote.device_list)
 
     def _on_stacked_page_changed(self, index: int) -> None:
         """统一处理点击导航和历史返回造成的业务宿主页可见性变化。"""
@@ -1758,7 +1714,7 @@ class MainFrame(FluentWindow):
         target: QWidget = self._global_device_bar.targets_button
         remote = self._current_remote_panel()
         if remote is not None:
-            target = remote.device_list.selection_focus_target()
+            target = self._device_hub.selection_focus_target()
         if (focus is not None and (focus is panel or panel.isAncestorOf(focus))
                 and target.isVisible() and target.isEnabled()):
             # Fluent 收起后重挂导航面板会把鼠标焦点自动标成 Tab；先按真实输入
@@ -2036,6 +1992,7 @@ class MainFrame(FluentWindow):
         state = context.discovery_state
         remote = panel.remote_panel
         if remote is not None:
+            remote.set_mirror_discovery_state(state)
             remote.set_connected_devices(connected if state == "ready" else [])
             remote.set_target_devices(self._remote_operation_devices())
         bar = getattr(self, "_global_device_bar", None)
@@ -2085,6 +2042,7 @@ class MainFrame(FluentWindow):
                         apps.set_device_labels(labels)
                     for host in self._workspace_feature_hosts.values():
                         host.performance_sessions.set_device_labels(labels)
+                    self._sync_device_labels()
                 # 展示属性独立投影；仅品牌或版本变化也须更新已展开行，不改任务归属名称。
                 bar.set_device_details({
                     device: {
@@ -2103,18 +2061,14 @@ class MainFrame(FluentWindow):
                     hub.update_device_metadata(record)
             else:
                 hub.set_device_metadata(list(records.values()))
-            # 设备信息按台异步到达；给远控列表完整视图，保留其他设备最近一次的指标。
-            self._device_view_records = (
-                self._device_view_records | records if incremental else records
-            )
-            remote = panel.remote_panel
-            if remote is not None and bar is not None:
-                context = panel.device_context_snapshot()
-                remote.set_device_list_context(
-                    list(context.connected_devices), list(context.selected_devices),
-                    self._device_view_records, bar.device_labels(),
-                    discovery_state=context.discovery_state,
-                )
+
+    def _sync_device_labels(self) -> None:
+        """同名设备卡复用会话的稳定编号；发现排序变化不改变用户看到的目标。"""
+        remote = self.left_panel.remote_panel
+        labels = self._global_device_bar.device_labels()
+        if remote is not None:
+            labels.update(remote.ios_device_labels())
+        self._device_hub.set_device_labels(labels)
 
     def _on_device_info_updated(self, device: str, info: dict) -> None:
         """只保留在线设备的展示字段；补充信息不写入用户配置或缓存唯一标识。"""
@@ -2149,13 +2103,6 @@ class MainFrame(FluentWindow):
     def _open_device_tool(self, section: str, feature: str, device_id: str) -> None:
         """概览快捷入口只接受已选在线目标，多选时保持其他目标不变。"""
 
-        if device_id in getattr(self, "_ios_records", {}):
-            remote = self.left_panel.remote_panel
-            if (self._ios_state == "ready" and (section, feature) == ("devices", "remote")
-                    and remote is not None and device_id in remote.ios_selection
-                    and self._open_workspace_feature("devices", "remote")):
-                remote.locate_device(device_id)
-            return
         context = self.left_panel.device_context_snapshot()
         if context.discovery_state != "ready" or device_id not in context.selected_devices:
             return
@@ -2196,7 +2143,6 @@ class MainFrame(FluentWindow):
             single=requires and host.current_feature != "performance",
             selection_locked=host.is_device_selection_locked(),
             close_scope="session" if requires else "page",
-            show_selector=self._current_remote_panel() is None,
         )
 
     def _select_operation_devices(self, devices: list[str]) -> None:
@@ -2222,9 +2168,9 @@ class MainFrame(FluentWindow):
                 self._choose_global_session(devices[0])
 
     def _current_remote_panel(self):
-        """只为当前远程页面投影镜像状态，后台通知不污染其他页面的操作入口。"""
+        """仅在设备概览可见时提供页内镜像焦点和勾选保护。"""
         host = self._current_feature_host()
-        if host is None or host.section_key != "devices" or host.current_feature != "remote":
+        if host is None or host.section_key != "devices" or host.current_feature != "overview":
             return None
         return self.left_panel.remote_panel
 
@@ -2232,20 +2178,17 @@ class MainFrame(FluentWindow):
         """镜像快捷键缺少目标时，将焦点交给当前页的设备列表。"""
         remote = self._current_remote_panel()
         if remote is not None and not self._closing:
-            remote.locate_device()
+            self._device_hub.focus_device_selection()
 
-    def _sync_ios_mirror_selection(self) -> None:
-        """向概览回传远控确认的勾选和选择锁，不改变 ADB 目标。"""
+    def _sync_mirror_operations(self) -> None:
+        """将会话状态与勾选锁投影到唯一设备列表，保留 Android 和 iOS 各自的目标。"""
         remote = self.left_panel.remote_panel
         if remote is not None:
-            self._device_hub.set_ios_selection(
-                remote.ios_selection, remote.is_mirror_selection_locked(),
+            locked = remote.is_mirror_selection_locked()
+            self._device_hub.set_ios_selection(remote.ios_selection, locked)
+            self._device_hub.set_mirror_operations(
+                remote.device_operations(), selection_locked=locked,
             )
-
-    def _select_remote_devices(self, devices: list[str]) -> None:
-        """只接纳当前远控页的行内勾选，沿用共享设备上下文提交。"""
-        if not self._closing and self._current_remote_panel() is not None:
-            self._select_operation_devices(devices)
 
     def _choose_global_session(self, device_id: str) -> None:
         """会话切换走原宿主入口，运行锁生效且不改写批量目标。"""
@@ -2338,7 +2281,7 @@ class MainFrame(FluentWindow):
             "settings": getattr(self, "_settings_page", None),
         }
         if key == "remote":
-            self._open_workspace_feature("devices", "remote")
+            self._open_workspace_feature("devices", "overview")
             return
         page = pages.get(key)
         if page is None:
@@ -2402,7 +2345,6 @@ class MainFrame(FluentWindow):
             return False
         if section == "remote":
             section = "devices"
-            feature = "remote" if feature == "overview" else feature
         page = getattr(self, "_workspace_pages", {}).get(section)
         if page is None:
             return False

@@ -84,7 +84,7 @@ def test_folded_tools_keyboard_focus_finishes_reveal_and_returns_on_collapse(qt_
         window.deleteLater()
 
 _SELECTOR_ROUTES = (
-    ("devices", "files"), ("devices", "remote"), ("apps", "manager"),
+    ("devices", "files"), ("apps", "manager"),
     ("apps", "overview"), ("apps", "media"), ("system", "overview"),
     ("system", "logcat"), ("system", "performance"),
 )

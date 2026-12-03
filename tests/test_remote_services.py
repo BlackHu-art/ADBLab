@@ -8,7 +8,6 @@ from unittest.mock import Mock, patch
 import pytest
 from PySide6.QtCore import SIGNAL, Qt, QThread
 from PySide6.QtTest import QTest
-from qfluentwidgets import InfoLevel
 
 from core.adb_bridge import ADBBridge, ADBInputSession
 from core.exec import CommandResult, ProcessRunner
@@ -103,25 +102,22 @@ class _TestSignal:
             callback()
 
 
-@pytest.mark.parametrize(
-    ("devices", "text", "level"),
-    (
-        ([], "未选择", InfoLevel.INFOAMTION),
-        (["device-1"], "可启动", InfoLevel.SUCCESS),
-        (["device-1", "device-2"], "可启动", InfoLevel.SUCCESS),
-    ),
-)
-def test_remote_status_badge_matches_selected_device_requirement(devices, text, level):
-    panel = _android_only_panel()
-    panel.panel = Mock(selected_devices=devices)
-    panel.remote_status_badge = Mock()
+@pytest.mark.parametrize("selected", [[], ["a"], ["a", "b"]])
+def test_idle_selection_only_enables_start_on_selected_device_cards(qt_application, selected):
+    from tests.mirror_hub_helpers import mount_mirror_hub, select_targets
 
-    RemotePanel._refresh_remote_status_badge(panel)
-
-    panel.remote_status_badge.setText.assert_called_once_with(text)
-    panel.remote_status_badge.setLevel.assert_called_once_with(level)
-    panel.remote_status_badge.setToolTip.assert_called_once()
-    panel.remote_status_badge.setAccessibleDescription.assert_called_once()
+    side = SidePanel()
+    try:
+        remote = side._ensure_tab_loaded(2)
+        hub = mount_mirror_hub(remote)
+        select_targets(remote, selected, ["a", "b"])
+        assert not remote._mirror_session_controls.isVisibleTo(hub)
+        for card in hub.device_cards:
+            assert card.remote_button.isVisibleTo(hub)
+            assert card.remote_button.isEnabled() == (card.device_id in selected)
+    finally:
+        side.shutdown()
+        side.close()
 
 
 def test_remote_target_selection_broadcasts_keys_and_actions_without_changing_mirrors():
@@ -2623,14 +2619,16 @@ def test_remote_panel_ignores_repeated_stop_while_stopping():
 
 def test_remote_panel_controls_follow_full_session_state(qt_application):
     from gui.panels.remote_panel_scrcpy import RemoteDeviceSession
+    from tests.mirror_hub_helpers import device_cards, mount_mirror_hub, select_targets
 
     side_panel = SidePanel()
     try:
         remote = side_panel._ensure_tab_loaded(2)
 
-        assert remote.device_list.selection_focus_target() is remote.device_list
+        hub = mount_mirror_hub(remote)
+        assert hub.selection_focus_target() is hub.connect_button
         assert remote.btn_stop.isEnabled() is False
-        assert not remote.device_list.rows
+        assert not device_cards(remote)
 
         with patch(
             "gui.panels.device_manager_view.DeviceStore.get_full_devices_info", return_value=[],
@@ -2639,8 +2637,9 @@ def test_remote_panel_controls_follow_full_session_state(qt_application):
         side_panel.set_selected_devices(["device-1"])
         remote.update_action_states()
 
-        row = remote.device_list.rows["device-1"]
-        assert row.operation_button.isEnabled() and row.action == "start"
+        select_targets(remote, ["device-1"])
+        row = device_cards(remote)["device-1"]
+        assert row.remote_button.isEnabled() and row._mirror_action == "start"
 
         session = RemoteDeviceSession(ScrcpyConfig(
             exe="scrcpy", adb="adb", device="device-1", maxsize="1024", fps="30",
@@ -2649,23 +2648,23 @@ def test_remote_panel_controls_follow_full_session_state(qt_application):
         remote._device_sessions = {"device-1": session}
         remote._set_session_state(RemotePanel._SESSION_STARTING)
         assert remote.btn_stop.isEnabled() is True
-        assert row.operation_button.isEnabled() and row.action == "stop"
+        assert row.remote_button.isEnabled() and row._mirror_action == "stop"
 
         session.state = "ready"
         session.resource_owned = True
         remote._set_session_state(RemotePanel._SESSION_RUNNING)
         assert remote.btn_stop.isEnabled() is True
-        assert row.operation_button.isEnabled() and row.action == "stop"
+        assert row.remote_button.isEnabled() and row._mirror_action == "stop"
 
         remote._set_session_state(RemotePanel._SESSION_STOPPING)
         assert remote.btn_stop.isEnabled() is False
-        assert not row.operation_button.isEnabled()
+        assert not row.remote_button.isEnabled()
 
         session.state = "stopped"
         session.resource_owned = False
         remote._set_session_state(RemotePanel._SESSION_IDLE)
         assert remote.btn_stop.isEnabled() is False
-        assert row.operation_button.isEnabled() and row.action == "start"
+        assert row.remote_button.isEnabled() and row._mirror_action == "start"
     finally:
         side_panel.close()
 

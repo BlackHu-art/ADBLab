@@ -412,13 +412,6 @@ class HomePage(ScrollArea):
                 lambda: frame._open_workspace_feature("devices", "files"),
             ),
             (
-                "remote",
-                FluentIcon.PROJECTOR,
-                tr("远程控制"),
-                tr("屏幕镜像、按键和手势在同一页面操作"),
-                lambda: frame._open_workspace_feature("devices", "remote"),
-            ),
-            (
                 "logcat",
                 FluentIcon.SCROLL,
                 tr("实时 Logcat"),
@@ -453,7 +446,7 @@ class HomePage(ScrollArea):
             (
                 "devices",
                 DEVICE_ICON,
-                tr("设备概览"),
+                tr("设备列表"),
                 tr("查看连接状态，选择设备并打开工具"),
             ),
             ("apps", FluentIcon.CODE, tr("应用与诊断"), tr("应用包操作、Monkey 测试与诊断报告")),

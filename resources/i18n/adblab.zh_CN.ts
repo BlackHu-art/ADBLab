@@ -8566,5 +8566,21 @@ Android 设备管理、应用操作与诊断工作台</translation>
             <source>触控连接不可用。请确认 Apple 移动设备服务仍能通过 USB 识别这台设备。</source>
             <translation>触控连接不可用。请确认 Apple 移动设备服务仍能通过 USB 识别这台设备。</translation>
         </message>
+        <message>
+            <source>设备列表</source>
+            <translation>设备列表</translation>
+        </message>
+        <message>
+            <source>前往设备列表</source>
+            <translation>前往设备列表</translation>
+        </message>
+        <message>
+            <source>请在上方设备选项中明确选择当前查看的一台，或在设备列表中选择操作设备。</source>
+            <translation>请在上方设备选项中明确选择当前查看的一台，或在设备列表中选择操作设备。</translation>
+        </message>
+        <message>
+            <source>当前没有可用设备。请前往设备列表连接或刷新设备，再打开此功能。</source>
+            <translation>当前没有可用设备。请前往设备列表连接或刷新设备，再打开此功能。</translation>
+        </message>
     </context>
 </TS>

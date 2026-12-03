@@ -10,6 +10,7 @@ from qfluentwidgets import TransparentPushButton, TransparentToolButton, themeCo
 from gui.styles import BaseStyles
 from gui.styles.typography import FontConfig, typography_manager
 from tests import test_remote_layout
+from tests.mirror_hub_helpers import mount_mirror_hub
 from tests.test_responsive_panels import _resize_feature_viewport
 from tests.ui_geometry_helpers import mapped_rect, wait_for_stable_geometry, wait_until
 
@@ -327,17 +328,63 @@ def test_session_surface_follows_mica_backdrop_changes(qt_application, theme):
         host.deleteLater()
 
 
+def test_settings_collapse_icon_matches_connection_after_theme_and_keyboard_changes(
+    remote_layout, qt_application,
+):
+    _panel, remote, _scroll, _content, _settings = remote_layout
+    hub = mount_mirror_hub(remote)
+    hub.set_connection_expanded(True)
+    toggle = remote.settings_toggle
+    previous_accent = BaseStyles.accent_color()
+    previous_theme = BaseStyles.current_theme()
+
+    def icon(button):
+        return button.icon().pixmap(24, 24).toImage()
+
+    try:
+        for theme, accent in (("Light", "#0078d4"), ("Dark", "#c23963")):
+            BaseStyles.switch_theme(theme)
+            BaseStyles.set_accent_color(accent)
+            qt_application.processEvents()
+            arrow = icon(hub.connect_button)
+            assert icon(toggle) == arrow
+            # Fluent 在按钮绘制时才给箭头着色；QIcon 快照只保留原始形状。
+            rendered = _option_image(toggle)
+            split = (toggle.width() - toggle.fontMetrics().horizontalAdvance(toggle.text())
+                     + toggle.iconSize().width()) // 2
+            accent_rgb = themeColor().rgb()
+            assert any(
+                rendered.pixelColor(x, y).rgb() == accent_rgb
+                for x in range(4, split) for y in range(4, rendered.height() - 4)
+            )
+        qt_application.setActiveWindow(hub.window())
+        toggle.setFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(toggle, Qt.Key.Key_Space)
+        assert not toggle.isChecked() and toggle.text() == "Android 投屏设置"
+        assert icon(toggle) != arrow
+        animation = remote.settings_reveal.animation
+        animation.setCurrentTime(animation.duration() // 2)
+        QTest.keyClick(toggle, Qt.Key.Key_Space)
+        assert toggle.isChecked() and toggle.text() == toggle.accessibleName() == "收起设置"
+        assert icon(toggle) == arrow
+    finally:
+        BaseStyles.switch_theme(previous_theme)
+        BaseStyles.set_accent_color(previous_accent)
+
+
 @pytest.mark.parametrize("theme", ("Light", "Dark"))
-@pytest.mark.parametrize("target", ("device", "settings"))
+@pytest.mark.parametrize("target", ("diagnostics", "settings"))
 def test_remote_actions_show_native_hover_and_focus_without_changing_geometry(
     remote_layout, qt_application, theme, target,
 ):
     _panel, remote, scroll, _content, _settings = remote_layout
     BaseStyles.switch_theme(theme)
-    remote.set_target_devices(["synthetic-device"])
+    mount_mirror_hub(remote)
+    if target == "diagnostics":
+        remote._update_status("Error", None)
     window = scroll.window()
-    buttons = (remote.device_list.rows["synthetic-device"].details_button
-               if target == "device" else remote.settings_toggle,)
+    buttons = (remote.btn_mirror_diagnostics
+               if target == "diagnostics" else remote.settings_toggle,)
     window.raise_()
     window.activateWindow()
     assert QTest.qWaitForWindowActive(window)
@@ -345,7 +392,9 @@ def test_remote_actions_show_native_hover_and_focus_without_changing_geometry(
         button.setEnabled(True)
         button.clearFocus()
         scroll.ensureWidgetVisible(button)
-        _move_pointer(window, QPoint(2, 2))
+        outside = window.rect().center()
+        assert window.childAt(outside) is not button
+        _move_pointer(window, outside)
         wait_until(qt_application, lambda: not button.underMouse())
         wait_for_stable_geometry(qt_application, button)
         original_hint = button.minimumSizeHint()
@@ -365,12 +414,13 @@ def test_remote_actions_show_native_hover_and_focus_without_changing_geometry(
         assert _pixel(hovered, button.width() // 2, 4) != _pixel(
             idle, button.width() // 2, 4,
         ), "悬停反馈应包含按钮背景，而不只是文字变色"
-        QTest.mousePress(button, Qt.MouseButton.LeftButton)
+        handle = window.windowHandle()
+        QTest.mousePress(handle, Qt.MouseButton.LeftButton, pos=target)
         assert button.minimumSizeHint() == original_hint
         assert button.geometry() == original_geometry
-        # 在按钮外释放，验证按压绘制而不触发真实动作。
-        QTest.mouseRelease(button, Qt.MouseButton.LeftButton, pos=QPoint(-1, -1))
-        _move_pointer(window, QPoint(2, 2))
+        # 经同一窗口在按钮外释放，Qt 需要完整的抓取和离开事件序列。
+        _move_pointer(window, outside)
+        QTest.mouseRelease(handle, Qt.MouseButton.LeftButton, pos=outside)
         wait_until(qt_application, lambda: not button.underMouse())
         # 鼠标按下已取得焦点，先离焦才能真实触发键盘 FocusIn。
         button.clearFocus()

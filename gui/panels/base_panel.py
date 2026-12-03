@@ -338,6 +338,7 @@ class BasePanel(QWidget):
         modes=None,
         span_tail=False,
         adaptive_spacing=True,
+        use_provided_geometry=True,
     ) -> ResponsiveGridBinding:
         """在真实视觉树中创建一行 binding，并注册到面板级协调器。"""
 
@@ -399,7 +400,7 @@ class BasePanel(QWidget):
             mode_items,
             self._responsive_coordinator,
             context_provider=self._responsive_context,
-            use_provided_geometry=True,
+            use_provided_geometry=use_provided_geometry,
             adaptive_spacing=adaptive_spacing,
         )
         self._responsive_rows.append(binding)

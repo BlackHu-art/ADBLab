@@ -82,11 +82,11 @@ def test_viewport_height_only_resize_skips_horizontal_geometry_probe(
 ):
     frame = selector_frame
     panel = frame.left_panel
-    frame._open_workspace_feature("devices", "remote")
+    frame._open_workspace_feature("devices", "overview")
     wait_until(qt_application, lambda: panel._responsive_coordinator.diagnostics.stable)
     probe = Mock(return_value=True)
     monkeypatch.setattr(panel.remote_panel, "responsive_geometry_is_applied", probe)
-    viewport = panel._tab_scroll_areas[2].viewport()
+    viewport = frame._device_scroll_area.viewport()
     size = viewport.size()
     QCoreApplication.sendEvent(viewport, QResizeEvent(
         QSize(size.width(), size.height() - 20), size,

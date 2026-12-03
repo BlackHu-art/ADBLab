@@ -17,8 +17,9 @@ from PySide6.QtWidgets import (
 )
 from qfluentwidgets import (
     BodyLabel,
-    InfoBadge,
+    FluentIcon,
     TransparentPushButton,
+    themeColor,
 )
 from shiboken6 import delete
 
@@ -26,8 +27,8 @@ from core.settings_manager import SCRCPY_SETTING_DEFAULTS, AppSettings
 from gui.feedback import report_feedback
 from gui.i18n import tr
 from gui.panels.remote_panel_controls import (
+    MirrorSettingsDivider,
     RemoteChoiceEditor,
-    RemoteDisclosureButton,
     RemoteOptionButton,
     RemoteSection,
     RemoteSessionHint,
@@ -42,19 +43,18 @@ from gui.styles.fluent import (
     set_function_tooltip,
 )
 from gui.styles.icon_loader import ResourceIcon, get_fluent_icon
-from gui.widgets.category_stack import AdaptiveCategoryStack
 from gui.widgets.collapsible_tools import ContentReveal
-from gui.widgets.remote_devices import RemoteDevicesWidget
 from gui.widgets.remote_parameter_dial import RemoteParameterDial
 from gui.widgets.responsive_layout import (
     RESPONSIVE_SIZE_HINT_MINIMUM_PROPERTY,
     GridMode,
+    GridPlacement,
     WidthPolicy,
 )
 
 
 class RemotePanelForm(QObject):
-    """随表单根控件销毁的控制器，通过 ``self._frame`` 访问 Remote 面板。"""
+    """管理设备概览内的投屏设置与批量操作，生命周期跟随可见表单。"""
 
     def __init__(self, frame):
         super().__init__()
@@ -68,33 +68,24 @@ class RemotePanelForm(QObject):
         self.setParent(w)
         self._root = w
         lo = QVBoxLayout(w)
-        lo.setSpacing(20)
+        lo.setSpacing(12)
         lo.setContentsMargins(0, 0, 0, 0)
         lo.setAlignment(Qt.AlignmentFlag.AlignTop)
         self._frame._remote_section_groups = []
         self._toggle_buttons = []
-        self._focus_order_ready = False
-        self._build_header(lo)
+        self._frame.mirror_controls = w
+        w.setObjectName("deviceMirrorControls")
+        w.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         self._frame._feedback_received.connect(self._show_feedback)
         session = self._build_session()
         mirroring = self._frame._build_mirroring()
+        lo.addWidget(self._frame.settings_toggle, 0, Qt.AlignmentFlag.AlignLeft)
         self._frame._dock_controller = RemotePanelDock(self._frame, w)
         self._frame._remote_section_groups.append(mirroring)
-        self._frame.category_stack = AdaptiveCategoryStack("remote", w)
-        self._frame.category_stack.setObjectName("remoteCategoryStack")
-        # QStackedLayout 不实际缩进页面，但其默认边距会被响应式测量重复计入。
-        category_layout = self._frame.category_stack.stack.layout()
-        assert category_layout is not None
-        category_layout.setContentsMargins(0, 0, 0, 0)
-        workspace = QWidget(w)
-        workspace.setObjectName("remoteWorkspace")
-        workspace_layout = QVBoxLayout(workspace)
-        workspace_layout.setContentsMargins(0, 0, 0, 0)
-        workspace_layout.setSpacing(16)
-        workspace_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        workspace_layout.addWidget(session, 0, Qt.AlignmentFlag.AlignTop)
+        self._frame._mirror_session_controls = session
+        lo.addWidget(session)
         self._frame._remote_workspace_binding = self._frame._add_responsive_row(
-            workspace_layout, mirroring,
+            lo, mirroring,
             spacing=24, adaptive_spacing=False, wide_columns=1, medium_columns=1,
             compact_columns=1,
             # 当前页的不可缩字段决定横向滚动下限，折叠及切换分类后重新度量。
@@ -104,16 +95,9 @@ class RemotePanelForm(QObject):
         self._frame._android_settings_row = workspace_row
         workspace_row.setObjectName("remoteWorkspaceRow")
         workspace_row.setProperty("responsiveLiveHeight", True)
-        self._frame.category_stack.add_category("mirroring", tr("远程控制"), (workspace,))
-        self._frame.category_stack.set_navigation_visible(False)
-        self._frame.category_stack.add_alias("control", "mirroring")
-        self._frame.category_stack.current_changed.connect(
-            lambda _key: self._frame.apply_responsive_width(0)
-        )
-        self._frame._on_theme_changed_remote("")
         self._frame._set_session_state(self._frame._SESSION_IDLE)
         BaseStyles.theme_changed.connect(
-            self._on_theme_changed_remote,
+            self._refresh_controls,
             Qt.ConnectionType.UniqueConnection,
         )
         # SidePanel 先响应此信号更新后代字体，再重测复合字段；ui_font_changed
@@ -121,9 +105,7 @@ class RemotePanelForm(QObject):
         BaseStyles.fonts_changed.connect(self._refresh_controls)
         BaseStyles.accent_color_changed.connect(self._refresh_controls)
         self._refresh_controls()
-        lo.addWidget(self._frame.category_stack, 0, Qt.AlignmentFlag.AlignTop)
         self._use_live_workspace_height(workspace_row, w)
-        self._focus_order_ready = True
         self._set_focus_order()
         return w
 
@@ -139,7 +121,7 @@ class RemotePanelForm(QObject):
 
     @staticmethod
     def _use_live_workspace_height(row: QWidget, root: QWidget) -> None:
-        """让深层分类包装项实时委托高度，宽窄回流不保留旧滚动占位。"""
+        """让行布局实时委托高度，开合或宽窄回流时不保留旧的滚动占位。"""
         widget = row
         while widget is not root and (parent := widget.parentWidget()) is not None:
             layout = parent.layout()
@@ -156,70 +138,16 @@ class RemotePanelForm(QObject):
                     layout.setStretch(index, stretch)
             widget = parent
 
-    # ── 页头与开放分区 ──────────────────────────────────────────────────
-
-    def _build_header(self, lo) -> None:
-        """构建页头：标题、副标题与设备可用性状态徽标。"""
-
-        header = QWidget()
-        header.setObjectName("remoteHeader")
-        self._frame.panel_header = header
-        hl = QVBoxLayout(header)
-        hl.setContentsMargins(0, 0, 0, 4)
-        hl.setSpacing(2)
-        title_row = QHBoxLayout()
-        title_row.setSpacing(8)
-        self._frame.remote_title = apply_label_role(
-            BodyLabel(tr("远程控制")), FontRole.TITLE, color_key="TITLE_COLOR"
-        )
-        self._frame.remote_status_badge = InfoBadge(tr("未选择"), self._frame)
-        self._frame.remote_status_badge.setObjectName("remoteStatusBadge")
-        self._frame.remote_status_badge.setProperty("fontRole", FontRole.UI.value)
-        self._frame.remote_status_badge.setFont(self._frame._font_sm)
-        # InfoBadge 默认对鼠标透明，会吞掉 tooltip 的悬停事件，这里恢复接收。
-        self._frame.remote_status_badge.setAttribute(
-            Qt.WidgetAttribute.WA_TransparentForMouseEvents, False
-        )
-        self._frame.remote_status_badge.setToolTip(tr("远程控制的设备选择状态"))
-        title_row.addWidget(self._frame.remote_title)
-        title_row.addStretch(1)
-        title_row.addWidget(self._frame.remote_status_badge)
-        self._frame.remote_subtitle = apply_label_role(
-            BodyLabel(tr("屏幕镜像、设备按键与手势控制")),
-            FontRole.UI,
-            color_key="TEXT_SECONDARY",
-        )
-        # 页签字体爆发测试断言面板内不存在 UI_SMALL 角色控件（历史不变式），
-        # 副标题用 UI 角色 + 次级文字色维持视觉层级。
-        self._frame.remote_subtitle.setWordWrap(True)
-        hl.addLayout(title_row)
-        # 页面用途由分区说明承接，页头只保留标题与设备状态，避免挤占操作区。
-        self._frame.remote_subtitle.setParent(header)
-        self._frame.remote_subtitle.hide()
-        lo.addWidget(header)
-        self._frame._apply_remote_header_style()
-
-    @Slot()
-    def _on_theme_changed_remote(self) -> None:
-        """主题切换时重建页头与分区卡片样式（委托给面板持有者）。"""
-
-        self._frame._on_theme_changed_remote(BaseStyles.current_theme())
-        self._refresh_controls()
-
     def refresh_control_metrics(self) -> None:
         """随宿主字号重测旋钮、画质预设和选项，不改动其选择。"""
         frame = self._frame
         frame._refresh_responsive_widget_minimum(frame.preset)
         self._preset_editor.refresh_metrics()
+        self._settings_section.headerView.setMinimumWidth(self._preset_editor.minimumWidth())
         for dial in frame.parameter_dials.values():
             dial.refresh_metrics()
         for button in self._option_buttons:
             button.refresh_style()
-        # 等宽内容块在各列居中，每个按钮仍保留自然宽度，使两行的图标共用左边线。
-        option_widths = [button.sizeHint().width() for button in self._option_buttons]
-        block_width = max(option_widths)
-        for button, width in zip(self._option_buttons, option_widths):
-            button.parentWidget().layout().setContentsMargins(0, 0, block_width - width, 0)
         self._elide_record_path()
         self._sync_control_heights()
         self._layout_settings_header()
@@ -235,11 +163,15 @@ class RemotePanelForm(QObject):
                      *(w.minimumSizeHint().height() for w in (*buttons, *choices, frame.preset)))
         for control in (*buttons, *choices, frame.preset):
             control.setFixedHeight(height)
-        frame._mirror_hint.refresh_height(height)
+        # 展开与收起文案等宽占位，切换时工具栏的其他按钮保持原位。
         toggle = frame.settings_toggle
-        self._toggle_text_width = max(
-            toggle.width_for_text(tr("展开")), toggle.width_for_text(tr("收起")),
-        )
+        metrics = toggle.fontMetrics()
+        padding = toggle.sizeHint().width() - metrics.horizontalAdvance(toggle.text())
+        toggle.setFixedWidth(padding + max(
+            metrics.horizontalAdvance(tr("Android 投屏设置")),
+            metrics.horizontalAdvance(tr("收起设置")),
+        ))
+        frame._mirror_hint.refresh_height(height)
         self._settings_section.headerView.setFixedHeight(height)
 
     @Slot()
@@ -247,6 +179,7 @@ class RemotePanelForm(QObject):
         """字体、强调色变化时刷新原生复合控件，保持所有编辑值和会话状态。"""
         for button in (*self._toggle_buttons, self._frame.btn_stop):
             self._style_transparent_button(button)
+        self._sync_settings_toggle()
         self.refresh_control_metrics()
         self.refresh_settings_summary()
         self._frame.apply_responsive_width(0)
@@ -256,6 +189,7 @@ class RemotePanelForm(QObject):
         """原生悬停或按压期间预留同宽焦点边框，键盘聚焦时布局保持稳定。"""
         set_fluent_font_rule(button, (
             "TransparentPushButton { padding: 3px 10px 4px; border-radius: 6px; }"
+            "TransparentPushButton:checked:enabled { color: --ThemeColorPrimary; }"
             'TransparentPushButton[adblabKeyboardFocusOnly="true"] '
             "{ border: 2px solid transparent; }"
         ))
@@ -281,18 +215,24 @@ class RemotePanelForm(QObject):
         frame = self._frame
         g = RemoteSection(tr("屏幕镜像"))
         g.setObjectName("remoteMirrorSession")
+        g.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         gl = g.viewLayout
         g.headerView.hide()
-        frame.device_list = RemoteDevicesWidget(g)
-        frame.device_list.selection_requested.connect(frame._select_mirror_devices)
-        frame.device_list.operation_requested.connect(frame.request_device_operation)
-        gl.addWidget(frame.device_list)
-        frame.btn_stop = TransparentPushButton(get_fluent_icon("stop-circle.svg"), tr("停止全部"))
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 0, 0, 0)
+        frame._status_label = apply_label_role(
+            BodyLabel(g), FontRole.UI, color_key="TEXT_SECONDARY",
+        )
+        frame._status_label.setWordWrap(True)
+        frame._status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        actions.addWidget(frame._status_label, 1)
+        frame.btn_stop = TransparentPushButton(
+            get_fluent_icon("stop-circle.svg"), tr("停止全部"), g,
+        )
         frame.btn_stop.setProperty("iconName", "stop-circle.svg")
         frame.btn_stop.setProperty("fontRole", FontRole.UI.value)
-        frame.device_list.add_batch_action(frame.btn_stop)
-        # 会话汇总供读屏与悬停查看；普通状态在设备行直接呈现。
-        frame._status_label = frame.device_list.count_label
+        actions.addWidget(frame.btn_stop)
+        gl.addLayout(actions)
         frame._mirror_hint = apply_label_role(
             RemoteSessionHint("", (tr("未能建立镜像连接，请重试。"),
                                    tr("部分镜像尚未停止，请再次停止。"))),
@@ -333,23 +273,17 @@ class RemotePanelForm(QObject):
 
     def _build_mirroring(self) -> QWidget:
         frame = self._frame
-        section = RemoteSection(tr("投屏设置"), divider=True)
+        section = RemoteSection(tr("Android 投屏设置"))
         self._settings_section = section
         section.setObjectName("remoteMirroringSection")
-        section.headerLabel.setWordWrap(False)
-        section.headerLabel.setMinimumWidth(1)
-        section.headerLabel.setAccessibleName(section.accessibleName())
-        section.headerLabel.setToolTip(section.accessibleName())
-        section.viewLayout.setContentsMargins(0, 8, 0, 0)
+        section.viewLayout.setContentsMargins(0, 0, 0, 0)
         section.viewLayout.setSpacing(12)
         frame.mirror_settings = section.view
-        frame.settings_summary = apply_label_role(
-            BodyLabel(section.headerView), FontRole.UI, color_key="TEXT_SECONDARY",
-        )
-        frame.settings_summary.setWordWrap(False)
-        frame.settings_summary.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred,
-        )
+        section.vBoxLayout.removeWidget(section.headerView)
+        section.viewLayout.insertWidget(0, section.headerView)
+        section.headerLabel.hide()
+        # 预设/编码按现有视口分配空间，不让临时分配宽度回流成下一轮的面板下限。
+        section.headerView.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         frame.codec = apply_label_role(
             BodyLabel(tr("自动视频编码"), section.headerView),
             FontRole.UI, color_key="TEXT_SECONDARY",
@@ -359,7 +293,10 @@ class RemotePanelForm(QObject):
         frame.codec.setAccessibleDescription(tr("启动时按设备能力自动选择视频编码与编码器"))
         frame.codec.setToolTip(f"{frame.codec.accessibleName()}\n{frame.codec.accessibleDescription()}")
         frame.codec.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        frame.settings_toggle = RemoteDisclosureButton(tr("展开"), section.headerView)
+        frame.settings_toggle = TransparentPushButton(self._root)
+        frame.settings_toggle.setCheckable(True)
+        frame.settings_toggle.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._sync_settings_toggle()
         self._toggle_buttons.append(frame.settings_toggle)
         frame.preset = frame._combo(frame._PRESET_NAMES)
         frame.preset.addItem(tr("手动"), userData=frame._MANUAL_PRESET)
@@ -374,19 +311,19 @@ class RemotePanelForm(QObject):
         strip.setSpacing(8)
         self._preset_label = frame._status_text(tr("画质预设"))
         self._preset_label.setWordWrap(False)
+        self._preset_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         self._preset_label.setBuddy(frame.preset)
         strip.addWidget(self._preset_label)
-        strip.addWidget(self._preset_editor)
-        section.headerLayout.addWidget(frame.settings_summary, 0, 1)
-        section.headerLayout.addWidget(frame.codec, 0, 1)
-        section.headerLayout.addWidget(frame.settings_toggle, 0, 3, Qt.AlignmentFlag.AlignRight)
-        self._header_inline = None
-        self._toggle_text_width = frame.settings_toggle.sizeHint().width()
+        strip.addWidget(self._preset_editor, 1)
+        section.headerLayout.addWidget(self._preset_strip, 0, 0, Qt.AlignmentFlag.AlignLeft)
+        section.headerLayout.setColumnStretch(0, 1)
+        section.headerLayout.addWidget(frame.codec, 0, 1, Qt.AlignmentFlag.AlignRight)
+        section.headerLayout.setColumnStretch(1, 0)
         section.headerView.installEventFilter(self)
-        frame.settings_summary.installEventFilter(self)
         frame.codec.installEventFilter(self)
         self._build_parameter_dials(section.viewLayout)
         self._build_options(section.viewLayout)
+        section.viewLayout.addWidget(MirrorSettingsDivider(section.view))
         section.vBoxLayout.removeWidget(section.view)
         frame.settings_reveal = ContentReveal(section.view, frame.settings_toggle, section)
         section.vBoxLayout.addWidget(frame.settings_reveal)
@@ -399,11 +336,31 @@ class RemotePanelForm(QObject):
         if event.type() == QEvent.Type.Resize:
             if watched is self._settings_section.headerView:
                 self._layout_settings_header()
-            elif watched in (self._frame.settings_summary, self._frame.codec):
+            elif watched is self._frame.codec:
                 self._elide_header_label(watched)
             elif watched is getattr(self._frame, "record_path", None):
                 self._elide_record_path()
+            elif (watched is getattr(self, "_option_row", None)
+                  and event.size().width() != event.oldSize().width()):
+                self._fit_option_row(watched)
+        elif event.type() == QEvent.Type.Show and watched is getattr(self, "_option_row", None):
+            self._fit_option_row(watched)
         return super().eventFilter(watched, event)
+
+    def _fit_option_row(self, row: QWidget) -> None:
+        """导航动画延迟整页规划时，只在实际可容纳的列数改变时重排开关。"""
+        binding = self._frame.option_binding
+        plan = binding.applied_plan
+        width = row.contentsRect().width()
+        if width <= 0:
+            return
+        if plan is not None and width >= plan.required_width and (
+            width <= plan.available_width or plan.mode.columns == len(self._option_buttons)
+        ):
+            return
+        updated = binding.responsive_plan(binding.responsive_context())
+        if plan is None or updated.mode != plan.mode:
+            binding.apply_responsive_plan(updated)
 
     @staticmethod
     def _elide_header_label(label: BodyLabel) -> None:
@@ -414,65 +371,26 @@ class RemotePanelForm(QObject):
         ))
 
     def _layout_settings_header(self) -> None:
-        """标题、编码和开合按钮保持同行，空间不足时只把预设移到下方。"""
+        """在一行内优先保留当前预设，编码省略时仍可悬停查看全文。"""
         frame = self._frame
         section = self._settings_section
-        available = min(
-            section.headerView.width(),
-            frame._responsive_context(section.headerView).available_width,
-        )
+        available = min(section.headerView.width(),
+                        frame._responsive_context(section.headerView).available_width)
         spacing = section.headerLayout.horizontalSpacing()
-        toggle = frame.settings_toggle
-        title = section.accessibleName()
-        metrics = section.headerLabel.fontMetrics()
-        title_width = metrics.horizontalAdvance(title) + 1
-        expanded = toggle.isChecked()
-        # 两种开合状态共享同一宽度；标题和完整按钮放不下时保留箭头的键盘入口。
-        compact = available < title_width + self._toggle_text_width + 2 * spacing
-        toggle_width = toggle.height() if compact else self._toggle_text_width
-        action = tr("收起") if expanded else tr("展开")
-        toggle.setText("" if compact else action)
-        toggle.setFixedWidth(toggle_width)
-        title_space = max(1, available - toggle_width - 2 * spacing
-                          - frame.codec.fontMetrics().horizontalAdvance("…"))
-        section.headerLabel.setFixedWidth(min(title_width, title_space))
-        section.headerLabel.setText(metrics.elidedText(title, Qt.TextElideMode.ElideRight,
-                                                       title_space))
-        strip = self._preset_strip_layout
         label_width = self._preset_label.sizeHint().width()
-        preset_width = self._preset_editor.maximumWidth() + label_width + strip.spacing()
-        codec_width = frame.codec.fontMetrics().horizontalAdvance(frame.codec.accessibleName()) + 1
-        needed = title_width + codec_width + preset_width + toggle_width + 3 * spacing
-        inline = available >= needed
-        carry_focus = False
-        if inline != self._header_inline:
-            self._header_inline = inline
-            focused = QApplication.focusWidget()
-            carry_focus = focused is not None and self._preset_strip.isAncestorOf(focused)
-            if inline:
-                section.headerLayout.addWidget(self._preset_strip, 0, 2)
-            else:
-                section.viewLayout.insertWidget(
-                    0, self._preset_strip, 0, Qt.AlignmentFlag.AlignLeft,
-                )
-            if self._focus_order_ready:
-                self._set_focus_order()
-        # 能放下完整分段时先让字段名换行，保留可见档位和原生按钮的完整点击区域。
-        segments_width = frame.preset_selector.minimumSizeHint().width()
-        stacked_label = segments_width <= available < segments_width + label_width + strip.spacing()
-        strip.setDirection(QBoxLayout.Direction.TopToBottom if stacked_label
-                           else QBoxLayout.Direction.LeftToRight)
-        label_fits = available >= label_width + self._preset_editor.minimumWidth() + strip.spacing()
-        self._preset_label.setVisible(stacked_label or label_fits)
-        self._preset_strip.setVisible(not inline or expanded)
-        frame.codec.setVisible(expanded)
-        if expanded:
+        minimum = self._preset_editor.minimumWidth()
+        show_label = available >= minimum + label_width + spacing * 2 + 45
+        self._preset_label.setVisible(show_label)
+        field_minimum = minimum + (label_width + spacing if show_label else 0)
+        full_codec = frame.codec.fontMetrics().horizontalAdvance(frame.codec.accessibleName()) + 2
+        frame.codec.setFixedWidth(max(0, min(full_codec, available - field_minimum - spacing)))
+        section.headerLayout.setColumnMinimumWidth(1, frame.codec.width())
+        self._preset_strip.setMaximumWidth(self._preset_editor.maximumWidth()
+                                            + (label_width + spacing if show_label else 0))
+        if frame.settings_toggle.isChecked():
             self._elide_header_label(frame.codec)
-        if carry_focus:
-            target = (frame.preset if frame.preset.isVisible() else
-                      frame.preset_selector.currentItem() or
-                      next(iter(frame.preset_selector.items.values())))
-            target.setFocus(Qt.FocusReason.OtherFocusReason)
+        else:
+            frame.codec.setText(frame.codec.accessibleName())
 
     def _build_parameter_dials(self, layout: QVBoxLayout) -> None:
         frame = self._frame
@@ -502,15 +420,15 @@ class RemotePanelForm(QObject):
                 raw = frame._SIZES[0]
             self._set_dial_option(dial, raw)
         cells = [self._centered_cell(dial) for dial in frame.parameter_dials.values()]
+        count = len(cells)
         frame.parameter_binding = frame._add_responsive_row(
-            layout, *cells, spacing=8, adaptive_spacing=False,
-            policies=(WidthPolicy.NATURAL,) * 5, modes=self._grid_modes((5, 3, 2, 1)),
+            layout, *cells, spacing=4, adaptive_spacing=False,
+            policies=(WidthPolicy.NATURAL,) * count, modes=self._dial_grid_modes(count),
         )
 
     def _build_options(self, layout: QVBoxLayout) -> None:
         frame = self._frame
         self._option_buttons = []
-        cells = []
         for name, title, icon, tooltip in (
             ("chk_aot", "窗口置顶", "push-pin.svg", "让镜像窗口保持在其他窗口上方"),
             ("chk_fullscreen", "全屏", "arrows-out.svg", "以全屏模式启动"),
@@ -526,12 +444,19 @@ class RemotePanelForm(QObject):
             set_function_tooltip(button, tooltip)
             setattr(frame, name, button)
             self._option_buttons.append(button)
-            cells.append(self._centered_cell(button))
         frame.chk_noaudio.setChecked(True)
-        frame.option_binding = frame._add_responsive_row(
-            layout, *cells, spacing=6, adaptive_spacing=False,
-            policies=(WidthPolicy.NATURAL,) * 8, modes=self._grid_modes((4, 2, 1)),
+        cells = [self._centered_cell(button) for button in self._option_buttons]
+        # 以每一列实际文案宽度选择布局，短标题无需占用最长标题的宽度。
+        modes = tuple(
+            GridMode(str(columns), columns, rank, column_stretches=(1,) * columns)
+            for rank, columns in enumerate((8, 4, 2, 1))
         )
+        frame.option_binding = frame._add_responsive_row(
+            layout, *cells, spacing=2, adaptive_spacing=False,
+            policies=(WidthPolicy.NATURAL,) * len(cells), modes=modes, use_provided_geometry=False,
+        )
+        self._option_row = frame._responsive_row_owners[-1][0]
+        self._option_row.installEventFilter(self)
         frame.record_path = frame._status_text("")
         frame.record_path.setAccessibleName(tr("录屏保存路径"))
         frame.record_path.setTextFormat(Qt.TextFormat.PlainText)
@@ -557,12 +482,26 @@ class RemotePanelForm(QObject):
                 dial.setValue(index)
                 return
 
+    def _sync_settings_toggle(self) -> None:
+        """以开合意图同步按钮文案与图标，展开箭头使用连接入口的主题强调色。"""
+        toggle = self._frame.settings_toggle
+        if toggle.isChecked():
+            label = tr("收起设置")
+            color = themeColor()
+            toggle.setIcon(FluentIcon.UP.colored(color, color))
+        else:
+            label = tr("Android 投屏设置")
+            toggle.setIcon(ResourceIcon("sliders-horizontal.svg"))
+        toggle.setText(label)
+        toggle.setAccessibleName(label)
+
     def _set_settings_expanded(self, expanded: bool) -> None:
         """折叠时保留参数、选项状态与录制路径。"""
         frame = self._frame
         focused = QApplication.focusWidget()
         if not expanded and focused is not None and self._preset_strip.isAncestorOf(focused):
             frame.settings_toggle.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._sync_settings_toggle()
         self.refresh_settings_summary()
         frame.settings_reveal.set_expanded(expanded)
         self._sync_settings_width()
@@ -583,38 +522,18 @@ class RemotePanelForm(QObject):
     def refresh_settings_summary(self) -> None:
         """收起时显示实际参数，展开后提示生效中的配置锁。"""
         frame = self._frame
-        if not hasattr(frame, "settings_summary"):
+        if not hasattr(self, "_settings_lock_hint"):
             return
-        expanded = frame.settings_toggle.isChecked()
         locked = frame._session_state != frame._SESSION_IDLE
-        if expanded:
-            text = tr("停止全部投屏后可修改") if locked else ""
-        else:
-            readings = [
-                frame.parameter_dials[key].readout() for key in ("maxsize", "fps", "bitrate")
-            ]
-            text = "  ·  ".join((frame.preset.currentText(), *readings))
-        frame.settings_summary.setAccessibleName(text)
-        frame.settings_summary.setToolTip(text)
         self._settings_lock_hint.setVisible(locked)
-        section = self._settings_section
-        ios = frame._ios_mirrors
-        title = tr("Android 投屏设置") if ios.records or ios.active_processes() else tr("投屏设置")
-        if section.accessibleName() != title:
-            section.setAccessibleName(title)
-            section.headerLabel.setAccessibleName(title)
-            section.headerLabel.setToolTip(title)
+        readings = [frame.parameter_dials[key].readout() for key in ("maxsize", "fps", "bitrate")]
+        summary = " · ".join((frame.preset.currentText(), *readings))
+        if locked:
+            summary += "\n" + tr("停止全部投屏后可修改")
+        action = tr("收起") if frame.settings_toggle.isChecked() else tr("展开")
+        frame.settings_toggle.setAccessibleDescription(summary)
+        frame.settings_toggle.setToolTip(f"{action} · {tr('Android 投屏设置')}\n{summary}")
         self._layout_settings_header()
-        frame.settings_summary.setVisible(not expanded)
-        if expanded:
-            frame.settings_summary.setText(text)
-        else:
-            self._settings_section.headerLayout.activate()
-            self._elide_header_label(frame.settings_summary)
-        action = tr("收起") if expanded else tr("展开")
-        frame.settings_toggle.setAccessibleName(f"{title} · {action}")
-        frame.settings_toggle.setAccessibleDescription(text)
-        frame.settings_toggle.setToolTip(" · ".join(filter(None, (action, text))))
 
     @staticmethod
     def _centered_cell(control: QWidget) -> QWidget:
@@ -626,12 +545,19 @@ class RemotePanelForm(QObject):
         return cell
 
     @staticmethod
-    def _grid_modes(counts: tuple[int, ...]) -> tuple[GridMode, ...]:
-        """等宽列按当前字号的真实宽度回流，保持旋钮及选项的阅读顺序。"""
-        return tuple(GridMode(
-            str(columns), columns, rank, column_stretches=(1,) * columns,
-            equal_column_groups=(tuple(range(columns)),) if columns > 1 else (),
-        ) for rank, columns in enumerate(counts))
+    def _dial_grid_modes(count: int) -> tuple[GridMode, ...]:
+        """把剩余宽度分给仪表之间的空列，两端保留控件自身的绘制留白。"""
+        modes = []
+        for rank, per_row in enumerate((count, 3, 2, 1)):
+            placements = tuple(
+                GridPlacement(index, index // per_row, 2 * (index % per_row))
+                for index in range(count)
+            )
+            modes.append(GridMode(
+                str(per_row), 2 * per_row - 1, rank, placements=placements,
+                column_stretches=(0, 1) * (per_row - 1) + (0,),
+            ))
+        return tuple(modes)
 
     @Slot(str, str)  # type: ignore[reportArgumentType]  # PySide6 的 Slot 桩未包含 self。
     def _show_feedback(self, level: str, message: str) -> None:

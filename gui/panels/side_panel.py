@@ -443,7 +443,12 @@ class SidePanel(QWidget):
             roots.append(device_widget)
         for index in sorted(self._loaded_lazy_tabs):
             scroll = self._tab_scroll_areas.get(index)
-            widget = scroll.widget() if scroll is not None else None
+            attr, _cls, _name = self._lazy_tab_specs[index]
+            if attr == "_scrcpy_tab" and self._scrcpy_tab is not None:
+                # 投屏表单共用设备列表的滚动区；设备标题和卡片字体由列表自己维护。
+                widget = self._scrcpy_tab.mirror_controls
+            else:
+                widget = scroll.widget() if scroll is not None else None
             if widget is not None and widget not in roots:
                 roots.append(widget)
         tools = getattr(self._apps_tab, "text_screen_tools", None)

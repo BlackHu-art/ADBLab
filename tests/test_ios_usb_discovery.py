@@ -59,7 +59,7 @@ def test_hub_keeps_apple_cards_separate_from_android_selection(qt_application):
     target = "ios:fake"
     record = {"ip": target, "name": "实验设备", "platform": "ios", "trust": "trusted",
               "system": "iPadOS 18.2", "Model": "iPad13,4", "Brand": "Apple", "udid": PAD}
-    actions = QSignalSpy(page.device_action_requested)
+    actions = QSignalSpy(page.mirror_operation_requested)
     selection = QSignalSpy(page.selection_requested)
     try:
         page.set_device_context(["android"], ["android"], "ready")
@@ -72,7 +72,7 @@ def test_hub_keeps_apple_cards_separate_from_android_selection(qt_application):
         page.set_ios_selection((target,), False)
         assert apple.remote_button.isEnabled()
         apple.remote_button.click()
-        assert list(actions.at(0)) == ["devices", "remote", target]
+        assert list(actions.at(0)) == [target, "start"]
         assert selection.count() == 0
         page.set_device_context([], ["android"], "unavailable")
         assert apple.remote_button.isEnabled() and not android.remote_button.isEnabled()
@@ -91,21 +91,19 @@ def test_main_frame_only_publishes_successful_disconnect_and_rejects_wrong_actio
     from services.devices.ios_discovery import IOSDiscoverySnapshot, IOSUSBDevice
 
     frame = SimpleNamespace(_closing=False, _ios_state="", _ios_records={}, _device_hub=Mock(),
-                            left_panel=Mock(), _open_workspace_feature=Mock(return_value=True))
+                            _sync_device_labels=Mock(), left_panel=Mock(),
+                            _open_workspace_feature=Mock(return_value=True))
     device = IOSUSBDevice(PHONE, "trusted", "测试手机", "iPhone15,2", "18.2")
     MainFrame._on_ios_discovery(frame, IOSDiscoverySnapshot("ready", (device,)))
     key = device.record()["ip"]
     remote = frame.left_panel.remote_panel
     assert set(remote.set_ios_devices.call_args.args[0]) == {key}
-    remote.ios_selection = ()
-    MainFrame._open_device_tool(frame, "devices", "remote", key)
-    frame._open_workspace_feature.assert_not_called()
-    remote.ios_selection = (key,)
+    frame.left_panel.device_context_snapshot.return_value = SimpleNamespace(
+        discovery_state="ready", selected_devices=("pixel",),
+    )
     MainFrame._open_device_tool(frame, "apps", "manager", key)
     frame._open_workspace_feature.assert_not_called()
-    MainFrame._open_device_tool(frame, "devices", "remote", key)
-    remote.locate_device.assert_called_once_with(key)
-    frame.left_panel.device_context_snapshot.assert_not_called()
+    assert frame._device_hub.set_ios_devices.call_args == remote.set_ios_devices.call_args
     MainFrame._on_ios_discovery(frame, IOSDiscoverySnapshot("unavailable"))
     assert set(remote.set_ios_devices.call_args.args[0]) == {key}
     MainFrame._on_ios_discovery(frame, IOSDiscoverySnapshot("ready"))
@@ -164,21 +162,21 @@ def test_equivalent_usb_ids_share_a_row_and_only_original_spelling_reaches_tools
     assert snapshot.devices[0].record()["ip"] == IOSUSBDevice(canonical).record()["ip"]
 
 
-def test_entering_remote_replays_ios_snapshot_when_discovery_finished_before_panel_creation():
+def test_unchanged_ios_snapshot_keeps_device_rows_and_mirror_selection():
     from types import SimpleNamespace
 
     from gui.main_frame import MainFrame
+    from services.devices.ios_discovery import IOSDiscoverySnapshot, IOSUSBDevice
 
-    panel = Mock()
-    source = Mock(remote_panel=panel)
-    source.device_context_snapshot.return_value = SimpleNamespace(
-        connected_devices=(), discovery_state="empty",
-    )
-    frame = SimpleNamespace(left_panel=source, _remote_operation_devices=lambda: [],
-                            _ios_state="ready", _ios_records={"ios:a": {"name": "A"}})
-    MainFrame._activate_remote_workspace(frame, "mirror", "")
-    panel.set_ios_devices.assert_called_once_with(frame._ios_records, "ready")
-    panel.set_target_devices.assert_called_once_with([])
+    frame = SimpleNamespace(_closing=False, _ios_state="", _ios_records={}, _device_hub=Mock(),
+                            _sync_device_labels=Mock(), left_panel=Mock())
+    snapshot = IOSDiscoverySnapshot("ready", (IOSUSBDevice(PHONE, "trusted", "手机"),))
+    MainFrame._on_ios_discovery(frame, snapshot)
+    MainFrame._on_ios_discovery(frame, snapshot)
+    frame._device_hub.set_ios_devices.assert_called_once_with(snapshot.records(), "ready")
+    remote = frame.left_panel.remote_panel
+    remote.set_ios_devices.assert_called_once_with(snapshot.records(), "ready")
+    frame._sync_device_labels.assert_called_once_with()
 
 
 def test_capture_identity_check_only_reads_usb_list_and_preserves_enumeration_failure():

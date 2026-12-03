@@ -1,7 +1,7 @@
 # 远程控制设备列表与投屏设置 — 2026-12-01
 
 - 远程控制改用常显设备列表，共用设备概览已有资料和全局选中状态。行内启动、停止、重试和任务返回按原设备路由。设备详情与分组设置各自展开。用户要求主页面移除重复功能键，建页时也不再创建旧的独立遥控器。逐台随窗侧栏继续承载设备操作。
-- 选择与展示由 [MainFrame](../../../gui/main_frame.py) 和[设备列表](../../../gui/widgets/remote_devices.py) 对接，[RemotePanel](../../../gui/panels/remote_panel.py) 校验行操作的当前资格。三种应用语言已更新。具体交互见[操作设备入口](../../guides/OPERATION_RESULTS.md#统一操作设备入口)和[业务流程](../../project-knowledge/BUSINESS_FLOW.md)。
+- 选择与展示由 [MainFrame](../../../gui/main_frame.py) 和[设备列表](https://github.com/BlackHu-art/ADBLab/blob/eeff7b923459293aac6a29cfc0b98d1c42f36209/gui/widgets/remote_devices.py) 对接，[RemotePanel](../../../gui/panels/remote_panel.py) 校验行操作的当前资格。三种应用语言已更新。具体交互见[操作设备入口](../../guides/OPERATION_RESULTS.md#统一操作设备入口)和[业务流程](../../project-knowledge/BUSINESS_FLOW.md)。
 - 使用模拟设备在 macOS Cocoa 主窗口查看了浅色、深色、详情和设置，并检查了窄窗及大字号。逐台启停、并发预检、取消、失败重试、离线保留和设备列表三组测试合计 183 项通过。任务投影的 13 个远控用例通过。侧栏与工具条离屏测试 92 项通过，1 项原生平台限定测试跳过。翻译目录 75 项、英文整窗 2 项、源码打包自检通过。Ruff、Pyright 与中文注释检查通过。
 - 多设备首帧的滚动范围曾使用隐藏期间的行高。现在首次绘制前将设备列表的布局请求同步到所属滚动区。首帧、任务返回与四个窄窗焦点场景在 Cocoa 复验 6 项通过。
 - 真机投屏、平台窗口实际跟随与 Windows 安装包未在本轮验收。额外运行弹窗语言回归时，有 6 个 APK 选择器用例在原分支同样失败，其测试替身缺少安装资格接口。Cocoa 跨套件混跑出现过 Qt 对象回收阶段崩溃，在原分支也能复现；翻译目录和英文整窗分别独立运行通过。

@@ -6,7 +6,7 @@ import threading
 import time
 import weakref
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from typing import TYPE_CHECKING, cast
 from uuid import uuid4
@@ -17,10 +17,9 @@ from PySide6.QtWidgets import (  # noqa: F401  测试补丁 remote_panel 的 QWi
     QComboBox,
     QLabel,
     QPushButton,
-    QScrollArea,
     QWidget,
 )
-from qfluentwidgets import BodyLabel, InfoBadge, InfoLevel
+from qfluentwidgets import BodyLabel
 from shiboken6 import isValid
 
 from core.adb_bridge import ADBBridge
@@ -38,8 +37,6 @@ from services.remote import RemoteControlService, RemoteInputEngine, ScrcpyConfi
 from services.remote.types import ScrcpyToolError
 
 if TYPE_CHECKING:
-    from gui.widgets.category_stack import AdaptiveCategoryStack
-    from gui.widgets.remote_devices import RemoteDevicesWidget
     from gui.widgets.remote_parameter_dial import RemoteParameterDial
 
 
@@ -296,21 +293,17 @@ class RemotePanel(BasePanel):
     _scrcpy_output_requested = Signal(object, str)
     workspace_target_lock_changed = Signal(bool)
     device_selection_requested = Signal()
-    device_targets_requested = Signal(list)
     device_operations_changed = Signal()
     _SESSION_IDLE = "idle"
     _SESSION_STARTING = "starting"
     _SESSION_RUNNING = "running"
     _SESSION_STOPPING = "stopping"
-    # 页头控件由 RemotePanelForm 通过 _frame 注入；此处声明类型供 pyright 与
-    # 状态刷新方法稳定引用（视觉重设计新增，不影响任何既有契约）。
-    remote_title: BodyLabel
-    remote_subtitle: BodyLabel
-    remote_status_badge: InfoBadge
-    panel_header: QWidget
+    mirror_controls: QWidget
+    settings_toggle: QPushButton
+    settings_reveal: ContentReveal
+    _mirror_session_controls: QWidget
     _android_settings_row: QWidget
     _mirror_diagnostic_reveal: ContentReveal
-    category_stack: "AdaptiveCategoryStack"
     _remote_section_groups: list[QWidget]
     _IGNORED_SCRCPY_LOG_PATTERNS = (
         "Could not inject char u+",
@@ -342,7 +335,6 @@ class RemotePanel(BasePanel):
     btn_mirror_diagnostics: QPushButton
     chk_noplayback: QPushButton
     _mirror_hint: BodyLabel
-    device_list: "RemoteDevicesWidget"
 
     def __init__(self, panel, parent=None):
         super().__init__(panel, parent)
@@ -350,9 +342,7 @@ class RemotePanel(BasePanel):
         self._workspace_device_connected: bool | None = None
         self._target_devices: tuple[str, ...] | None = None
         self._connected_remote_devices: frozenset[str] | None = None
-        self._device_list_context: tuple[
-            Sequence[str], Sequence[str], Mapping[str, Mapping[str, object]], Mapping[str, str]
-        ] | None = None
+        self._mirror_shortcuts: list[QShortcut] = []
         self._discovery_state = "ready"
         self._ios_mirrors = IOSMirrors(self)
         self._ios_mirrors.changed.connect(self._refresh_ios_mirrors)
@@ -362,7 +352,6 @@ class RemotePanel(BasePanel):
         self._scrcpy_threads: list[threading.Thread] = []
         self._device_selected = True
         self._device_admission_revision = 0
-        self.device_operations_changed.connect(self._sync_device_list)
         self._form_controller = RemotePanelForm(self)
         self._scrcpy_controller = RemotePanelScrcpy(self)
         self._input_controller = RemotePanelInput(self)
@@ -422,13 +411,8 @@ class RemotePanel(BasePanel):
         # 任一参数变化后切换为自定义配置。
         for dial in self.parameter_dials.values():
             dial.valueChanged.connect(self._on_custom_setting_changed)
-        # 协调器本身隐藏；快捷键归属可见页面，随页面显隐和销毁自动停止响应。
-        QShortcut(QKeySequence("Ctrl+Return"), self.category_stack).activated.connect(
-            self._start_scrcpy
-        )
-        QShortcut(QKeySequence("Ctrl+Shift+Return"), self.category_stack).activated.connect(
-            self._stop_all_mirrors
-        )
+        if not self._mirror_shortcuts:
+            self.bind_mirror_shortcuts(self.mirror_controls)
         # 启动时应用已加载预设；此时仍处于 loading 状态，不会重复保存。
         idx = self.preset.currentIndex()
         if idx in self._PRESETS:
@@ -437,11 +421,21 @@ class RemotePanel(BasePanel):
 
     # ── 运行态与状态方法 ────────────────────────────────────────────────
 
+    def bind_mirror_shortcuts(self, owner: QWidget) -> None:
+        """只在设备概览或其子控件聚焦时启停投屏；重新挂载时沿用已有快捷键。"""
+        if self._mirror_shortcuts:
+            for shortcut in self._mirror_shortcuts:
+                shortcut.setParent(owner)
+            return
+        for keys, callback in (("Ctrl+Return", self._start_scrcpy),
+                               ("Ctrl+Shift+Return", self._stop_all_mirrors)):
+            shortcut = QShortcut(QKeySequence(keys), owner)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(callback)
+            self._mirror_shortcuts.append(shortcut)
+
     def _update_action_states(self) -> None:
-        self._refresh_remote_status_badge()
         self._set_session_state(getattr(self, "_session_state", self._SESSION_IDLE))
-        if hasattr(self, "device_list") and self._device_list_context is None:
-            self._sync_device_list()
 
     def update_action_states(self) -> None:
         """供设备选择协调层刷新 Remote Start 的可用状态。"""
@@ -481,19 +475,15 @@ class RemotePanel(BasePanel):
     def set_connected_devices(self, devices: list[str]) -> None:
         """接收完整在线快照，使投屏侧栏准入独立于主窗口勾选。"""
         self._input_controller._set_connected_devices(devices)
+        self._sync_android_settings_visibility()
         dock = getattr(self, "_dock_controller", None)
         if dock is not None:
             dock.tick()
 
-    def set_device_list_context(
-        self, connected: Sequence[str], selected: Sequence[str],
-        metadata: Mapping[str, Mapping[str, object]], labels: Mapping[str, str], *,
-        discovery_state: str = "ready",
-    ) -> None:
-        """显示主窗口已缓存的设备资料，操作目标仍由选择协调器统一确认。"""
-        self._device_list_context = (connected, selected, metadata, labels)
-        self._discovery_state = discovery_state
-        self._sync_device_list()
+    def set_mirror_discovery_state(self, state: str) -> None:
+        """设备发现可能独立于已有选择变更，及时同步 Android 设置入口。"""
+        self._discovery_state = state
+        self._sync_android_settings_visibility()
 
     def set_ios_devices(
         self, records: Mapping[str, Mapping[str, str]], discovery_state: str,
@@ -504,19 +494,19 @@ class RemotePanel(BasePanel):
 
     def _refresh_ios_mirrors(self) -> None:
         if not self._closing:
-            self._refresh_remote_status_badge()
-            projection = getattr(self, "_device_operations_projection", None)
             self._refresh_mirror_presentation()
-            if projection == getattr(self, "_device_operations_projection", None):
-                self._sync_device_list()
 
     @property
     def ios_selection(self) -> tuple[str, ...]:
         """返回已确认的苹果投屏目标，供设备概览投影同一份勾选。"""
         return self._ios_mirrors.selection
 
+    def ios_device_labels(self) -> dict[str, str]:
+        """返回各台 Apple 设备稳定编号与展示名，供同名设备卡区分目标。"""
+        return self._ios_mirrors.labels()
+
     def set_ios_selection(self, devices: list[str]) -> None:
-        """只接受已信任的在线 USB 设备，两页共用镜像会话的选择锁。"""
+        """只接受已信任的在线 USB 设备，准备或停止期间保留原选择。"""
         ios = self._ios_mirrors
         if self._closing or self.is_mirror_selection_locked() or ios.discovery != "ready":
             return
@@ -525,56 +515,19 @@ class RemotePanel(BasePanel):
             ios.selection = selected
             self._refresh_ios_mirrors()
 
-    def _select_mirror_devices(self, devices: list[str]) -> None:
-        """分别提交苹果镜像目标和 Android 操作目标，避免混入 ADB 命令。"""
-        ios = self._ios_mirrors
-        if self.is_mirror_selection_locked() or self._closing:
+    def _sync_android_settings_visibility(self) -> None:
+        """按在线平台显示设置，勾选操作保留当前展开状态和列表位置。"""
+        if not hasattr(self, "_android_settings_row"):
             return
-        android = [device for device in devices if device not in ios.records]
-        if android != self.selected_devices:
-            self.device_targets_requested.emit(android)
-        self.set_ios_selection(devices)
-
-    def _sync_device_list(self) -> None:
-        if not hasattr(self, "device_list"):
-            return
-        context = self._device_list_context
-        if context is None:
-            selected = self.selected_devices
-            connected = self._connected_remote_devices
-            context = (sorted(connected) if connected is not None else selected, selected, {}, {})
-        connected, selected, metadata, labels = context
-        ios = self._ios_mirrors
-        # 已勾选的平台优先；无勾选时按在线设备显示，空列表仍可预先配置 Android。
-        has_ios = bool(ios.records or ios.active_processes())
+        connected = self._connected_remote_devices
+        if connected is None:
+            connected = self.selected_devices
         android_online = bool(connected) and self._discovery_state == "ready"
-        android_available = android_online or self._session_state != self._SESSION_IDLE
-        show_android = (not has_ios or (bool(selected) and android_online)
-                        or (not ios.selection and android_available))
+        ios = self._ios_mirrors
+        has_ios = bool(ios.records or ios.active_processes())
+        show_android = not has_ios or android_online or self._session_state != self._SESSION_IDLE
         self._android_settings_row.setVisible(show_android)
-        self.device_list.set_context(
-            [*connected, *ios.records], [*selected, *ios.selection], {**metadata, **ios.metadata()},
-            {**labels, **ios.labels()}, self.device_operations(),
-            locked=self.is_mirror_selection_locked(),
-            discovery_state=self._discovery_state,
-            unavailable={d for d in ios.records if not ios.admitted(d)},
-            ios_discovery=ios.discovery,
-        )
-
-    def locate_device(self, device: str | None = None) -> bool:
-        """任务返回定位原设备；空目标快捷键聚焦首台可勾选设备，无可选行时回到列表开头。"""
-        if device:
-            return self.device_list.locate_device(device)
-        target = self.device_list.selection_focus_target()
-        target.setFocus(Qt.FocusReason.OtherFocusReason)
-        anchor = self.device_list.count_label if target is self.device_list else target
-        scroll = anchor.parentWidget()
-        while scroll is not None:
-            if isinstance(scroll, QScrollArea):
-                scroll.ensureWidgetVisible(anchor)
-                break
-            scroll = scroll.parentWidget()
-        return True
+        self.settings_toggle.setVisible(show_android)
 
     def _close_remote_views(self) -> None:
         """GUI 关闭屏障先收回工具窗，计时器与输入同步停止接纳。"""
@@ -646,51 +599,6 @@ class RemotePanel(BasePanel):
         self._update_action_states()
         return self._workspace_device_id
 
-    # ── 卡片化页头与分区视觉 ─────────────────────────────────────────────
-
-    def _apply_remote_header_style(self) -> None:
-        """按当前主题刷新页头徽标颜色。"""
-
-        if not hasattr(self, "remote_title"):
-            return
-        self._refresh_remote_status_badge()
-
-    def _refresh_remote_status_badge(self) -> None:
-        """按当前在线目标数量刷新可启动状态和广播范围。"""
-
-        if not hasattr(self, "remote_status_badge"):
-            return
-        ios = self._ios_mirrors
-        ios_count = sum(ios.admitted(device) for device in ios.selection)
-        if (
-            not ios_count and getattr(self, "_target_devices", None) is None
-            and getattr(self, "_workspace_device_id", "")
-            and getattr(self, "_workspace_device_connected", None) is False
-        ):
-            self.remote_status_badge.setText(tr("设备离线"))
-            self.remote_status_badge.setLevel(InfoLevel.WARNING)
-            description = tr("当前远程会话设备已离线，停止会话后可重新选择")
-            self.remote_status_badge.setToolTip(description)
-            self.remote_status_badge.setAccessibleDescription(description)
-            return
-        count = len(self.selected_devices) + ios_count
-        if count:
-            text, level = tr("可启动"), InfoLevel.SUCCESS
-            description = (tr("启动当前勾选中尚未运行的设备（Ctrl+Enter）") if ios_count
-                           else tr("远程控制作用于全部已选设备"))
-        else:
-            text, level = tr("未选择"), InfoLevel.INFOAMTION
-            description = tr("请先选择设备再使用远程控制")
-        self.remote_status_badge.setText(text)
-        self.remote_status_badge.setLevel(level)
-        self.remote_status_badge.setToolTip(description)
-        self.remote_status_badge.setAccessibleDescription(description)
-
-    def _on_theme_changed_remote(self, _name: str) -> None:
-        """主题切换时重建页头样式（分区 Card 自动跟随主题）。"""
-
-        self._apply_remote_header_style()
-
     def _set_running(self, running: bool):
         RemotePanel._set_session_state(
             self,
@@ -700,7 +608,7 @@ class RemotePanel(BasePanel):
     # ── 状态指示 ────────────────────────────────────────────────────────
 
     def _update_status(self, text: str, color: str | None):
-        if hasattr(self, "device_list"):
+        if hasattr(self, "mirror_controls"):
             self._last_mirror_status = text
             self._refresh_mirror_presentation()
             return
@@ -730,10 +638,6 @@ class RemotePanel(BasePanel):
 
     def _mirror_device_name(self, device: str) -> str:
         """复用设备栏缓存的展示名称，禁止为界面刷新执行查询或暴露设备身份。"""
-        if hasattr(self, "device_list"):
-            row = self.device_list.rows.get(device)
-            if row is not None and row.accessibleName():
-                return row.accessibleName()
         bar = getattr(self.panel.window(), "_global_device_bar", None)
         name = bar.device_display_name(device) if bar is not None else ""
         return name if name and device.casefold() not in name.casefold() else tr("Android 设备")
@@ -1036,7 +940,7 @@ class RemotePanel(BasePanel):
 
     def _refresh_mirror_presentation(self) -> None:
         """投影启动候选、真实就绪数量和行操作，不改变原会话的资源归属。"""
-        if not hasattr(self, "device_list"):
+        if not hasattr(self, "mirror_controls"):
             return
         sessions = getattr(self, "_device_sessions", {})
         ios = self._ios_mirrors
@@ -1094,6 +998,7 @@ class RemotePanel(BasePanel):
         if len(ready) == 1 and ready[0].last_fps:
             description += f"\n{ready[0].last_fps}"
         self._status_label.setAccessibleDescription(description)
+        self._status_label.setText(status)
         if stopping:
             hint = tr("正在释放镜像资源，请稍候")
         elif stop_failed:
@@ -1127,6 +1032,8 @@ class RemotePanel(BasePanel):
         self._mirror_hint.setToolTip(error or hint)
         self._mirror_hint.setAccessibleDescription(error or hint)
         self.btn_stop.setVisible(active_count > 1)
+        self._mirror_session_controls.setVisible(active_count > 1 or bool(error))
+        self._sync_android_settings_visibility()
         if stopping:
             stop_text = tr("正在停止…")
         elif preparing and not ios_active and not any(s.resource_owned for s in active.values()):

@@ -17,10 +17,10 @@ from gui.widgets.task_detail_drawer import TaskDetailDrawer
 from gui.widgets.task_navigation import TaskNavigationButton
 
 _SOURCE_LABELS = {
-    "devices": "设备概览",
+    "devices": "设备列表",
     "devices.files": "文件管理",
-    "devices.remote": "远程控制",
-    "remote": "远程控制",
+    "devices.remote": "屏幕镜像",
+    "remote": "屏幕镜像",
     "apps": "应用与诊断",
     "apps.manager": "应用管理",
     "apps.packages": "应用与诊断",

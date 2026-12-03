@@ -894,9 +894,9 @@ def test_navigation_and_workspace_selection_feedback_is_immediate(qt_application
 
         frame._on_nav_requested("remote")
         assert frame.stackedWidget.currentWidget() is frame._devices_page
-        assert frame._devices_page.current_route.feature == "remote"
+        assert frame._devices_page.current_route.feature == "overview"
         assert frame.navigationInterface.panel.currentItem().property("routeKey") == (
-            frame._workspace_navigation_keys[("devices", "remote")]
+            frame._workspace_navigation_keys[("devices", "overview")]
         )
 
         packages_key = frame._workspace_navigation_keys[("apps", "manager")]
@@ -928,7 +928,7 @@ def test_navigation_and_workspace_selection_feedback_is_immediate(qt_application
 
 
 def test_workspace_overviews_expose_task_categories(qt_application):
-    """九个业务入口唯一登记在左栏，三个宿主不再展示区内功能选择器。"""
+    """八个业务入口唯一登记在左栏，三个宿主不再展示区内功能选择器。"""
 
     frame = build_main_frame()
     try:
@@ -938,7 +938,6 @@ def test_workspace_overviews_expose_task_categories(qt_application):
                 frame.left_panel._advanced_tab,
                 ("commands",),
             ),
-            (frame.left_panel._scrcpy_tab, ("mirroring",)),
         )
         for panel, keys in expected_panels:
             assert panel is not None
@@ -952,7 +951,7 @@ def test_workspace_overviews_expose_task_categories(qt_application):
             assert panel.category_stack.combo.isHidden()
 
         expected_navigation = {
-            "devices": ("overview", "files", "remote"),
+            "devices": ("overview", "files"),
             "apps": (
                 "overview",
                 "manager",
@@ -986,7 +985,8 @@ def test_workspace_overviews_expose_task_categories(qt_application):
             f"workspace-group:{section}" not in frame.navigationInterface.panel.items
             for section in expected_navigation
         )
-        assert len(route_keys) == 9
+        assert len(route_keys) == 8
+        assert "remotePage" not in frame.navigationInterface.panel.items
         assert len(frame._workspace_pages) == 3
         assert frame.stackedWidget.count() == 6
     finally:
@@ -1240,26 +1240,28 @@ def test_remote_workspace_uses_shared_multi_selection_and_keeps_running_targets(
         monkeypatch.setattr(remote._scrcpy_controller, "_start_scrcpy", start_scrcpy)
         qt_application.processEvents()
         assert remote.selected_devices == []
-        assert remote.category_stack.current_key == "mirroring"
-        devices = remote.device_list
-        assert not devices.rows["device-1"].operation_button.isEnabled()
-        assert devices.selection_focus_target() is devices.rows["device-1"].check_box
-        assert remote.remote_status_badge.text() == "未选择"
+        hub = frame._device_hub
+        rows = {card.device_id: card for card in hub.device_cards}
+        assert all(not row.remote_button.isEnabled() for row in rows.values())
+        assert remote._mirror_session_controls.isHidden()
 
         bar = frame._global_device_bar
         assert not bar.is_selector_expanded
         remote._start_scrcpy()
         qt_application.processEvents()
         assert not bar.is_selector_expanded
-        assert frame.focusWidget() is devices.rows["device-1"].check_box
+        assert frame.focusWidget() is rows["device-1"].selection
         assert remote.selected_devices == []
         start_scrcpy.assert_not_called()
-        for row in devices.rows.values():
-            row.check_box.click()
+        for row in rows.values():
+            row.selection.click()
         assert remote.selected_devices == ["device-1", "device-2"]
-        assert all(row.operation_button.isVisibleTo(page) and row.operation_button.isEnabled()
-                   for row in devices.rows.values())
-        assert remote.remote_status_badge.text() == "可启动"
+        assert all(row.remote_button.isVisibleTo(page) and row.remote_button.isEnabled()
+                   for row in rows.values())
+        assert remote._mirror_session_controls.isHidden()
+        remote._start_scrcpy()
+        start_scrcpy.assert_called_once_with()
+        start_scrcpy.reset_mock()
         assert bar.session_hint.isHidden()
         assert bar.device_label("device-1") != "device-1"
 
@@ -1268,13 +1270,13 @@ def test_remote_workspace_uses_shared_multi_selection_and_keeps_running_targets(
         assert remote.btn_stop.isEnabled()
         assert not remote.parameter_dials["fps"].isEnabled()
         assert not host.is_device_selection_locked()
-        for row in devices.rows.values():
-            row.check_box.click()
+        for row in rows.values():
+            row.selection.click()
         assert remote.selected_devices == []
         assert remote.get_remote_session_devices() == ["device-1"]
         assert remote.btn_stop.isEnabled()
-        for row in devices.rows.values():
-            row.check_box.click()
+        for row in rows.values():
+            row.selection.click()
         assert remote.selected_devices == ["device-1", "device-2"]
         assert remote.get_remote_session_devices() == ["device-1"]
         assert host.stack.currentWidget() is page
@@ -1284,17 +1286,16 @@ def test_remote_workspace_uses_shared_multi_selection_and_keeps_running_targets(
         assert remote.parameter_dials["fps"].isEnabled()
         frame._on_devices_updated([])
         assert remote.selected_devices == []
-        assert devices.selection_focus_target() is devices
         assert not remote.btn_stop.isEnabled()
-        assert remote.remote_status_badge.text() == "未选择"
+        assert remote._mirror_session_controls.isHidden()
         bar.collapse_selector()
         assert not bar.is_selector_expanded
         remote._start_scrcpy()
         qt_application.processEvents()
         assert not bar.is_selector_expanded
-        assert devices.isVisibleTo(frame)
-        assert not devices.rows
-        assert frame.focusWidget() is devices
+        assert hub.isVisibleTo(frame)
+        assert not hub.device_cards
+        assert frame.focusWidget() is hub.connect_button
         start_scrcpy.assert_not_called()
         assert host.stack.currentWidget() is page
     finally:
@@ -3650,7 +3651,7 @@ def _visible_content_geometry(page: QWidget) -> dict[QWidget, tuple[QRect, QRect
 _FIRST_VISIBLE_FRAME_ROUTES = (
     ("system-overview", "system", "overview"),
     ("apps-overview", "apps", "overview"),
-    ("remote-overview", "devices", "remote"),
+    ("devices-overview", "devices", "overview"),
     ("logcat", "system", "logcat"),
     ("file-explorer", "devices", "files"),
     ("performance", "system", "performance"),

@@ -661,7 +661,7 @@ class TaskCenterPage(QWidget):
             entries.append(_Entry(row, op, state, kind, True, (op.operation_id,), row.title))
         for session in self._session_snapshots:
             title = tr({"performance": "性能采集", "logcat": "实时 Logcat",
-                        "remote": "远程控制"}.get(session.kind, "持续会话"))
+                        "remote": "屏幕镜像"}.get(session.kind, "持续会话"))
             target = " · ".join(session.target_labels) or tr("任务提交时的目标")
             row = TaskRowData(
                 f"session:{session.key}", title,

@@ -446,14 +446,14 @@ def test_overview_build_failure_releases_root_before_scroll_mount(
     frame = create(deferred_startup=True)
     roots = []
 
-    def broken_header(_panel, layout):
-        roots.append(layout.parentWidget())
+    def broken_header(owner, layout=None):
+        roots.append(layout.parentWidget() if layout is not None else owner._root)
         raise ValueError("synthetic overview failure")
 
     panel_class, hook = {
         "apps": (AppPanel, "_build_apps_header"),
         "system": (SystemPanel, "_build_system_header"),
-        "remote": (RemotePanelForm, "_build_header"),
+        "remote": (RemotePanelForm, "_build_session"),
     }[panel_name]
     monkeypatch.setattr(panel_class, hook, broken_header)
     with pytest.raises(ValueError, match="synthetic overview failure"):

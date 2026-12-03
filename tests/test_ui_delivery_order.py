@@ -142,10 +142,11 @@ def test_metric_only_update_does_not_republish_device_names():
     bar.set_device_labels.side_effect = lambda names: DeviceContextBar.set_device_labels(bar, names)
     bar.device_labels.return_value = {"device-a": "Device 1 Model"}
     frame = SimpleNamespace(
-        left_panel=SimpleNamespace(app_panel=Mock()),
+        left_panel=SimpleNamespace(app_panel=Mock(), remote_panel=None),
         _global_device_bar=bar, _device_hub=Mock(), _workspace_feature_hosts={"apps": Mock()},
         _device_metadata={"device-a": {"Model": "Model"}}, adb_controller=Mock(),
     )
+    frame._sync_device_labels = lambda: MainFrame._sync_device_labels(frame)
     with patch("gui.main_frame.DeviceStore.get_full_devices_info", return_value=[]):
         MainFrame._sync_device_metadata(frame, ["device-a"], incremental=True)
         frame._device_metadata["device-a"]["Battery Level"] = "62"
@@ -154,6 +155,7 @@ def test_metric_only_update_does_not_republish_device_names():
     assert bar._sync_picker_session.call_count == 1
     assert frame.adb_controller.action_results.set_target_labels.call_count == 1
     assert frame.left_panel.app_panel.set_device_labels.call_count == 1
+    frame._device_hub.set_device_labels.assert_called_once_with(bar.device_labels.return_value)
     sessions = frame._workspace_feature_hosts["apps"].performance_sessions
     assert sessions.set_device_labels.call_count == 1
 

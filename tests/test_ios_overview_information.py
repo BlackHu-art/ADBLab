@@ -1,4 +1,4 @@
-"""验证概览页使用当前 iOS 快照呈现、复制信息，保留逐设备跳转。"""
+"""验证概览页使用当前 iOS 快照呈现、复制信息，保留逐设备投屏。"""
 
 from unittest.mock import Mock
 
@@ -31,7 +31,7 @@ def test_overview_copies_only_visible_ios_readings_and_refreshes_in_place(
     monkeypatch.setattr(QApplication, "clipboard", lambda: clipboard)
     page = DeviceHubPage()
     device = "ios:example"
-    actions = QSignalSpy(page.device_action_requested)
+    actions = QSignalSpy(page.mirror_operation_requested)
     record = _record()
     page.set_ios_devices({device: record}, "ready")
     card, = page.device_cards
@@ -42,7 +42,7 @@ def test_overview_copies_only_visible_ios_readings_and_refreshes_in_place(
         assert not card.remote_button.isEnabled()
         page.set_ios_selection((device,), False)
         card.remote_button.click()
-        assert list(actions.at(0)) == ["devices", "remote", device]
+        assert list(actions.at(0)) == [device, "start"]
         page.set_ios_selection((), False)
         card.details_button.click()
         card.copy_details_button.click()

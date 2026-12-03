@@ -55,9 +55,11 @@ def test_remote_normal_minimum_window_keeps_device_list_and_settings_accessible(
     try:
         frame.show()
         frame.resize(frame.minimumSize())
-        assert frame._open_workspace_feature("devices", "remote")
+        frame._on_devices_updated(["synthetic-a", "synthetic-b"])
+        frame.left_panel.set_selected_devices(["synthetic-a", "synthetic-b"])
+        assert frame._open_workspace_feature("devices", "overview")
         remote = frame.left_panel.remote_panel
-        scroll = frame.left_panel._tab_scroll_areas[2]
+        scroll = frame._device_scroll_area
         content = scroll.widget()
         wait_until(
             qt_application, lambda: frame.left_panel._responsive_coordinator.diagnostics.stable,
@@ -74,13 +76,14 @@ def test_remote_normal_minimum_window_keeps_device_list_and_settings_accessible(
         settings = mapped_rect(settings_section, content)
         assert settings_section.isAncestorOf(remote.chk_record)
         session = content.findChild(QWidget, "remoteMirrorSession")
-        assert session is not None and session.isVisibleTo(content)
+        assert session is not None and session.isHidden()
         assert not hasattr(remote, "btn_open_controller")
-        top = mapped_rect(session, content)
+        toolbar = frame._device_hub.toolbar
+        top = mapped_rect(toolbar, content)
         assert top.bottom() < settings.top()
         assert top.left() <= settings.left() and top.right() >= settings.right()
         assert abs(top.width() - settings.width()) <= 2
-        assert_non_overlapping((session, settings_section), content)
+        assert_non_overlapping((toolbar, settings_section), content)
         assert scroll.horizontalScrollBar().maximum() == 0
         visible_presets = tuple(w for w in (remote.preset, remote.preset_selector)
                                 if w.isVisibleTo(content))
@@ -90,9 +93,13 @@ def test_remote_normal_minimum_window_keeps_device_list_and_settings_accessible(
             "chk_record", "chk_fullscreen", "chk_aot", "chk_showtouches", "chk_stayawake",
             "chk_turnscreenoff", "chk_noplayback", "chk_noaudio",
         ))
-        assert remote.device_list.count_label.isVisibleTo(content)
-        assert_positive_geometry(remote.device_list.count_label, content)
-        assert_scroll_target_reachable(scroll, remote.device_list.count_label)
+        card = frame._device_hub.device_cards[0]
+        assert frame._device_hub.toolbar.isAncestorOf(remote.settings_toggle)
+        assert settings.bottom() < mapped_rect(card, content).top()
+        for target in (card.selection, card.remote_button):
+            assert target.isVisibleTo(content)
+            assert_positive_geometry(target, content)
+            assert_scroll_target_reachable(scroll, target)
         for widget in (*parameters, *options, remote.settings_toggle):
             assert widget.isVisibleTo(content)
             assert_positive_geometry(widget, content)

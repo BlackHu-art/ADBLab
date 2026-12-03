@@ -43,9 +43,9 @@ flowchart TD
 | 页面组 | 主要实现 | 容器与内容组织 |
 | --- | --- | --- |
 | 首页 | [HomePage](../../gui/pages/home.py)、[HomeBanner](../../gui/widgets/home_banner.py) | ScrollArea 中放功能入口与摘要；不显示操作设备选择区 |
-| 设备概览 | [DeviceHubPage](../../gui/pages/device_hub.py)、[DeviceConnectionPanel](../../gui/widgets/device_connection.py) | WorkspaceSectionPage 的外层滚动区承载设备卡、连接区和详情；展示缓存快照 |
+| 设备列表 | [DeviceHubPage](../../gui/pages/device_hub.py)、[DeviceConnectionPanel](../../gui/widgets/device_connection.py) | 同一滚动区承载设备卡、连接区与投屏设置；页头的设置和连接按钮在卡片上方展开内容 |
 | 应用与诊断、系统工具 | [AppPanel](../../gui/panels/app_panel.py)、[SystemPanel](../../gui/panels/system_panel.py)、[AdaptiveCategoryStack](../../gui/widgets/category_stack.py) | BasePanel 工厂和开放内容分区组成表单；主宿主负责页面滚动与宽度 |
-| 远程控制 | [RemotePanel](../../gui/panels/remote_panel.py)、[设备行](../../gui/widgets/remote_devices.py)、[设置表单](../../gui/panels/remote_panel_form.py)、[参数旋钮](../../gui/widgets/remote_parameter_dial.py)、[投屏侧栏](../../gui/panels/remote_panel_dock.py) | 主页面常显逐台镜像操作，设置可折叠；设备按键与手势由对应投屏侧栏或便携工具栏提供；不进入按设备创建的 registry |
+| 设备列表内的投屏 | [RemotePanel](../../gui/panels/remote_panel.py)、[设置表单](../../gui/panels/remote_panel_form.py)、[参数旋钮](../../gui/widgets/remote_parameter_dial.py)、[投屏侧栏](../../gui/panels/remote_panel_dock.py) | 主页面常显逐台镜像操作，设置可折叠；设备按键与手势由对应投屏侧栏或便携工具栏提供；不进入按设备创建的 registry |
 | 应用管理、文件管理 | [AppManagerPage](../../gui/features/app_manager/page.py)、[FileExplorerPage](../../gui/features/file_explorer/page.py) | 工具栏与主列表；列表保留自身滚动、选择、右键和传输/批次反馈 |
 | 实时 Logcat | [LiveLogcatPage](../../gui/dialogs/live_logcat.py)、[表单与日志视口](../../gui/dialogs/live_logcat_form.py) | 筛选及命令栏与日志阅读区分开；换行、跟随、空态和横向滚条由日志视口管理 |
 | 性能采集 | [PerformancePage](../../gui/features/performance/page.py)、[采集状态](../../gui/widgets/performance_sessions.py) | 配置、当前设备会话、指标/输出与归档入口分别组织；多选目标不等于自动批量启动 |
@@ -117,7 +117,7 @@ enabled 状态，也不拦截后台记录、选择或正文更新；独立使用
   进行截图模糊；主题和材质热切换不重建卡片或修改操作目标。
 - 文件管理、应用管理、实时 Logcat 和性能采集的未选设备空态共用
   [\_NoDevicePage](../../gui/pages/workspace_features.py)，以透明容器直接承接共享内容面，不再叠加
-  卡片底色和边框。居中说明、设备概览入口和布局留白沿用原实现；业务内容与关闭提示的卡片独立适配。
+  卡片底色和边框。居中说明、设备列表入口和布局留白沿用原实现；业务内容与关闭提示的卡片独立适配。
 - 主导航保持关闭额外 Acrylic 截图模糊，MENU 使用当前主题的可读实色底板；云母不可用时
   按宿主实际材质状态回退。`test_navigation_rendering.py` 覆盖深浅主题往返、菜单文字与背景
   实际绘制、Mica 回退及禁止重复模糊，离屏像素检查不能代替原生 DWM 验收。
@@ -240,7 +240,7 @@ QAction 保存状态，开启时图标使用应用强调色，文字和底色沿
 使用 Enter、Space 查看详情，取消和停止使用独立按钮并保留原任务身份与运行版本校验。
 行内兼容阅读器在任务行下方跨列展示，标题作为收起后的焦点归还入口。
 主窗口业务宿主与设备栏底部不再叠加留白。
-首页头图保持贴顶，设备概览工具栏与设备列表之间保留 4px 间距，设备行内部留白独立维护。
+首页头图保持贴顶，设备列表工具栏与设备列表之间保留 4px 间距，设备行内部留白独立维护。
 
 主窗口首次显示时，先同步导航占宽，再通过与切页相同的布局收敛入口提交当前页的真实几何。
 导航和首页卡片均在首帧前完成排布，不依赖零延时回调在绘制后修正；后续缩放仍沿用响应式协调。

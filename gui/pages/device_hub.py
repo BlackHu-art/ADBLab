@@ -1,5 +1,6 @@
 """以缓存设备快照组织工作台，所有选择与设备动作交回主窗口协调。"""
 
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from math import ceil
 
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QBoxLayout,
     QGridLayout,
     QHBoxLayout,
+    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -30,7 +32,7 @@ from qfluentwidgets import (
     FlowLayout,
     FluentIcon,
     IconWidget,
-    PushButton,
+    StrongBodyLabel,
     TransparentPushButton,
     TransparentToolButton,
     setCustomStyleSheet,
@@ -39,8 +41,9 @@ from qfluentwidgets import (
 
 from gui.i18n import tr
 from gui.styles import BaseStyles, FontRole
-from gui.styles.fluent import apply_focus_indicator
-from gui.styles.icon_loader import get_themed_icon
+from gui.styles.fluent import apply_focus_indicator, apply_label_role
+from gui.styles.icon_loader import DEVICE_ICON, ResourceIcon
+from gui.widgets.device_context_bar import DeviceRowOperation
 from gui.widgets.frame_animation import FrameAnimation
 
 
@@ -59,6 +62,20 @@ def _connection_kind(device_id: str) -> str:
         "._adb-tls-connect._tcp.local", "._adb-tls-connect._tcp.local.",
     ))
     return tr("无线") if wireless else "USB"
+
+
+def _battery_icon(level: str, status: str) -> str:
+    if status == "充电中":
+        return "battery-charging.svg"
+    digits = level.rstrip("%").strip()
+    power = int(digits) if digits.isascii() and digits.isdecimal() and len(digits) <= 3 else -1
+    if status == "已充满" or power >= 95:
+        return "battery-full.svg"
+    if 0 <= power <= 15:
+        return "battery-warning.svg"
+    if 15 < power <= 30:
+        return "battery-low.svg"
+    return "battery-high.svg" if power > 65 else "battery-medium.svg"
 
 
 def _device_name(device_id: str, metadata: Mapping[str, object]) -> str:
@@ -81,17 +98,18 @@ def _device_name(device_id: str, metadata: Mapping[str, object]) -> str:
 
 def _overview_device_name(device_id: str, metadata: Mapping[str, object]) -> str:
     """设备卡独立展示品牌；Apple 保留自定义名称，系统默认名称优先换成具体机型。"""
-    model = _metadata_text(metadata.get("Model"))
+    def label(key: str) -> str:
+        value = _metadata_text(metadata.get(key))
+        return value if device_id.casefold() not in value.casefold() else ""
+
+    model = label("Model")
+    name = label("name")
     if metadata.get("platform") == "ios":
-        name = _metadata_text(metadata.get("name"))
-        if name in {device_id, f"device_{device_id}"}:
-            name = ""
         if name and name.casefold() not in {"iphone", "ipad", "iphone / ipad", "ipod touch"}:
             return name
-        return _metadata_text(metadata.get("model_name")) or model or name or "iPhone / iPad"
-    if model:
-        return model
-    return _device_name(device_id, metadata)
+        return label("model_name") or model or name or "iPhone / iPad"
+    return (name or label("alias") or model
+            or tr("Android {value}设备").format(value=_connection_kind(device_id)))
 
 
 class _DeviceIdentifier(CaptionLabel):
@@ -129,6 +147,7 @@ class _DeviceHeaderLabel(BodyLabel):
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         self.compact_text = ""
+        self.width_sample = ""
         self.setWordWrap(False)
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setMinimumWidth(0)
@@ -147,6 +166,10 @@ class _DeviceHeaderLabel(BodyLabel):
         return self.fontMetrics().elidedText(
             text, Qt.TextElideMode.ElideRight, self.contentsRect().width(),
         )
+
+    def heightForWidth(self, width: int) -> int:
+        """头部只绘一行；原文长度影响省略位置，不能使行高随宽度变化。"""
+        return ceil(QFontMetricsF(self.font()).height())
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -171,7 +194,7 @@ class _DeviceField(QWidget):
             QColor(BaseStyles.color_for("Dark", "TEXT_SECONDARY")),
         )
         self.icon = IconWidget(icon, self) if icon is not None else None
-        self.value = value if value is not None else BodyLabel(self)
+        self.value = value if value is not None else _DeviceHeaderLabel(self)
         self._full_value = self.value.toolTip() if value is not None else ""
         self.value.setTextFormat(Qt.TextFormat.PlainText)
         self.value.setMinimumWidth(0)
@@ -223,6 +246,8 @@ class _DeviceField(QWidget):
                 self._full_value, Qt.TextElideMode.ElideMiddle, max(1, self.value.width()),
             ) if self.isVisible() else self._full_value
             self.value.setText(text)
+            self.value.setToolTip(self._full_value)
+            self.value.setAccessibleDescription(self._full_value)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -239,6 +264,7 @@ class _DeviceCard(QWidget):
 
     selection_toggled = Signal(str, bool)
     action_requested = Signal(str, str, str)
+    mirror_requested = Signal(str, str)
     details_transition_changed = Signal(bool)
     details_geometry_changed = Signal()
 
@@ -247,6 +273,9 @@ class _DeviceCard(QWidget):
         self.device_id = device_id
         self._ios = ios
         self._selected = False
+        self._mirror_action = "start"
+        self._device_name = ""
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.setObjectName("deviceWorkCard")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         self.selection = CheckBox(self)
@@ -254,8 +283,8 @@ class _DeviceCard(QWidget):
         self.selection.clicked.connect(
             lambda checked: self.selection_toggled.emit(self.device_id, checked)
         )
-        self.icon = IconWidget(get_themed_icon("device-mobile.svg"), self)
-        self.icon.setFixedSize(28, 28)
+        self.icon = IconWidget(DEVICE_ICON, self)
+        self.icon.setFixedSize(32, 32)
         self.name_label = _DeviceHeaderLabel(self)
         self.brand_label = _DeviceHeaderLabel(self)
         self.brand_label.setAccessibleName(tr("品牌"))
@@ -263,6 +292,13 @@ class _DeviceCard(QWidget):
             QColor(BaseStyles.color_for("Light", "TEXT_SECONDARY")),
             QColor(BaseStyles.color_for("Dark", "TEXT_SECONDARY")),
         )
+        connection = "usb.svg" if ios else {
+            tr("无线"): "wifi-high.svg", tr("模拟器"): "desktop.svg",
+        }.get(_connection_kind(device_id), "usb.svg")
+        self.connection_icon = IconWidget(ResourceIcon(connection), self)
+        self.battery_icon = IconWidget(self)
+        for icon in (self.connection_icon, self.battery_icon):
+            icon.setFixedSize(18, 18)
         self.status_label = _DeviceHeaderLabel(self)
         self.battery_label = _DeviceHeaderLabel(self)
         self.brand_separator = CaptionLabel("·", self)
@@ -281,7 +317,8 @@ class _DeviceCard(QWidget):
         status_layout = QHBoxLayout(self.status_container)
         status_layout.setContentsMargins(0, 0, 0, 0)
         status_layout.setSpacing(8)
-        for widget in (self.status_label, self.battery_separator, self.battery_label):
+        for widget in (self.connection_icon, self.status_label, self.battery_separator,
+                       self.battery_icon, self.battery_label):
             status_layout.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
         self._header_layout = QHBoxLayout()
         self._header_layout.setSpacing(16)
@@ -293,17 +330,17 @@ class _DeviceCard(QWidget):
         self._summary_layout.setHorizontalSpacing(0)
         self._summary_layout.setVerticalSpacing(8)
         device_summary = (
-            (("model_name", tr("型号"), FluentIcon.PHONE),) if ios else (
-                ("screen", tr("屏幕"), FluentIcon.FULL_SCREEN),
-                ("memory", tr("内存"), FluentIcon.SPEED_HIGH),
+            (("model_name", tr("型号"), "device-mobile.svg"),) if ios else (
+                ("screen", tr("屏幕"), "frame-corners.svg"),
+                ("memory", tr("内存"), "memory.svg"),
             )
         )
         self.summary_fields = {
-            key: _DeviceField(title, self.summary_container, icon=icon)
+            key: _DeviceField(title, self.summary_container, icon=ResourceIcon(icon))
             for key, title, icon in (
-                ("system", tr("系统"), FluentIcon.APPLICATION),
+                ("system", tr("系统"), "apple-logo.svg" if ios else "android-logo.svg"),
                 *device_summary,
-                ("storage", tr("存储"), FluentIcon.FOLDER),
+                ("storage", tr("存储"), "hard-drive.svg"),
             )
         }
         self.details_label = self.summary_fields["system"].value
@@ -368,22 +405,39 @@ class _DeviceCard(QWidget):
         self.details_button.setAccessibleName(tr("展开或收起此设备的详细信息"))
         self.details_button.toggled.connect(self._set_details_expanded)
         self.action_container = QWidget(self)
-        self._action_layout = FlowLayout(self.action_container)
+        self._action_layout = FlowLayout(self.action_container, isTight=True)
         self._action_layout.setContentsMargins(0, 0, 0, 0)
         self._action_layout.setHorizontalSpacing(8)
         self._action_layout.setVerticalSpacing(8)
         self.files_button = self._action_button(FluentIcon.FOLDER, tr("文件"), "devices", "files")
-        self.remote_button = self._action_button(
-            FluentIcon.PROJECTOR, tr("远程"), "devices", "remote"
-        )
         self.apps_button = self._action_button(
             FluentIcon.APPLICATION, tr("应用管理"), "apps", "manager"
         )
-        self._buttons = (self.files_button, self.remote_button, self.apps_button)
+        self.stop_button = TransparentPushButton(
+            ResourceIcon("stop-circle.svg"), tr("停止投屏"), self.action_container
+        )
+        self.stop_button.clicked.connect(lambda: self.mirror_requested.emit(self.device_id, "stop"))
+        self.stop_button.hide()
+        self.remote_button = TransparentPushButton(
+            ResourceIcon("monitor-play.svg"), tr("启动投屏"), self.action_container
+        )
+        self.remote_button.clicked.connect(
+            lambda: self.mirror_requested.emit(self.device_id, self._mirror_action)
+        )
+        self._action_layout.addWidget(self.stop_button)
+        self._action_layout.addWidget(self.remote_button)
+        self._buttons = (self.files_button, self.apps_button, self.stop_button, self.remote_button)
+        self.mirror_status = CaptionLabel(self)
+        self.mirror_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.mirror_status.hide()
+        self._detail_actions = QHBoxLayout()
+        self._detail_actions.setSpacing(10)
+        self._detail_actions.addWidget(self.details_button)
+        self._detail_actions.addWidget(self.mirror_status)
+        self._detail_actions.addStretch(1)
         self._footer_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self._footer_layout.setSpacing(14)
-        self._footer_layout.addWidget(self.details_button, 0, Qt.AlignmentFlag.AlignLeft)
-        self._footer_layout.addStretch(1)
+        self._footer_layout.addLayout(self._detail_actions, 1)
         self._footer_layout.addWidget(self.action_container, 0)
         # 上半部保持自然高度；详情和顶部间距只由透明外壳裁切，不参与剩余高度分配。
         self._main_content = QWidget(self)
@@ -408,7 +462,7 @@ class _DeviceCard(QWidget):
         self.setAccessibleDescription(tr("双击设备名称或空白处选择、取消操作目标"))
         self.apply_fonts()
 
-    def _action_button(self, icon, text: str, section: str, feature: str) -> PushButton:
+    def _action_button(self, icon, text: str, section: str, feature: str) -> TransparentPushButton:
         button = TransparentPushButton(icon, text, self.action_container)
         button.clicked.connect(
             lambda: self.action_requested.emit(section, feature, self.device_id)
@@ -417,17 +471,21 @@ class _DeviceCard(QWidget):
         return button
 
     def set_snapshot(
-        self, metadata: Mapping[str, object], selected: bool, state: str, *, selection_locked=False,
+        self, metadata: Mapping[str, object], selected: bool, state: str, *,
+        selection_locked: bool = False, operation: DeviceRowOperation | None = None,
+        number: str = "",
     ) -> None:
         """接收状态源回传的快照，不在卡片内持久化第二份选中集合。"""
         available = state == "ready"
         ios = self._ios
         self._selected = selected
         name = _overview_device_name(self.device_id, metadata)
-        self.name_label.setText(name)
-        self.name_label.setToolTip(name)
+        self._device_name = name
+        display = f"{number} · {name}" if number else name
+        self.setAccessibleName(display)
+        self.name_label.setText(display)
         brand = _metadata_text(metadata.get("Brand"))
-        if brand == "ADB":
+        if brand == "ADB" or self.device_id.casefold() in brand.casefold():
             brand = ""
         self.brand_label.setText(brand)
         self.brand_label.setToolTip(brand)
@@ -454,6 +512,8 @@ class _DeviceCard(QWidget):
             field.set_value(_metadata_text(metadata.get(key)))
         battery = _metadata_text(metadata.get("Battery Level"))
         charging = _metadata_text(metadata.get("Battery Status"))
+        self.battery_icon.setIcon(ResourceIcon(_battery_icon(battery, charging)))
+        self.battery_icon.setVisible(bool(battery or charging))
         if charging in {"充电中", "使用电池", "未充电", "已充满"}:
             charging = tr(charging)
         self.battery_label.setText(" · ".join(filter(None, (
@@ -471,10 +531,13 @@ class _DeviceCard(QWidget):
                 "trusted": tr("已信任"), "locked": tr("请解锁设备"),
                 "untrusted": tr("请解锁设备并信任此电脑"),
             }.get(str(metadata.get("trust")), tr("信任状态待确认"))
-        self.status_label.setText(" · ".join(filter(None, (
-            "USB" if ios else _connection_kind(self.device_id),
-            connection_state, tr("已选") if selected else "",
-        ))))
+        connection = "USB" if ios else _connection_kind(self.device_id)
+        status = f"{connection} · {connection_state}"
+        selected_status = f"{status} · {tr('已选')}"
+        selectable = available and (not ios or metadata.get("trust") == "trusted")
+        # 同一设备的两种勾选态共用较长文案的预算，防止图标平移和设备名称反复省略。
+        self.status_label.width_sample = selected_status if selectable else ""
+        self.status_label.setText(selected_status if selected else status)
         self.status_label.compact_text = connection_state
         status_color = {
             "ready": "LOG_SUCCESS", "scanning": "LOG_INFO", "unavailable": "LOG_WARNING",
@@ -487,21 +550,13 @@ class _DeviceCard(QWidget):
         blocker = QSignalBlocker(self.selection)
         self.selection.setChecked(selected)
         del blocker
-        selectable = available and (not ios or metadata.get("trust") == "trusted")
         self.selection.setEnabled(selectable and not selection_locked)
         self.identifier_field.setVisible(not ios)
-        for button, action in zip(
-            self._buttons, (tr("管理文件"), tr("打开远程控制"), tr("管理应用"))
+        for button, action in (
+            (self.files_button, tr("管理文件")), (self.apps_button, tr("管理应用")),
         ):
-            if ios:
-                is_remote = button is self.remote_button
-                button.setVisible(is_remote)
-                button.setEnabled(selectable and selected and is_remote)
-                button.setToolTip(tr("请先勾选这台设备") if selectable and not selected
-                                  else tr("在屏幕镜像中查看设备"))
-                button.setAccessibleName(f"{name}：{action}")
-                continue
-            button.setEnabled(available and selected)
+            button.setVisible(not ios)
+            button.setEnabled(not ios and available and selected)
             description = (
                 tr("为 {name} {action}；保留其他已选设备").format(name=name, action=action)
                 if selected
@@ -509,8 +564,45 @@ class _DeviceCard(QWidget):
             )
             button.setToolTip(description)
             button.setAccessibleName(f"{name}：{action}")
+        self._set_mirror_operation(operation, selected and self.selection.isEnabled())
         self._reflow()
         self.update()
+
+    def _set_mirror_operation(
+        self, operation: DeviceRowOperation | None, can_start: bool,
+    ) -> None:
+        """逐台启停使用当前投影。即使设备已离线，仍可操作由本窗口持有的镜像。"""
+        self._mirror_action = operation.action if operation else "start"
+        action = self._mirror_action
+        enabled = operation.enabled if operation else True
+        self.remote_button.setEnabled(enabled and (
+            action in {"stop", "focus"} or (can_start and action in {"start", "retry"})
+        ))
+        text = (tr("停止投屏") if action == "stop"
+                else operation.action_text if operation else tr("启动投屏"))
+        icon = {"stop": "stop-circle.svg", "retry": "arrow-clockwise.svg"}.get(
+            action, "monitor-play.svg"
+        )
+        self.remote_button.setIcon(ResourceIcon(icon))
+        self.remote_button.setText(text)
+        self.remote_button.setAccessibleName(f"{text} · {self.accessibleName()}")
+        detail = operation.detail if operation else ""
+        self.remote_button.setToolTip(detail or (
+            tr("请先勾选这台设备") if self.selection.isEnabled() and not self._selected
+            and action in {"start", "retry"} else self.remote_button.accessibleName()
+        ))
+        self.stop_button.setVisible(self._ios and action == "focus")
+        self.stop_button.setEnabled(self._ios and action == "focus" and enabled)
+        self.stop_button.setAccessibleName(f"{tr('停止投屏')} · {self.accessibleName()}")
+        self.stop_button.setToolTip(self.stop_button.accessibleName())
+        status = operation.status if operation else ""
+        self.mirror_status.setText(status)
+        self.mirror_status.setVisible(bool(status and status != tr("待启动")))
+        self.mirror_status.setToolTip(detail or status)
+        color = ("LOG_SUCCESS" if status in (tr("镜像中"), tr("录制中")) else "LOG_ERROR"
+                 if status in (tr("失败"), tr("停止失败")) else "TEXT_SECONDARY")
+        self.mirror_status.setTextColor(QColor(BaseStyles.color_for("Light", color)),
+                                        QColor(BaseStyles.color_for("Dark", color)))
 
     def _set_details_expanded(self, expanded: bool) -> None:
         """先同步交互意图，再从当前可见高度续接；复制焦点不能留在裁掉的区域。"""
@@ -614,7 +706,7 @@ class _DeviceCard(QWidget):
         if self._details_shutdown:
             return
         entries = [
-            (tr("设备名称"), self.name_label.text()),
+            (tr("设备名称"), self._device_name),
             (tr("设备标识"), self.device_id if not self.identifier_field.isHidden() else ""),
             (tr("连接状态"), self.status_label.text()),
             (tr("电池"), self.battery_label.text()),
@@ -656,9 +748,6 @@ class _DeviceCard(QWidget):
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
         painter = QPainter(self)
-        if self._selected:
-            painter.fillRect(0, 10, 3, max(0, self.height() - 20),
-                             QColor(BaseStyles.color("BORDER_FOCUS")))
         painter.setPen(QColor(BaseStyles.color("BORDER_COLOR")))
         painter.drawLine(14, self.height() - 1, self.width() - 14, self.height() - 1)
         if self._details_release_pending:
@@ -670,6 +759,7 @@ class _DeviceCard(QWidget):
         title_font.setBold(True)
         self.name_label.setFont(title_font)
         self.brand_label.setFont(BaseStyles.font_for_role(FontRole.UI_SMALL))
+        self.mirror_status.setFont(BaseStyles.font_for_role(FontRole.UI_SMALL))
         self.status_label.setFont(BaseStyles.font_for_role(FontRole.UI_SMALL))
         self.battery_label.setFont(BaseStyles.font_for_role(FontRole.UI_SMALL))
         for label in (self.name_label, self.brand_label, self.status_label, self.battery_label):
@@ -702,10 +792,10 @@ class _DeviceCard(QWidget):
 
     def _reflow(self) -> None:
         available = max(1, self.width() - 28)
-        action_width = 18 + sum(
-            button.sizeHint().width() for button in self._buttons if not button.isHidden()
-        )
-        compact = available < self.details_button.sizeHint().width() + action_width + 28
+        visible_actions = [button for button in self._buttons if not button.isHidden()]
+        action_width = (sum(button.sizeHint().width() for button in visible_actions)
+                        + (len(visible_actions) - 1) * self._action_layout.horizontalSpacing() + 2)
+        compact = available < self._detail_actions.sizeHint().width() + action_width + 14
         self._footer_layout.setDirection(
             QBoxLayout.Direction.TopToBottom if compact else QBoxLayout.Direction.LeftToRight
         )
@@ -778,7 +868,7 @@ class _DeviceCard(QWidget):
         labels = (self.brand_label, self.name_label, self.status_label, self.battery_label)
         natural = [
             0 if label.isHidden() else ceil(
-                QFontMetricsF(label.font()).horizontalAdvance(label.text()),
+                QFontMetricsF(label.font()).horizontalAdvance(label.width_sample or label.text()),
             )
             for label in labels
         ]
@@ -787,9 +877,9 @@ class _DeviceCard(QWidget):
             identity_fixed += self.selection.width() + 8
         if not self.brand_separator.isHidden():
             identity_fixed += self.brand_separator.width() + 16
-        status_fixed = (
-            0 if self.battery_separator.isHidden() else self.battery_separator.width() + 16
-        )
+        status_fixed = self.connection_icon.width() + 8
+        if not self.battery_separator.isHidden():
+            status_fixed += self.battery_separator.width() + self.battery_icon.width() + 24
         text_budget = max(
             0, available - identity_fixed - status_fixed - self._header_layout.spacing(),
         )
@@ -839,6 +929,10 @@ class _DeviceCard(QWidget):
         if event.size().width() != event.oldSize().width():
             self._reflow()
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._reflow()
+
     def hideEvent(self, event) -> None:
         """离页、删除及关闭保持展开意图但立即收敛几何，不遗留动画或复制反馈计时。"""
         self._finish_details_reveal(wait_for_paint=False)
@@ -862,6 +956,7 @@ class DeviceHubPage(QWidget):
     selection_requested = Signal(list)
     ios_selection_requested = Signal(list)
     device_action_requested = Signal(str, str, str)
+    mirror_operation_requested = Signal(str, str)
     details_transition_changed = Signal(bool)
     details_geometry_changed = Signal()
 
@@ -874,9 +969,15 @@ class DeviceHubPage(QWidget):
         self._state = "empty"
         self._metadata: dict[str, dict[str, object]] = {}
         self._ios_metadata: dict[str, dict[str, object]] = {}
+        self._device_labels: dict[str, str] = {}
         self._ios_state = ""
         self._ios_selected: tuple[str, ...] = ()
         self._ios_selection_locked = False
+        self._mirror_operations: dict[str, DeviceRowOperation] = {}
+        self._mirror_selection_locked = False
+        self._mirror_controls: QWidget | None = None
+        self._mirror_toggle: QAbstractButton | None = None
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self._cards: dict[str, _DeviceCard] = {}
         self._card_signatures: dict[str, tuple] = {}
         self._active_detail_cards: set[_DeviceCard] = set()
@@ -884,22 +985,19 @@ class DeviceHubPage(QWidget):
         self._connection_panel: QWidget | None = None
         layout = QVBoxLayout(self)
         self._page_layout = layout
-        layout.setContentsMargins(0, 0, 0, 0)
+        # 外层阅读区已提供两侧 32 和顶部 8，补齐共享工作区页头的 12 像素上边距。
+        layout.setContentsMargins(0, 4, 0, 0)
         layout.setSpacing(0)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-        self.summary = BodyLabel(self)
-        self.summary.setWordWrap(True)
-        self.summary.setTextFormat(Qt.TextFormat.PlainText)
-        self.summary.setMinimumWidth(0)
         self.toolbar = QWidget(self)
-        # 摘要换行后的高度由 heightForWidth 决定，Maximum 会把它压回单行 sizeHint。
+        self.title_label = StrongBodyLabel(tr("设备列表"), self.toolbar)
         self.toolbar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self._toolbar_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, self.toolbar)
         self._toolbar_layout.setContentsMargins(0, 0, 0, 0)
         self._toolbar_layout.setSpacing(12)
-        self._toolbar_layout.addWidget(self.summary, 1)
+        self._toolbar_layout.addWidget(self.title_label, 1)
         self._toolbar_actions = QWidget(self.toolbar)
-        action_layout = FlowLayout(self._toolbar_actions)
+        action_layout = FlowLayout(self._toolbar_actions, isTight=True)
         self._toolbar_action_layout = action_layout
         action_layout.setContentsMargins(0, 0, 0, 0)
         action_layout.setHorizontalSpacing(8)
@@ -959,7 +1057,73 @@ class DeviceHubPage(QWidget):
     @property
     def device_cards(self) -> tuple[_DeviceCard, ...]:
         """按当前发现顺序返回可见设备卡，不包含仅存在于历史缓存的设备。"""
-        return tuple(self._cards[device] for device in (*self._connected, *self._ios_metadata))
+        return tuple(self._cards[device] for device in self._listed_devices())
+
+    def _listed_devices(self) -> tuple[str, ...]:
+        return (*self._connected, *self._ios_metadata, *(
+            device for device, operation in self._mirror_operations.items()
+            if operation.retain and device not in self._connected
+            and device not in self._ios_metadata
+        ))
+
+    def set_mirror_controls(self, controls: QWidget, toggle: QAbstractButton) -> None:
+        """同一工具栏承接连接和投屏设置，两项展开内容均在设备列表之前。"""
+        if self._mirror_controls is controls and self._mirror_toggle is toggle:
+            return
+        if self._mirror_controls is not None:
+            raise ValueError("mirror controls are already attached")
+        self._mirror_controls, self._mirror_toggle = controls, toggle
+        self._toolbar_action_layout.insertWidget(1, toggle)
+        toggle.setFont(BaseStyles.font_for_role(FontRole.UI))
+        toggle.setMinimumHeight(self.connect_button.minimumHeight())
+        QWidget.setTabOrder(self.connect_button, toggle)
+        QWidget.setTabOrder(toggle, self.disconnect_button)
+        QWidget.setTabOrder(self.disconnect_button, self.refresh_button)
+        toggle.installEventFilter(self)
+        self._page_layout.insertWidget(self._page_layout.indexOf(self.ios_hint), controls)
+        self._reflow_toolbar()
+
+    def set_mirror_operations(
+        self, operations: Mapping[str, DeviceRowOperation], selection_locked: bool = False,
+    ) -> None:
+        """同步镜像拥有者的只读快照，仍在清理的离线目标保留在原列表。"""
+        if (self._mirror_operations == operations
+                and self._mirror_selection_locked == selection_locked):
+            return
+        self._mirror_operations = dict(operations)
+        self._mirror_selection_locked = selection_locked
+        self._sync_card_list()
+
+    def selection_focus_target(self) -> QWidget:
+        """返回可勾选的第一个设备，空列表则返回设备连接入口。"""
+        for card in self.device_cards:
+            if card.selection.isEnabled():
+                return card.selection
+        return self.connect_button if self.connect_button.isEnabled() else self
+
+    def focus_device_selection(self) -> None:
+        """让键盘操作回到设备选择。"""
+        self._focus_control(self.selection_focus_target(), Qt.FocusReason.ShortcutFocusReason)
+
+    def locate_device(self, device: str) -> bool:
+        """任务中心可定位运行或清理中的设备，定位不会改变勾选。"""
+        card = self._cards.get(device)
+        if card is None:
+            return False
+        target = card.selection if card.selection.isEnabled() else card.remote_button
+        if not target.isEnabled():
+            target = card.details_button
+        self._focus_control(target, Qt.FocusReason.OtherFocusReason)
+        return True
+
+    def _focus_control(self, target: QWidget, reason: Qt.FocusReason) -> None:
+        target.setFocus(reason)
+        parent = self.parentWidget()
+        while parent is not None:
+            if isinstance(parent, QScrollArea):
+                parent.ensureWidgetVisible(target, 0, 10)
+                break
+            parent = parent.parentWidget()
 
     def prepare_shutdown(self) -> None:
         """保持详情展开意图，先同步结束所有卡片，再允许宿主停止布局与后台协调器。"""
@@ -1000,6 +1164,10 @@ class DeviceHubPage(QWidget):
             self.connect_button.setIcon(FluentIcon.CONNECT)
 
     def eventFilter(self, watched, event) -> bool:
+        if watched is self._mirror_toggle and event.type() in {
+            QEvent.Type.Show, QEvent.Type.Hide, QEvent.Type.FontChange,
+        }:
+            self._reflow_toolbar()
         if watched is self.connect_button:
             keyboard_focus = None
             if event.type() == QEvent.Type.FocusIn and isinstance(event, QFocusEvent):
@@ -1020,13 +1188,19 @@ class DeviceHubPage(QWidget):
                 button.update()
         return super().eventFilter(watched, event)
 
+    def set_device_labels(self, labels: Mapping[str, str]) -> None:
+        """接收宿主分配的稳定标签，同名设备按编号区分，不对外展示路由标识。"""
+        if self._device_labels != labels:
+            self._device_labels = dict(labels)
+            self._refresh_cards()
+
     def set_device_metadata(self, records: Iterable[Mapping[str, object]]) -> None:
         """只接收主窗口提供的内存元数据副本，不加载存储或执行设备查询。"""
         self._metadata = {
             str(record["ip"]): dict(record) for record in records if record.get("ip")
         }
         self._refresh_cards()
-        self._refresh_summary()
+        self._refresh_discovery_controls()
 
     def update_device_metadata(self, record: Mapping[str, object]) -> None:
         """原位替换单设备展示快照；不重排卡片或触碰其他设备的选择和布局。"""
@@ -1037,8 +1211,7 @@ class DeviceHubPage(QWidget):
         if self._metadata.get(device_id) == snapshot:
             return
         self._metadata[device_id] = snapshot
-        self._cards[device_id].set_snapshot(snapshot, device_id in self._selected, self._state)
-        self._card_signatures[device_id] = self._card_signature(device_id)
+        self._refresh_cards()
 
     def set_device_context(self, selected, connected, state) -> None:
         """保持原三参数接口；同设备刷新原位更新，移除卡片延迟释放以避开信号栈。"""
@@ -1065,7 +1238,7 @@ class DeviceHubPage(QWidget):
         self._refresh_cards()
 
     def _sync_card_list(self) -> None:
-        connected = (*self._connected, *self._ios_metadata)
+        connected = self._listed_devices()
         for device_id in tuple(self._cards):
             if device_id not in connected:
                 card = self._cards.pop(device_id)
@@ -1077,20 +1250,23 @@ class DeviceHubPage(QWidget):
         for index, device_id in enumerate(connected):
             if device_id not in self._cards:
                 card = _DeviceCard(
-                    device_id, self.cards_container, ios=device_id in self._ios_metadata,
+                    device_id, self.cards_container, ios=device_id in self._ios_metadata
+                    or device_id.startswith("ios:"),
                 )
                 if self._shutdown_prepared:
                     card.prepare_shutdown()
                 card.selection_toggled.connect(self._request_selection)
                 card.action_requested.connect(self._request_device_action)
+                card.mirror_requested.connect(self._request_mirror_operation)
                 card.details_transition_changed.connect(
                     lambda active, target=card: self._on_details_transition_changed(target, active)
                 )
                 card.details_geometry_changed.connect(self.details_geometry_changed)
                 self._cards[device_id] = card
-            self._cards_layout.insertWidget(index, self._cards[device_id])
+            if self._cards_layout.indexOf(self._cards[device_id]) != index:
+                self._cards_layout.insertWidget(index, self._cards[device_id])
         self._refresh_cards()
-        self._refresh_summary()
+        self._refresh_discovery_controls()
 
     def _on_details_transition_changed(self, card: _DeviceCard, active: bool) -> None:
         """多张设备卡可以同时开合；最后一张完成或隐藏后才释放概览布局门禁。"""
@@ -1103,50 +1279,45 @@ class DeviceHubPage(QWidget):
         if was_active != is_active:
             self.details_transition_changed.emit(is_active)
 
-    def _card_signature(self, device_id: str) -> tuple:
-        """只比较影响卡片呈现的输入，避免同一选择集合反复重排全部卡片。"""
-
-        if device_id in self._ios_metadata:
-            return (repr(self._ios_metadata[device_id]), device_id in self._ios_selected,
-                    self._ios_state, self._ios_selection_locked)
-        return (repr(self._metadata.get(device_id, {})), device_id in self._selected, self._state)
+    def _card_metadata(self, device: str) -> Mapping[str, object]:
+        if device in self._ios_metadata:
+            return self._ios_metadata[device]
+        if device in self._connected:
+            return self._metadata.get(device, {})
+        previous = self._card_signatures.get(device)
+        return previous[0] if previous else {}
 
     def _refresh_cards(self) -> None:
-        for device_id, card in self._cards.items():
-            signature = self._card_signature(device_id)
-            if self._card_signatures.get(device_id) == signature:
-                continue
-            self._card_signatures[device_id] = signature
-            card.set_snapshot(
-                self._ios_metadata.get(device_id, self._metadata.get(device_id, {})),
-                device_id in self._ios_selected if device_id in self._ios_metadata
-                else device_id in self._selected,
-                self._ios_state if device_id in self._ios_metadata else self._state,
-                selection_locked=device_id in self._ios_metadata and self._ios_selection_locked,
-            )
+        """同设备只在投影变化时刷新；拔线后保留原有显示名称、序号和已取得的参数。"""
+        names = {key: _overview_device_name(key, self._card_metadata(key)).casefold()
+                 for key in self._cards} if self._device_labels else {}
+        counts = Counter(names.values())
+        for device, card in self._cards.items():
+            meta = self._card_metadata(device)
+            previous = self._card_signatures.get(device)
+            number = (self._device_labels.get(device, "").partition(" · ")[0]
+                      if counts[names.get(device, "")] > 1 else "")
+            if device in self._ios_metadata:
+                state, selected = self._ios_state, device in self._ios_selected
+                locked = self._mirror_selection_locked or self._ios_selection_locked
+            elif device in self._connected:
+                state, selected = self._state, device in self._selected
+                locked = self._mirror_selection_locked
+            else:
+                state, selected, locked = "offline", False, True
+                number = previous[-1] if previous else number
+            if device.casefold() in number.casefold():
+                number = ""
+            operation = self._mirror_operations.get(device)
+            signature = (meta, selected, state, locked, operation, number)
+            if previous != signature:
+                self._card_signatures[device] = signature
+                card.set_snapshot(meta, selected, state, selection_locked=locked,
+                                  operation=operation, number=number)
 
-    def _refresh_summary(self) -> None:
-        count = len(self._connected)
-        selected = sum(device in self._connected for device in self._selected)
-        if self._state == "unavailable":
-            self.summary.setText(
-                tr("连接状态待确认 · 保留上次发现的 {count} 台设备").format(count=count)
-            )
-        elif self._state == "scanning":
-            self.summary.setText(tr("正在发现设备… · 上次发现 {count} 台").format(count=count))
-        else:
-            self.summary.setText(
-                tr("{count} 台设备在线 · {selected} 台已选为操作目标").format(
-                    count=count, selected=selected
-                )
-            )
-        if self._ios_metadata:
-            self.summary.setText(tr("Android {android} 台 · iPhone / iPad {ios} 台").format(
-                android=count, ios=len(self._ios_metadata),
-            ))
-        count += len(self._ios_metadata)
-        self.empty_card.setVisible(not count)
-        self.cards_container.setVisible(bool(count))
+    def _refresh_discovery_controls(self) -> None:
+        self.empty_card.setVisible(not self._cards)
+        self.cards_container.setVisible(bool(self._cards))
         self.empty_title.setText({
             "scanning": tr("正在查找 Android 设备"),
             "unavailable": tr("暂时无法连接 ADB"),
@@ -1175,6 +1346,8 @@ class DeviceHubPage(QWidget):
         self.updateGeometry()
 
     def _request_selection(self, device_id: str, checked: bool) -> None:
+        if self._mirror_selection_locked:
+            return
         if device_id in self._ios_metadata:
             if (self._ios_selection_locked or self._ios_state != "ready"
                     or self._ios_metadata[device_id].get("trust") != "trusted"):
@@ -1194,13 +1367,18 @@ class DeviceHubPage(QWidget):
         self.selection_requested.emit(selected)
 
     def _request_device_action(self, section: str, feature: str, device_id: str) -> None:
-        if device_id in self._ios_metadata:
-            if (self._ios_state == "ready" and device_id in self._ios_selected
-                    and (section, feature) == ("devices", "remote")):
-                self.device_action_requested.emit(section, feature, device_id)
-            return
-        if device_id in self._connected and device_id in self._selected and self._state == "ready":
+        if ((section, feature) in {("devices", "files"), ("apps", "manager")}
+                and device_id in self._connected and device_id in self._selected
+                and self._state == "ready"):
             self.device_action_requested.emit(section, feature, device_id)
+
+    def _request_mirror_operation(self, device: str, action: str) -> None:
+        card = self._cards.get(device)
+        if card is not self.sender() or card is None:
+            return
+        if ((action == card._mirror_action and card.remote_button.isEnabled())
+                or (action == "stop" and card.stop_button.isEnabled())):
+            self.mirror_operation_requested.emit(device, action)
 
     @Slot()
     def _apply_theme(self) -> None:
@@ -1219,14 +1397,14 @@ class DeviceHubPage(QWidget):
         for button in (self.disconnect_button, self.refresh_button):
             apply_focus_indicator(button)
         for card in self._cards.values():
-            card.icon.setIcon(get_themed_icon("device-mobile.svg"))
             card.update()
 
     @Slot()
     def _apply_fonts(self) -> None:
         font = BaseStyles.font_for_role(FontRole.UI)
+        apply_label_role(self.title_label, FontRole.TITLE, bold=True)
         for widget in (
-            self.summary, self.empty_description, self.connect_button, self.refresh_button,
+            self.empty_description, self.connect_button, self.refresh_button,
             self.disconnect_button,
         ):
             widget.setFont(font)
@@ -1241,6 +1419,9 @@ class DeviceHubPage(QWidget):
             self.connect_button.minimumHeight(), self.connect_button.minimumHeight()
         )
         self.disconnect_button.setMinimumHeight(self.connect_button.minimumHeight())
+        if self._mirror_toggle is not None:
+            self._mirror_toggle.setFont(font)
+            self._mirror_toggle.setMinimumHeight(self.connect_button.minimumHeight())
         # 两种状态共用宽度，英文文案变化时也不推动相邻按钮。
         metrics = self.connect_button.fontMetrics()
         chrome = self.connect_button.sizeHint().width() - metrics.horizontalAdvance(
@@ -1254,26 +1435,31 @@ class DeviceHubPage(QWidget):
         self._reflow_toolbar()
 
     def _reflow_toolbar(self) -> None:
-        """摘要和设备管理动作按实际字体换行，窄窗仍能完整显示所有按钮。"""
-
-        action_width = sum(
-            max(button.minimumWidth(), button.sizeHint().width())
-            for button in (self.connect_button, self.disconnect_button, self.refresh_button)
-        ) + 17
+        """优先保留同行页头，在字号或宽度不足时顺序换行显示设备操作。"""
+        actions = [button for button in (
+            self.connect_button, self._mirror_toggle, self.disconnect_button, self.refresh_button,
+        ) if button is not None and not button.isHidden()]
+        action_width = (sum(max(button.minimumWidth(), button.sizeHint().width())
+                            for button in actions)
+                        + self._toolbar_action_layout.horizontalSpacing() * (len(actions) - 1) + 2)
         available = max(1, self.width())
         width = min(available, action_width)
         self._toolbar_actions.setFixedWidth(width)
         self._toolbar_actions.setFixedHeight(self._toolbar_action_layout.heightForWidth(width))
         required = (
-            self.summary.fontMetrics().horizontalAdvance(self.summary.text())
+            self.title_label.sizeHint().width()
             + action_width + 12
         )
         vertical = self.width() < required
         self._toolbar_layout.setDirection(
             QBoxLayout.Direction.TopToBottom if vertical else QBoxLayout.Direction.LeftToRight
         )
-        # 纵排摘要按换行自然高度显示，不能吸收剩余高度后随连接区动画被逐帧挤压。
+        # 纵排标题保持自然高度，不能随下面的展开动画变化。
         self._toolbar_layout.setStretch(0, 0 if vertical else 1)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._reflow_toolbar()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

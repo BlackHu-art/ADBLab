@@ -1,4 +1,4 @@
-"""验证远程页首次进入及再次切入时，设备列表和折叠设置保持稳定的可见几何。"""
+"""验证设备概览首次进入及再次切入时，设备列表和折叠设置保持稳定的可见几何。"""
 
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -66,9 +66,9 @@ def test_remote_entry_keeps_device_and_disclosure_geometry_from_first_visible_pa
     )
     try:
         remote = frame.left_panel.remote_panel
-        content = frame.left_panel._tab_scroll_areas[2].widget()
-        tracked = (remote.device_list.count_label, remote.settings_toggle,
-                   remote.settings_summary, remote.device_list)
+        content = frame._device_scroll_area.widget()
+        tracked = (frame._device_hub.toolbar, remote.settings_toggle,
+                   frame._device_hub.connect_button, frame._device_hub.empty_card)
         probe = _VisiblePaintGeometry(frame, tracked)
         frame.show()
         wait_until(
@@ -76,16 +76,16 @@ def test_remote_entry_keeps_device_and_disclosure_geometry_from_first_visible_pa
         )
         QTest.qWait(160)
         phases = []
-        for previous in (None, ("system", "overview"), ("devices", "overview")):
+        for previous in (None, ("system", "overview"), ("apps", "overview")):
             if previous is not None:
                 assert frame._open_workspace_feature(*previous)
                 QTest.qWait(240)
             probe.samples.clear()
-            assert frame._open_workspace_feature("devices", "remote")
+            assert frame._open_workspace_feature("devices", "overview")
             # 覆盖原生切页动画与布局防抖；每次 Paint 都已在过滤器中记录。
             QTest.qWait(350)
             assert not remote.mirror_settings.isVisibleTo(content)
-            assert remote.settings_summary.isVisibleTo(content)
+            assert frame._device_hub.toolbar.isAncestorOf(remote.settings_toggle)
             assert remote.settings_toggle.isVisibleTo(content)
             assert probe.samples, "远程操作必须实际绘制，不能只检查隐藏控件的几何"
             phases.append(tuple(probe.samples))
@@ -94,18 +94,18 @@ def test_remote_entry_keeps_device_and_disclosure_geometry_from_first_visible_pa
         frame._on_devices_updated(["synthetic-device"])
         session = content.findChild(QWidget, "remoteMirrorSession")
         assert session is not None
-        heights = []
+        card_tops = []
         for selected in (["synthetic-device"], [], ["synthetic-device"]):
             frame.left_panel._devices_tab.set_selected_devices(selected)
             QTest.qWait(160)
-            heights.append(session.height())
-            row = remote.device_list.rows["synthetic-device"]
+            row, = frame._device_hub.device_cards
+            assert session.isHidden()
+            card_tops.append(mapped_rect(row, content).top())
             for label in (row.name_label, row.status_label):
                 assert label.isVisibleTo(content)
                 assert label.height() >= label.fontMetrics().height()
-                assert session.rect().contains(mapped_rect(label, session))
-        assert heights[0] == heights[2]
-        assert heights[1] == heights[0], "设备选择切换保留紧凑操作条高度，不挤动下方参数"
+                assert row.rect().contains(mapped_rect(label, row))
+        assert len(set(card_tops)) == 1, "切换设备选择时首卡必须保持原位"
     finally:
         frame.left_panel.shutdown()
         frame._unbind_window_screen()

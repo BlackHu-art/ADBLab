@@ -8,8 +8,6 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QSizePolicy,
     QStackedLayout,
-    QStyle,
-    QStyleOptionButton,
     QVBoxLayout,
     QWidget,
 )
@@ -35,41 +33,6 @@ from gui.styles.fluent import (
 )
 from gui.styles.icon_loader import ResourceIcon
 from gui.styles.material import ensure_material_observer
-
-
-class RemoteDisclosureButton(TransparentPushButton):
-    """在文字右侧显示开合方向，紧凑布局只保留居中的折角。"""
-
-    _down = ResourceIcon("caret-down.svg")
-    _up = ResourceIcon("caret-up.svg")
-
-    def __init__(self, text: str, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setText(text)
-        self.setCheckable(True)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-
-    def initStyleOption(self, option: QStyleOptionButton) -> None:
-        super().initStyleOption(option)
-        # 只反转当前按钮的图文排列，由 Qt 统一处理焦点、按压以及仅有图标时的居中。
-        setattr(option, "direction", Qt.LayoutDirection.RightToLeft)
-        setattr(option, "icon", (self._up if self.isChecked() else self._down).icon())
-
-    def width_for_text(self, label: str) -> int:
-        """按当前字体和按钮盒模型测量完整动作文案，收起或窄窗时也可直接调用。"""
-        self.ensurePolished()
-        option = QStyleOptionButton()
-        self.initStyleOption(option)
-        setattr(option, "text", label)
-        size = self.fontMetrics().size(Qt.TextFlag.TextShowMnemonic, label)
-        size.setWidth(size.width() + self.iconSize().width() + 4)
-        return self.style().sizeFromContents(QStyle.ContentsType.CT_PushButton,
-                                             option, size, self).width()
-
-    def sizeHint(self) -> QSize:
-        size = super().sizeHint()
-        size.setWidth(self.width_for_text(self.text()) if self.text() else size.height())
-        return size
 
 
 def _option_accent() -> QColor:
@@ -119,6 +82,7 @@ class RemoteOptionButton(TransparentPushButton):
         apply_focus_indicator(
             self, selector=selector, keyboard_only=True,
             content_qss=(
+                f"{selector} {{ padding-left: 25px; padding-right: 2px; }}"
                 f"RemoteOptionButton:checked:enabled {{ color: {accent.name()}; }}"
                 f"RemoteOptionButton:checked:disabled {{ color: {muted}; }}"
                 f'{selector}[adblabKeyboardFocus="true"]:focus {{ border-color: {accent.name()}; }}'
@@ -131,7 +95,9 @@ class RemoteOptionButton(TransparentPushButton):
         # 加载配置会临时屏蔽信号；绘制时读取实际状态，切换主题也无需更换控件图标。
         if self.isChecked() and isinstance(icon, ResourceIcon):
             icon = icon.icon(color=self._accent)
-        super()._drawIcon(icon, painter, rect, state)
+        # Fluent 默认图标侧留白为 12px，紧凑布局收紧到 4px，与文字内边距配套。
+        offset = 8 if self.isRightToLeft() else -8
+        super()._drawIcon(icon, painter, rect.translated(offset, 0), state)
 
 
 def _refresh_session_surface(widget: QWidget, mica: bool) -> None:
@@ -175,6 +141,19 @@ class RemoteWorkspaceDivider(VerticalSeparator):
                     3, bottom - left.top() + 1,
                 )
         return super().eventFilter(watched, event)
+
+
+class MirrorSettingsDivider(QWidget):
+    """在展开内容的底部绘制与设备行对齐的主题分隔线。"""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setFixedHeight(1)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setPen(QColor(BaseStyles.color("BORDER_COLOR")))
+        painter.drawLine(14, 0, self.width() - 14, 0)
 
 
 class RemoteSection(QWidget):

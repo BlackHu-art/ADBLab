@@ -704,7 +704,7 @@ def test_main_frame_syncs_device_context_to_every_task_page():
     pages = {key: Mock() for key in ("devices", "apps", "system")}
     labels = {"device-1": "Demo Current model", "device-2": "Device 2"}
     bar = Mock()
-    bar.device_label.side_effect = labels.__getitem__
+    bar.device_display_name.side_effect = labels.__getitem__
     bar.device_labels.return_value = labels
     frame = SimpleNamespace(
         left_panel=SimpleNamespace(
@@ -725,6 +725,7 @@ def test_main_frame_syncs_device_context_to_every_task_page():
         _device_metadata={"device-1": {"Model": "Current model"}},
     )
     frame._sync_device_metadata = lambda devices: MainFrame._sync_device_metadata(frame, devices)
+    frame._sync_device_labels = lambda: MainFrame._sync_device_labels(frame)
 
     with patch(
         "gui.main_frame.DeviceStore.get_full_devices_info",

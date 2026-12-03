@@ -5,11 +5,12 @@ from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt
 from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
-from qfluentwidgets import PushButton
+from qfluentwidgets import PushButton, TransparentPushButton
 from shiboken6 import isValid
 
 from gui.pages.device_hub import DeviceHubPage
 from gui.styles import BaseStyles
+from gui.widgets.device_context_bar import DeviceRowOperation
 from tests.ui_geometry_helpers import wait_for_stable_geometry, wait_until
 
 
@@ -57,7 +58,7 @@ def _settle_cards(qt_application, page):
     wait_until(qt_application, lambda: all(
         not card._details_transition_active for card in page.device_cards
     ))
-    widgets = [page, page.toolbar, page.summary, page.connect_button,
+    widgets = [page, page.toolbar, page.title_label, page.connect_button,
                page.disconnect_button, page.refresh_button]
     for card in page.device_cards:
         widgets.extend((
@@ -74,14 +75,15 @@ def _settle_cards(qt_application, page):
 
 def _assert_toolbar_controls_fit(page):
     bounds = []
-    for control in (page.summary, page.connect_button, page.refresh_button, page.disconnect_button):
+    for control in (page.title_label, page.connect_button, page.refresh_button,
+                    page.disconnect_button):
         rectangle = QRect(control.mapTo(page.toolbar, QPoint()), control.size())
         assert page.toolbar.rect().contains(rectangle)
         assert control.height() >= control.fontMetrics().height()
         bounds.append(rectangle)
     for index, rectangle in enumerate(bounds):
         assert not any(rectangle.intersects(other) for other in bounds[index + 1:])
-    assert page.summary.height() >= page.summary.heightForWidth(page.summary.width())
+    assert page.title_label.height() >= page.title_label.heightForWidth(page.title_label.width())
 
 
 def _rich_metadata():
@@ -159,6 +161,49 @@ def test_device_header_keeps_identity_and_status_on_one_line(
                 assert "在线" in card.status_label.display_text()
                 record = next(row for row in _rich_metadata() if row["ip"] == card.device_id)
                 assert record["Battery Level"] in card.battery_label.display_text()
+
+
+@pytest.mark.parametrize(("width", "name", "battery"), [
+    (960, "测试设备", "84%"),
+    (620, "用于验证勾选时名称省略与状态对齐的长名称", ""),
+    (380, "这是一台带电量读数的长名称测试设备", "84%"),
+])
+def test_selecting_android_or_ios_keeps_header_geometry(qt_application, width, name, battery):
+    window, page = _show_page(qt_application, width)
+    android, ios = "demo-usb-a", "ios:sample"
+    metadata = {"name": name, "Battery Level": battery}
+    page.set_device_context([], [android], "ready")
+    page.set_device_metadata([{**metadata, "ip": android, "Brand": "示例"}])
+    page.set_ios_devices({ios: {**metadata, "Brand": "Apple", "platform": "ios",
+                                "trust": "trusted"}}, "ready")
+    page.selection_requested.connect(
+        lambda targets: page.set_device_context(targets, [android], "ready")
+    )
+    page.ios_selection_requested.connect(
+        lambda targets: page.set_ios_selection(tuple(targets), False)
+    )
+    _settle_cards(qt_application, page)
+
+    def bounds(card):
+        controls = (card.selection, card.name_label, card.connection_icon, card.status_label,
+                    card.battery_icon, card.battery_label, card.remote_button)
+        return [QRect(w.mapTo(card, QPoint()), w.size()) for w in controls if w.isVisible()]
+
+    try:
+        for card in page.device_cards:
+            assert card.battery_label.isVisible() == bool(battery)
+            original = bounds(card)
+            for checked in (True, False):
+                card.selection.click()
+                _settle_cards(qt_application, page)
+                assert card.selection.isChecked() == checked
+                assert ("已选" in card.status_label.text()) == checked
+                assert card.status_label.toolTip() == card.status_label.text()
+                if width == 960:
+                    assert card.status_label.display_text() == card.status_label.text()
+                assert bounds(card) == original
+    finally:
+        window.close()
 
 
 @pytest.mark.parametrize("font_size", [12, 22])
@@ -302,7 +347,7 @@ def test_cached_metadata_enriches_only_discovered_devices(qt_application):
     assert "demo-usb-a" in first.identifier.accessibleDescription()
     page.set_device_metadata([{"ip": "not-connected", "Model": "历史设备"}])
     assert [card.device_id for card in page.device_cards] == ["demo-usb-a", "192.0.2.15:5555"]
-    assert "历史设备" not in page.summary.text()
+    assert "历史设备" not in page.title_label.text()
 
 
 @pytest.mark.parametrize("identity, title", [
@@ -392,7 +437,7 @@ def test_selection_round_trip_preserves_cards_and_emits_once(qt_application):
     assert requests.at(0)[0] == ["demo-usb-a", "192.0.2.15:5555"]
     assert page.device_cards == cards
     assert all(card.selection.isChecked() for card in cards)
-    assert "2 台已选为操作目标" in page.summary.text()
+    assert all(card.selection.isChecked() for card in page.device_cards)
     cards[0].selection.click()
     assert requests.count() == 2
     assert requests.at(1)[0] == ["192.0.2.15:5555"]
@@ -571,8 +616,7 @@ def test_connection_status_color_tracks_state_and_theme_without_changing_selecti
 
 @pytest.mark.parametrize(
     ("button_name", "section", "feature"),
-    [("files_button", "devices", "files"), ("remote_button", "devices", "remote"),
-     ("apps_button", "apps", "manager")],
+    [("files_button", "devices", "files"), ("apps_button", "apps", "manager")],
 )
 def test_device_actions_keep_batch_selection_and_target_one_device(
     qt_application, button_name, section, feature
@@ -598,7 +642,7 @@ def test_unavailable_snapshot_stays_visible_without_new_device_actions(qt_applic
     actions = QSignalSpy(page.device_action_requested)
     page.set_device_context(["demo-usb-a"], ["demo-usb-a", "192.0.2.15:5555"], "unavailable")
     assert page.device_cards[0] is card
-    assert "待确认" in page.summary.text()
+    assert page.title_label.text() == "设备列表" and "待确认" in card.status_label.text()
     assert not card.files_button.isEnabled()
     card.files_button.click()
     assert actions.count() == 0
@@ -759,6 +803,7 @@ def test_device_cards_fit_actual_fonts_and_preserve_keyboard_actions(
         assert card.selection.focusPolicy() != Qt.FocusPolicy.NoFocus
         buttons = (card.files_button, card.remote_button, card.apps_button)
         for button in buttons:
+            assert isinstance(button, TransparentPushButton)
             assert button.isVisible()
             assert button.height() >= button.sizeHint().height()
             assert button.width() >= button.sizeHint().width()
@@ -812,7 +857,7 @@ def test_device_actions_have_one_entry_per_card_without_a_duplicate_footer(
     for card in page.device_cards:
         assert card.apps_button.text() == "应用管理"
         assert card.files_button.isEnabled() == (card.device_id in selected)
-    assert f"{len(selected)} 台已选为操作目标" in page.summary.text()
+    assert [c.device_id for c in page.device_cards if c.selection.isChecked()] == selected
 
 
 def test_owner_destruction_releases_cards_before_late_style_signals(qt_application):
@@ -876,7 +921,7 @@ def test_existing_rows_shrink_after_font_change_without_expanding_window(
     window.resize(380, 1100)
     _settle_cards(qt_application, page)
     assert window.width() == 380
-    assert page.toolbar.height() <= page.summary.height() + page._toolbar_actions.height() + 12
+    assert page.toolbar.height() <= page.title_label.height() + page._toolbar_actions.height() + 12
     assert page._toolbar_actions.height() <= page.connect_button.height() * 2 + 8
     for card in page.device_cards:
         assert card.width() <= page.width()
@@ -1096,3 +1141,116 @@ def test_compact_long_parameter_keeps_complete_tooltip_and_copied_snapshot(
     assert "硬件平台：new-platform" in copied[-1]
     assert full_value not in copied[-1]
     assert field.value.toolTip() == "new-platform"
+
+
+def test_mirror_row_start_retry_stop_follow_the_owned_device(qt_application):
+    window, page = _show_page(qt_application)
+    first, second = page.device_cards
+    operations = QSignalSpy(page.mirror_operation_requested)
+    try:
+        first.remote_button.click()
+        second.remote_button.click()
+        assert operations.count() == 1 and operations.at(0) == [first.device_id, "start"]
+        page.set_mirror_operations({
+            first.device_id: DeviceRowOperation("失败", "retry", "重试", True, detail="无法连接")
+        })
+        assert first.remote_button.toolTip() == "无法连接"
+        first.remote_button.click()
+        assert operations.at(1) == [first.device_id, "retry"]
+        page.set_mirror_operations({
+            first.device_id: DeviceRowOperation("镜像中", "stop", "停止", True, retain=True)
+        }, selection_locked=True)
+        assert not second.selection.isEnabled()
+        page.set_device_context([], [], "empty")
+        assert page.device_cards == (first,) and first.name_label.text() == "测试手机 A"
+        assert page.cards_container.isVisible() and page.empty_card.isHidden()
+        assert not first.selection.isEnabled() and not first.files_button.isEnabled()
+        assert page.locate_device(first.device_id)
+        first.remote_button.click()
+        assert operations.at(2) == [first.device_id, "stop"]
+        page.set_mirror_operations({})
+        assert not page.device_cards and not page.locate_device(first.device_id)
+        assert page.empty_card.isVisible() and page.selection_focus_target() is page.connect_button
+    finally:
+        window.close()
+
+
+def test_ios_mirror_can_focus_and_stop_after_unchecking(qt_application):
+    page = DeviceHubPage()
+    key = "ios:sample"
+    page.set_ios_devices({key: {"platform": "ios", "trust": "trusted", "name": "iPad"}}, "ready")
+    card, = page.device_cards
+    operations = QSignalSpy(page.mirror_operation_requested)
+    try:
+        page.set_ios_selection((key,), False)
+        card.remote_button.click()
+        assert operations.at(0) == [key, "start"]
+        page.set_ios_selection((), False)
+        page.set_mirror_operations({
+            key: DeviceRowOperation("镜像中", "focus", "查看窗口", True, retain=True)
+        })
+        assert not card.stop_button.isHidden() and card.mirror_status.text() == "镜像中"
+        page.set_ios_devices({}, "ready")
+        card.remote_button.click()
+        card.stop_button.click()
+        assert operations.at(1) == [key, "focus"] and operations.at(2) == [key, "stop"]
+        assert not card.selection.isEnabled()
+        page.set_mirror_operations({})
+        card.stop_button.click()
+        assert operations.count() == 3
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width", [380, 860])
+def test_mirror_settings_and_connection_share_toolbar_above_only_list(qt_application, width):
+    from qfluentwidgets import TransparentPushButton
+
+    window, page = _show_page(qt_application, width)
+    settings = QWidget()
+    settings.setFixedHeight(96)
+    toggle = TransparentPushButton("Android 投屏设置")
+    toggle.setCheckable(True)
+    toggle.toggled.connect(settings.setVisible)
+    settings.hide()
+    link_panel = QWidget()
+    link_panel.setFixedHeight(72)
+    link_panel.hide()
+    try:
+        page.set_mirror_controls(settings, toggle)
+        page.set_connection_panel(link_panel)
+        wait_for_stable_geometry(qt_application, (page.toolbar, page.cards_container, toggle))
+        assert page.title_label.text() == "设备列表" and page.title_label.font().bold()
+        assert page.toolbar.mapTo(page, QPoint()).y() == 4
+        assert toggle.parentWidget() is page.connect_button.parentWidget()
+        assert page.connect_button.nextInFocusChain() is toggle
+        assert toggle.y() == page.connect_button.y()
+        assert toggle.x() >= page.connect_button.geometry().right()
+        assert page._page_layout.indexOf(link_panel) < page._page_layout.indexOf(settings)
+        assert page._page_layout.indexOf(settings) < page._page_layout.indexOf(page.cards_container)
+        if width == 860:
+            title_rect = QRect(page.title_label.mapTo(page, QPoint()), page.title_label.size())
+            toggle_rect = QRect(toggle.mapTo(page, QPoint()), toggle.size())
+            assert abs(title_rect.center().y() - toggle_rect.center().y()) <= 2
+        closed_cards_top = page.cards_container.y()
+        link_panel.show()
+        toggle.click()
+        wait_for_stable_geometry(qt_application, (page.toolbar, page.cards_container, toggle))
+        assert settings.isVisibleTo(page)
+        assert link_panel.geometry().bottom() < settings.y()
+        assert settings.geometry().bottom() < page.cards_container.y()
+        assert (page.cards_container.y() - closed_cards_top
+                == link_panel.height() + settings.height())
+        toggle.click()
+        wait_for_stable_geometry(qt_application, (page.toolbar, page.cards_container, toggle))
+        assert settings.isHidden() and link_panel.isVisibleTo(page)
+        assert page.cards_container.y() - closed_cards_top == link_panel.height()
+        link_panel.hide()
+        wait_for_stable_geometry(qt_application, (page.toolbar, page.cards_container, toggle))
+        assert page.cards_container.y() == closed_cards_top
+        toggle.hide()
+        wait_for_stable_geometry(qt_application, (page.toolbar, page.cards_container, toggle))
+        assert page.connect_button.isVisible() and not toggle.isVisible()
+        assert page.refresh_button.geometry().right() < page._toolbar_actions.width()
+    finally:
+        window.close()

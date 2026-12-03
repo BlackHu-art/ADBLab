@@ -1,7 +1,8 @@
 """验证远程控制单页的统一设置区、响应式重排和共享外观契约。"""
 
 import pytest
-from PySide6.QtWidgets import QDial, QWidget
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QDial, QScrollBar, QWidget
 from qfluentwidgets import (
     HorizontalSeparator,
     Pivot,
@@ -12,6 +13,7 @@ from qfluentwidgets import (
 from gui.i18n import tr
 from gui.styles import BaseStyles
 from gui.styles.typography import FontConfig, typography_manager
+from tests.mirror_hub_helpers import mount_mirror_hub, select_targets
 from tests.test_responsive_panels import (
     _close_feature_panel,
     _expand_remote_settings,
@@ -45,6 +47,24 @@ _OPTION_ORDER = (
     "chk_aot", "chk_fullscreen", "chk_showtouches", "chk_stayawake",
     "chk_turnscreenoff", "chk_noaudio", "chk_record", "chk_noplayback",
 )
+
+
+def option_row_count(remote):
+    """显示完整开关文案；空间不足时换行，正文内没有可见的横向滚动条。"""
+    options = [getattr(remote, key) for key in _OPTION_ORDER]
+    body = remote.mirror_settings
+    rectangles = [mapped_rect(button, body) for button in options]
+    for button, rect in zip(options, rectangles):
+        assert body.rect().contains(rect)
+        assert body.childAt(rect.center()) is button
+        assert button.text() == button.accessibleName()
+        text_width = button.fontMetrics().horizontalAdvance(button.text())
+        assert rect.width() >= text_width + button.iconSize().width()
+    assert not any(
+        bar.isVisibleTo(body) and bar.orientation() == Qt.Orientation.Horizontal
+        for bar in body.findChildren(QScrollBar)
+    )
+    return len({rect.top() for rect in rectangles})
 
 
 @pytest.mark.parametrize("saved_preset", ("Custom", "-1"))
@@ -100,24 +120,33 @@ def test_settings_disclosure_updates_summary_and_preserves_recording(
         "remote", 850, 12, qt_application, monkeypatch,
     )
     try:
-        assert remote.settings_toggle.text() == "展开"
-        assert remote.settings_summary.isVisibleTo(content)
+        toggle = remote.settings_toggle
+        assert not toggle.isChecked()
+        assert toggle.text() == "Android 投屏设置"
+        assert toggle.isVisibleTo(content)
         assert not remote.mirror_settings.isVisibleTo(content)
-        assert remote.preset.currentText() in remote.settings_summary.text()
+        assert remote.preset.currentText() in toggle.accessibleDescription()
+        closed_icon = toggle.icon().pixmap(24, 24).toImage()
+        closed_width = toggle.width()
         _expand_remote_settings(qt_application, remote)
+        assert toggle.text() == toggle.accessibleName() == "收起设置"
+        assert toggle.icon().pixmap(24, 24).toImage() != closed_icon
+        assert toggle.width() == closed_width
         remote.preset_selector.items["Quality"].click()
         choose_dial_value(remote, "fps", "24")
         remote.chk_record.setChecked(True)
-        remote.settings_toggle.click()
-        assert "手动" in remote.settings_summary.text()
-        assert "1920 px" in remote.settings_summary.text()
-        assert "24 FPS" in remote.settings_summary.text()
-        assert "12 Mbps" in remote.settings_summary.text()
+        toggle.click()
+        assert toggle.text() == toggle.accessibleName() == "Android 投屏设置"
+        assert toggle.icon().pixmap(24, 24).toImage() == closed_icon
+        assert "手动" in toggle.accessibleDescription()
+        assert "1920 px" in toggle.accessibleDescription()
+        assert "24 FPS" in toggle.accessibleDescription()
+        assert "12 Mbps" in toggle.accessibleDescription()
         wait_until(qt_application, lambda: not remote.record_path.isVisibleTo(content))
-        remote.settings_toggle.click()
+        toggle.click()
         assert remote.chk_record.isChecked()
         assert remote.record_path.isVisibleTo(content)
-        assert remote.settings_toggle.text() == "收起"
+        assert toggle.isChecked()
     finally:
         _close_feature_panel(panel)
 
@@ -137,7 +166,7 @@ def test_narrow_reveal_projects_session_lock_independently_of_hidden_controls(
         locked = state != remote._SESSION_IDLE
         assert hint.isVisibleTo(content) == locked
         assert remote.chk_aot.isEnabled() != locked
-        assert bool(toggle.accessibleDescription()) == locked
+        assert ("停止全部" in toggle.accessibleDescription()) == locked
 
 
 def test_english_header_and_encoding_fit_after_narrowing(qt_application, monkeypatch):
@@ -149,20 +178,23 @@ def test_english_header_and_encoding_fit_after_narrowing(qt_application, monkeyp
         panel, remote, scroll, content = _show_feature_panel(
             "remote", 2200, 22, qt_application, monkeypatch,
         )
+        assert remote.settings_toggle.text() == "Android mirroring settings"
         _expand_remote_settings(qt_application, remote)
+        assert remote.settings_toggle.text() == "Collapse settings"
         section, = remote._remote_section_groups
         header = section.headerView
-        title = section.accessibleName()
-        empty_heights = []
         for width in (420, 292, 2200):
             _resize_feature_viewport(qt_application, panel, remote, scroll, width)
-            empty_heights.append(remote.device_list.empty_label.height())
-            assert header.minimumSizeHint().width() <= width
-            label = section.headerLabel
-            assert label.text() and label.toolTip() == title
-            assert label.fontMetrics().horizontalAdvance(label.text()) <= (
-                label.contentsRect().width() + 1
-            )
+            # 292px 的独立英文夹具比页头本身更窄；展开开关不能增加原有横向范围。
+            collapsed_range = 0
+            if width == 292:
+                remote.settings_toggle.click()
+                wait_until(qt_application, remote.settings_reveal.isHidden)
+                collapsed_range = scroll.horizontalScrollBar().maximum()
+                _expand_remote_settings(qt_application, remote)
+            assert remote.settings_toggle.isVisibleTo(content)
+            toggle = remote.settings_toggle
+            assert toggle.width() >= toggle.minimumSizeHint().width()
             assert remote.codec.isVisibleTo(content)
             codec = remote.codec
             full_text = codec.accessibleName()
@@ -171,16 +203,10 @@ def test_english_header_and_encoding_fit_after_narrowing(qt_application, monkeyp
             if width == 2200:
                 assert codec.text() == full_text
             assert header.isAncestorOf(remote.codec)
-            label_rect, codec_rect = (mapped_rect(w, content) for w in (label, codec))
-            assert label_rect.right() < codec_rect.left()
-            assert label_rect.center().y() == codec_rect.center().y()
             assert_non_overlapping((remote.codec, remote.settings_toggle), content)
-            if width < 500:
-                preset = (remote.preset if remote.preset.isVisibleTo(content)
-                          else remote.preset_selector)
-                assert (mapped_rect(remote.codec, content).bottom()
-                        < mapped_rect(preset, content).top())
-        assert empty_heights[1] > empty_heights[2]
+            rows = option_row_count(remote)
+            assert (rows > 1) == (width < 2200)
+            assert scroll.horizontalScrollBar().maximum() == collapsed_range
     finally:
         if panel is not None:
             _close_feature_panel(panel)
@@ -255,6 +281,21 @@ def test_collapsed_settings_release_space_and_all_expanded_dials_are_reachable(
         _close_feature_panel(panel)
 
 
+def test_expanded_settings_bottom_edge_matches_device_list(remote_layout):
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QColor
+
+    _panel, remote, _scroll, _content, _settings = remote_layout
+    view = remote.mirror_settings
+    stripe = view.grab(QRect(0, view.height() - 1, view.width(), 1)).toImage()
+    scale = stripe.devicePixelRatio()
+    border = QColor(BaseStyles.color("BORDER_COLOR"))
+    for x in (14, view.width() // 2, view.width() - 14):
+        assert stripe.pixelColor(round(x * scale), 0) == border
+    for x in (12, view.width() - 12):
+        assert stripe.pixelColor(round(x * scale), 0) != border
+
+
 @pytest.mark.parametrize("width,font_size", ((320, 12), (850, 12), (530, 22), (180, 22)))
 def test_disclosure_keeps_device_and_header_anchored_through_visible_frames(
     qt_application, monkeypatch, width, font_size,
@@ -265,13 +306,10 @@ def test_disclosure_keeps_device_and_header_anchored_through_visible_frames(
         "remote", width, font_size, qt_application, monkeypatch,
     )
     try:
-        section, = remote._remote_section_groups
         toggle = remote.settings_toggle
         scroll.setMaximumHeight(230)
-        anchors = (remote.device_list, section.headerView, section.headerLabel, toggle)
+        anchors = (toggle,)
         wait_for_stable_geometry(qt_application, anchors)
-        empty = remote.device_list.empty_label
-        assert empty.height() >= empty.heightForWidth(empty.width())
 
         def header_geometry():
             return tuple(mapped_rect(w, content).getRect() for w in anchors)
@@ -282,7 +320,6 @@ def test_disclosure_keeps_device_and_header_anchored_through_visible_frames(
             if not expanded:
                 # 已滚到设置标题再收起时，仅随页面最大可滚范围减小而向上回收。
                 bar.setValue(min(bar.maximum(), resting[-1][1] - 40))
-                assert bar.value() > 0
             scroll_value = bar.value()
             toggle.click()
             reveal = remote.settings_reveal
@@ -303,10 +340,14 @@ def test_disclosure_keeps_device_and_header_anchored_through_visible_frames(
         _close_feature_panel(panel)
 
 
-def test_wide_remote_page_keeps_device_actions_above_settings(remote_layout):
+def test_wide_remote_page_keeps_diagnostics_above_settings(remote_layout, qt_application):
     _panel, remote, _scroll, content, _settings = remote_layout
+    remote.set_target_devices(["device-a", "device-b"])
+    remote._update_status("Error", None)
     (setting,) = remote._remote_section_groups
     session = content.findChild(QWidget, "remoteMirrorSession")
+    wait_for_stable_geometry(qt_application, (session, setting))
+    assert session.isVisibleTo(content) and remote.btn_mirror_diagnostics.isVisibleTo(content)
     session_rect, setting_rect = mapped_rect(session, content), mapped_rect(setting, content)
     assert session_rect.bottom() < setting_rect.top()
     assert abs(session_rect.left() - setting_rect.left()) <= 2
@@ -332,6 +373,8 @@ def test_session_summary_stays_above_settings_through_resizing(
     remote_layout, qt_application,
 ):
     panel, remote, scroll, content, _settings = remote_layout
+    remote.set_target_devices(["device-a", "device-b"])
+    remote._update_status("Error", None)
     session = content.findChild(QWidget, "remoteMirrorSession")
     assert session is not None
     for width in (780, 420, 1280):
@@ -345,7 +388,7 @@ def test_session_summary_stays_above_settings_through_resizing(
         assert scroll.horizontalScrollBar().maximum() == 0
         assert abs(top.left() - settings.left()) <= 2
         assert abs(top.width() - settings.width()) <= 2
-        for control in (remote.device_list.count_label, remote.device_list.empty_label):
+        for control in (remote._status_label, remote.btn_mirror_diagnostics):
             assert session.isAncestorOf(control)
             assert_scroll_target_reachable(scroll, control)
 
@@ -379,10 +422,10 @@ def test_settings_title_and_detail_toggle_follow_runtime_font_changes(
         (mirroring,) = remote._remote_section_groups
         assert remote.settings_toggle.isVisibleTo(content)
         assert remote.settings_toggle.font().pointSize() == size
-        assert mirroring.headerLabel.isVisibleTo(content)
+        assert mirroring.headerView.isVisibleTo(content)
         assert remote.settings_toggle.height() >= remote.settings_toggle.fontMetrics().height()
         assert mirroring.headerView.rect().contains(
-            mapped_rect(mirroring.headerLabel, mirroring.headerView)
+            mapped_rect(remote.codec, mirroring.headerView)
         )
 
 
@@ -551,35 +594,31 @@ def test_mirror_toolbar_keeps_height_across_selection_and_session_states(
     _resize_feature_viewport(qt_application, panel, remote, scroll, width)
     toolbar = content.findChild(QWidget, "remoteMirrorSession")
     assert toolbar is not None
-    wait_for_stable_geometry(qt_application, toolbar)
-    height = toolbar.height()
-    watched = (remote.device_list.count_label, remote.device_list.empty_label)
-    scroll.ensureWidgetVisible(watched[0])
-    geometry = tuple(mapped_rect(widget, content).getRect() for widget in watched)
+    assert not toolbar.isVisibleTo(content)
+    toggle = remote.settings_toggle
+    wait_for_stable_geometry(qt_application, toggle)
+    geometry = mapped_rect(toggle, content)
     from tests.test_remote_first_frame import _VisiblePaintGeometry
 
-    probe = _VisiblePaintGeometry(content, watched)
+    probe = _VisiblePaintGeometry(content, (toggle,))
     for state in (remote._SESSION_IDLE, remote._SESSION_STARTING, remote._SESSION_RUNNING,
                   remote._SESSION_STOPPING, remote._SESSION_IDLE):
         remote._set_session_state(state)
-        wait_for_stable_geometry(qt_application, toolbar)
-        # 空列表文案不会随会话状态变化，主动刷新可见区以采样各状态的真实绘制。
+        wait_for_stable_geometry(qt_application, toggle)
         scroll.viewport().repaint()
-        assert toolbar.height() == height
-        assert tuple(mapped_rect(widget, content).getRect() for widget in watched) == geometry
-        assert not remote.device_list.rows
-        assert remote.device_list.empty_label.isVisibleTo(content)
+        assert mapped_rect(toggle, content) == geometry
+        assert not toolbar.isVisibleTo(content)
         assert not remote.btn_stop.isVisibleTo(content)
         assert remote.btn_stop.text() == (
             "正在停止…" if state == remote._SESSION_STOPPING else "停止全部"
         )
     assert probe.samples
-    assert all(sample == geometry for sample in probe.samples)
+    assert all(sample == (geometry.getRect(),) for sample in probe.samples)
     remote._session_state = remote._SESSION_IDLE
     remote._last_mirror_status = "Error"
     remote._refresh_mirror_presentation()
     wait_for_stable_geometry(qt_application, toolbar)
-    assert toolbar.height() >= height
+    assert toolbar.isVisibleTo(content) and toolbar.height() >= toolbar.minimumSizeHint().height()
     assert remote.btn_mirror_diagnostics.isVisibleTo(content)
     assert_scroll_target_reachable(scroll, remote.btn_mirror_diagnostics)
     assert remote._mirror_hint.height() >= remote._mirror_hint.heightForWidth(
@@ -735,13 +774,32 @@ def test_eight_options_follow_dials_and_reflow_in_reading_order(
     assert rectangles[0].top() > max(mapped_rect(w, content).bottom() for w in dials)
     positions = [(r.top(), r.left()) for r in rectangles]
     assert sorted(positions) == positions
-    if width == 1280:
-        assert len({r.top() for r in rectangles[:4]}) == 1
-        assert len({r.top() for r in rectangles[4:]}) == 1
-        assert rectangles[3].bottom() < rectangles[4].top()
-    else:
-        assert len({r.top() for r in rectangles}) > 2
+    rows = option_row_count(remote)
+    assert (rows == 1) == (width == 1280)
+    assert scroll.horizontalScrollBar().maximum() == 0
     assert_scroll_target_reachable(scroll, options[-1])
+
+
+def test_options_fit_actual_settings_width_while_navigation_defers_reflow(
+    remote_layout, qt_application,
+):
+    panel, remote, scroll, _content, _settings = remote_layout
+    body = remote.mirror_settings
+    buttons = tuple(getattr(remote, key) for key in _OPTION_ORDER)
+    wide = _resize_feature_viewport(qt_application, panel, remote, scroll, 1000)
+    assert body.width() == wide and option_row_count(remote) == 1
+    panel.set_viewport_transition_active(True)
+    generation = panel._responsive_coordinator.diagnostics.generation
+    try:
+        # 导航未结束时，正文可能已经缩小又放宽，两个方向都不能依赖全局布局收口。
+        for width in (420, wide):
+            body.setFixedWidth(width)
+            wait_for_stable_geometry(qt_application, (body, *buttons))
+            assert body.width() == width
+            assert panel._responsive_coordinator.diagnostics.generation == generation
+            assert (option_row_count(remote) == 1) == (width == wide)
+    finally:
+        panel.set_viewport_transition_active(False)
 
 
 def test_bitrate_dial_and_legacy_configuration_stay_in_sync(remote_layout):
@@ -848,7 +906,7 @@ def test_remote_controls_keep_existing_toggle_meanings_and_session_locks(remote_
         remote._set_session_state(state)
         assert all(w.isVisibleTo(content) and not w.isEnabled() for w in controls)
         assert remote.codec.isEnabled() and remote.settings_toggle.isEnabled()
-        assert remote.settings_summary.text() == "停止全部投屏后可修改"
+        assert "停止全部投屏后可修改" in remote.settings_toggle.accessibleDescription()
     remote._set_session_state(remote._SESSION_IDLE)
     assert all(w.isEnabled() for w in controls)
 
@@ -858,17 +916,19 @@ def test_remote_wide_narrow_wide_preserves_controls_values_and_check_states(
 ):
     panel, remote, scroll, content, _settings = remote_layout
     _expand_remote_settings(qt_application, remote)
-    remote.set_target_devices(["fixture-device"])
+    remote.set_target_devices(["fixture-device", "second-device"])
     remote.preset_selector.items["Quality"].click()
     remote.chk_fullscreen.setChecked(True)
     remote.chk_record.setChecked(True)
     remote.chk_noaudio.setChecked(False)
+    remote._update_status("Error", None)
+
     def tracked():
         return (
             remote.preset, remote.preset_selector, *remote.parameter_dials.values(),
             *remote._remote_section_groups,
             *(getattr(remote, name) for name in _OPTION_ORDER),
-            remote.device_list.rows["fixture-device"].operation_button,
+            remote.btn_mirror_diagnostics,
         )
 
     identities = tuple(id(widget) for widget in tracked())
@@ -920,18 +980,25 @@ def test_remote_font_growth_keeps_every_parameter_accessible(remote_layout, qt_a
             assert option.width() >= option.sizeHint().width()
 
 
-def test_device_actions_dispatch_once_after_repeated_reflow(
+def test_batch_shortcut_dispatches_once_after_device_list_reflow(
     remote_layout, qt_application, monkeypatch,
 ):
-    panel, remote, scroll, content, _settings = remote_layout
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    panel, remote, scroll, _content, _settings = remote_layout
+    hub = mount_mirror_hub(remote)
     devices = ["fixture-alpha", "fixture-beta"]
     starts = []
-    monkeypatch.setattr(remote, "_retry_device_scrcpy", starts.append)
-    remote.set_target_devices(devices)
+    monkeypatch.setattr(remote._scrcpy_controller, "_start_scrcpy",
+                        lambda: starts.append(tuple(remote.selected_devices)))
+    select_targets(remote, devices)
     for width in (420, 1280, 292, 1280):
         _resize_feature_viewport(qt_application, panel, remote, scroll, width)
-    for device in devices:
-        action = remote.device_list.rows[device].operation_button
-        assert action.isVisibleTo(content) and action.isEnabled()
-        action.click()
-    assert starts == devices
+    assert not remote._mirror_session_controls.isVisibleTo(hub)
+    row = hub.device_cards[0]
+    qt_application.setActiveWindow(hub.window())
+    row.selection.setFocus(Qt.FocusReason.ShortcutFocusReason)
+    assert row.selection.hasFocus()
+    QTest.keyClick(row.selection, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+    assert starts == [tuple(devices)]

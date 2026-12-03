@@ -7,7 +7,7 @@ import pytest
 from PySide6.QtCore import QAbstractAnimation, QEvent, QObject, QPoint
 from PySide6.QtTest import QTest
 
-from gui.styles import BaseStyles
+from gui.styles import BaseStyles, FontRole
 from gui.styles.typography import typography_manager
 from gui.widgets.responsive_primitives import ReflowReason
 from tests.test_device_connection import qr_png
@@ -136,8 +136,10 @@ def test_connection_text_stays_fixed_in_actual_paints_while_cards_slide(
     wait_until(qt_application, lambda: window.left_panel._responsive_coordinator.diagnostics.stable)
     QTest.qWait(30)
     assert window.width() == width
-    assert hub.summary.font().pointSize() == font_size
-    chrome = (hub.toolbar, hub.summary)
+    title_size = BaseStyles.font_for_role(FontRole.TITLE).pointSize()
+    assert hub.title_label.font().pointSize() == title_size
+    assert hub.title_label.font().weight() == window._global_device_bar.page_title.font().weight()
+    chrome = (hub.toolbar, hub.title_label)
     chrome_expected = {widget: _rect_in(widget, hub) for widget in chrome}
     chrome_positions = {widget: [] for widget in chrome}
     hub.connect_button.click()

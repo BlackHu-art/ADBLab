@@ -107,7 +107,7 @@ def test_remote_form_disconnects_global_style_signals_with_its_visual_root(
     """保留 Python 控制器引用，销毁视图后仍不能收到跨窗口的主题与字体回调。"""
 
     from core.settings_manager import DEFAULTS, AppSettings
-    from gui.panels.remote_panel import RemotePanel
+    from gui.panels.remote_panel_form import RemotePanelForm
     from gui.panels.side_panel import SidePanel
     from gui.styles import BaseStyles
     from models.device_store import DeviceStore
@@ -119,13 +119,13 @@ def test_remote_form_disconnects_global_style_signals_with_its_visual_root(
     monkeypatch.setattr(DeviceStore, "load", classmethod(lambda cls: None))
     theme_calls = []
     callback_errors = []
-    original_theme_callback = RemotePanel._on_theme_changed_remote
+    original_theme_callback = RemotePanelForm.refresh_control_metrics
 
-    def record_theme_callback(panel, name):
-        theme_calls.append(name)
-        original_theme_callback(panel, name)
+    def record_theme_callback(form):
+        theme_calls.append(form)
+        original_theme_callback(form)
 
-    monkeypatch.setattr(RemotePanel, "_on_theme_changed_remote", record_theme_callback)
+    monkeypatch.setattr(RemotePanelForm, "refresh_control_metrics", record_theme_callback)
     monkeypatch.setattr(sys, "excepthook", lambda *error: callback_errors.append(error))
     original_windows = set(qt_application.topLevelWidgets())
     side_panel = SidePanel()
@@ -135,7 +135,7 @@ def test_remote_form_disconnects_global_style_signals_with_its_visual_root(
         theme_calls.clear()
         BaseStyles.theme_changed.emit(BaseStyles.current_theme())
         BaseStyles.fonts_changed.emit(BaseStyles.current_font_config())
-        assert len(theme_calls) == 1
+        assert form in theme_calls
         assert callback_errors == []
 
         side_panel.shutdown()

@@ -60,6 +60,8 @@ def test_runtime_font_changes_resize_presets_actions_and_dials_together(
     panel, remote, scroll, content, _settings = remote_layout
     current = BaseStyles.current_font_config()
     heights = []
+    remote.set_target_devices(["device-a", "device-b"])
+    remote._update_status("Error", None)
     for size in (12, 22, 12):
         config = FontConfig(ui_family="Segoe UI", ui_size=size,
                             log_size=current.log_size, mono_family=current.mono_family)
@@ -68,7 +70,8 @@ def test_runtime_font_changes_resize_presets_actions_and_dials_together(
         _resize_feature_viewport(qt_application, panel, remote, scroll, 2600)
         (settings,) = remote._remote_section_groups
         session = content.findChild(QWidget, "remoteMirrorSession")
-        assert session.isAncestorOf(remote.device_list) and session.isAncestorOf(remote.btn_stop)
+        assert session.isAncestorOf(remote.btn_mirror_diagnostics)
+        assert remote.btn_mirror_diagnostics.isVisibleTo(content)
         assert mapped_rect(session, content).bottom() < mapped_rect(settings, content).top()
         assert_non_overlapping((session, settings), content)
         presets = tuple(remote.preset_selector.items.values())
@@ -79,7 +82,7 @@ def test_runtime_font_changes_resize_presets_actions_and_dials_together(
         assert max(mapped_rect(w, content).bottom() for w in presets) < min(
             mapped_rect(w, content).top() for w in dials
         )
-        controls = (remote.settings_toggle, *presets, *dials)
+        controls = (remote.settings_toggle, remote.btn_mirror_diagnostics, *presets, *dials)
         for widget in controls:
             assert widget.font().pointSize() == size
             assert widget.height() >= widget.minimumSizeHint().height()
@@ -93,10 +96,11 @@ def test_header_groups_title_and_encoding_and_reflows_presets(remote_layout, qt_
     remote.set_target_devices(["pixel-fixture"])
     remote.set_ios_devices({"ios:fixture": {"platform": "ios", "name": "测试手机"}}, "ready")
     section, = remote._remote_section_groups
-    assert section.headerLabel.accessibleName() == "Android 投屏设置"
+    toggle = remote.settings_toggle
     label, = (w for w in section.findChildren(QLabel) if w.buddy() is remote.preset)
     for width in (180, 420, 781, 1280, 180):
         _resize_feature_viewport(qt_application, panel, remote, scroll, width)
+        assert toggle.text() == toggle.accessibleName() == "收起设置"
         pivot, combo = remote.preset_selector, remote.preset
         segmented = pivot.isVisibleTo(content)
         assert combo.isVisibleTo(content) != segmented
@@ -104,25 +108,11 @@ def test_header_groups_title_and_encoding_and_reflows_presets(remote_layout, qt_
             assert segmented == (width == 1280)
         shown = pivot if segmented else combo
         first = mapped_rect(next(iter(pivot.items.values())) if segmented else combo, content)
-        title_rect = mapped_rect(section.headerLabel, content)
         codec_rect = mapped_rect(remote.codec, content)
         assert section.headerView.isAncestorOf(remote.codec)
-        toggle_rect = mapped_rect(remote.settings_toggle, content)
-        assert title_rect.right() < codec_rect.left()
-        assert codec_rect.right() < toggle_rect.left()
-        assert abs(title_rect.center().y() - codec_rect.center().y()) <= 1
-        assert abs(toggle_rect.center().y() - codec_rect.center().y()) <= 1
-        if width == 1280:
-            widgets = (section.headerLabel, remote.codec, label, shown, remote.settings_toggle)
-            assert all(section.headerView.isAncestorOf(w) for w in widgets)
-            rects = [mapped_rect(w, content) for w in widgets]
-            assert max(title_rect.right(), codec_rect.right()) < rects[2].left()
-            assert all(a.right() < b.left() for a, b in zip(rects[2:], rects[3:]))
-            centers = [r.center().y() for r in rects[2:]]
-            assert max(centers) - min(centers) <= 2
-        else:
-            assert remote.mirror_settings.isAncestorOf(shown)
-            assert codec_rect.bottom() < first.top()
+        assert remote.mirror_settings.isAncestorOf(shown)
+        assert mapped_rect(remote.settings_toggle, content).bottom() < codec_rect.top()
+        assert not codec_rect.intersects(mapped_rect(shown, content))
         if width in (420, 781, 1280):
             assert label.isVisibleTo(content)
             caption = mapped_rect(label, content)
@@ -139,36 +129,34 @@ def test_header_groups_title_and_encoding_and_reflows_presets(remote_layout, qt_
         )
         assert_non_overlapping((shown, remote.codec, remote.settings_toggle), content)
         assert all(w.isVisibleTo(content) for w in remote.parameter_dials.values())
-        remote.settings_toggle.click()
+        toggle.click()
         wait_until(qt_application, remote.settings_reveal.isHidden)
+        assert toggle.text() == toggle.accessibleName() == "Android 投屏设置"
         assert not any(w.isVisibleTo(content) for w in (pivot, combo))
-        assert remote.preset.currentText() in remote.settings_summary.accessibleName()
+        assert remote.preset.currentText() in remote.settings_toggle.accessibleDescription()
         _expand_remote_settings(qt_application, remote)
 
 
-def test_caption_wraps_before_segments_are_replaced(remote_layout, qt_application):
+def test_presets_switch_to_combo_when_codec_and_segments_share_a_narrow_header(
+    remote_layout, qt_application,
+):
     panel, remote, scroll, content, _settings = remote_layout
     pivot = remote.preset_selector
-    group_width = pivot.minimumSizeHint().width()
     caption, = (w for w in content.findChildren(QLabel) if w.buddy() is remote.preset)
-    initial_items = tuple(pivot.items.values())
+    original = tuple(pivot.items.values())
     pivot.items["Quality"].click()
-    for width in (group_width, group_width - 1, group_width + caption.sizeHint().width() + 8):
+    for width, segmented in ((1280, True), (220, False), (1280, True)):
         _resize_feature_viewport(qt_application, panel, remote, scroll, width)
-        if width == group_width:
-            assert pivot.isVisibleTo(content)
-            label_rect = mapped_rect(caption, content)
-            segments = mapped_rect(pivot, content)
-            assert label_rect.bottom() < segments.top()
-            assert label_rect.left() == segments.left()
-            assert all(item.isVisibleTo(content) for item in initial_items)
-        elif width < group_width:
-            assert remote.preset.isVisibleTo(content)
-        else:
-            assert pivot.isVisibleTo(content)
-            assert mapped_rect(caption, content).right() < mapped_rect(pivot, content).left()
-        assert tuple(pivot.items.values()) == initial_items
+        assert pivot.isVisibleTo(content) == segmented
+        assert remote.preset.isVisibleTo(content) != segmented
+        shown = pivot if segmented else remote.preset
+        visible = [shown, remote.codec]
+        if caption.isVisibleTo(content):
+            visible.append(caption)
+        assert_non_overlapping(visible, content)
+        assert tuple(pivot.items.values()) == original
         assert pivot.currentItem() is pivot.items["Quality"]
+        assert remote.preset.currentData() == "Quality"
         assert scroll.horizontalScrollBar().maximum() == 0
 
 

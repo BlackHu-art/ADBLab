@@ -97,16 +97,6 @@ class IOSMirrors(QObject):
             labels[device] = f"{number} · {name}"
         return labels
 
-    def metadata(self) -> dict[str, dict[str, str]]:
-        """界面只接收展示字段，目标标识始终留在采集控制器内。"""
-        fields = (
-            "platform", "name", "Brand", "Model", "model_name", "system", "connection",
-            "Battery Level", "Battery Status", "Storage Total", "Storage Available",
-            "CPU Architecture", "build_version",
-        )
-        return {key: {field: record.get(field, "") for field in fields}
-                for key, record in self.records.items()}
-
     def start(self, device: str, label: str) -> None:
         """按本次发现的 USB 身份启动；各代次的退出或晚到首帧只修改自己的会话。"""
         previous = self.sessions.get(device)

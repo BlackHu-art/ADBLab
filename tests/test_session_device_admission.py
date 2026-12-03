@@ -129,7 +129,7 @@ def test_main_window_updates_hidden_remote_admission_on_global_selection_changes
     try:
         window._on_devices_updated(["demo-a", "demo-b"])
         window.left_panel._devices_tab.set_selected_devices(["demo-a"])
-        window._open_workspace_feature("devices", "remote", device_id="demo-a")
+        window._open_workspace_feature("devices", "overview", device_id="demo-a")
         remote = window.left_panel._scrcpy_tab
         remote._remote_control = Mock()
         window._on_nav_requested("home")
@@ -142,13 +142,13 @@ def test_main_window_updates_hidden_remote_admission_on_global_selection_changes
         with patch.object(remote._remote_executor, "submit", side_effect=run_input) as submit:
             window.left_panel._devices_tab.set_selected_devices([])
             remote._send_keyevent("HOME")
-            rows = remote.device_list.rows
-            assert all(not row.operation_button.isEnabled() for row in rows.values())
+            rows = {card.device_id: card for card in window._device_hub.device_cards}
+            assert all(not row.remote_button.isEnabled() for row in rows.values())
             submit.assert_not_called()
             remote._remote_control.send_keyevent.assert_not_called()
             window.left_panel._devices_tab.set_selected_devices(["demo-b"])
-            assert rows["demo-b"].operation_button.isEnabled()
-            assert not rows["demo-a"].operation_button.isEnabled()
+            assert rows["demo-b"].remote_button.isEnabled()
+            assert not rows["demo-a"].remote_button.isEnabled()
             remote._send_keyevent("HOME")
             sent = remote._remote_control.send_keyevent
             sent.assert_called_once()
@@ -156,8 +156,8 @@ def test_main_window_updates_hidden_remote_admission_on_global_selection_changes
             assert callable(sent.call_args.kwargs["cancelled"])
             assert not sent.call_args.kwargs["cancelled"]()
             window.left_panel._devices_tab.set_selected_devices(["demo-a"])
-            assert rows["demo-a"].operation_button.isEnabled()
-            assert not rows["demo-b"].operation_button.isEnabled()
+            assert rows["demo-a"].remote_button.isEnabled()
+            assert not rows["demo-b"].remote_button.isEnabled()
             remote._send_keyevent("HOME")
             assert [entry.args for entry in sent.call_args_list] == [
                 ("demo-b", "HOME"), ("demo-a", "HOME"),
@@ -186,7 +186,9 @@ def test_remote_deselection_keeps_existing_session_stop_available(qt_application
         page.set_device_selected(False)
         assert page.btn_stop.isEnabled()
         assert page.selected_devices == []
-        assert page.device_list.selection_focus_target() is page.device_list
+        with patch.object(page._scrcpy_controller, "_start_scrcpy") as start:
+            page._start_scrcpy()
+            start.assert_not_called()
         page._launch_worker = Mock()
         page._launch_worker.isRunning.return_value = True
         page._stop_scrcpy()

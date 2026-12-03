@@ -97,7 +97,7 @@ def test_remote_source_alias_preserves_known_route_only(task_feedback, source, a
     page.present_action_result(replace(result, spec=replace(result.spec, section=source)))
     coordinator.open_request("fixture")
     row = page.detail_row("action:fixture")
-    assert coordinator.drawer.source_label.text() == (tr("远程控制") if available else row.kind)
+    assert coordinator.drawer.source_label.text() == (tr("屏幕镜像") if available else row.kind)
     assert requests == []
     if available:
         coordinator.drawer.source_requested.emit("action:fixture")

@@ -309,7 +309,10 @@ def test_home_initial_show_keeps_banner_and_workflow_cards_consistent(
         wait_for_stable_geometry(qt_application, (page, page.banner, *page.tool_cards.values()))
         expected = QColor(255, 255, 255, 64 if theme == "Light" else 13)
         banner_cards = page.banner.findChildren(ActionCard)
-        assert len(banner_cards) == 6
+        assert set(banner_cards) == {
+            page.tool_cards[key]
+            for key in ("app_mgr", "file_explorer", "logcat", "performance", "cmd")
+        }
         for card in banner_cards:
             assert not card.isHover
             assert card.backgroundColor == expected
@@ -476,7 +479,6 @@ def test_home_banner_font_change_preserves_shortcut_focus_and_routes(
     assert frame._open_workspace_feature.call_args_list == [
         call("apps", "manager"),
         call("devices", "files"),
-        call("devices", "remote"),
         call("system", "logcat"),
         call("system", "performance"),
     ]

@@ -229,20 +229,20 @@ def test_performance_picker_keeps_multiple_targets_without_second_selector(frame
 def test_remote_device_rows_update_all_targets_and_keep_empty_page(frame, qt_application):
     frame.show()
     frame._on_devices_updated(["demo-a", "demo-b"])
-    frame._open_workspace_feature("devices", "remote")
+    frame._open_workspace_feature("devices", "overview")
     host = frame._workspace_feature_hosts["devices"]
     page = host.stack.currentWidget()
     remote = frame.left_panel._scrcpy_tab
-    device_list = remote.device_list
+    cards = {card.device_id: card for card in frame._device_hub.device_cards}
     assert remote.selected_devices == []
     assert remote._connected_remote_devices == frozenset({"demo-a", "demo-b"})
-    for row in device_list.rows.values():
-        assert row.check_box.isVisibleTo(frame)
-        row.check_box.click()
+    for card in cards.values():
+        assert card.selection.isVisibleTo(frame)
+        card.selection.click()
     assert remote.selected_devices == ["demo-a", "demo-b"]
-    device_list.rows["demo-a"].check_box.click()
+    cards["demo-a"].selection.click()
     assert remote.selected_devices == ["demo-b"]
-    device_list.rows["demo-b"].check_box.click()
+    cards["demo-b"].selection.click()
     assert remote.selected_devices == []
     assert remote._connected_remote_devices == frozenset({"demo-a", "demo-b"})
     frame.left_panel.set_device_discovery_state("unavailable")
@@ -359,11 +359,11 @@ def test_selector_close_scope_matches_feature_ownership(
 
 
 def test_selector_visibility_matches_existing_pages(frame, qt_application):
-    """共用展开区只替换既有入口，独立页面和设备概览不新增设备栏。"""
+    """共用展开区只替换既有入口，独立页面和设备列表不新增设备栏。"""
     frame.show()
     bar = frame._global_device_bar
     for section, feature in (
-        ("devices", "files"), ("devices", "remote"), ("apps", "manager"),
+        ("devices", "files"), ("apps", "manager"),
         ("apps", "overview"), ("apps", "media"), ("system", "overview"),
         ("system", "logcat"), ("system", "performance"),
     ):
@@ -376,10 +376,8 @@ def test_selector_visibility_matches_existing_pages(frame, qt_application):
         assert bar.isVisibleTo(frame)
         assert not bar.is_selector_expanded
         bar.open_picker()
-        assert bar.is_selector_expanded == (feature != "remote")
-        assert bar.targets_button.isVisibleTo(frame) == (feature != "remote")
-        if feature == "remote":
-            assert frame.left_panel.remote_panel.device_list.isVisibleTo(frame)
+        assert bar.is_selector_expanded
+        assert bar.targets_button.isVisibleTo(frame)
     for route in ("home", "devices", "tasks", "settings"):
         frame._on_nav_requested(route)
         assert bar.isHidden()
@@ -540,7 +538,7 @@ def test_collapsed_selector_callback_cannot_close_new_page_session(frame, qt_app
 
 @pytest.mark.parametrize("section,feature", [
     ("apps", "overview"), ("system", "overview"),
-    ("devices", "remote"), ("system", "performance"),
+    ("system", "performance"),
 ])
 def test_picker_has_no_close_action_for_features_without_one(
     frame, qt_application, section, feature,
@@ -558,10 +556,6 @@ def test_picker_has_no_close_action_for_features_without_one(
     bar.open_picker()
     picker = bar._picker
     assert host.close_session_button.isHidden()
-    if feature == "remote":
-        assert not bar.is_selector_expanded
-        assert frame.left_panel.remote_panel.device_list.isVisibleTo(frame)
-        return
     assert picker.isVisible()
     assert not picker.close_button.isVisible()
     assert picker.clear_button.isVisible()
@@ -1593,7 +1587,7 @@ def test_no_device_primary_action_opens_device_management(frame, qt_application,
     qt_application.processEvents()
     host = frame._workspace_feature_hosts[section]
     assert host.stack.currentWidget() is host.no_device_page
-    assert host.no_device_page.choose_button.text() == "前往设备概览"
+    assert host.no_device_page.choose_button.text() == "前往设备列表"
     host.no_device_page.choose_button.click()
     qt_application.processEvents()
     assert frame.stackedWidget.currentWidget() is frame._devices_page
@@ -1603,7 +1597,7 @@ def test_no_device_primary_action_opens_device_management(frame, qt_application,
 
 
 @pytest.mark.parametrize("section,feature", [
-    ("devices", "files"), ("devices", "remote"), ("apps", "manager"),
+    ("devices", "files"), ("apps", "manager"),
     ("apps", "overview"), ("apps", "media"), ("system", "overview"),
     ("system", "logcat"), ("system", "performance"),
 ])
@@ -1656,7 +1650,7 @@ def test_workspace_selection_keeps_visible_page_and_bar_geometry(
 
 
 @pytest.mark.parametrize("route", [
-    "homePage", "devicesPage", "filesPage", "remotePage", "appManagerPage", "appsPage",
+    "homePage", "devicesPage", "filesPage", "appManagerPage", "appsPage",
     "screenshotsPage", "systemPage", "logcatPage", "performancePage", "tasksPage", "settingsPage",
 ])
 def test_page_scrollbars_stay_close_to_content(frame, qt_application, monkeypatch, route):
@@ -1775,7 +1769,8 @@ def test_page_scrollbar_uses_full_viewport_and_accepts_drag(frame, qt_applicatio
 @pytest.mark.parametrize(
     "section, old, new",
     [
-        ("devices", "remote-control", "remote"),
+        ("devices", "remote-control", "overview"),
+        ("devices", "remote", "overview"),
         ("apps", "packages", "manager"),
         ("apps", "diagnostics", "overview"),
         ("system", "settings", "overview"),

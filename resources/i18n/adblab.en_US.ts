@@ -8566,5 +8566,21 @@ If shutdown or saving fails, the installer will not run. The downloaded installe
             <source>触控连接不可用。请确认 Apple 移动设备服务仍能通过 USB 识别这台设备。</source>
             <translation>Touch control is unavailable. Check that Apple Mobile Device Service can still see this device over USB.</translation>
         </message>
+        <message>
+            <source>设备列表</source>
+            <translation>Device list</translation>
+        </message>
+        <message>
+            <source>前往设备列表</source>
+            <translation>Open device list</translation>
+        </message>
+        <message>
+            <source>请在上方设备选项中明确选择当前查看的一台，或在设备列表中选择操作设备。</source>
+            <translation>Choose a device to view above, or select a target in the device list.</translation>
+        </message>
+        <message>
+            <source>当前没有可用设备。请前往设备列表连接或刷新设备，再打开此功能。</source>
+            <translation>No devices are available. Open the device list to connect or refresh devices, then open this feature.</translation>
+        </message>
     </context>
 </TS>
