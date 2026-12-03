@@ -71,7 +71,9 @@ def _read_protocol(pipe, messages: queue.Queue[str]) -> None:
         with pipe:
             for line in pipe:
                 message = line.strip()
-                if message == "ready" or (message.startswith("bound:") and len(message) == 42):
+                if message in {"ready", "waiting_for_frame"} or (
+                    message.startswith("bound:") and len(message) == 42
+                ):
                     messages.put(message)
                 elif message.startswith("error:"):
                     code = message[6:]
@@ -139,6 +141,7 @@ class IOSMirrorProcess(QObject):
     """单次镜像的工作线程持有进程和管道。停止请求不等待，可由关闭监督器发起。"""
 
     ready = Signal()
+    waiting_for_frame = Signal()
     failed = Signal(str)
     cleanup_failed = Signal(str)
     finished = Signal()
@@ -269,6 +272,7 @@ class IOSMirrorProcess(QObject):
 
     def _monitor(self, process, messages: queue.Queue[str]) -> None:
         first_frame = False
+        waiting = False
         failed = False
         source = ""
         eof = False
@@ -314,6 +318,13 @@ class IOSMirrorProcess(QObject):
             elif not self._stop.is_set():
                 if event.startswith("bound:"):
                     source = event[6:]
+                elif event == "waiting_for_frame":
+                    if not first_frame:
+                        # 子进程仍在轮询正常的采集会话；沉默或挂起后仍按原看门狗期限回收。
+                        deadline = time.monotonic() + _FIRST_FRAME_TIMEOUT
+                        if not waiting:
+                            waiting = True
+                            self.waiting_for_frame.emit()
                 elif event == "ready":
                     if not first_frame:
                         if source and not self._bindings.remember(self._udid, source):

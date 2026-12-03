@@ -153,15 +153,15 @@ class PreparedWDARunner:
         if any("webdriveragent" in str(row).casefold() for row in processes):
             raise TouchError("touch_busy")
 
-    def ensure_ready(self) -> None:
-        """后台取得目标独占租约并等待空闲 WDA；仅明确登记且设备上无运行器时启动。"""
+    def ensure_ready(self) -> bool:
+        """等待目标的空闲 WDA；返回是否启动了可能改变手机前台的测试助手。"""
         with self._operation:
             self._check()
             try:
                 if sys.platform == "darwin":
                     self._acquire()
                 if self._idle_port():
-                    return
+                    return False
                 if sys.platform != "darwin":
                     raise TouchError("touch_unavailable")
                 registry = prepared_plan_path(self._udid)
@@ -173,12 +173,12 @@ class PreparedWDARunner:
                     # 重试时先回收已经退出的子进程；活动进程不能启动第二份。
                     if self._process.poll() is None:
                         self._wait_ready()
-                        return
+                        return True
                     self._stop_owned()
                 self._check_other_runner()
                 self._check()
                 if self._idle_port():
-                    return
+                    return False
                 self._check()
                 self._results = tempfile.TemporaryDirectory(prefix="adblab-wda-")
                 self._process = ProcessRunner().spawn(
@@ -190,6 +190,7 @@ class PreparedWDARunner:
                     stderr=subprocess.DEVNULL, native_tool=True,
                 )
                 self._wait_ready()
+                return True
             except (OSError, UnicodeError):
                 self._release()
                 raise TouchError("touch_runner_failed") from None

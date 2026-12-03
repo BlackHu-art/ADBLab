@@ -8395,6 +8395,34 @@ Android 裝置管理、應用程式操作與診斷工作台</translation>
             <translation>另一個擷取程式正在使用此裝置。</translation>
         </message>
         <message>
+            <source>等待画面</source>
+            <translation>等待畫面</translation>
+        </message>
+        <message>
+            <source>请点亮设备屏幕，画面会自动出现。</source>
+            <translation>請點亮裝置螢幕，畫面會自動出現。</translation>
+        </message>
+        <message>
+            <source>正在处理键盘输入…</source>
+            <translation>正在處理鍵盤輸入…</translation>
+        </message>
+        <message>
+            <source>键盘输入通道已就绪，请重新点选手机输入框后输入。</source>
+            <translation>鍵盤輸入已就緒。請再次點選手機上的輸入框，然後輸入。</translation>
+        </message>
+        <message>
+            <source>键盘输入未完成，请检查手机输入框和连接后重试。</source>
+            <translation>鍵盤輸入未完成。請檢查手機上的輸入框和連線，然後重試。</translation>
+        </message>
+        <message>
+            <source>此设备的键盘输入暂不可用，请检查专用 WDA 是否就绪。</source>
+            <translation>此裝置暫時無法使用鍵盤輸入。請檢查專用 WDA 是否已就緒。</translation>
+        </message>
+        <message>
+            <source>待输入内容过多，请分段输入。</source>
+            <translation>等候輸入的內容過多，請分段輸入。</translation>
+        </message>
+        <message>
             <source>等待设备首帧超时，请检查连接和采集权限。</source>
             <translation>等候裝置首幀逾時，請檢查連線和擷取權限。</translation>
         </message>

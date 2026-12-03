@@ -8395,6 +8395,34 @@ If shutdown or saving fails, the installer will not run. The downloaded installe
             <translation>Another capture app is using this device.</translation>
         </message>
         <message>
+            <source>等待画面</source>
+            <translation>Waiting for video</translation>
+        </message>
+        <message>
+            <source>请点亮设备屏幕，画面会自动出现。</source>
+            <translation>Wake the device screen. The video will appear automatically.</translation>
+        </message>
+        <message>
+            <source>正在处理键盘输入…</source>
+            <translation>Processing keyboard input…</translation>
+        </message>
+        <message>
+            <source>键盘输入通道已就绪，请重新点选手机输入框后输入。</source>
+            <translation>Keyboard input is ready. Tap the text field on your phone again, then type.</translation>
+        </message>
+        <message>
+            <source>键盘输入未完成，请检查手机输入框和连接后重试。</source>
+            <translation>Keyboard input was incomplete. Check the text field on your phone and the connection, then try again.</translation>
+        </message>
+        <message>
+            <source>此设备的键盘输入暂不可用，请检查专用 WDA 是否就绪。</source>
+            <translation>Keyboard input is unavailable on this device. Check that its dedicated WebDriverAgent (WDA) is ready.</translation>
+        </message>
+        <message>
+            <source>待输入内容过多，请分段输入。</source>
+            <translation>Too much text is waiting to be sent. Enter it in smaller parts.</translation>
+        </message>
+        <message>
             <source>等待设备首帧超时，请检查连接和采集权限。</source>
             <translation>Timed out waiting for video. Check the connection and capture permission.</translation>
         </message>

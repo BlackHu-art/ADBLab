@@ -12,6 +12,9 @@
 
 | 日期 | 主题 | 接续提示 |
 | --- | --- | --- |
+| 2026-12-03 | [iOS 镜像输入速度与设备信息图标](2026-12-03/remote-typing-speed-device-icons-memory-2026-12-03.md) | XR 分别测量设备输入与镜像可见时间，远控设备行的矢量图标已按三种缩放检查 |
+| 2026-12-03 | [iOS 镜像窗口的键盘输入](2026-12-03/ios-mirror-keyboard-memory-2026-12-03.md) | 文字经设备专用 WDA 提交，可与 HID 触控共存；首次冷启动后需重新点选输入框 |
+| 2026-12-03 | [iPhone XR 熄屏启动 USB 镜像](2026-12-03/ios-xr-first-frame-memory-2026-12-03.md) | 已区分锁屏与熄屏，采集连接正常时可在原会话等到点亮出画 |
 | 2026-12-03 | [macOS 拖动 iOS 镜像时同步移动侧栏](2026-12-03/ios-sidebar-native-drag-memory-2026-12-03.md) | Cocoa 使用原生父子窗跟随；真实标题栏拖动已做窗口位置对照 |
 | 2026-12-03 | [iOS 侧栏对齐安卓、复制截图与手机媒体音量](2026-12-03/ios-media-volume-sidebar-clipboard-memory-2026-12-03.md) | 两种平台共用投屏工具栏样式；XR 的手机音量随采集输出方式变化 |
 | 2026-12-03 | [iOS 预览响应、主页横条与设备侧栏](2026-12-03/ios-mirror-controls-latency-memory-2026-12-03.md) | XR 已验即时显示与主页横条；Android 参数按所选平台显示 |

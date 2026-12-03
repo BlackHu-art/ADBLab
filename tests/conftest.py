@@ -197,6 +197,7 @@ _UI_TEST_FILES = frozenset(
         "test_device_hub_page.py",
         "test_global_device_context.py",
         "test_ios_mirror_clipboard.py",
+        "test_ios_mirror_keyboard.py",
         "test_ios_preview_geometry.py",
         "test_device_context_bar_presentation.py",
         "test_inline_device_selector.py",

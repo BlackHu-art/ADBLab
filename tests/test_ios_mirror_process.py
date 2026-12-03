@@ -184,3 +184,103 @@ def test_reopen_waits_only_for_same_recently_released_source(monkeypatch):
     assert bindings.reopen_delay("a" * 40) == 0
     monkeypatch.setattr(ios_mirror.time, "monotonic", lambda: 110.0)
     assert bindings.reopen_delay(UDID) == 0
+
+
+@pytest.mark.parametrize("then", ["frame", "cancel", "silent"])
+def test_live_wait_before_first_frame_is_cancellable_and_supervised(
+    qt_application, monkeypatch, tmp_path, then,
+):
+    from gui.workers import ios_mirror
+
+    marker = tmp_path / "waiting"
+    body = f"""
+from pathlib import Path
+sys.stdin.readline()
+for _ in range({1 if then == "silent" else 9}):
+    print('waiting_for_frame')
+    time.sleep(.08)
+Path({str(marker)!r}).touch()
+if {then == "frame"!r}:
+    print('ready')
+    print('waiting_for_frame')
+assert sys.stdin.readline().strip() == 'stop'
+"""
+    session, events = _session(monkeypatch, body)
+    session.waiting_for_frame.connect(lambda: events.append("waiting"))
+    monkeypatch.setattr(ios_mirror, "_FIRST_FRAME_TIMEOUT", .45)
+    session.start()
+    try:
+        if then == "silent":
+            wait_until(qt_application, lambda: "finished" in events)
+            assert len(events) == 3 and events[0] == "waiting" and events[1][0] == "failed"
+        else:
+            if then == "frame":
+                wait_until(qt_application, lambda: "ready" in events)
+                assert events == ["waiting", "ready"]
+            else:
+                wait_until(qt_application, marker.exists)
+                assert events == ["waiting"]
+            session.stop()
+            wait_until(qt_application, lambda: "finished" in events)
+            assert events[-1] == "finished" and all(isinstance(event, str) for event in events)
+    finally:
+        session.stop()
+        assert session.wait(5)
+
+
+@pytest.mark.parametrize("outcome", ["wake", "renderer_stalled"])
+def test_preview_waits_only_while_device_has_delivered_no_image(outcome):
+    import os
+    import subprocess
+
+    result = subprocess.run([
+        sys.executable, "-c", "from tests.test_ios_mirror_process import _exercise_preview_wait; "
+        f"_exercise_preview_wait({outcome!r})",
+    ], env={**os.environ, "QT_QPA_PLATFORM": "offscreen"}, capture_output=True,
+        text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+
+
+def _exercise_preview_wait(outcome):
+    import io
+    import queue
+    from unittest.mock import Mock, patch
+
+    from gui.workers import ios_mirror_preview as preview
+
+    elapsed = 0
+    commands = queue.Queue()
+    output = io.StringIO()
+    backend = Mock(waiting_for_device_frame=True, frame_size=(0, 0), confirmed_binding="")
+    touch = Mock(backend_name="USB HID")
+
+    def poll():
+        nonlocal elapsed
+        elapsed += 15
+        if elapsed >= 90:
+            assert "waiting_for_frame\n" in output.getvalue()
+            backend.waiting_for_device_frame = False
+            if outcome == "wake":
+                backend.frame_size = (414, 896)
+                return True
+        return False
+
+    backend.poll.side_effect = poll
+    touch.prepare.side_effect = lambda: commands.put("stop\n")
+    source = Mock(readline=lambda _limit: commands.get(timeout=6))
+    with (patch.object(preview, "time", SimpleNamespace(monotonic=lambda: elapsed)),
+          patch.object(preview, "create_backend", return_value=backend),
+          patch.object(preview, "TouchSession", return_value=touch)):
+        if outcome == "wake":
+            assert preview._preview(UDID, source, output, "") == 0
+            assert output.getvalue().splitlines().count("ready") == 1
+            touch.prepare.assert_called_once()
+        else:
+            try:
+                with pytest.raises(preview.CaptureError, match="^first_frame_timeout$"):
+                    preview._preview(UDID, source, output, "")
+            finally:
+                commands.put("stop\n")
+            assert "ready" not in output.getvalue() and elapsed >= 90
+            touch.prepare.assert_not_called()
+    backend.close.assert_called_once()

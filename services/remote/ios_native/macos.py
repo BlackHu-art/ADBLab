@@ -59,12 +59,16 @@ def _delegate_type():
         frame_dimensions = runtime.ivar()
         sample_renderer = runtime.ivar()
         latest_image = runtime.ivar()
+        received_image = runtime.ivar(type=runtime._C_NSBOOL)
 
         def captureOutput_didOutputSampleBuffer_fromConnection_(self, output, sample, connection):
             # 使用当前显示尺寸以计入像素宽高比，整对发布避免转屏时读取到混合尺寸。
             image = media.CMSampleBufferGetImageBuffer(sample)
             if image is None:
                 return
+            # 首个图像进入回调即结束设备供帧等待，即使渲染器因背压丢弃该帧。
+            if not self.received_image:
+                self.received_image = True
             renderer = self.sample_renderer
             if renderer is not None:
                 if renderer.requiresFlushToResumeDecoding():
@@ -188,6 +192,26 @@ class MacCapture:
         """返回最近一个解码帧的显示尺寸，尚无图像或已释放时为零。"""
         size = self.delegate.frame_dimensions if self.delegate is not None else None
         return size if size and min(size) > 0 else (0, 0)
+
+    @property
+    def waiting_for_device_frame(self) -> bool:
+        """已连通的有线采集会话尚待手机输出首个图像样本时为真。"""
+        if (self.delegate is None or self.delegate.received_image or self.stop_requested.is_set()
+                or not self.start_done.is_set() or self.start_failed.is_set()):
+            return False
+        if (self.device is None or not self.device.isConnected()
+                or self.session is None or not self.session.isRunning()
+                or self.layer is None or self.output is None):
+            return False
+        connection = self.output.connectionWithMediaType_(self.av.AVMediaTypeVideo)
+        if connection is None or not connection.isEnabled() or not connection.isActive():
+            return False
+        renderer = self.delegate.sample_renderer
+        return renderer is None or (
+            renderer.status() != self.av.AVQueuedSampleBufferRenderingStatusFailed
+            and not renderer.requiresFlushToResumeDecoding()
+            and bool(renderer.isReadyForMoreMediaData())
+        )
 
     def copy_frame(self) -> VideoFrame:
         """在截图工作线程复制本会话的解码帧；持有源缓冲直到色彩转换结束。"""

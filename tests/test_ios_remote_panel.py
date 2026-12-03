@@ -12,6 +12,7 @@ APPLE_A, APPLE_B = "ios:aaaaaaaa", "ios:bbbbbbbb"
 
 
 class Preview(QObject):
+    waiting_for_frame = Signal()
     ready = Signal()
     failed = Signal(str)
     cleanup_failed = Signal(str)
@@ -140,6 +141,41 @@ def test_apple_mirror_row_uses_current_device_info_and_preserves_open_details(re
     remote.set_ios_devices({APPLE_A: record}, "ready")
     assert row.name_label.text() == "测试手机"
     assert row.details.cells[0][2].text() == "iPhone XR" and not row.details.cells[0][0].isHidden()
+
+
+def test_wait_for_first_frame_is_cancellable_and_scoped_to_its_device(remote_session, monkeypatch):
+    remote, _service = remote_session
+    opened = setup_preview(remote, monkeypatch)
+    remote.set_ios_selection([APPLE_A, APPLE_B])
+    for key in (APPLE_A, APPLE_B):
+        remote.request_device_operation(key, "start")
+    a, b = opened.values()
+    row_a, row_b = (remote.device_list.rows[key] for key in (APPLE_A, APPLE_B))
+    a.waiting_for_frame.emit()
+    hint = "请点亮设备屏幕，画面会自动出现。"
+    assert row_a.status_label.text() == "等待画面"
+    assert row_a.status_label.toolTip() == row_a.operation_button.toolTip() == hint
+    assert row_a.operation_button.text() == "停止投屏" and row_a.operation_button.isEnabled()
+    assert row_b.status_label.text() == "连接中" and remote.btn_stop.isEnabled()
+    remote.request_device_operation(APPLE_A, "focus")
+    a.focus.assert_not_called()
+    task_a = next(t for t in remote.task_snapshots() if remote.task_device(t.key) == APPLE_A)
+    assert task_a.state == "starting" and task_a.busy and task_a.stop_enabled
+    assert task_a.detail == hint
+    assert remote.request_task_snapshot_stop(task_a.key, task_a.revision)
+    a.stop.assert_called_once()
+    a.waiting_for_frame.emit()
+    a.ready.emit()
+    assert row_a.status_label.text() == "正在停止…"
+    assert row_a.status_label.toolTip() != hint
+    b.waiting_for_frame.emit()
+    b.ready.emit()
+    b.waiting_for_frame.emit()
+    assert row_b.status_label.text() == "镜像中"
+    row_b.operation_button.click()
+    b.focus.assert_called_once()
+    for proc in (a, b):
+        proc.finished.emit()
 
 
 def test_direct_open_focus_stop_and_retry_are_owned_by_one_generation(remote_session, monkeypatch):

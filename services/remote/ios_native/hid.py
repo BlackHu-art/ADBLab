@@ -21,6 +21,7 @@ from utils.user_data import user_data_root
 
 _START_TIMEOUT = 5.0
 _INPUT_TIMEOUT = 2.0
+_KEYBOARD_TIMEOUT = 3.5
 
 
 def _worker_command() -> list[str] | None:
@@ -160,6 +161,32 @@ class HIDTouchSession:
         if name not in ("home", "volumeup", "volumedown"):
             raise ValueError("不支持的设备按键")
         self._submit("button", name)
+
+    def press_key(self, key: str) -> None:
+        """向当前设备的专属 HID 键盘提交单次编辑键和松开。"""
+        if key not in ("backspace", "return", "tab", "escape", "left", "right",
+                       "up", "down", "delete"):
+            raise TouchError("keyboard_unavailable")
+        with self._operation:
+            if self._cancel.is_set():
+                raise TouchError("touch_cancelled")
+            if self._process is None or self._process.poll() is not None:
+                raise TouchError("keyboard_unavailable")
+            self._seq += 1
+            try:
+                result = self._exchange(["key", self._seq, key], _KEYBOARD_TIMEOUT)
+            except TouchError as exc:
+                if str(exc) == "touch_cancelled":
+                    raise
+                # 超时后旧输出可能晚到。终止这个不能同步的管道，绝不重放可能已提交的键。
+                self._close_process()
+                raise TouchError("keyboard_failed") from None
+            if result == b"busy":
+                raise TouchError("touch_busy")
+            if result == b"keyboard_unavailable":
+                raise TouchError("keyboard_unavailable")
+            if result != f"done {self._seq}".encode("ascii"):
+                raise TouchError("keyboard_failed")
 
     def release_pointer(self) -> None:
         """取消当前手势，只在最后已发送的物理坐标抬起，可重复调用。"""

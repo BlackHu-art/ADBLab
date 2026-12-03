@@ -6,6 +6,7 @@ import asyncio
 import json
 import math
 import re
+import secrets
 import sys
 from importlib import import_module
 from importlib.metadata import version
@@ -115,8 +116,84 @@ async def _send_button(service, hid_api, name: str, transport_errors) -> str:
     return result
 
 
+_KEYBOARD_USAGES = {
+    "return": 0x28, "escape": 0x29, "backspace": 0x2A, "tab": 0x2B, "delete": 0x4C,
+    "right": 0x4F, "left": 0x50, "down": 0x51, "up": 0x52,
+}
+
+
+class _HIDKeyboard:
+    """首键时才在独立连接注册预览专属键盘。注册失败不影响触屏，也不借用其他键盘。"""
+
+    def __init__(self, hid_api, rsd, io_errors: tuple[type[Exception], ...]):
+        self.api = hid_api
+        self.rsd = rsd
+        self.io_errors = io_errors
+        self.channel = None
+        self.identifier: int | None = None
+        self.disabled = False
+
+    async def _attach(self) -> None:
+        self.channel = self.api.UniversalHIDServiceService(self.rsd)
+        await self.channel.connect()
+        requested = (1 << 32) | secrets.randbits(32)
+        registered = await self.channel.create_keyboard_service(
+            service_id=requested, product="ADBLab Keyboard", manufacturer="ADBLab",
+        )
+        # 本版本 SDK 在无 serviceID 的回复中也返回请求值；在实际清单中确认归属后才发键。
+        rows = (await self.channel.list_connected_services()).get("connectedServices", [])
+        # 旧版 DDI 不回显注册时的 Product 名称。用本次随机指定的 ID 和标准键盘用途配对。
+        owned = [row for row in rows
+                 if isinstance(row, dict) and row.get("_ServiceID") == requested]
+        if (registered != requested or len(owned) != 1
+                or (owned[0].get("PrimaryUsagePage"), owned[0].get("PrimaryUsage")) != (1, 6)):
+            raise ValueError("keyboard_unavailable")
+        self.identifier = registered
+
+    async def press_key(self, name: str) -> str:
+        if self.disabled or name not in _KEYBOARD_USAGES:
+            return "keyboard_unavailable"
+        attempted = False
+        try:
+            if self.identifier is None:
+                async with asyncio.timeout(1.15):
+                    await self._attach()
+            channel = self.channel
+            if channel is None or self.identifier is None:
+                raise ValueError("keyboard_unavailable")
+            async with asyncio.timeout(.5):
+                attempted = True
+                await channel.send_keyboard(self.identifier, (_KEYBOARD_USAGES[name],))
+                await asyncio.sleep(.025)
+                await channel.send_keyboard(self.identifier, ())
+            return "done"
+        except self.io_errors:
+            self.disabled = True
+            await self.close()
+            return "keyboard_failed" if attempted else "keyboard_unavailable"
+
+    async def close(self) -> None:
+        """松开本会话可能按住的所有键，再断开专属连接使设备分离虚拟键盘。"""
+        channel, self.channel = self.channel, None
+        registered, self.identifier = self.identifier, None
+        if channel is None:
+            return
+        try:
+            if registered is not None:
+                async with asyncio.timeout(.16):
+                    await channel.send_keyboard(registered, ())
+        except self.io_errors:
+            pass  # 即使松开未获确认，仍然必须关闭此键盘连接。
+        finally:
+            try:
+                async with asyncio.timeout(.20):
+                    await channel.close()
+            except self.io_errors:
+                pass  # 设备已离线时保留原始输入结果，辅助进程退出时回收本地资源。
+
+
 async def _serve_inputs(
-    info, hid, hid_api, display_id: int, surface: int, send_button=None,
+    info, hid, hid_api, display_id: int, surface: int, send_button=None, keyboard=None,
 ) -> None:
     """在同一物理触点上串行处理手势；丢失准入、管道关闭或协议失败时释放最后坐标。"""
     geometry = None
@@ -137,6 +214,14 @@ async def _serve_inputs(
             if len(command) == 2 and command[0] == "release":
                 await lift()
                 print(f"done {command[1]}", flush=True)
+                continue
+            if len(command) == 3 and command[0] == "key":
+                _, seq, name = command
+                if held is not None:
+                    print("busy", flush=True)
+                    continue
+                result = await keyboard.press_key(name) if keyboard else "keyboard_unavailable"
+                print(f"done {seq}" if result == "done" else result, flush=True)
                 continue
             if len(command) == 3 and command[0] == "button":
                 _, seq, name = command
@@ -229,9 +314,11 @@ async def _serve(raw: str) -> None:
         if _identifier(rsd.udid) != key:
             raise ValueError("device")
 
+        errors = import_module("pymobiledevice3.exceptions")
+        io_errors = (OSError, EOFError, ValueError, errors.PyMobileDevice3Exception)
+
         async def send_button(name: str) -> str:
             # 触屏与按键分别枚举。未开放 Indigo 的设备仍可使用已验证的触屏服务。
-            errors = import_module("pymobiledevice3.exceptions")
             return await _send_button(hid_api.IndigoHIDService(rsd), hid_api, name,
                                       (OSError, EOFError, errors.PyMobileDevice3Exception))
 
@@ -240,7 +327,12 @@ async def _serve(raw: str) -> None:
             _geometry(panel)
             surface = _surface(await hid.list_connected_services(), panel)
             print("ready", flush=True)
-            await _serve_inputs(info, hid, hid_api, panel["displayId"], surface, send_button)
+            keyboard = _HIDKeyboard(hid_api, rsd, io_errors)
+            try:
+                await _serve_inputs(info, hid, hid_api, panel["displayId"], surface,
+                                    send_button, keyboard)
+            finally:
+                await keyboard.close()
 
 
 def main() -> int:

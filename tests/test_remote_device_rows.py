@@ -2,16 +2,71 @@
 
 import pytest
 from PySide6.QtCore import QAbstractAnimation, QPoint, QRect, Qt
+from PySide6.QtGui import QImage, QPainter, QRegion
 from PySide6.QtTest import QSignalSpy, QTest
-from PySide6.QtWidgets import QLabel
-from qfluentwidgets import CheckBox, HorizontalSeparator, PushButton
+from PySide6.QtWidgets import QLabel, QWidget
+from qfluentwidgets import CheckBox, HorizontalSeparator, IconWidget, PushButton
 
+from gui.styles import BaseStyles
 from gui.widgets.collapsible_tools import ContentReveal
 from gui.widgets.device_context_bar import DeviceRowOperation
 from gui.widgets.remote_devices import RemoteDevicesWidget
 from tests.ui_geometry_helpers import wait_for_stable_geometry, wait_until
 
 pytestmark = pytest.mark.ui
+
+
+@pytest.mark.parametrize("scale", [1, 1.5, 2])
+def test_device_info_icons_remain_legible_in_both_themes_and_row_widths(qt_application, scale):
+    widget = RemoteDevicesWidget()
+    metadata = {
+        "fixture:5555": {"Aversion": "14", "Resolution": "1080 × 2400", "Hardware": "fixture",
+                         "Battery Level": "12%"},
+        "ios:fixture": {"platform": "ios", "system": "iOS 18", "Storage Total": "64 GiB",
+                        "CPU Architecture": "arm64"},
+    }
+    widget.set_context(list(metadata), [], metadata, {}, {}, locked=False)
+    widget.show()
+    android, ios = widget.rows.values()
+    for row in (android, ios):
+        row.details_button.click()
+        wait_until(qt_application, lambda: row.details_reveal.animation.state()
+                   == QAbstractAnimation.State.Stopped)
+    wireless = next(icon for icon in android.findChildren(
+        IconWidget, options=Qt.FindChildOption.FindDirectChildrenOnly,
+    ) if icon is not android.mobile)
+
+    def raster(icon):
+        side = round(icon.width() * scale)
+        image = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
+        image.setDevicePixelRatio(scale)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        icon.render(painter, QPoint(), QRegion(), QWidget.RenderFlag.DrawChildren)
+        painter.end()
+        return image
+
+    for width, theme in ((320, "Light"), (760, "Dark")):
+        BaseStyles.switch_theme(theme)
+        widget.resize(width, 650)
+        qt_application.processEvents()
+        for row in (android, ios):
+            for icon in row.findChildren(IconWidget):
+                if icon.isVisible():
+                    assert icon.width() == icon.height()
+                    assert icon.parentWidget().rect().contains(icon.geometry())
+        for icon in (android.summary.cells[1][1], ios.summary.cells[1][1]):
+            image = raster(icon)
+            assert sum(image.pixelColor(x, y).alpha() > 204 for x in range(image.width())
+                       for y in range(image.height())) >= 8
+        # 采样原图 256 单位画布上的眼睛、低电量警示、盘灯及无线信号圆点。
+        for icon, x, y in ((android.summary.cells[0][1], 164, 148),
+                           (android.summary.cells[3][1], 116, 156),
+                           (ios.summary.cells[1][1], 188, 128), (wireless, 128, 204)):
+            image = raster(icon)
+            dot = image.pixelColor(int(x * image.width() / 256), int(y * image.height() / 256))
+            assert dot.alpha() > 50 and dot.lightness() == (255 if theme == "Dark" else 0)
+    widget.close()
 
 
 def test_same_model_rows_keep_identity_and_local_details(qt_application):

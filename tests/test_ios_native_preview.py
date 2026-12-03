@@ -1028,6 +1028,115 @@ def test_mac_capture_discards_frames_while_renderer_is_busy():
     assert delegate.frame_dimensions == (132, 84)
 
 
+@pytest.fixture
+def mac_capture_before_first_frame():
+    from unittest.mock import Mock
+
+    from services.remote.ios_native.macos import MacCapture, _delegate_type
+
+    capture = MacCapture()
+    capture.device = Mock()
+    capture.device.isConnected.return_value = True
+    capture.session = Mock()
+    capture.session.isRunning.return_value = True
+    capture.output = Mock()
+    connection = capture.output.connectionWithMediaType_.return_value
+    connection.isEnabled.return_value = connection.isActive.return_value = True
+    capture.layer = Mock()
+    capture.layer.isReadyForDisplay.return_value = False
+    capture.delegate = _delegate_type().alloc().init()
+    capture.start_done.set()
+    try:
+        yield capture
+    finally:
+        capture.close()
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='需要本机 AVFoundation')
+def test_mac_first_device_frame_wait_requires_live_capture(mac_capture_before_first_frame):
+    capture = mac_capture_before_first_frame
+    assert capture.waiting_for_device_frame
+    capture.start_done.clear()
+    assert not capture.waiting_for_device_frame
+    capture.start_done.set()
+    capture.start_failed.set()
+    assert not capture.waiting_for_device_frame
+    capture.start_failed.clear()
+
+    connection = capture.output.connectionWithMediaType_.return_value
+    for healthy in (capture.device.isConnected, capture.session.isRunning,
+                    connection.isEnabled, connection.isActive):
+        healthy.return_value = False
+        assert not capture.waiting_for_device_frame
+        healthy.return_value = True
+    capture.output.connectionWithMediaType_.return_value = None
+    assert not capture.waiting_for_device_frame
+    capture.output.connectionWithMediaType_.return_value = connection
+    assert capture.waiting_for_device_frame
+    capture.close()
+    assert not capture.waiting_for_device_frame
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='需要本机 AVFoundation')
+def test_mac_first_sample_ends_device_wait_even_if_dropped(mac_capture_before_first_frame):
+    from unittest.mock import Mock
+
+    capture = mac_capture_before_first_frame
+    renderer = Mock()
+    renderer.status.return_value = capture.av.AVQueuedSampleBufferRenderingStatusUnknown
+    renderer.requiresFlushToResumeDecoding.return_value = False
+    renderer.isReadyForMoreMediaData.return_value = True
+    capture.delegate.sample_renderer = renderer
+    assert capture.waiting_for_device_frame
+    renderer.status.return_value = capture.av.AVQueuedSampleBufferRenderingStatusFailed
+    assert not capture.waiting_for_device_frame
+    renderer.status.return_value = capture.av.AVQueuedSampleBufferRenderingStatusUnknown
+    renderer.requiresFlushToResumeDecoding.return_value = True
+    assert not capture.waiting_for_device_frame
+    renderer.requiresFlushToResumeDecoding.return_value = False
+    renderer.isReadyForMoreMediaData.return_value = False
+    assert not capture.waiting_for_device_frame
+    capture.delegate.captureOutput_didOutputSampleBuffer_fromConnection_(
+        None, _mac_sample(84, 132), None,
+    )
+    renderer.isReadyForMoreMediaData.return_value = True
+    renderer.enqueueSampleBuffer_.assert_not_called()
+    assert capture.frame_size == (0, 0)
+    assert not capture.waiting_for_device_frame
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='需要本机 CoreMedia')
+def test_mac_wait_ends_before_display_and_binding_confirmation(mac_capture_before_first_frame):
+    from unittest.mock import Mock
+
+    import CoreMedia
+
+    capture = mac_capture_before_first_frame
+    status, empty = CoreMedia.CMSampleBufferCreate(
+        None, None, True, None, None, None, 0, 0, None, 0, None, None,
+    )
+    assert status == 0
+    deliver = capture.delegate.captureOutput_didOutputSampleBuffer_fromConnection_
+    deliver(None, empty, None)
+    assert capture.waiting_for_device_frame
+
+    renderer = Mock()
+    renderer.status.return_value = capture.av.AVQueuedSampleBufferRenderingStatusUnknown
+    renderer.requiresFlushToResumeDecoding.return_value = False
+    renderer.isReadyForMoreMediaData.return_value = True
+    capture.delegate.sample_renderer = renderer
+    capture.pending_binding = 'test-alias'
+    capture._usb_snapshot = Mock(return_value=None)
+    deliver(None, _mac_sample(84, 132), None)
+    assert not capture.waiting_for_device_frame
+    assert not capture.poll()
+    capture._usb_snapshot.assert_not_called()
+    capture.layer.isReadyForDisplay.return_value = True
+    assert not capture.poll()
+    capture._usb_snapshot.assert_called_once()
+    assert not capture.waiting_for_device_frame
+
+
 def test_windows_releases_created_session_after_attach_failure():
     core = FakeCore(-7)
     capture = WindowsCapture(core)

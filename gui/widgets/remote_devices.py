@@ -39,6 +39,8 @@ from gui.widgets.collapsible_tools import ContentReveal
 from gui.widgets.device_context_bar import DeviceRowOperation
 
 _ROW_SPACING = 7
+_INFO_ICON_SIDE = 18
+_FIELD_ICON_SPACING = 4
 
 
 def _battery_icon(level: str, status: str) -> str:
@@ -76,9 +78,9 @@ class _DeviceFields(QWidget):
             block.setContentsMargins(0, 0, 8, 0)
             block.setSpacing(1)
             line = QHBoxLayout()
-            line.setSpacing(4)
+            line.setSpacing(_FIELD_ICON_SPACING)
             icon = IconWidget(ResourceIcon(resource), cell)
-            icon.setFixedSize(14, 14)
+            icon.setFixedSize(_INFO_ICON_SIDE, _INFO_ICON_SIDE)
             line.addWidget(icon)
             caption = apply_label_role(
                 _DeviceHeaderLabel(cell), FontRole.UI_SMALL, color_key="TEXT_SECONDARY"
@@ -107,7 +109,8 @@ class _DeviceFields(QWidget):
         caption_width = max(label.sizeHint().width() for label in self.captions)
         sample = "128.0 GiB / 256.0 GiB" if self.detailed else "1080 × 2400"
         metrics = self.cells[0][2].fontMetrics()
-        self._column_width = max(caption_width + 18, metrics.horizontalAdvance(sample)) + 20
+        caption_width += _INFO_ICON_SIDE + _FIELD_ICON_SPACING
+        self._column_width = max(caption_width, metrics.horizontalAdvance(sample)) + 20
         self.arrange()
 
     def set_values(self, values: tuple[str, ...]) -> bool:
@@ -170,7 +173,7 @@ class _RemoteDeviceRow(QWidget):
         self.check_box.setFixedWidth(self.check_box.sizeHint().height())
         grid.addWidget(self.check_box, 0, 1, Qt.AlignmentFlag.AlignVCenter)
         mobile = self.mobile = IconWidget(DEVICE_ICON, self)
-        mobile.setFixedSize(27, 27)
+        mobile.setFixedSize(32, 32)
         grid.addWidget(mobile, 0, 2, Qt.AlignmentFlag.AlignVCenter)
         identity = QHBoxLayout()
         identity.setSpacing(6)
@@ -192,7 +195,7 @@ class _RemoteDeviceRow(QWidget):
             ),
             self,
         )
-        connection.setFixedSize(15, 15)
+        connection.setFixedSize(_INFO_ICON_SIDE, _INFO_ICON_SIDE)
         identity.addWidget(self.name_label)
         identity.addWidget(self.number_label)
         identity.addSpacing(4)

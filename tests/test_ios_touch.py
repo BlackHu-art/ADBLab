@@ -87,6 +87,125 @@ def test_prepare_starts_missing_runner_without_sending_a_tap(wda, monkeypatch):
     assert active_at_close == [None]
 
 
+def test_wda_keyboard_sends_committed_text_and_edit_keys_only_to_its_session(wda):
+    device = touch.WDATouchSession(DEVICE)
+    device._runner = None
+    device.prepare()
+    device.keyboard("text", "键盘😀", lambda: False)
+    assert wda.calls[-1] == ("POST", f"/session/{OWN}/wda/keys",
+                             {"value": ["键盘😀"], "frequency": 1000})
+    device.keyboard("key", "backspace", lambda: False)
+    assert wda.calls[-1][2] == {"value": ["\b"]}
+    device.keyboard("key", "left", lambda: False)
+    assert wda.calls[-1] == ("POST", f"/session/{OWN}/wda/performIoHidEvent",
+                             {"page": 7, "usage": 80, "duration": .04})
+    posted = [row for row in wda.calls if row[0] == "POST"]
+    wda.active = OTHER
+    with pytest.raises(touch.TouchError, match="touch_busy"):
+        device.keyboard("text", "a", lambda: False)
+    assert [row for row in wda.calls if row[0] == "POST"] == posted
+
+
+def test_cold_keyboard_runner_prepares_without_typing_into_changed_focus(wda):
+    device = touch.WDATouchSession(DEVICE)
+    device._runner = MagicMock()
+    device._runner.ensure_ready.return_value = True
+    with pytest.raises(touch.TouchError, match="keyboard_refocus"):
+        device.keyboard("text", "键盘", lambda: False)
+    assert wda.active == OWN and not any(path.endswith("/wda/keys") for _, path, _ in wda.calls)
+    device.keyboard("text", "重试", lambda: False)
+    assert wda.calls[-1][2] == {"value": ["重试"], "frequency": 1000}
+    device._runner.ensure_ready.assert_called_once()
+
+
+def test_paste_stops_after_focus_loss_between_usb_writes(wda, monkeypatch):
+    device = touch.WDATouchSession(DEVICE)
+    device._runner = None
+    device.prepare()
+    focus_lost = threading.Event()
+    posted = []
+
+    def request(udid, method, path, payload, deadline, check=None):
+        response = wda.request(udid, method, path, payload, deadline, check)
+        if path.endswith("/wda/keys"):
+            posted.append(payload["value"][0])
+            focus_lost.set()
+        return response
+
+    monkeypatch.setattr(touch, "_request", request)
+    with pytest.raises(touch.TouchError, match="keyboard_cancelled"):
+        device.keyboard("text", "字" * 256, focus_lost.is_set)
+    assert posted == ["字" * 128]
+
+
+def test_mixed_paste_keeps_unicode_order_and_limits_wda_round_trips(wda):
+    device = touch.WDATouchSession(DEVICE)
+    device._runner = None
+    device.prepare()
+    wda.calls.clear()
+    content = "甲a2🙂" * 64 + "末"
+    device.keyboard("text", content, lambda: False)
+    assert wda.calls == [
+        ("GET", "/status", None),
+        ("POST", f"/session/{OWN}/wda/keys", {"value": [content[:128]], "frequency": 1000}),
+        ("POST", f"/session/{OWN}/wda/keys", {"value": [content[128:256]], "frequency": 1000}),
+        ("POST", f"/session/{OWN}/wda/keys", {"value": ["末"]}),
+    ]
+
+
+def test_queued_backspaces_are_one_scoped_wda_write(wda):
+    device = touch.TouchSession(DEVICE)
+    device._backend = "USB HID"
+    device._wda._runner = None
+    assert not device.can_batch_backspaces
+    with pytest.raises(touch.TouchError):
+        device.keyboard("backspaces", "\b" * 6, lambda: False)
+    assert not wda.calls
+    device._wda.prepare()
+    assert device.can_batch_backspaces
+    wda.calls.clear()
+    device.keyboard("backspaces", "\b" * 6, lambda: False)
+    assert wda.calls == [
+        ("GET", "/status", None),
+        ("POST", f"/session/{OWN}/wda/keys", {"value": ["\b" * 6], "frequency": 1000}),
+    ]
+    for value in ("\bA", "", "\b" * 65):
+        with pytest.raises(touch.TouchError, match="keyboard_invalid"):
+            device.keyboard("backspaces", value, lambda: False)
+    assert len(wda.calls) == 2
+
+
+def test_keyboard_fallback_preserves_touch_and_never_replays_uncertain_input():
+    device = touch.TouchSession(DEVICE)
+    device._hid, device._wda = MagicMock(), MagicMock()
+    device._hid.prepare.return_value = True
+    device._wda.has_session = False
+    device.prepare()
+    def current():
+        return False
+
+    device.keyboard("text", "abc", current)
+    device._wda.keyboard.assert_called_once_with("text", "abc", current)
+    device.keyboard("text", "中文", current)
+    device._wda.keyboard.assert_called_with("text", "中文", current)
+    device._hid.press_key.side_effect = touch.TouchError("keyboard_unavailable")
+    device.keyboard("key", "backspace", current)
+    assert device._wda.keyboard.call_args.args == ("key", "backspace", current)
+    device._hid.press_key.side_effect = touch.TouchError("keyboard_failed")
+    with pytest.raises(touch.TouchError, match="keyboard_failed"):
+        device.keyboard("key", "return", current)
+    assert device._wda.keyboard.call_count == 3 and device.backend_name == "USB HID"
+    device._wda.has_session = True
+    device.keyboard("key", "left", current)
+    device._wda.keyboard.assert_called_with("key", "left", current)
+    for kind, value in (("text", "\x00"), ("text", "a" * 1025), ("key", "invalid")):
+        with pytest.raises(touch.TouchError, match="keyboard_invalid"):
+            device.keyboard(kind, value, current)
+    with pytest.raises(touch.TouchError, match="keyboard_cancelled"):
+        device.keyboard("key", "return", lambda: True)
+    assert device._hid.press_key.call_count == 2
+
+
 @pytest.mark.parametrize("active", [None, OTHER])
 def test_prepare_respects_existing_runner_and_session(wda, monkeypatch, active):
     device = touch.WDATouchSession(DEVICE)

@@ -25,6 +25,14 @@ class _Preview:
     state: str = "connecting"
     error: str = ""
     restore_failed: bool = False
+    first_frame_delayed: bool = False
+
+    @property
+    def detail(self) -> str:
+        """等待提示只属于首帧前；停止和错误阶段分别使用原有说明。"""
+        if self.state == "connecting" and self.first_frame_delayed:
+            return tr("请点亮设备屏幕，画面会自动出现。")
+        return self.error
 
 
 class IOSMirrors(QObject):
@@ -113,12 +121,21 @@ class IOSMirrors(QObject):
         )
         self.sessions[device] = session
         self._sources[process] = session
+        process.waiting_for_frame.connect(self._waiting_for_frame)
         process.ready.connect(self._ready)
         process.failed.connect(self._failed)
         process.cleanup_failed.connect(self._cleanup_failed)
         process.finished.connect(self._finished)
         process.start()
         self.changed.emit()
+
+    @Slot()
+    def _waiting_for_frame(self) -> None:
+        session = self._sources.get(self.sender())
+        if (session is not None and session.state == "connecting"
+                and not session.first_frame_delayed):
+            session.first_frame_delayed = True
+            self.changed.emit()
 
     @Slot()
     def _ready(self) -> None:
@@ -198,18 +215,17 @@ class IOSMirrors(QObject):
         for device in self.records.keys() | self.sessions.keys():
             session = self.sessions.get(device)
             state = session.state if session else ""
-            owned = session is not None and session.process is not None
-            detail = session.error if session else ""
-            if owned:
+            detail = session.detail if session else ""
+            if session is not None and session.process is not None:
                 if state == "ready":
                     result[device] = DeviceRowOperation(
                         tr("镜像中"), "focus", tr("查看窗口"), not closing, True,
                     )
                 else:
                     status = {"stopping": tr("正在停止…"), "failed": tr("失败")}.get(
-                        state, tr("连接中"),
+                        state, tr("等待画面") if session.first_frame_delayed else tr("连接中"),
                     )
-                    if session is not None and session.restore_failed:
+                    if session.restore_failed:
                         status = tr("停止失败")
                     result[device] = DeviceRowOperation(
                         status, "stop", tr("停止投屏"), not closing and state == "connecting",
@@ -248,7 +264,7 @@ class IOSMirrors(QObject):
                 session.key, str(session.revision), "remote", states[session.state],
                 session.process is not None,
                 not closing and session.state in {"connecting", "ready"}, (session.label,),
-                session.error or descriptions.get(session.state, tr("失败")),
+                session.detail or descriptions.get(session.state, tr("失败")),
                 busy=session.state in {"connecting", "stopping"},
             )
             for session in self.sessions.values()

@@ -8395,6 +8395,34 @@ Android 设备管理、应用操作与诊断工作台</translation>
             <translation>此设备正在被其他采集程序使用。</translation>
         </message>
         <message>
+            <source>等待画面</source>
+            <translation>等待画面</translation>
+        </message>
+        <message>
+            <source>请点亮设备屏幕，画面会自动出现。</source>
+            <translation>请点亮设备屏幕，画面会自动出现。</translation>
+        </message>
+        <message>
+            <source>正在处理键盘输入…</source>
+            <translation>正在处理键盘输入…</translation>
+        </message>
+        <message>
+            <source>键盘输入通道已就绪，请重新点选手机输入框后输入。</source>
+            <translation>键盘输入通道已就绪，请重新点选手机输入框后输入。</translation>
+        </message>
+        <message>
+            <source>键盘输入未完成，请检查手机输入框和连接后重试。</source>
+            <translation>键盘输入未完成，请检查手机输入框和连接后重试。</translation>
+        </message>
+        <message>
+            <source>此设备的键盘输入暂不可用，请检查专用 WDA 是否就绪。</source>
+            <translation>此设备的键盘输入暂不可用，请检查专用 WDA 是否就绪。</translation>
+        </message>
+        <message>
+            <source>待输入内容过多，请分段输入。</source>
+            <translation>待输入内容过多，请分段输入。</translation>
+        </message>
+        <message>
             <source>等待设备首帧超时，请检查连接和采集权限。</source>
             <translation>等待设备首帧超时，请检查连接和采集权限。</translation>
         </message>

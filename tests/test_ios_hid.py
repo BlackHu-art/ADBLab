@@ -198,6 +198,7 @@ def test_worker_checks_usb_rsd_surface_and_frame_before_sending(monkeypatch, cap
             await lockdown.close()
 
     modules = {
+        "exceptions": SimpleNamespace(PyMobileDevice3Exception=RuntimeError),
         "lockdown": SimpleNamespace(create_using_usbmux=usbd),
         "userspace_tunnel": SimpleNamespace(
             TunnelProvider=lambda *parts: parts, UserspaceRsdTunnel=Tunnel,

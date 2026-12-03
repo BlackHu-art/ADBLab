@@ -9,12 +9,13 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import TypeGuard
 from uuid import UUID
 
 from services.devices.ios_identity import normalize_udid
+from services.remote.ios_native.keyboard import KEY_USAGES, MAX_QUEUED_KEYS, valid_text
 from services.remote.ios_native.usbmux import TouchError as TouchError
 from services.remote.ios_native.usbmux import wda_request as _request
 from services.remote.ios_native.wda_gesture import WDAGesture
@@ -22,6 +23,8 @@ from services.remote.ios_native.wda_runner import PreparedWDARunner
 from utils.user_data import user_data_root
 
 _DEVICE_BUTTONS = ("home", "volumeup", "volumedown")
+_TEXT_CHUNK_SIZE = 128
+_TYPING_FREQUENCY = 1000
 
 
 def _uuid(value: object) -> str:
@@ -92,6 +95,11 @@ class WDATouchSession:
         self._operation = threading.Lock()
         self._cancelled = threading.Event()
         self._runner = PreparedWDARunner(udid) if sys.platform == "darwin" else None
+
+    @property
+    def has_session(self) -> bool:
+        """仅供串行输入选择后端，写入前仍核验设备当前会话。"""
+        return bool(self._owned)
 
     def cancel(self) -> None:
         """停止接受点击，已进入 USB 传输的手势不会重发。"""
@@ -224,6 +232,55 @@ class WDATouchSession:
         with self._operation:
             self._stroke = None
 
+    def keyboard(self, kind: str, value: str, cancelled: Callable[[], bool]) -> None:
+        """把已提交文字或编辑键发送给自有会话；助手冷启动后要求用户重新选择输入框。"""
+        def check_focus() -> None:
+            self._check()
+            if cancelled():
+                raise TouchError("keyboard_cancelled")
+
+        with self._operation:
+            check_focus()
+            if self._stroke is not None:
+                raise TouchError("touch_busy")
+            if self._owned:
+                active = self._active(time.monotonic() + 3)
+                if active != self._owned:
+                    if not active:
+                        self._owned = ""
+                    raise TouchError("touch_busy")
+            else:
+                launched = self._runner is not None and self._runner.ensure_ready()
+                # 冷启动可能已切换手机前台；即使宿主同时失焦也要保留重新点选提示。
+                if launched:
+                    self._check()
+                else:
+                    check_focus()
+                self._session(time.monotonic() + 5)
+                if launched:
+                    raise TouchError("keyboard_refocus")
+            if kind == "key" and value not in {"backspace", "return", "tab"}:
+                commands = [("performIoHidEvent", {"page": 7, "usage": KEY_USAGES[value],
+                                                   "duration": .04})]
+            else:
+                content = value if kind in {"text", "backspaces"} else {
+                    "backspace": "\b", "return": "\n", "tab": "\t",
+                }[value]
+                # 每段共用一次 XCTest 事件；小段边界允许失焦或停止时及时撤销后续输入。
+                commands = []
+                for i in range(0, len(content), _TEXT_CHUNK_SIZE):
+                    chunk = content[i:i + _TEXT_CHUNK_SIZE]
+                    text_payload: dict[str, object] = {"value": [chunk]}
+                    if len(chunk) > 1:
+                        text_payload["frequency"] = _TYPING_FREQUENCY
+                    commands.append(("keys", text_payload))
+            for route, payload in commands:
+                check_focus()
+                result = _request(self._udid, "POST", f"/session/{self._owned}/wda/{route}",
+                                  payload, time.monotonic() + 6, check_focus)
+                if result.get("sessionId") != self._owned:
+                    raise TouchError("touch_busy")
+
     def press_button(self, name: str) -> None:
         """通过本预览拥有的会话发送一次实体按键，缺少路由时保留触屏。"""
         self._check()
@@ -319,6 +376,11 @@ class TouchSession:
         """仅供预览报告已选择的输入方式。"""
         return self._backend or ""
 
+    @property
+    def can_batch_backspaces(self) -> bool:
+        """只有本预览已取得 WDA 会话时，队列才可用一次文字命令提交多个退格。"""
+        return self._wda.has_session
+
     def _check(self) -> None:
         if self._cancelled.is_set():
             raise TouchError("touch_cancelled")
@@ -372,6 +434,29 @@ class TouchSession:
                 self._prepare_locked()
             backend = self._hid if self._backend == "USB HID" else self._wda
             backend.press_button(name)
+
+    def keyboard(self, kind: str, value: str, cancelled: Callable[[], bool]) -> None:
+        """按焦点代次输入；只有 HID 明确尚未发送时才尝试同设备的 WDA。"""
+        repeated = (kind == "backspaces" and 1 < len(value) <= MAX_QUEUED_KEYS
+                    and value == "\b" * len(value))
+        if not (repeated or (kind == "key" and value in KEY_USAGES)
+                or (kind == "text" and valid_text(value))):
+            raise TouchError("keyboard_invalid")
+        with self._input_operation():
+            if cancelled():
+                raise TouchError("keyboard_cancelled")
+            if self._backend is None or (repeated and not self._wda.has_session):
+                raise TouchError("keyboard_unavailable")
+            # 即使是英文，按美式物理键逐字发送也会被手机当前输入法重新组词。
+            # 文字始终按已提交内容传输。已有文字会话时，编辑键也复用它，避免隐藏软键盘。
+            if kind == "key" and self._backend == "USB HID" and not self._wda.has_session:
+                try:
+                    self._hid.press_key(value)
+                    return
+                except TouchError as exc:
+                    if str(exc) != "keyboard_unavailable":
+                        raise
+            self._wda.keyboard(kind, value, cancelled)
 
     def _dispatch(self, phase: str, x: float, y: float, aspect: float, timestamp: float) -> None:
         with self._input_operation():

@@ -32,6 +32,8 @@ from services.remote.ios_native import CaptureError, VideoFrame, capture_uuid, c
 from services.remote.ios_native.touch import TouchError, TouchSession
 
 _MAX_VOLUME_STEPS = 8
+_FIRST_FRAME_TIMEOUT = 45.0
+_FRAME_WAIT_INTERVAL = 5.0
 
 
 class _PreviewWindow(QWidget):
@@ -479,9 +481,21 @@ def _preview(udid, source, output, binding: str) -> int:
     pending: Future | None = None
     buttons: deque[str] = deque()
     sending_button = False
+    keyboard_focus = threading.Event()
+    sending_keyboard: threading.Event | None = None
+    needs_keyboard_refocus = False
+    keyboard_wait = QTimer(window)
+    keyboard_wait.setSingleShot(True)
+    keyboard_wait.setInterval(700)
     touch_ready = False
     stopping = threading.Event()
     pointers = _PointerQueue()
+
+    def show_keyboard_wait():
+        if sending_keyboard is keyboard_focus and not stopping.is_set():
+            window.setWindowTitle('ADBLab · iOS · ' + tr("正在处理键盘输入…"))
+
+    keyboard_wait.timeout.connect(show_keyboard_wait)
 
     def copy_current_frame():
         nonlocal copying
@@ -531,10 +545,14 @@ def _preview(udid, source, output, binding: str) -> int:
         submit_input(touch.prepare)
 
     def drain_pointer():
-        nonlocal sending_button
+        nonlocal sending_button, sending_keyboard
         if touch_ready and pending is None and not stopping.is_set() and window.isVisible():
-            packet = pointers.take()
-            if packet is not None:
+            packet = pointers.take(batch_backspaces=touch.can_batch_backspaces)
+            if packet is not None and len(packet) == 2:
+                sending_keyboard = keyboard_focus
+                keyboard_wait.start()
+                submit_input(touch.keyboard, *packet, keyboard_focus.is_set)
+            elif packet is not None:
                 if touch.backend_name == "WDA" and packet[0] in ("up", "double"):
                     surface.setCursor(Qt.CursorShape.BusyCursor)
                 submit_input(touch.pointer, *packet)
@@ -543,21 +561,46 @@ def _preview(udid, source, output, binding: str) -> int:
                 submit_input(touch.press_button, buttons[0])
 
     def send_pointer(phase, x, y, aspect, stamp):
+        nonlocal needs_keyboard_refocus
         if not ready or buttons:
             return
         if not touch_ready:
             if phase in ("down", "double_down") and pending is None:
                 prepare_touch()
             return
-        if phase == "down" and pending is not None and touch.backend_name == "WDA":
-            # WDA 松手后执行整条轨迹，执行期间不接收页面可能变化后的新目标。
+        if (phase == "down" and pending is not None and sending_keyboard is None
+                and touch.backend_name == "WDA"):
+            # WDA 回放手势时拒绝旧画面上的连续点按。键入期间的新点按须排在下一段文字之前。
             return
+        if phase in ("down", "double_down"):
+            needs_keyboard_refocus = False
         pointers.add(phase, x, y, aspect, stamp)
         drain_pointer()
 
     def interrupt_pointer():
         pointers.interrupt()
         drain_pointer()
+
+    def discard_keyboard():
+        nonlocal keyboard_focus
+        keyboard_focus.set()
+        pointers.discard_keyboard()
+        keyboard_focus = threading.Event()
+
+    def show_keyboard_overflow():
+        hint.setText(tr("待输入内容过多，请分段输入。"))
+        hint.show()
+        window.fit_frame(backend.frame_size)
+
+    def send_keyboard(kind: str, value: str):
+        if not ready or not touch_ready or stopping.is_set() or buttons or needs_keyboard_refocus:
+            return
+        # WDA 可能仍在合并刚松开的点按；先提交选中输入框的动作。
+        surface.finish_before_button()
+        if pointers.add_keyboard(kind, value):
+            drain_pointer()
+        else:
+            show_keyboard_overflow()
 
     def volume_has_room():
         return len(buttons) < _MAX_VOLUME_STEPS and (not buttons or buttons[0] != "home")
@@ -566,6 +609,7 @@ def _preview(udid, source, output, binding: str) -> int:
         # 队首一直保留到设备回执。主页只接受一次，音量保留每个显式点击且限制积压步数。
         window.set_touch_enabled(touch_ready and not buttons,
                                  volume_enabled=touch_ready and volume_has_room())
+        surface.set_keyboard_enabled(touch_ready)
 
     def press_button(name: str):
         if not ready or stopping.is_set() or not window.isVisible():
@@ -584,6 +628,9 @@ def _preview(udid, source, output, binding: str) -> int:
 
     surface.pointer.connect(send_pointer)
     surface.interrupted.connect(interrupt_pointer)
+    surface.keyboard_input.connect(send_keyboard)
+    surface.keyboard_focus_lost.connect(discard_keyboard)
+    surface.keyboard_overflow.connect(show_keyboard_overflow)
     window.button_requested.connect(press_button)
 
     def read_commands():
@@ -602,13 +649,19 @@ def _preview(udid, source, output, binding: str) -> int:
     threading.Thread(target=read_commands, daemon=True, name='ios-preview-control').start()
     ready = False
     failure = ''
-    deadline = time.monotonic() + 45
+    started = time.monotonic()
+    deadline = started + _FIRST_FRAME_TIMEOUT
+    next_wait_report = started + _FRAME_WAIT_INTERVAL
 
     def input_finished():
-        nonlocal pending, touch_ready, sending_button
+        nonlocal pending, touch_ready, sending_button, sending_keyboard, needs_keyboard_refocus
         if stopping.is_set() or pending is None or not pending.done():
             return
         operation, pending = pending, None
+        keyboard, sending_keyboard = sending_keyboard, None
+        if keyboard is not None:
+            keyboard_wait.stop()
+            window.setWindowTitle('ADBLab · iOS · ' + touch.backend_name)
         if sending_button:
             sending_button = False
             buttons.popleft()
@@ -616,14 +669,35 @@ def _preview(udid, source, output, binding: str) -> int:
         try:
             operation.result()
         except TouchError as exc:
+            reason = str(exc)
+            if keyboard is not None and reason != "hid_unavailable":
+                if reason == "keyboard_refocus":
+                    needs_keyboard_refocus = True
+                    pointers.reset()
+                    surface.interrupt()
+                    message = tr("键盘输入通道已就绪，请重新点选手机输入框后输入。")
+                elif reason in {"touch_busy", "touch_unavailable", "keyboard_unavailable",
+                                "touch_runner_failed", "touch_usb_unavailable",
+                                "touch_command_unsupported"}:
+                    message = tr("此设备的键盘输入暂不可用，请检查专用 WDA 是否就绪。")
+                else:
+                    message = tr("键盘输入未完成，请检查手机输入框和连接后重试。")
+                if reason == "keyboard_refocus" or (
+                    keyboard is keyboard_focus and reason != "keyboard_cancelled"
+                ):
+                    discard_keyboard()
+                    hint.setText(message)
+                    hint.show()
+                    window.fit_frame(backend.frame_size)
+                drain_pointer()
+                return
             buttons.clear()
             pointers.reset()
             surface.interrupt()
-            reason = str(exc)
             if reason == "hid_unavailable":
                 # 已发送的手势可能在设备上生效；只为下一次主动点按准备备用通道。
                 touch_ready = False
-                window.set_touch_enabled(False)
+                sync_buttons()
                 prepare_touch()
                 return
             if reason in {"touch_usb_unavailable", "touch_unavailable", "touch_runner_failed",
@@ -648,7 +722,7 @@ def _preview(udid, source, output, binding: str) -> int:
     surface.input_finished.connect(input_finished, Qt.ConnectionType.QueuedConnection)
 
     def tick():
-        nonlocal ready, failure
+        nonlocal ready, failure, deadline, next_wait_report
         while not commands.empty():
             if commands.get() == 'stop':
                 app.quit()
@@ -677,8 +751,16 @@ def _preview(udid, source, output, binding: str) -> int:
                     print(f'bound:{learned}', file=output, flush=True)
                 print('ready', file=output, flush=True)
                 prepare_touch()
-            if not ready and time.monotonic() >= deadline:
-                raise CaptureError('first_frame_timeout')
+            if not ready:
+                now = time.monotonic()
+                if (now >= next_wait_report
+                        and getattr(backend, 'waiting_for_device_frame', False) is True):
+                    # 熄屏的 iPhone 会保持采集连接但暂停送帧。父进程仅凭活跃轮询续期。
+                    print('waiting_for_frame', file=output, flush=True)
+                    next_wait_report = now + _FRAME_WAIT_INTERVAL
+                    deadline = now + _FIRST_FRAME_TIMEOUT
+                elif now >= deadline:
+                    raise CaptureError('first_frame_timeout')
         except CaptureError as exc:
             failure = str(exc)
             app.quit()

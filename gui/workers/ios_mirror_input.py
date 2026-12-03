@@ -1,4 +1,4 @@
-"""iOS 原生预览的鼠标、触控板和滚轮事件转换。"""
+"""iOS 原生预览的指针、键盘和输入法事件转换。"""
 
 from __future__ import annotations
 
@@ -6,11 +6,19 @@ import time
 from collections import deque
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QMouseEvent, QWheelEvent
+from PySide6.QtGui import QInputMethodEvent, QKeyEvent, QKeySequence, QMouseEvent, QWheelEvent
 from PySide6.QtWidgets import QApplication, QWidget
+
+from services.remote.ios_native.keyboard import MAX_QUEUED_KEYS, MAX_TEXT_LENGTH, valid_text
 
 _Pointer = tuple[str, float, float, float, float]
 _HOME_TAP_MS = 250
+_EDIT_KEYS: dict[int, str] = {
+    Qt.Key.Key_Backspace: "backspace", Qt.Key.Key_Delete: "delete",
+    Qt.Key.Key_Return: "return", Qt.Key.Key_Enter: "return", Qt.Key.Key_Escape: "escape",
+    Qt.Key.Key_Left: "left", Qt.Key.Key_Right: "right",
+    Qt.Key.Key_Up: "up", Qt.Key.Key_Down: "down",
+}
 
 
 class _WdaClicks:
@@ -72,17 +80,21 @@ class _WdaClicks:
 
 
 class _TapSurface(QWidget):
-    """将鼠标和滚轮换算为视频内容上的单指触摸，取消后须重新按下。"""
+    """转换视频上的单指操作，并在获得焦点时接收键盘和输入法提交。"""
 
     pointer = Signal(str, float, float, float, float)
     home_requested = Signal()
     interrupted = Signal()
     input_finished = Signal()
+    keyboard_input = Signal(str, str)
+    keyboard_focus_lost = Signal()
+    keyboard_overflow = Signal()
 
     def __init__(self, backend, parent, *, home_indicator: bool = False):
         super().__init__(parent)
         self.backend = backend
         self._source = ""
+        self._composing = False
         self.combine_taps = False
         self._clicks = _WdaClicks(self)
         self._geometry = None
@@ -99,6 +111,68 @@ class _TapSurface(QWidget):
         self._wheel_end.timeout.connect(self._finish_wheel)
         self.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+
+    def set_keyboard_enabled(self, enabled: bool) -> None:
+        """控制通道就绪后才开放键入；关闭通道时丢弃候选及待发文本。"""
+        if self.testAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled) == enabled:
+            return
+        self.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled, enabled)
+        if not enabled:
+            self._composing = False
+            self.keyboard_focus_lost.emit()
+
+    def _accepts_keyboard(self) -> bool:
+        return (self.testAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled)
+                and self.hasFocus() and self.isVisible()
+                and QApplication.activeWindow() is self.window())
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if not self._accepts_keyboard() or self._composing:
+            super().keyPressEvent(event)
+            return
+        if event.matches(QKeySequence.StandardKey.Paste):
+            if not event.isAutoRepeat():
+                mime = QApplication.clipboard().mimeData()
+                if (mime is not None and mime.hasFormat("text/plain")
+                        and not mime.hasImage() and not mime.hasUrls()):
+                    pasted = mime.text().replace("\r\n", "\n").replace("\r", "\n")
+                    self._commit_text(pasted)
+            event.accept()
+            return
+        mods = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        edit_key = _EDIT_KEYS.get(event.key())
+        if edit_key and mods == Qt.KeyboardModifier.NoModifier:
+            self.keyboard_input.emit("key", edit_key)
+        elif (mods & ~(Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.GroupSwitchModifier)
+              or edit_key or not valid_text(event.text())):
+            super().keyPressEvent(event)
+            return
+        else:
+            self.keyboard_input.emit("text", event.text())
+        event.accept()
+
+    def inputMethodEvent(self, event: QInputMethodEvent) -> None:
+        if not self._accepts_keyboard():
+            event.ignore()
+            return
+        # 输入法可以在同一事件中提交上一段并继续组词。远端光标上下文不可回读。
+        self._composing = bool(event.preeditString())
+        commit = event.commitString()
+        if event.replacementLength() == 0 and event.replacementStart() == 0:
+            self._commit_text(commit)
+        event.accept()
+
+    def _commit_text(self, value: str) -> None:
+        if len(value) > MAX_TEXT_LENGTH:
+            self.keyboard_overflow.emit()
+        elif valid_text(value):
+            self.keyboard_input.emit("text", value)
+
+    def inputMethodQuery(self, query):
+        if query == Qt.InputMethodQuery.ImCursorRectangle:
+            return QRectF(self._point.x(), self._point.y(), 1, self.fontMetrics().height())
+        return super().inputMethodQuery(query)
 
     def _video_rect(self, frame: tuple[int, int] | None = None) -> QRectF:
         width, height = self.backend.frame_size if frame is None else frame
@@ -188,6 +262,10 @@ class _TapSurface(QWidget):
             QEvent.Type.WindowDeactivate, QEvent.Type.FocusOut, QEvent.Type.Hide,
             QEvent.Type.Resize, QEvent.Type.Leave,
         }:
+            if event.type() in (QEvent.Type.WindowDeactivate, QEvent.Type.FocusOut,
+                                QEvent.Type.Hide):
+                self._composing = False
+                self.keyboard_focus_lost.emit()
             self.interrupt()
         elif event.type() == QEvent.Type.UngrabMouse and getattr(self, "_source", ""):
             self.interrupt()
@@ -280,10 +358,10 @@ class _TapSurface(QWidget):
 
 
 class _PointerQueue:
-    """串行发送触点边界，合并积压的移动，最多接纳一个紧随其后的手势。"""
+    """按窗口事件顺序发送触点和键盘，只有相邻移动或相邻文本可以合并。"""
 
     def __init__(self):
-        self._events: deque[_Pointer] = deque()
+        self._events: deque[_Pointer | tuple[str, str]] = deque()
         self._accepting = False
         self._held: _Pointer | None = None
 
@@ -300,11 +378,36 @@ class _PointerQueue:
         if phase in ("up", "double"):
             self._accepting = False
 
-    def take(self) -> _Pointer | None:
+    def add_keyboard(self, kind: str, value: str) -> bool:
+        """限制在途键盘积压，完整保留每个编辑键与点击之间的边界。"""
+        queued = sum(len(e[1]) if e[0] == "text" else 1 for e in self._events if len(e) == 2)
+        size = len(value) if kind == "text" else 1
+        if len(self._events) >= MAX_QUEUED_KEYS or queued + size > MAX_TEXT_LENGTH:
+            return False
+        previous = self._events[-1] if self._events else None
+        if kind == "text" and previous is not None and len(previous) == 2 and previous[0] == kind:
+            self._events.pop()
+            value = previous[1] + value
+        self._events.append((kind, value))
+        return True
+
+    def discard_keyboard(self) -> None:
+        """失焦时撤销未提交的文字，保留已经开始手势所需的松开事件。"""
+        self._events = deque(e for e in self._events if len(e) != 2)
+
+    def take(self, *, batch_backspaces: bool = False) -> _Pointer | tuple[str, str] | None:
         if not self._events:
             return None
         event = self._events.popleft()
-        self._held = event if event[0] in ("down", "move") else None
+        if batch_backspaces and event == ("key", "backspace"):
+            count = 1
+            while self._events and self._events[0] == event:
+                self._events.popleft()
+                count += 1
+            if count > 1:
+                return "backspaces", "\b" * count
+        if len(event) != 2:
+            self._held = event if event[0] in ("down", "move") else None
         return event
 
     @property
@@ -313,7 +416,9 @@ class _PointerQueue:
         return self._held is not None
 
     def interrupt(self) -> None:
-        self._events.clear()
+        # 鼠标移出视频而键盘仍聚焦时，纯键盘队列仍属于原输入框。
+        if self._held is not None or any(len(e) != 2 for e in self._events):
+            self._events.clear()
         self._accepting = False
         if self._held is not None:
             _, x, y, aspect, _stamp = self._held
@@ -321,4 +426,5 @@ class _PointerQueue:
 
     def reset(self) -> None:
         self._held = None
+        self._events.clear()
         self.interrupt()
