@@ -1535,6 +1535,14 @@ Type: {value1} | Status: {value2}</translation>
             <translation>Event percentages do not total 100%</translation>
         </message>
         <message>
+            <source>窗口磨砂</source>
+            <translation>Frosted window</translation>
+        </message>
+        <message>
+            <source>模糊显示标题栏和侧栏后方的内容，遵循系统的减少透明度设置</source>
+            <translation>Blur the background behind the title bar and sidebar. Respects Reduce Transparency in macOS.</translation>
+        </message>
+        <message>
             <source>云母效果</source>
             <translation>Mica effect</translation>
         </message>
@@ -8581,6 +8589,46 @@ If shutdown or saving fails, the installer will not run. The downloaded installe
         <message>
             <source>当前没有可用设备。请前往设备列表连接或刷新设备，再打开此功能。</source>
             <translation>No devices are available. Open the device list to connect or refresh devices, then open this feature.</translation>
+        </message>
+        <message>
+            <source>页面背景图</source>
+            <translation>Page background image</translation>
+        </message>
+        <message>
+            <source>首页和设置页共用同一张背景图</source>
+            <translation>Use the same image on Home and Settings.</translation>
+        </message>
+        <message>
+            <source>选择图片</source>
+            <translation>Choose image</translation>
+        </message>
+        <message>
+            <source>恢复默认</source>
+            <translation>Restore default</translation>
+        </message>
+        <message>
+            <source>选择页面背景图</source>
+            <translation>Choose a page background image</translation>
+        </message>
+        <message>
+            <source>图片文件</source>
+            <translation>Image files</translation>
+        </message>
+        <message>
+            <source>无法更换背景图</source>
+            <translation>Couldn’t change the background image</translation>
+        </message>
+        <message>
+            <source>无法恢复默认背景图</source>
+            <translation>Couldn’t restore the default background</translation>
+        </message>
+        <message>
+            <source>请使用 32 MiB 以内、最多 2400 万像素的 PNG、JPEG、BMP 或 WebP 图片，并确认应用配置目录可写。</source>
+            <translation>Choose a PNG, JPEG, BMP or WebP image up to 32 MiB and 24 megapixels. Check that ADBLab can write to its configuration folder.</translation>
+        </message>
+        <message>
+            <source>请检查 ADBLab 配置目录是否可写后重试。</source>
+            <translation>Check that ADBLab can write to its configuration folder, then try again.</translation>
         </message>
     </context>
 </TS>

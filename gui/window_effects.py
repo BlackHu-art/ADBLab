@@ -5,6 +5,15 @@ import sys
 from ctypes import wintypes
 
 
+def is_macos_glass_supported() -> bool:
+    """只有 Cocoa 原生窗口的句柄可以用来挂载 AppKit 材质。"""
+    if sys.platform != "darwin":
+        return False
+    from PySide6.QtGui import QGuiApplication
+
+    return QGuiApplication.instance() is not None and QGuiApplication.platformName() == "cocoa"
+
+
 def is_mica_supported() -> bool:
     """云母材质需要 Windows 11；旧系统与其他平台保留实色窗口。"""
     return sys.platform == "win32" and sys.getwindowsversion().build >= 22000

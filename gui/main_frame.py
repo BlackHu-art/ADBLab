@@ -12,14 +12,13 @@ from typing import TYPE_CHECKING, cast
 from PySide6.QtCore import (
     QAbstractAnimation,
     QEvent,
-    QRect,
     QSignalBlocker,
     QSize,
     Qt,
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QCloseEvent, QFocusEvent, QRegion, QResizeEvent
+from PySide6.QtGui import QCloseEvent, QColor, QFocusEvent, QResizeEvent
 from PySide6.QtWidgets import (
     QApplication,
     QVBoxLayout,
@@ -58,6 +57,7 @@ from gui.adapters.installer_handoff import QtInstallerHandoff
 from gui.close_controller import CloseController
 from gui.dialogs.fluent_dialog import _apply_role_font as apply_dialog_font_role
 from gui.i18n import tr
+from gui.macos_window_material import MacWindowMaterial
 from gui.main_frame_actions import MainFrameActions
 from gui.notifications import show_toast
 from gui.pages.device_hub import DeviceHubPage, _connection_kind, _device_name, _metadata_text
@@ -85,6 +85,8 @@ from gui.widgets.navigation_theme import NavigationThemeToggle
 from gui.widgets.page_transition import PageTransition
 from gui.widgets.responsive_controller import ReflowReason
 from gui.widgets.task_navigation import TaskNavigationButton
+from gui.widgets.workspace_edge import WorkspaceEdge
+from gui.window_effects import is_macos_glass_supported
 from gui.window_layout import (
     DEFAULT_WINDOW_SIZE,
     MINIMUM_WINDOW_SIZE,
@@ -138,6 +140,12 @@ class MainFrame(FluentWindow):
     _QFLUENT_DEFAULT_EXPAND_WIDTH = 322
     _CONTENT_CORNER_RADIUS = 10
 
+    def _initFrameless(self) -> None:
+        # 上游在此钩子中首次取 winId；之后再申请 alpha 无法改变原生窗口的绘图表面。
+        if is_macos_glass_supported():
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        super()._initFrameless()
+
     def __init__(
         self,
         *,
@@ -148,6 +156,16 @@ class MainFrame(FluentWindow):
         handoff: "InstallerHandoff | None" = None,
     ):
         super().__init__()
+        self._mac_material: MacWindowMaterial | None = None
+        self._mac_glass_active = False
+        self._mac_glass_requested = True
+        self.setCustomBackgroundColor(
+            QColor(BaseStyles.color_for("Light", "WINDOW_BG")),
+            QColor(BaseStyles.color_for("Dark", "WINDOW_BG")),
+        )
+        if is_macos_glass_supported():
+            self._mac_material = MacWindowMaterial(self)
+            self._mac_material.enabledChanged.connect(self._on_mac_material_changed)
         self._deferred_startup = deferred_startup
         self.startup_diagnostics: StartupDiagnostics | None = None
         # 仅 GUI 启动门禁完成后跳过重复读取；直接构造保留原有同步初始化契约。
@@ -1010,7 +1028,6 @@ class MainFrame(FluentWindow):
         self._content_surface = QWidget(self)
         self._content_surface.setObjectName("workspaceSurface")
         self._content_surface.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self._content_surface.installEventFilter(self)
         FluentStyleSheet.FLUENT_WINDOW.apply(self._content_surface)
         self._content_layout = QVBoxLayout(self._content_surface)
         self._content_layout.setContentsMargins(0, 0, 0, 0)
@@ -1023,6 +1040,11 @@ class MainFrame(FluentWindow):
         # 页面几何由布局独占；视觉过渡只作用于透明内容，不移动或淡出共享材质。
         self.stackedWidget.setAnimationEnabled(False)
         self._page_transition = PageTransition(self._content_surface, self.stackedWidget)
+        self._workspace_edge = WorkspaceEdge(
+            self._content_surface, self._CONTENT_CORNER_RADIUS,
+            cast(Callable[[], QColor], self.getBackgroundColor),
+        )
+        self._content_surface.installEventFilter(self)
         self._sync_material_surface_styles()
         self._device_hub = DeviceHubPage(self)
         self._device_hub.details_transition_changed.connect(
@@ -1308,6 +1330,7 @@ class MainFrame(FluentWindow):
             is_task_center=lambda: self.stackedWidget.currentWidget() is self._tasks_page,
             parent=self,
         )
+        self._task_feedback.drawer.installEventFilter(self._workspace_edge)
         yield WindowStartupStage.TASKS_PAGE
 
         self._settings_page = SettingsPage(self, self, defer_startup_detection=True)
@@ -1318,6 +1341,9 @@ class MainFrame(FluentWindow):
         yield WindowStartupStage.SETTINGS_PAGE
 
         self._home_page = HomePage(self, self)
+        self._settings_page.banner.set_builtin_banner_layout(self._home_page.banner.layout())
+        self._settings_page.bannerImageChanged.connect(self._home_page.banner.set_custom_image)
+        self._home_page.banner.set_custom_image(self._settings_page.banner.custom_image)
         self._sync_material_surface_styles()
         yield WindowStartupStage.HOME_PAGE
 
@@ -1863,7 +1889,7 @@ class MainFrame(FluentWindow):
             # 上游收起尾沿会重新设置 QStyle，清除面板背景填充和调色板。
             # 恢复当前材质策略，避免关闭云母后透明或开启后重新被实色遮挡。
             panel.setPalette(self.navigationInterface.palette())
-            panel.setAutoFillBackground(not self.isMicaEffectEnabled())
+            panel.setAutoFillBackground(not self._has_translucent_chrome())
         if self._navigation_reopen_after_collapse and panel.displayMode in {
             NavigationDisplayMode.COMPACT,
             NavigationDisplayMode.MINIMAL,
@@ -2415,6 +2441,7 @@ class MainFrame(FluentWindow):
             del blocker
 
         self._refresh_save_path()
+        self._sync_mac_material()
         self._refresh_window_chrome_theme()
         self._sync_title_bar_typography()
         self._theme_navigation_widget.sync_theme()
@@ -2476,12 +2503,38 @@ class MainFrame(FluentWindow):
                 # 其 viewport 也在后代列表中，不能误入数据视图的更新接口。
                 QWidget.update(child)
 
+    def _sync_mac_material(self) -> None:
+        material = getattr(self, "_mac_material", None)
+        if material is not None and self.isVisible() and not getattr(self, "_closing", False):
+            material.sync(BaseStyles.resolved_theme() == "Dark", self._mac_glass_requested)
+
+    def _on_mac_material_changed(self, enabled: bool) -> None:
+        self._mac_glass_active = enabled
+        if not getattr(self, "_closing", False):
+            self._sync_material_surface_styles()
+            self._refresh_window_chrome_theme()
+
+    def _has_translucent_chrome(self) -> bool:
+        """窗口外壳可透出原生材质；正文的云母状态另由 Windows 提供。"""
+        return self.isMicaEffectEnabled() or getattr(self, "_mac_glass_active", False)
+
+    def _normalBackgroundColor(self):
+        if getattr(self, "_mac_glass_active", False):
+            tint = QColor(BaseStyles.color("CONTENT_BG"))
+            tint.setAlphaF(0.65)
+            return tint
+        return super()._normalBackgroundColor()
+
     def setMicaEffectEnabled(self, isEnabled: bool) -> None:
-        """切换系统云母并同步 Qt 表面；不支持的平台保留实际生效的实色模式。"""
+        """按当前平台应用窗口材质首选项，实际生效后再把对应 Qt 表面设为透明。"""
 
         super().setMicaEffectEnabled(isEnabled)
         # FluentWidget 构造期间也会调用此公开边界，此时尚无导航和内容栈。
         if getattr(self, "navigationInterface", None) is None:
+            return
+        if getattr(self, "_mac_material", None) is not None:
+            self._mac_glass_requested = isEnabled
+            self._sync_mac_material()
             return
         if QApplication.platformName() == "windows":
             from gui.window_effects import sync_mica_backdrop
@@ -2499,47 +2552,22 @@ class MainFrame(FluentWindow):
         if transition is not None:
             transition.cancel()
         mica = self.isMicaEffectEnabled()
-        home = getattr(self, "_home_page", None)
-        # 云母只改变材质，页面形状保持一致；滚动视口与内容壳共用左上圆角。
+        # 云母只改变材质，页面形状保持一致；横幅滚动视口与内容壳共用左上圆角。
         corner_radius = self._CONTENT_CORNER_RADIUS
-        if home is not None:
-            home.set_top_left_radius(corner_radius)
+        for page in (getattr(self, "_home_page", None), getattr(self, "_settings_page", None)):
+            if page is not None:
+                page.set_top_left_radius(corner_radius)
         light = BaseStyles.color_for("Light", "WINDOW_BG")
         dark = BaseStyles.color_for("Dark", "WINDOW_BG")
-        content_light = BaseStyles.color_for("Light", "CONTENT_BG")
-        content_dark = BaseStyles.color_for("Dark", "CONTENT_BG")
         content_surface = getattr(self, "_content_surface", None)
         if content_surface is not None:
-            # 云母模式让 DWM 壁纸参与合成；实色模式使用与原生命中内容层一致
-            # 的不透明 token，避免浅色主题在关闭云母时仍透出一层灰色。
-            if mica:
-                mica_light = BaseStyles.color_for("Light", "CONTENT_MICA_BG")
-                mica_dark = BaseStyles.color_for("Dark", "CONTENT_MICA_BG")
-                light_style = (
-                    f"background-color: {mica_light}; "
-                    "border: 1px solid rgba(0, 0, 0, 0.068);"
-                )
-                dark_style = (
-                    f"background-color: {mica_dark}; "
-                    "border: 1px solid rgba(0, 0, 0, 0.18);"
-                )
-            else:
-                light_style = (
-                    f"background-color: {content_light}; "
-                    "border: 1px solid rgba(0, 0, 0, 0.068);"
-                )
-                dark_style = (
-                    f"background-color: {content_dark}; "
-                    "border: 1px solid rgba(0, 0, 0, 0.18);"
-                )
+            key = "CONTENT_MICA_BG" if mica else "CONTENT_BG"
+            surface_rule = "QWidget#workspaceSurface {{ background-color: {}; border: none; }}"
             setCustomStyleSheet(
                 content_surface,
-                f"QWidget#workspaceSurface {{ {light_style} border-right: none; "
-                f"border-bottom: none; border-top-left-radius: {corner_radius}px; }}",
-                f"QWidget#workspaceSurface {{ {dark_style} border-right: none; "
-                f"border-bottom: none; border-top-left-radius: {corner_radius}px; }}",
+                surface_rule.format(BaseStyles.color_for("Light", key)),
+                surface_rule.format(BaseStyles.color_for("Dark", key)),
             )
-            self._update_content_surface_mask()
         # 内容壳承接原生 FluentWindow 的表面；内层栈保持透明，避免重复叠色。
         for surface, selector, light_color, dark_color, border in (
             (
@@ -2552,8 +2580,8 @@ class MainFrame(FluentWindow):
             (
                 self.navigationInterface.panel,
                 "NavigationPanel[menu=false]",
-                "transparent" if mica else light,
-                "transparent" if mica else dark,
+                "transparent" if self._has_translucent_chrome() else light,
+                "transparent" if self._has_translucent_chrome() else dark,
                 # 与 MENU 保持相同边框占位，避免展开时顶部下移、底部上移。
                 "1px solid transparent",
             ),
@@ -2565,21 +2593,6 @@ class MainFrame(FluentWindow):
                 f"{selector} {{ background-color: {dark_color}; "
                 f"border: {border}; border-radius: 0px; }}",
             )
-
-    def _update_content_surface_mask(self) -> None:
-        """裁剪内容壳及其子控件，避免实色页面背景覆盖左上圆角。"""
-
-        surface = self._content_surface
-        radius = min(self._CONTENT_CORNER_RADIUS, surface.width() // 2, surface.height() // 2)
-        if radius <= 0:
-            surface.clearMask()
-            return
-        # QRegion 是二值裁剪，QWidget 没有路径级 clip；移除 mask 会让滚动
-        # 内容直接盖住左上圆角。圆角背景/边框仍由 QSS 抗锯齿绘制，mask 只
-        # 负责裁掉圆角外的子树；这里的 1px 台阶是当前视口裁剪的硬约束。
-        corner = QRegion(QRect(0, 0, radius, radius))
-        circle = QRegion(QRect(0, 0, radius * 2, radius * 2), QRegion.RegionType.Ellipse)
-        surface.setMask(QRegion(surface.rect()).subtracted(corner.subtracted(circle)))
 
     def _refresh_window_chrome_theme(self) -> None:
         """在 Mica/DWM 更新之后重新同步 FluentWindow 壳层的实际明暗外观。"""
@@ -2670,7 +2683,7 @@ class MainFrame(FluentWindow):
             widget.setPalette(palette)
             # 页面留白始终透出共享内容层；只有窗口壳在关闭云母时填充根底色。
             widget.setAutoFillBackground(
-                identity in shell_ids and not self.isMicaEffectEnabled()
+                identity in shell_ids and not self._has_translucent_chrome()
             )
             widget.update()
 
@@ -3309,6 +3322,7 @@ class MainFrame(FluentWindow):
     def showEvent(self, event):
         super().showEvent(event)
         self._bind_window_screen()
+        self._sync_mac_material()
         # FluentWidget.showEvent 会在 Win11 再次应用 Mica；必须在它之后覆盖
         # 标题栏和导航壳层，否则“浅色 + 系统深色”首次启动会出现黑色侧栏。
         self._refresh_window_chrome_theme()
@@ -3327,6 +3341,7 @@ class MainFrame(FluentWindow):
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange:
+            self._sync_mac_material()
             self._finish_user_resize_transaction()
             controller = getattr(self, "_resize_controller", None)
             if controller is not None:
@@ -3352,7 +3367,7 @@ class MainFrame(FluentWindow):
             watched is getattr(self, "_content_surface", None)
             and event.type() == QEvent.Type.Resize
         ):
-            self._update_content_surface_mask()
+            self._workspace_edge.resize(self._content_surface.size())
         if (
             watched is getattr(self, "_bound_window_handle", None)
             and event.type() == QEvent.Type.ApplicationPaletteChange
@@ -3511,6 +3526,9 @@ class MainFrame(FluentWindow):
         (getattr(self, "_close_controller", None) or CloseController(self)).handle_close_event(
             event
         )
+        material = getattr(self, "_mac_material", None)
+        if material is not None and event.isAccepted():
+            material.release()
         if getattr(self, "_startup_aborting", False) and self._close_ready:
             self._finish_startup_abort()
 

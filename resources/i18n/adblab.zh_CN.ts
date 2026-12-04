@@ -1535,6 +1535,14 @@ Modified: {value7}</source>
             <translation>事件比例未达到 100%</translation>
         </message>
         <message>
+            <source>窗口磨砂</source>
+            <translation>窗口磨砂</translation>
+        </message>
+        <message>
+            <source>模糊显示标题栏和侧栏后方的内容，遵循系统的减少透明度设置</source>
+            <translation>模糊显示标题栏和侧栏后方的内容，遵循系统的减少透明度设置</translation>
+        </message>
+        <message>
             <source>云母效果</source>
             <translation>云母效果</translation>
         </message>
@@ -8581,6 +8589,46 @@ Android 设备管理、应用操作与诊断工作台</translation>
         <message>
             <source>当前没有可用设备。请前往设备列表连接或刷新设备，再打开此功能。</source>
             <translation>当前没有可用设备。请前往设备列表连接或刷新设备，再打开此功能。</translation>
+        </message>
+        <message>
+            <source>页面背景图</source>
+            <translation>页面背景图</translation>
+        </message>
+        <message>
+            <source>首页和设置页共用同一张背景图</source>
+            <translation>首页和设置页共用同一张背景图</translation>
+        </message>
+        <message>
+            <source>选择图片</source>
+            <translation>选择图片</translation>
+        </message>
+        <message>
+            <source>恢复默认</source>
+            <translation>恢复默认</translation>
+        </message>
+        <message>
+            <source>选择页面背景图</source>
+            <translation>选择页面背景图</translation>
+        </message>
+        <message>
+            <source>图片文件</source>
+            <translation>图片文件</translation>
+        </message>
+        <message>
+            <source>无法更换背景图</source>
+            <translation>无法更换背景图</translation>
+        </message>
+        <message>
+            <source>无法恢复默认背景图</source>
+            <translation>无法恢复默认背景图</translation>
+        </message>
+        <message>
+            <source>请使用 32 MiB 以内、最多 2400 万像素的 PNG、JPEG、BMP 或 WebP 图片，并确认应用配置目录可写。</source>
+            <translation>请使用 32 MiB 以内、最多 2400 万像素的 PNG、JPEG、BMP 或 WebP 图片，并确认应用配置目录可写。</translation>
+        </message>
+        <message>
+            <source>请检查 ADBLab 配置目录是否可写后重试。</source>
+            <translation>请检查 ADBLab 配置目录是否可写后重试。</translation>
         </message>
     </context>
 </TS>

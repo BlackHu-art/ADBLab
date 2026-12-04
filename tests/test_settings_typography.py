@@ -93,6 +93,57 @@ def settings_page(monkeypatch, qt_application):
     page.close()
 
 
+@pytest.mark.parametrize("width,font_size", [(420, 22), (980, 12)])
+def test_background_keeps_original_settings_card_geometry_and_focus(
+    qt_application, make_page, width, font_size,
+):
+    page = make_page(width=width, font_size=font_size)
+    viewport = page.viewport()
+    general = page.save_card.parentWidget()
+    appearance = page.theme_card.parentWidget()
+    assert mapped_rect(page.banner, viewport) == viewport.rect()
+    assert mapped_rect(general, viewport).topLeft() == QPoint(32, 8)
+    group_bottom = mapped_rect(general, viewport).bottom()
+    assert mapped_rect(appearance, viewport).top() - group_bottom - 1 == 28
+    cards = (
+        (page.save_card, page.save_card.button),
+        (page.scan_card, page.scan_card.switchButton),
+        (page.log_lines_card, page.log_lines_card.combo_box),
+    )
+    previous_card = None
+    for card, control in cards:
+        bounds = mapped_rect(card, viewport)
+        assert bounds.left() == 32 and bounds.right() == viewport.rect().right() - 32
+        assert card.iconLabel.width() == card.iconLabel.height() == 16
+        assert card.iconLabel.x() == 16
+        title = mapped_rect(card.titleLabel, card)
+        content = mapped_rect(card.contentLabel, card)
+        assert title.left() == content.left() == 48
+        assert title.bottom() + 7 == content.top()
+        assert card.titleLabel.font().weight() == card.contentLabel.font().weight()
+        assert card.titleLabel.font().pointSizeF() > card.contentLabel.font().pointSizeF()
+        # 高度随字体和尾部控件换行，最外层沿用上下各 16px 的原生留白。
+        text_and_action = title.united(content).united(mapped_rect(control, card))
+        assert text_and_action.top() == 16
+        assert card.height() - text_and_action.bottom() - 1 == 16
+        if previous_card is not None:
+            assert card.y() - previous_card.geometry().bottom() - 1 == 2
+        previous_card = card
+    button = page.save_card.button
+    target = viewport.childAt(button.mapTo(viewport, button.rect().center()))
+    assert target is not None and (target is button or button.isAncestorOf(target))
+    button.setFocus(Qt.FocusReason.TabFocusReason)
+    assert page.focusWidget() is button
+    QTest.keyClick(button, Qt.Key.Key_Space)
+    page._frame._on_save_path_clicked.assert_called_once()
+    assert page.horizontalScrollBar().maximum() == 0
+    before = mapped_rect(general, viewport)
+    page.verticalScrollBar().setValue(120)
+    qt_application.processEvents()
+    assert mapped_rect(general, viewport) == before.translated(0, -120)
+    assert mapped_rect(page.banner, viewport) == viewport.rect()
+
+
 def test_visible_resize_defers_and_coalesces_settings_reflow(
     qt_application, settings_page, monkeypatch,
 ):
@@ -502,6 +553,7 @@ def test_mica_setting_gates_unsupported_systems_without_overwriting_preference(
     settings_page, monkeypatch, supported,
 ):
     _original, values, writes, frame = settings_page
+    monkeypatch.setattr("gui.pages.fluent_pages.is_macos_glass_supported", lambda: False)
     monkeypatch.setattr("gui.pages.fluent_pages.is_mica_supported", lambda: supported)
     page = SettingsPage(frame)
     try:
@@ -568,16 +620,25 @@ def test_settings_scroll_margins_share_fluent_window_background(
     window.show()
     window.switchTo(page)
     _settle_settings(qt_application, page)
-    for bottom in (False, True):
-        scroll = page.verticalScrollBar()
-        scroll.setValue(scroll.maximum() if bottom else 0)
-        qt_application.processEvents()
+
+    # 取左侧阅读留白处的整窗像素，滑动中该处只露出背景图。
+    def margin_colors():
         pixels = window.grab().toImage()
-        surface = page.viewport().mapTo(window, QPoint(8, 20))
-        background = pixels.pixelColor(surface)
-        for point in (QPoint(8, 20), QPoint(8, page.height() - 10)):
-            pixel = page.mapTo(window, point)
-            assert pixels.pixelColor(pixel).rgb() == background.rgb()
+        locations = (
+            page.viewport().mapTo(window, QPoint(16, y)) * pixels.devicePixelRatio()
+            for y in range(16, page.viewport().height() - 16, 8)
+        )
+        return [pixels.pixelColor(point).rgba() for point in locations]
+
+    scroll = page.verticalScrollBar()
+    start = mapped_rect(page.save_card, page.viewport())
+    original = margin_colors()
+    assert len(set(original)) > 1
+    for position in (scroll.maximum() // 2, scroll.maximum(), 0):
+        scroll.setValue(position)
+        qt_application.processEvents()
+        assert mapped_rect(page.save_card, page.viewport()) == start.translated(0, -position)
+        assert margin_colors() == original
     window.close()
 
 

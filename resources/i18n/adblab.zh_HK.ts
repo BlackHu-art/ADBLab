@@ -1535,6 +1535,14 @@ Modified: {value7}</source>
             <translation>事件比例未達到 100%</translation>
         </message>
         <message>
+            <source>窗口磨砂</source>
+            <translation>視窗磨砂</translation>
+        </message>
+        <message>
+            <source>模糊显示标题栏和侧栏后方的内容，遵循系统的减少透明度设置</source>
+            <translation>模糊顯示標題列和側邊欄後方的內容，遵循系統的減少透明度設定</translation>
+        </message>
+        <message>
             <source>云母效果</source>
             <translation>雲母效果</translation>
         </message>
@@ -8581,6 +8589,46 @@ Android 裝置管理、應用程式操作與診斷工作台</translation>
         <message>
             <source>当前没有可用设备。请前往设备列表连接或刷新设备，再打开此功能。</source>
             <translation>目前沒有可用裝置。請前往裝置列表連接或重新整理裝置，再開啟此功能。</translation>
+        </message>
+        <message>
+            <source>页面背景图</source>
+            <translation>頁面背景圖片</translation>
+        </message>
+        <message>
+            <source>首页和设置页共用同一张背景图</source>
+            <translation>首頁與設定頁共用同一張背景圖片</translation>
+        </message>
+        <message>
+            <source>选择图片</source>
+            <translation>選擇圖片</translation>
+        </message>
+        <message>
+            <source>恢复默认</source>
+            <translation>還原預設</translation>
+        </message>
+        <message>
+            <source>选择页面背景图</source>
+            <translation>選擇頁面背景圖片</translation>
+        </message>
+        <message>
+            <source>图片文件</source>
+            <translation>圖片檔案</translation>
+        </message>
+        <message>
+            <source>无法更换背景图</source>
+            <translation>無法更換背景圖片</translation>
+        </message>
+        <message>
+            <source>无法恢复默认背景图</source>
+            <translation>無法還原預設背景圖片</translation>
+        </message>
+        <message>
+            <source>请使用 32 MiB 以内、最多 2400 万像素的 PNG、JPEG、BMP 或 WebP 图片，并确认应用配置目录可写。</source>
+            <translation>請使用 32 MiB 以內、最多 2400 萬像素的 PNG、JPEG、BMP 或 WebP 圖片，並確認應用程式設定目錄可寫入。</translation>
+        </message>
+        <message>
+            <source>请检查 ADBLab 配置目录是否可写后重试。</source>
+            <translation>請確認 ADBLab 設定目錄可寫入後再試。</translation>
         </message>
     </context>
 </TS>

@@ -840,7 +840,7 @@ def test_theme_switch_updates_mica_fluent_window_shell(qt_application):
             qt_application.processEvents()
             expected = BaseStyles.color("WINDOW_BG").lower()
             assert all(
-                surface.autoFillBackground() == (not frame.isMicaEffectEnabled())
+                surface.autoFillBackground() == (not frame._has_translucent_chrome())
                 for surface in shell_surfaces
             )
             assert all(

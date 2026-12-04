@@ -41,7 +41,9 @@ def isolated_ios_usb_discovery(monkeypatch):
 def isolated_app_settings(tmp_path, monkeypatch):
     """保留真实设置行为，隔离配置、迁移来源、单例和延迟写入生命周期。"""
     from core import settings_manager
+    from utils import banner_image
 
+    monkeypatch.setattr(banner_image, "user_config_path", lambda name: str(tmp_path / name))
     monkeypatch.setattr(settings_manager, "SETTINGS_FILE", str(tmp_path / "settings.json"))
     monkeypatch.setattr(settings_manager, "LEGACY_SETTINGS_FILE", str(tmp_path / "legacy.json"))
     monkeypatch.setattr(settings_manager.AppSettings, "_instance", None)
@@ -352,6 +354,12 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.ui)
         elif item.path.name in _INTEGRATION_TEST_FILES:
             item.add_marker(pytest.mark.integration)
+
+
+@pytest.fixture
+def without_cocoa_glass(monkeypatch):
+    """模拟 DWM 或无原生材质时，隔离宿主机可能启用的 macOS 磨砂。"""
+    monkeypatch.setattr("gui.main_frame.is_macos_glass_supported", lambda: False)
 
 
 @pytest.fixture

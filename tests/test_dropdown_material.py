@@ -247,7 +247,7 @@ def test_dropdown_popup_releases_focus_before_menu_or_owner_destruction(
 
 @pytest.mark.parametrize("theme", ["Light", "Dark"])
 def test_settings_dropdown_inherits_shell_material_without_selection_changes(
-    qt_application, monkeypatch, theme_probe_frame, theme,
+    qt_application, monkeypatch, theme_probe_frame, without_cocoa_glass, theme,
 ):
     """真实设置页的父层透色，切换 Mica 不重建下拉或提交配置值。"""
     monkeypatch.setattr(

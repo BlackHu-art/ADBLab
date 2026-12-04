@@ -4,7 +4,7 @@ import pytest
 from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QColor, QEnterEvent, QImage, QPainter, QRegion
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QFileDialog, QWidget
 from qfluentwidgets import FluentWindow, SettingCard
 
 from gui.styles import BaseStyles
@@ -17,6 +17,7 @@ from tests.test_navigation_rendering import (
     theme_probe_frame as theme_probe_frame,
 )
 from tests.ui_geometry_helpers import wait_until
+from utils.banner_image import import_banner_image
 
 pytestmark = [pytest.mark.ui, pytest.mark.usefixtures("isolated_settings_client_detection")]
 
@@ -37,6 +38,7 @@ def test_settings_and_about_cards_follow_actual_host_material(
 ):
     """材质按实际宿主状态绘制，支持、拒绝及真实平台均保持正确回退。"""
     if material_support != "native":
+        monkeypatch.setattr("gui.main_frame.is_macos_glass_supported", lambda: False)
         # 仅替换平台能力边界，卡片绘制和材质观察器仍走实际实现。
         def set_native_mica(window, enabled):
             window._isMicaEnabled = bool(enabled and material_support == "supported")
@@ -77,14 +79,68 @@ def test_settings_and_about_cards_follow_actual_host_material(
             if actual != expected:
                 mismatches.append((card.titleLabel.text(), actual.name(), expected.name()))
         assert not mismatches, (theme, mica, mismatches)
-        # 单卡渲染与用户实际看到的整窗合成必须一致，不能只验证离屏取样。
-        visible_card = frame._settings_page.save_card
+        # 整窗合成后各卡片仍使用原生材质；取同一坐标的实际背景图作为底色。
+        page = frame._settings_page
+        visible_card = page.save_card
         assert visible_card.isVisibleTo(frame)
         point = visible_card.mapTo(frame, QPoint(20, visible_card.height() - 8))
         assert frame.rect().contains(point)
         image = frame.grab().toImage()
+        view = page.widget()
+        view.hide()
+        try:
+            backdrop = frame.grab().toImage()
+        finally:
+            view.show()
         scale = image.devicePixelRatio()
-        assert image.pixelColor(round(point.x() * scale), round(point.y() * scale)) == expected
+        sample = QPoint(round(point.x() * scale), round(point.y() * scale))
+        assert image.pixelColor(sample) == _over(backdrop.pixelColor(sample), alpha)
+
+
+def test_home_and_settings_share_changes_across_repeated_navigation(
+    qt_application, theme_probe_frame, tmp_path, monkeypatch,
+):
+    source = tmp_path / "example.png"
+    image = QImage(30, 20, QImage.Format.Format_RGB32)
+    image.fill(QColor("#cb6655"))
+    assert image.save(str(source))
+    import_banner_image(source)
+    frame = theme_probe_frame("Dark", False, width=860)
+    page = frame._settings_page
+    home = frame._home_page.banner
+    card = page.banner_image_card
+    wait_until(qt_application, card.reset_button.isEnabled)
+    assert home.custom_image.cacheKey() == page.banner.custom_image.cacheKey()
+    assert home.custom_image.toImage().pixelColor(0, 0) == QColor("#cb6655")
+
+    def open_page(route):
+        frame._on_nav_requested(route)
+        wait_until(qt_application, lambda: (
+            frame._page_transition.animation.state() == QAbstractAnimation.State.Stopped
+        ))
+
+    open_page("settings")
+    page.ensureWidgetVisible(card)
+    image.fill(QColor("#298373"))
+    assert image.save(str(source))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(source), ""))
+    QTest.mouseClick(card.choose_button, Qt.MouseButton.LeftButton)
+    wait_until(qt_application, lambda: (
+        home.custom_image.toImage().pixelColor(0, 0) == QColor("#298373")
+    ))
+    assert home.custom_image.cacheKey() == page.banner.custom_image.cacheKey()
+    open_page("home")
+    open_page("settings")
+    page.ensureWidgetVisible(card)
+    frame.activateWindow()
+    card.choose_button.setFocus(Qt.FocusReason.TabFocusReason)
+    wait_until(qt_application, card.choose_button.hasFocus)
+    QTest.keyClick(card.choose_button, Qt.Key.Key_Tab)
+    assert qt_application.focusWidget() is card.reset_button
+    QTest.keyClick(card.reset_button, Qt.Key.Key_Space)
+    wait_until(qt_application, lambda: home.custom_image.isNull())
+    assert page.banner.custom_image.isNull()
+    assert card.choose_button.isEnabled() and not card.reset_button.isEnabled()
 
 
 @pytest.mark.parametrize("section,feature", [

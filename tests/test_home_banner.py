@@ -8,7 +8,7 @@ from unittest.mock import Mock, call
 
 import pytest
 from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEvent, QObject, QPoint, QSize, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QRegion
+from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QRegion
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QLayout, QWidget
 from shiboken6 import isValid
@@ -25,6 +25,7 @@ from tests.test_main_window_layout import (
     build_main_frame,
 )
 from tests.test_navigation_rendering import _mica_content_color
+from tests.test_navigation_rendering import theme_probe_frame as theme_probe_frame
 from tests.ui_geometry_helpers import (
     assert_scroll_target_reachable,
     mapped_rect,
@@ -76,6 +77,43 @@ def test_home_banner_asset_preserves_reference_original():
     source = QImage(str(path))
     assert source.size() == QSize(1921, 1203)
     assert source.hasAlphaChannel()
+
+
+@pytest.mark.parametrize("portrait", [False, True])
+def test_custom_photo_uses_center_crop_and_restores_builtin_image(
+    qt_application, home_settings, portrait,
+):
+    """宽图和竖图都保留正中央的取景比例；复原后同一位置恢复原始图案。"""
+    source = QImage(60 if portrait else 180, 180 if portrait else 60, QImage.Format.Format_RGB32)
+    source.fill(QColor("red"))
+    painter = QPainter(source)
+    if portrait:
+        painter.fillRect(0, 60, 60, 30, QColor("lime"))
+        painter.fillRect(0, 90, 60, 30, QColor("blue"))
+    else:
+        painter.fillRect(60, 0, 30, 60, QColor("lime"))
+        painter.fillRect(90, 0, 30, 60, QColor("blue"))
+    painter.end()
+    content = QWidget()
+    banner = HomeBanner(content)
+    content.hide()
+    banner.resize(96, 96)
+    try:
+        original = banner.grab().toImage()
+        banner.set_custom_image(QPixmap.fromImage(source))
+        custom = banner.grab().toImage()
+        x, y = custom.width() // 2, custom.height() // 2
+        start = custom.pixelColor(x, y // 3) if portrait else custom.pixelColor(x // 3, y)
+        end = custom.pixelColor(x, y * 5 // 3) if portrait else custom.pixelColor(x * 5 // 3, y)
+        assert start.green() > max(start.red(), start.blue())
+        assert end.blue() > max(end.red(), end.green())
+        assert banner.custom_image.size() == source.size()
+        banner.set_custom_image(QPixmap())
+        assert banner.custom_image.isNull()
+        assert banner.grab().toImage() == original
+    finally:
+        banner.close()
+        banner.deleteLater()
 
 
 @pytest.mark.parametrize("theme", ["Light", "Dark"])
@@ -558,6 +596,63 @@ def test_home_banner_uses_resolved_dark_palette_when_following_system(
     assert system_dark == explicit_dark
 
 
+@pytest.mark.usefixtures("isolated_settings_client_detection")
+def test_main_window_settings_default_pattern_follows_home_banner_after_resize(
+    qt_application, theme_probe_frame, tmp_path, monkeypatch,
+):
+    """同窗下比较真实首页与设置页的图案边界，包括停留在设置页时的缩放。"""
+    source = QImage(120, 90, QImage.Format.Format_RGB32)
+    source.fill(Qt.GlobalColor.red)
+    painter = QPainter(source)
+    painter.fillRect(0, 30, 120, 30, QColor("lime"))
+    painter.fillRect(0, 60, 120, 30, QColor("blue"))
+    painter.end()
+    marker = tmp_path / "landmarks.png"
+    assert source.save(str(marker))
+    monkeypatch.setattr("gui.widgets.home_banner.resource_path", lambda _: str(marker))
+    frame = theme_probe_frame("Dark", False, width=1120)
+    settings, home = frame._settings_page, frame._home_page
+
+    def open_page(name):
+        frame._on_nav_requested(name)
+        wait_until(qt_application, lambda: (
+            frame._page_transition.animation.state() == QAbstractAnimation.State.Stopped
+        ))
+
+    for width, height, font_size in ((1320, 800, 12), (860, 840, 22), (860, 500, 22)):
+        open_page("settings")
+        frame.resize(width, height)
+        settings.ui_size_card.combo_box.setCurrentText(str(font_size))
+        assert settings.save_card.titleLabel.font().pointSizeF() == font_size
+        wait_until(qt_application, lambda: (
+            frame.navigationInterface.panel.expandAni.state() == QAbstractAnimation.State.Stopped
+        ))
+        wait_for_stable_geometry(qt_application, (frame, settings, settings.viewport()))
+        viewport = settings.viewport()
+        actual = viewport.grab().toImage().scaled(viewport.size())
+        open_page("home")
+        wait_for_stable_geometry(qt_application, (home, home.viewport(), home.banner))
+        expected = home.viewport().grab().toImage().scaled(home.viewport().size())
+        assert expected.width() == actual.width()
+        # 两侧留白没有卡片遮挡；单独比颜色通道可容许设置页沿用阅读用透明度。
+        visible_bands = set()
+        for y in range(10, min(home.banner.height(), expected.height(), actual.height()), 5):
+            reference = expected.pixelColor(16, y).getRgb()[:3]
+            if max(reference) - sorted(reference)[1] < 40:
+                continue
+            sample = actual.pixelColor(16, y).getRgb()[:3]
+            assert max(sample) - sorted(sample)[1] > 8, (width, height, y, sample)
+            band = reference.index(max(reference))
+            visible_bands.add(band)
+            assert sample.index(max(sample)) == band, (
+                width, height, home.banner.height(), y, sample, reference,
+            )
+        assert len(visible_bands) >= 2
+        if actual.height() > home.banner.height() + 10:
+            below = actual.pixelColor(16, home.banner.height() + 8).getRgb()[:3]
+            assert max(below) - min(below) < 8
+
+
 def test_main_window_home_retains_all_shortcuts_after_hidden_resize_and_theme_change(
     qt_application, monkeypatch,
 ):
@@ -624,7 +719,7 @@ def test_home_viewport_keeps_mica_corner_clear_while_content_scrolls_and_resizes
     original_background = frame._normalBackgroundColor
     monkeypatch.setattr(
         frame, "_normalBackgroundColor",
-        lambda: backdrop if frame.isMicaEffectEnabled() else original_background(),
+        lambda: backdrop if frame._has_translucent_chrome() else original_background(),
     )
     try:
         frame.show()

@@ -30,10 +30,9 @@ def apply_dark_title_bar(window: QWidget) -> None:
 
 THEMES = {
     "Light": {
-        "WINDOW_BG": "#F0F4F9",
+        "WINDOW_BG": "#F6F6F6",
         "PANEL_BG": "#FBFBFB",
-        # 原生 FluentWindow 内容层在浅色窗口底色上的实际颜色。
-        "CONTENT_BG": "#F7F9FC",
+        "CONTENT_BG": "#FFFFFF",
         # 云母本身已含系统明暗染色，正文只叠加约 25% 白色，保留壁纸冷暖层次。
         "CONTENT_MICA_BG": "#40FFFFFF",
         "CARD_MICA_BG": "#40FFFFFF",
@@ -74,10 +73,9 @@ THEMES = {
         "TITLE_COLOR": "#1B1A19",
     },
     "Dark": {
-        "WINDOW_BG": "#202020",
+        "WINDOW_BG": "#141414",
         "PANEL_BG": "#2B2B2B",
-        # 与浅色内容层对称的深色内容层；云母开启时再叠加白色低透明层。
-        "CONTENT_BG": "#272727",
+        "CONTENT_BG": "#181818",
         "CONTENT_MICA_BG": "#08FFFFFF",
         "CARD_MICA_BG": "#0DFFFFFF",
         "CARD_MICA_HOVER": "#15FFFFFF",

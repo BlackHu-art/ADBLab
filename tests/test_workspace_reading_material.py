@@ -49,7 +49,7 @@ def _file_list_color(background, application):
 
 @pytest.mark.parametrize("theme", ["Light", "Dark"])
 def test_workspace_palette_accent_and_mica_round_trip_preserve_transparent_log(
-    qt_application, monkeypatch, theme,
+    qt_application, monkeypatch, without_cocoa_glass, theme,
 ):
     monkeypatch.setattr(
         "gui.widgets.adb_client_card.AdbClientSettingCard.start_detection", lambda self: None,
