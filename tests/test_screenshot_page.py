@@ -347,6 +347,37 @@ def test_screenshot_command_bar_overflow_shares_action_state(qt_application, tmp
         close_screenshot_page(page)
 
 
+def test_clear_gallery_from_more_keeps_files_and_accepts_new_results(qt_application, tmp_path):
+    path = _write_image(tmp_path / "capture.png", Qt.GlobalColor.green)
+    page = make_screenshot_page(image_paths=[path])
+    try:
+        page.show()
+        wait_for_screenshot(page)
+        QTest.mouseClick(page._command_bar.moreButton, Qt.MouseButton.LeftButton)
+        menu = next(menu for menu in page._command_bar.findChildren(RoundMenu) if menu.isVisible())
+        clear = page._clear_results_action
+        item = next(
+            menu.view.item(index) for index in range(menu.view.count())
+            if menu.view.item(index).data(Qt.ItemDataRole.UserRole) is clear
+        )
+        changes = QSignalSpy(page.image_count_changed)
+        menu.view.scrollToItem(item)
+        QTest.mouseClick(
+            menu.view.viewport(), Qt.MouseButton.LeftButton,
+            pos=menu.view.visualItemRect(item).center(),
+        )
+        assert not menu.isVisible()
+        assert changes.count() == 1 and changes.at(0) == [0]
+        assert page.image_paths == () and page._display_pixmap is None
+        assert page._empty_label.isVisible() and not clear.isEnabled()
+        assert os.path.isfile(path)
+        page.receive_payload([path])
+        wait_for_screenshot(page)
+        assert page.image_paths == (path,) and clear.isEnabled()
+    finally:
+        close_screenshot_page(page)
+
+
 def test_screenshot_rotation_copies_display_direction_without_rewriting_original(
     qt_application, tmp_path,
 ):

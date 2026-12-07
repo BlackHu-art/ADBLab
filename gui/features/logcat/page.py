@@ -1,4 +1,4 @@
-"""提供设备 Logcat 实时读取、筛选、高亮和导出功能页。"""
+"""提供 Android 和 iOS 设备的实时日志读取、筛选和导出。"""
 
 import uuid
 from collections import deque
@@ -61,12 +61,16 @@ class LiveLogcatPage(QWidget):
         device_ip: str = "",
         task_supervisor: QtTaskSupervisor | None = None,
         log_service=None,
+        *,
+        ios_udid: str | None = None,
     ):
         super().__init__(parent)
         self._form_controller = LiveLogcatForm(self)
         self._stream_controller = LiveLogcatStream(self)
         self._lifecycle_controller = LiveLogcatLifecycle(self)
         self.device_ip = device_ip
+        # 工作区使用稳定目标键；真实 USB 标识只传递给该会话的 iOS 采集器。
+        self.ios_udid = ios_udid
         self._task_supervisor = task_supervisor or QtTaskSupervisor.shared()
         self._log_service = log_service
         self._device_connected = bool(device_ip)
@@ -78,6 +82,7 @@ class LiveLogcatPage(QWidget):
         self._session_task_failed = False
         self.worker = None
         self._pkg_worker = None
+        self._app_picker = None
         self.entries = deque(maxlen=self.MAX_BUFFER)
         self._pending_visible_lines = deque(maxlen=self.MAX_BUFFER)
         # 原始记录引用用于区分已显示、待显示和已取消的批次，淘汰不依赖消息内容唯一。
@@ -111,7 +116,10 @@ class LiveLogcatPage(QWidget):
         self._worker_release_timer.setSingleShot(True)
         self._worker_release_timer.timeout.connect(self._poll_worker_release)
 
-        self.setWindowTitle(tr('实时 Logcat - {value0}').format(value0=device_ip))
+        self.setWindowTitle(
+            tr("实时日志") if ios_udid is not None
+            else tr("实时日志 - {value0}").format(value0=device_ip)
+        )
         self.setWindowIcon(FluentIcon.SCROLL.icon())
         self.setMinimumSize(0, 0)
         self._init_ui()
@@ -172,7 +180,8 @@ class LiveLogcatPage(QWidget):
         self._view_active = True
         self._stream_controller._render_paused = False
         if isinstance(payload, dict):
-            package = str(payload.get("package_name", "") or "").strip()
+            key = "process_name" if self.ios_udid is not None else "package_name"
+            package = str(payload.get(key, "") or "").strip()
             if package:
                 package_input = getattr(self, "pkg_input", None)
                 if package_input is not None:
@@ -186,6 +195,8 @@ class LiveLogcatPage(QWidget):
         """暂停批量绘制但继续消费日志，防止切页隐式停止设备进程。"""
 
         self._view_active = False
+        if self.ios_udid is not None:
+            self._invalidate_package_query()
         self._stream_controller._render_paused = True
         self._line_flush_timer.stop()
 
@@ -213,6 +224,29 @@ class LiveLogcatPage(QWidget):
         worker = self._pkg_worker
         if worker is not None:
             worker.requestInterruption()
+        if self._app_picker is not None:
+            self._app_picker.close()
+
+    @Slot(object)
+    def _on_ios_apps(self, apps) -> None:
+        self._stream_controller._show_ios_apps(apps)
+
+    @Slot(str)
+    def _on_ios_app_chosen(self, process: str) -> None:
+        popup = self._app_picker
+        if popup is not None and self.sender() is popup.view and self._can_operate_device():
+            self.pkg_input.setText(process)
+            self._apply_package_filter(process)
+            popup.close()
+
+    @Slot(str)
+    def _on_app_query_status(self, message: str) -> None:
+        self._stream_controller._on_app_query_status(message)
+
+    @Slot()
+    def _on_app_picker_closed(self) -> None:
+        if self.sender() is self._app_picker:
+            self._app_picker = None
 
     def set_device_selected(self, selected: bool) -> None:
         """接收固定设备的全局勾选状态，既有采集保持其原设备。"""
@@ -615,6 +649,8 @@ class LiveLogcatPage(QWidget):
         )
         self._close_pending = True
         self._closing = True
+        if self._app_picker is not None:
+            self._app_picker.close()
         if export_pending:
             # 页面先隐藏，但仍要走下方停止 worker/supervisor 的完整状态机；
             # 仅等待导出线程结束而不停日志流会留下隐藏的泄漏页面。

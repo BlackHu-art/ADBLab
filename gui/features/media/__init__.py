@@ -6,7 +6,7 @@ import os
 from collections.abc import Iterable, Mapping
 
 from PySide6.QtCore import QEvent, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QImage, QPixmap, QWheelEvent
+from PySide6.QtGui import QAction, QImage, QPixmap, QWheelEvent
 from PySide6.QtWidgets import QBoxLayout, QWidget
 from qfluentwidgets import HeaderCardWidget
 from shiboken6 import isValid
@@ -14,6 +14,7 @@ from shiboken6 import isValid
 from gui.i18n import tr
 from gui.notifications import ToastLevel
 from gui.styles import BaseStyles
+from gui.widgets.collapsible_tools import ContentReveal
 
 from .actions import ScreenshotViewerActions
 from .nav import ScreenshotViewerNav
@@ -36,6 +37,8 @@ class ScreenshotPage(QWidget):
 
     _view: ScreenshotFlipView
     _pager: ScreenshotPipsPager
+    _info_reveal: ContentReveal
+    _clear_results_action: QAction
 
     def __init__(
         self,
@@ -164,7 +167,7 @@ class ScreenshotPage(QWidget):
         self._ui_controller.prepare_for_workspace()
 
     def set_device_tools(self, tools: QWidget, parking: QWidget) -> None:
-        """借用现有设备操作控件；清除截图时归还宿主，不重建信号或录屏状态。"""
+        """借用设备操作控件，页面释放时归还宿主，保留原信号和录屏状态。"""
 
         if self._disposed or self._device_tools is tools:
             return
@@ -266,6 +269,17 @@ class ScreenshotPage(QWidget):
         self._metadata_reflow_timer.stop()
         self._view.stop_animations()
         self._pager.stop_animations()
+
+    def clear_results(self) -> None:
+        """清空本页图片引用，保留磁盘文件、设备工具及正在进行的录屏。"""
+        if not self._clear_results_action.isEnabled():
+            return
+        self._nav_controller.clear_read_cache()
+        self._image_paths.clear()
+        self._path_versions.clear()
+        self._rebuild_images()
+        self._navigate_to(0)
+        self._notify_image_count()
 
     def request_dispose(self, reason: str = "user") -> bool:
         """封闭新增 I/O 并请求取消；线程尚未真实退出时维持页面释放屏障。"""

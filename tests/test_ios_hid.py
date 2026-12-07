@@ -28,7 +28,9 @@ ASPECT = 828 / 1792
 def helper(monkeypatch, tmp_path, program):
     script = tmp_path / "bridge.py"
     script.write_text("import json,sys,time\n" + program)
-    monkeypatch.setattr(hid, "_worker_command", lambda: [sys.executable, "-I", "-u", str(script)])
+    monkeypatch.setattr(
+        hid, "developer_worker_command", lambda: [sys.executable, "-I", "-u", str(script)],
+    )
     return hid.HIDTouchSession(UDID)
 
 
@@ -118,9 +120,9 @@ def test_locates_local_companion_environment(monkeypatch, tmp_path, platform, re
     python = tmp_path / "tools/ios-hid" / relative
     python.parent.mkdir(parents=True)
     python.touch()
-    assert hid._worker_command() == [str(python), "-I", "-u", hid_worker.__file__]
+    assert hid.developer_worker_command() == [str(python), "-I", "-u", hid_worker.__file__]
     monkeypatch.setenv("ADBLAB_IOS_HID_PYTHON", "relative.exe")
-    assert hid._worker_command() is None
+    assert hid.developer_worker_command() is None
 
 
 @pytest.mark.parametrize(("orientation","aspect","x","y"), [

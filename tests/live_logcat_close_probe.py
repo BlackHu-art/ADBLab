@@ -17,8 +17,8 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from PySide6.QtCore import QCoreApplication, QEvent, QTimer
 from PySide6.QtWidgets import QApplication, QMainWindow, QStackedWidget
 
+from core.exec import ProcessRunner
 from core.tasks.qt_supervisor import QtTaskSupervisor
-from gui.dialogs.live_logcat import LogcatWorker as RealLogcatWorker
 from gui.features.base import FeatureSessionKey, FeatureSessionRegistry
 from gui.features.logcat import LiveLogcatPage
 
@@ -30,7 +30,10 @@ DESTROY_TIMEOUT_SECONDS = 2.0
 class StreamingProcess:
     """模拟持续输出且可被 ProcessRunner 正常终止的 logcat 进程。"""
 
-    def __init__(self):
+    def __init__(self, ios=False):
+        self._prefix = (
+            "Dec  7 12:00:00 Example[42] <Notice>:" if ios else "07-25 12:00:00.000  1  1 I Tag:"
+        )
         self.stdout = self
         self.returncode = None
         self._stopped = threading.Event()
@@ -44,7 +47,7 @@ class StreamingProcess:
         # 与被测生命周期无关的平台定时误差。
         time.sleep(0)
         self._line += 1
-        return f"07-25 12:00:00.000  1  1 I Tag: line-{self._line}\n"
+        return f"{self._prefix} line-{self._line}\n"
 
     def poll(self):
         return self.returncode
@@ -66,7 +69,7 @@ class StreamingProcess:
         self._stopped.set()
 
 
-def run_probe() -> int:
+def run_probe(*, ios: bool = False) -> int:
     """连续销毁正在输出的内嵌日志会话，并记录应用退出事件。"""
     state = {
         "phase": "stress",
@@ -106,18 +109,12 @@ def run_probe() -> int:
         frame.close()
         QTimer.singleShot(0, app.quit)
 
-    def make_worker(*args, **kwargs):
-        worker = RealLogcatWorker(*args, **kwargs)
-        process = StreamingProcess()
-
-        def fake_start(key, *_args, **_kwargs):
-            # 保留生产路径的实例级进程跟踪，否则停止请求无法找到进程。
-            worker._process_runner._procs[key] = process
-            return process
-
-        worker._process_runner.start = fake_start
-        current["process"] = process
-        return worker
+    def start_stream(runner, key, *_args, **_kwargs):
+        # 只替代外部设备进程，两种平台均走真实 worker 的启动、读取与监督停止。
+        process = StreamingProcess(ios)
+        with runner._lock:
+            runner._procs[key] = process
+        return process
 
     def wait_for_destroy():
         if current.get("destroyed", False):
@@ -169,6 +166,8 @@ def run_probe() -> int:
             if registry.request_dispose(current["key"], "probe_cycle"):
                 fail("active logcat page disposed before worker cleanup")
                 return
+            # UI 回调返回后不再额外持有页面，让原生删除事件以实际顺序拆除信号接收者。
+            current.pop("page")
             current["deadline"] = time.monotonic() + DESTROY_TIMEOUT_SECONDS
             QTimer.singleShot(1, wait_for_destroy)
             return
@@ -201,6 +200,7 @@ def run_probe() -> int:
             lambda _key: LiveLogcatPage(
                 device_ip="target",
                 task_supervisor=task_supervisor,
+                ios_udid="a" * 40 if ios else None,
             ),
         )
         if not created:
@@ -215,8 +215,7 @@ def run_probe() -> int:
         current["page"] = page
         current["destroyed"] = False
         page.destroyed.connect(lambda *_args: current.__setitem__("destroyed", True))
-        with patch("gui.dialogs.live_logcat.LogcatWorker", side_effect=make_worker):
-            page._start()
+        page._start()
         QTimer.singleShot(1, wait_for_traffic)
 
     watchdog = QTimer(frame)
@@ -230,7 +229,9 @@ def run_probe() -> int:
     )
     QTimer.singleShot(0, start_cycle)
     watchdog.start(8000)
-    app.exec()
+    with (patch.object(ProcessRunner, "start", start_stream),
+          patch("gui.features.logcat.ios_worker.resolve_ios_tool", return_value="idevicesyslog")):
+        app.exec()
     if not task_supervisor._pool.waitForDone(1000):
         state["error"] = state["error"] or "supervisor thread pool did not stop"
     current.clear()
@@ -252,4 +253,4 @@ def run_probe() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(run_probe())
+    raise SystemExit(run_probe(ios="ios" in sys.argv[1:]))

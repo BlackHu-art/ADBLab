@@ -29,7 +29,7 @@ _SOURCE_LABELS = {
     "apps.diagnostics": "应用与诊断",
     "apps.monkey": "应用与诊断",
     "system": "系统工具",
-    "system.logcat": "实时 Logcat",
+    "system.logcat": "实时日志",
     "system.performance": "性能采集",
     "settings.maintenance": "设置",
 }

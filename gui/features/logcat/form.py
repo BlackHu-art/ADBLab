@@ -161,7 +161,7 @@ class LiveLogcatForm:
         title_row = QHBoxLayout()
         title_row.setSpacing(8)
         self._frame.dialog_title = apply_label_role(
-            BodyLabel(tr("实时 Logcat")), FontRole.TITLE, color_key="TITLE_COLOR"
+            BodyLabel(tr("实时日志")), FontRole.TITLE, color_key="TITLE_COLOR"
         )
         self._frame.dialog_title.setObjectName("dialogTitle")
         self._frame.status_badge = InfoBadge.info(tr("未连接设备"), self._frame.header_card)
@@ -171,8 +171,12 @@ class LiveLogcatForm:
         title_row.addWidget(self._frame.dialog_title)
         title_row.addStretch(1)
         title_row.addWidget(self._frame.status_badge)
+        ios = self._frame.ios_udid is not None
         self._frame.dialog_subtitle = apply_label_role(
-            BodyLabel(tr("读取当前设备日志，按应用和等级筛选")),
+            BodyLabel(
+                tr("按进程、关键词和等级筛选设备日志")
+                if ios else tr("读取当前设备日志，按应用和等级筛选")
+            ),
             FontRole.UI,
             color_key="TEXT_SECONDARY",
         )
@@ -198,7 +202,7 @@ class LiveLogcatForm:
         self._frame.level_combo = ComboBox(self._frame._controls)
         configure_combo_menu(self._frame.level_combo)
         self._frame.level_combo.addItem(tr("全部等级"), userData=None)
-        for code in ("V", "D", "I", "W", "E", "F"):
+        for code in ("DIWEF" if ios else "VDIWEF"):
             self._frame.level_combo.addItem(tr(LEVEL_LABELS[code]), userData=code)
         self._frame.level_combo.currentIndexChanged.connect(self._frame._rebuild)
         self._frame.level_combo.setMinimumWidth(120)
@@ -206,14 +210,17 @@ class LiveLogcatForm:
         self._frame.level_combo.setAccessibleName(tr("最低日志等级"))
         self._frame.level_combo.setToolTip(tr("显示所选等级及更严重的日志"))
         self._frame._package_label = apply_label_role(
-            BodyLabel(tr("应用"), self._frame._controls), FontRole.UI,
+            BodyLabel(tr("进程") if ios else tr("应用"), self._frame._controls), FontRole.UI,
         )
         self._frame.pkg_input = LineEdit(self._frame._controls)
-        self._frame.pkg_input.setPlaceholderText(tr("包名；留空显示全部日志"))
+        self._frame.pkg_input.setPlaceholderText(
+            tr("选择应用或输入进程名") if ios else tr("包名；留空显示全部日志")
+        )
         self._frame._package_label.setBuddy(self._frame.pkg_input)
-        self._frame.pkg_input.setAccessibleName(tr("应用包名过滤"))
+        self._frame.pkg_input.setAccessibleName(tr("进程名过滤") if ios else tr("应用包名过滤"))
         self._frame.pkg_input.setToolTip(
-            tr("输入包名后按 Enter 应用；清空后按 Enter 查看全部设备日志")
+            tr("输入完整进程名后按 Enter；清空后按 Enter 查看全部进程")
+            if ios else tr("输入包名后按 Enter 应用；清空后按 Enter 查看全部设备日志")
         )
         self._frame.pkg_input.returnPressed.connect(self._frame._submit_package_filter)
         self._frame.btn_get_pkg = TransparentPushButton(self._frame._controls)
@@ -221,10 +228,28 @@ class LiveLogcatForm:
         self._frame.btn_get_pkg.setDefault(False)
         self._frame.btn_get_pkg.setText(tr("当前应用"))
         self._frame.btn_get_pkg.setIcon(FluentIcon.APPLICATION)
-        self._frame.btn_get_pkg.setToolTip(tr("获取设备前台应用的包名，并应用到日志过滤"))
+        self._frame.btn_get_pkg.setToolTip(
+            tr("获取 iOS 前台应用的进程名并筛选日志")
+            if ios else tr("获取设备前台应用的包名，并应用到日志过滤")
+        )
         self._frame.btn_get_pkg.setAccessibleName(tr("当前应用"))
         self._frame.btn_get_pkg.setMinimumWidth(120)
         self._frame.btn_get_pkg.clicked.connect(self._frame._fetch_current_pkg)
+        self._frame.keyword_input = None
+        self._frame.choose_app_action = None
+        if ios:
+            choose = Action(FluentIcon.ARROW_DOWN, tr("选择应用"), self._frame.pkg_input)
+            choose.setToolTip(tr("选择应用"))
+            self._frame.pkg_input.addAction(choose)
+            self._frame.pkg_input.rightButtons[-1].setAccessibleName(tr("选择应用"))
+            choose.triggered.connect(self._frame._stream_controller._fetch_ios_apps)
+            self._frame.choose_app_action = choose
+            self._frame.pkg_input.textEdited.connect(self._frame._invalidate_package_query)
+            keyword = self._frame.keyword_input = LineEdit(self._frame._controls)
+            keyword.setPlaceholderText(tr("筛选关键词"))
+            keyword.setAccessibleName(tr("筛选关键词"))
+            keyword.setClearButtonEnabled(True)
+            keyword.textChanged.connect(self._frame._stream_controller._set_keyword)
         self._frame._filter_controls = (
             self._frame._level_label,
             self._frame.level_combo,
@@ -332,7 +357,13 @@ class LiveLogcatForm:
             self._frame._stream_controller._on_output_selection
         )
 
-        self._frame.highlighter = LogcatHighlighter(self._frame.output.document())
+        if ios:
+            from .ios_worker import IOSLogWorker
+            self._frame.highlighter = LogcatHighlighter(
+                self._frame.output.document(), parse_level=IOSLogWorker._parse_level,
+            )
+        else:
+            self._frame.highlighter = LogcatHighlighter(self._frame.output.document())
         self._set_running_actions(False)
         self._frame._update_content_actions()
 
@@ -362,6 +393,7 @@ class LiveLogcatForm:
         package_button.setText(tr("当前应用"))
         package_button.setMinimumWidth(0)
         package_button.setMaximumWidth(16777215)
+        keyword = self._frame.keyword_input
         full_package_width = package_button.sizeHint().width()
         labels = (self._frame._level_label, self._frame._package_label)
         required = (preferred_level + full_package_width + 120 + spacing * 4
@@ -384,11 +416,17 @@ class LiveLogcatForm:
 
         while layout.count():
             layout.takeAt(0)
-        for column in range(5):
+        for column in range(6):
             layout.setColumnStretch(column, 0)
         for column, control in enumerate(self._frame._filter_controls):
             layout.addWidget(control, 0, column)
         layout.setColumnStretch(3, 1)
+        if keyword is not None:
+            if available_width >= required + 120 + spacing:
+                layout.addWidget(keyword, 0, 5)
+                layout.setColumnStretch(5, 1)
+            else:
+                layout.addWidget(keyword, 1, 0, 1, 5)
         self._reflow_action_buttons(available_width)
         self._frame.layout().activate()
         self._frame._reflowing_filters = False
@@ -446,7 +484,11 @@ class LiveLogcatForm:
         # qfluentwidgets ComboBox/LineEdit 默认像素字号，这里显式覆盖为点位角色字体。
         self._frame.level_combo.setFont(ui_font)
         self._frame.pkg_input.setFont(mono_font)
-        for widget in (self._frame.level_combo, self._frame.pkg_input):
+        filter_inputs = [self._frame.level_combo, self._frame.pkg_input]
+        if self._frame.keyword_input is not None:
+            self._frame.keyword_input.setFont(ui_font)
+            filter_inputs.append(self._frame.keyword_input)
+        for widget in filter_inputs:
             widget.setMaximumHeight(16777215)
             widget.setMinimumHeight(widget.fontMetrics().height() + 16)
         for label in (self._frame._level_label, self._frame._package_label):
@@ -516,7 +558,8 @@ class LiveLogcatForm:
         package_lookup_active = bool(
             self._frame._pkg_worker is not None and self._frame._pkg_worker.isRunning()
         )
-        self._frame.btn_get_pkg.setEnabled(
-            has_device and not stopping and not package_lookup_active
-        )
+        can_query = has_device and not stopping and not package_lookup_active
+        self._frame.btn_get_pkg.setEnabled(can_query)
+        if self._frame.choose_app_action is not None:
+            self._frame.choose_app_action.setEnabled(can_query)
         self._apply_action_button_styles()

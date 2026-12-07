@@ -555,7 +555,8 @@ def test_finished_before_timeout_rechecks_process_that_exits_later():
     main_window.close()
 
 
-def test_continuous_logcat_close_stress_never_enters_main_window_exit_path(tmp_path):
+@pytest.mark.parametrize("platform", ["android", "ios"])
+def test_continuous_logcat_close_stress_never_enters_main_window_exit_path(tmp_path, platform):
     """在隔离进程中覆盖真实延迟删除、高频输出和应用退出信号。"""
     project_root = Path(__file__).resolve().parents[1]
     probe = project_root / "tests" / "live_logcat_close_probe.py"
@@ -572,7 +573,7 @@ def test_continuous_logcat_close_stress_never_enters_main_window_exit_path(tmp_p
     )
 
     completed = subprocess.run(
-        [sys.executable, str(probe)],
+        [sys.executable, str(probe), platform],
         cwd=project_root,
         env=env,
         capture_output=True,

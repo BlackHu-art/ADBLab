@@ -42,7 +42,7 @@ def _disk_capacity(size: int) -> str:
     return f"{amount} GB"
 
 
-def _resolve_tool(name: str) -> str | None:
+def resolve_ios_tool(name: str) -> str | None:
     """优先使用同平台内置工具，兼容用户 PATH 与 Finder 的精简环境。"""
     platform = "windows" if sys.platform == "win32" else "macos"
     executable = name + ".exe" if sys.platform == "win32" else name
@@ -154,7 +154,7 @@ def _enumerate_usb(
 
 def list_usb_udids(
     cancelled: Callable[[], bool] = lambda: False, *,
-    resolve: Callable[[str], str | None] = _resolve_tool, run=CommandRunner.run,
+    resolve: Callable[[str], str | None] = resolve_ios_tool, run=CommandRunner.run,
 ) -> frozenset[str] | None:
     """一次精确 USB 名单供采集源校验；无设备返回空集合，不可信名单返回 None。"""
     if cancelled():
@@ -166,7 +166,7 @@ def list_usb_udids(
 
 def discover_ios_devices(
     cancelled: Callable[[], bool] = lambda: False, *,
-    resolve: Callable[[str], str | None] = _resolve_tool, run=CommandRunner.run,
+    resolve: Callable[[str], str | None] = resolve_ios_tool, run=CommandRunner.run,
 ) -> IOSDiscoverySnapshot:
     """限时执行 USB 发现和目标属性白名单查询；取消和损坏名单均不提交断连。"""
     if cancelled():

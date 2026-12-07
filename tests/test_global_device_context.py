@@ -16,7 +16,7 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QPalette
+from PySide6.QtGui import QColor, QFont, QImage, QPalette
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QAbstractButton, QScrollArea, QVBoxLayout, QWidget
 from qfluentwidgets import (
@@ -195,8 +195,11 @@ def test_single_feature_picker_selects_and_activates_same_device(
     bar = frame._global_device_bar
     bar.open_picker()
     picker = bar._picker
+    assert not picker.close_button.isVisible()
     picker.device_list.item(0).setCheckState(Qt.CheckState.Checked)
     assert host.current_device_id == "demo-a"
+    assert picker._rows["demo-a"].isAncestorOf(picker.close_button)
+    assert picker.close_button.isVisible()
     first_key = host.registry.current_key
     picker.device_list.item(1).setCheckState(Qt.CheckState.Checked)
     assert frame.left_panel.selected_devices == ["demo-b"]
@@ -207,6 +210,10 @@ def test_single_feature_picker_selects_and_activates_same_device(
     picker.clear_button.click()
     assert frame.left_panel.selected_devices == []
     assert host.stack.currentWidget() is page
+    assert not picker.close_button.isVisible()
+    picker.close_session_requested.emit()
+    assert host.stack.currentWidget() is page
+    assert host.registry.get(first_key) is not None
 
 
 def test_performance_picker_keeps_multiple_targets_without_second_selector(frame, qt_application):
@@ -296,47 +303,57 @@ def test_picker_closes_only_current_session_and_preserves_device_context(
     assert retained_page.dispose_reasons == []
     assert host.registry.get(current_key) is None
     assert host.registry.get(retained_key) is retained_page
-    assert host.current_feature == "overview"
+    assert host.current_feature == feature
+    assert host.stack.currentWidget() is host.no_device_page
     assert frame.left_panel.device_context_snapshot() == context
     assert selection.count() == disconnected.count() == 0
-    assert not bar.is_selector_expanded
-    assert bar._picker is picker and not picker.isVisible()
+    assert bar.is_selector_expanded and bar._picker is picker
+    assert not picker.close_button.isVisible()
+    checkbox = picker._rows["demo-a"].check_box
+    assert not checkbox.isChecked()
+    QTest.mouseClick(checkbox, Qt.MouseButton.LeftButton)
+    assert host.registry.current_key.device_id == current_key.device_id
+    assert host.registry.current_key.generation == current_key.generation + 1
+    assert host.registry.get(retained_key) is retained_page
 
 
-def test_screenshot_picker_keeps_clear_results_label(frame, qt_application):
+def test_screenshot_picker_only_offers_device_actions_even_with_results(
+    frame, qt_application, tmp_path,
+):
     host = frame._workspace_feature_hosts["apps"]
-    host._definitions["media"] = replace(
-        host._definitions["media"], factory=_ClosableSessionPage,
-    )
     frame.show()
+    frame._on_devices_updated(["demo-a"])
     frame._open_workspace_feature("apps", "media")
     page = host.stack.currentWidget()
     key = host.registry.current_key
     bar = frame._global_device_bar
     bar.open_picker()
     picker = bar._picker
-    assert picker.close_button.isVisible()
-    assert picker.close_button.text() == "清除截图结果"
-    assert picker.close_button.accessibleName() == "清除截图结果"
-    wait_for_stable_geometry(qt_application, (picker, picker.close_button))
-    assert abs(mapped_rect(picker.clear_button, picker).center().y()
-               - mapped_rect(picker.close_button, picker).center().y()) <= 1
-    assert not picker.device_list.isAncestorOf(picker.close_button)
-
-    QTest.mouseClick(picker.close_button, Qt.MouseButton.LeftButton)
-
-    assert page.dispose_reasons == ["user"]
-    assert host.registry.get(key) is None
-    assert host.current_feature == "overview"
-    assert not bar.is_selector_expanded
-    assert bar._picker is picker and not picker.isVisible()
+    assert page.image_paths == ()
+    assert not picker.close_button.isVisible()
+    path = tmp_path / "screenshot.png"
+    image = QImage(16, 16, QImage.Format.Format_RGB32)
+    image.fill(Qt.GlobalColor.red)
+    assert image.save(str(path))
+    page.receive_payload([str(path)])
+    wait_until(qt_application, lambda: page.image_paths == (str(path),))
+    for selected in (False, True):
+        check_box = picker._rows["demo-a"].check_box
+        if check_box.isChecked() != selected:
+            check_box.click()
+        assert check_box.isChecked() == selected
+        assert not picker.close_button.isVisible()
+        picker.close_session_requested.emit()
+        assert host.registry.get(key) is page
+        assert host.stack.currentWidget() is page
+        assert page.image_paths == (str(path),)
+    assert path.exists()
 
 
 @pytest.mark.parametrize("section,feature,scope", [
     ("devices", "files", "session"),
     ("apps", "manager", "session"),
     ("system", "logcat", "session"),
-    ("apps", "media", "page"),
 ])
 def test_selector_close_scope_matches_feature_ownership(
     frame, qt_application, monkeypatch, section, feature, scope,
@@ -478,8 +495,8 @@ def test_all_page_selectors_keep_columns_actions_and_fonts_consistent(
     assert len(set(heights)) == 1
 
 
-def test_offline_current_session_keeps_original_close_action(frame, qt_application):
-    """离线当前会话保留一行关闭入口，不能重新勾选或改写在线目标。"""
+def test_offline_current_session_keeps_content_without_close_action(frame, qt_application):
+    """设备下线后保留会话内容；选择器的过期关闭信号不能释放该页面。"""
     host = frame._workspace_feature_hosts["devices"]
     host._definitions["files"] = replace(
         host._definitions["files"], factory=_ClosableSessionPage,
@@ -502,20 +519,21 @@ def test_offline_current_session_keeps_original_close_action(frame, qt_applicati
     offline_row = picker.device_list.itemWidget(offline_item)
     assert not offline_row.check_box.isEnabled()
     assert offline_row.status_label.text() == "离线"
-    assert offline_row.isAncestorOf(picker.close_button)
+    assert not picker.close_button.isVisible()
     selected = QSignalSpy(picker.selection_requested)
 
-    QTest.mouseClick(picker.close_button, Qt.MouseButton.LeftButton)
+    picker.close_session_requested.emit()
 
-    assert page.dispose_reasons == ["user"]
+    assert page.dispose_reasons == []
+    assert host.stack.currentWidget() is page
     assert selected.count() == 0
     assert frame.left_panel.device_context_snapshot() == context
 
 
 def test_collapsed_selector_callback_cannot_close_new_page_session(frame, qt_application):
     """复用选择组件时，切页前的晚到关闭信号不能作用于新页面。"""
-    host = frame._workspace_feature_hosts["apps"]
-    for feature in ("manager", "media"):
+    for section, feature in (("apps", "manager"), ("devices", "files")):
+        host = frame._workspace_feature_hosts[section]
         host._definitions[feature] = replace(
             host._definitions[feature], factory=_ClosableSessionPage,
         )
@@ -526,8 +544,10 @@ def test_collapsed_selector_callback_cannot_close_new_page_session(frame, qt_app
     bar = frame._global_device_bar
     bar.open_picker()
     picker = bar._picker
-    frame._open_workspace_feature("apps", "media")
+    frame._open_workspace_feature("devices", "files", device_id="demo-a")
+    host = frame._workspace_feature_hosts["devices"]
     page = host.stack.currentWidget()
+    assert not host.close_session_button.isHidden() and host.close_session_button.isEnabled()
     assert not bar.is_selector_expanded
 
     picker.close_session_requested.emit()
@@ -590,9 +610,10 @@ def test_picker_disables_close_until_async_session_disposal_finishes(frame, qt_a
     assert page.dispose_reasons == ["user"]
     page.dispose_ready.emit(page)
     assert host.registry.get(key) is None
-    assert host.current_feature == "overview"
-    assert not bar.is_selector_expanded
-    assert bar._picker is picker and not picker.isVisible()
+    assert host.current_feature == "logcat"
+    assert host.stack.currentWidget() is host.no_device_page
+    assert bar.is_selector_expanded and bar._picker is picker
+    assert not picker.close_button.isVisible()
 
 
 @pytest.mark.parametrize("state", ["ready", "empty", "unavailable"])
@@ -1566,6 +1587,7 @@ def test_single_list_changes_target_without_losing_cached_page(frame, qt_applica
     assert frame.left_panel.selected_devices == []
     assert item.checkState() == Qt.CheckState.Unchecked
     assert host.stack.currentWidget() is page
+    assert not picker.close_button.isVisible()
     assert bar.session_combo.currentData() == "demo-a"
     assert tuple(frame._navigation_history) == history
     frame._on_devices_updated(["demo-b"])
@@ -1573,7 +1595,7 @@ def test_single_list_changes_target_without_losing_cached_page(frame, qt_applica
     assert [picker.device_list.item(index).data(Qt.ItemDataRole.UserRole)
             for index in range(picker.device_list.count()) if
             picker.device_list.item(index).data(Qt.ItemDataRole.UserRole)] == ["demo-b"]
-    assert picker.close_button.isVisible()
+    assert not picker.close_button.isVisible()
     assert host.stack.currentWidget() is page
 
 
@@ -1838,9 +1860,12 @@ def test_device_picker_respects_short_window_height(
     layout.addStretch()
     window.resize(720, 360)
     window.show()
-    bar.set_context([], [f"device-{index}" for index in range(count)], "ready")
-    close = PushButton(tr("清除截图结果"))
-    bar.set_session_context(None, close, close_scope="page")
+    devices = [f"device-{index}" for index in range(count)]
+    bar.set_context([devices[0]], devices, "ready")
+    combo = ComboBox()
+    combo.addItem(devices[0], userData=devices[0])
+    close = PushButton(tr("关闭当前日志会话"))
+    bar.set_session_context(combo, close)
     qt_application.processEvents()
     try:
         bar.open_picker()
@@ -1852,6 +1877,9 @@ def test_device_picker_respects_short_window_height(
         assert_scroll_target_reachable(picker.scroll_area, picker.clear_button)
         assert picker.close_button.isVisible()
         assert_scroll_target_reachable(picker.scroll_area, picker.close_button)
+        bar.set_context([], devices, "ready")
+        bar.set_session_context(None, None)
+        assert not picker.close_button.isVisible()
         last = picker.device_list.item(count - 1)
         picker.device_list.setCurrentItem(last)
         qt_application.processEvents()
@@ -1867,8 +1895,8 @@ def test_device_picker_respects_short_window_height(
         QTest.keyClick(picker.device_list, Qt.Key.Key_Space)
         assert spy.count() == 3 and list(spy.at(2)[0]) == [f"device-{count - 1}"]
         QTest.keyClick(picker.device_list, Qt.Key.Key_Escape)
-        qt_application.processEvents()
-        assert not bar.is_selector_expanded and not picker.isVisible()
+        assert not bar.is_selector_expanded
+        wait_until(qt_application, lambda: not picker.isVisible())
     finally:
         bar.dismiss_popups()
         window.close()

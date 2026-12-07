@@ -1,7 +1,7 @@
-# iPhone 与 iPad 的 USB 识别和屏幕镜像
+# iPhone 与 iPad 的 USB 识别、屏幕镜像和实时日志
 
 ADBLab 可在 Windows x64 和 macOS 的「设备列表」中显示 USB 连接的
-iPhone 和 iPad。设备识别、画面采集和触控各有独立的准备条件。
+iPhone 和 iPad。设备识别、屏幕镜像和实时日志各有独立的准备条件。
 
 ## 首次连接
 
@@ -31,6 +31,26 @@ Apple 驱动、libimobiledevice 命令行工具及 Windows 采集库由运行环
 
 Windows 启动镜像时，会向支持该功能的 iPhoneMirror 核心库请求在当前 iPhone 上播放媒体。
 `v1.8.5-pre6` 缺少此接口；需要手机播放媒体时请使用上表的 `pre7`。旧库或音频路由请求失败时仍可投屏。
+
+## 读取实时日志
+
+1. 用 USB 连接设备并信任电脑。确保启动 ADBLab 的环境能找到同一套 libimobiledevice 中的
+   `idevicesyslog`（Windows 为 `idevicesyslog.exe`）。Windows 需要 Apple USB 支持和正在运行的
+   Apple Mobile Device Service。读取日志无需启动投屏、安装镜像驱动或配置 WDA。
+2. 打开「实时日志」，在顶部设备栏选择这台 iPhone 或 iPad，点击「开始采集」。
+3. 要查看特定 App，可点进程输入框右侧的「选择应用」，按名称、Bundle ID 或进程名搜索；
+   也可以先在手机上打开它，再点「当前应用」。
+   日志页按应用实际的可执行进程名筛选。也可以手动输入进程名后按 Enter，清空并按 Enter 恢复全部进程。
+   关键词与日志等级可叠加使用。这里显示设备提供的系统日志，App 自己保存的文件需通过该 App 导出。
+4. 点击「停止采集」可保留当前内容。「导出」把当前筛选后仍在缓存内的行保存为 UTF-8 文本。
+   要结束这台设备的会话，展开顶部设备列表，在已勾选的当前设备行点「关闭日志会话」。页面留在「实时日志」，
+   重新选择设备后即可开始新的采集。
+
+「选择应用」需要主机能找到 `ideviceinstaller`。macOS 可使用 [Homebrew 包](https://formulae.brew.sh/formula/ideviceinstaller)，
+Windows 可使用 [MSYS2 UCRT64 包](https://packages.msys2.org/packages/mingw-w64-ucrt-x86_64-ideviceinstaller)。
+「当前应用」优先通过设备的开发服务读取前台进程，使用[现有 iOS 开发工具环境](#为主机准备可选-hid-工具)。
+开发服务不可用时，可通过已在设备专用端口运行的 WDA 查询前台 Bundle ID，再用已安装应用列表解析进程名。
+查询不会启动或切换手机上的应用。
 
 ## 逐台操作
 

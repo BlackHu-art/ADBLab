@@ -1,14 +1,26 @@
 """验证投屏旋钮的真实档位、输入边界与主题字号度量。"""
 
 import gc
+import subprocess
 import sys
 from math import cos, radians, sin
+from pathlib import Path
+from weakref import ref
 
 import pytest
-from PySide6.QtCore import QAbstractAnimation, QPoint, QSignalBlocker, Qt
+from PySide6.QtCore import (
+    SIGNAL,
+    QAbstractAnimation,
+    QCoreApplication,
+    QEvent,
+    QObject,
+    QPoint,
+    QSignalBlocker,
+    Qt,
+)
 from PySide6.QtGui import QAccessible, QAccessibleActionInterface, QFont
 from PySide6.QtTest import QSignalSpy, QTest
-from PySide6.QtWidgets import QProxyStyle, QStyle
+from PySide6.QtWidgets import QApplication, QProxyStyle, QStyle, QWidget
 from qfluentwidgets import themeColor
 
 from gui.styles import BaseStyles
@@ -90,6 +102,37 @@ def test_accessibility_interface_released_when_python_owned_dial_is_dropped(qt_a
     del widget
     gc.collect()
     assert QAccessible.accessibleInterface(interface_id) is None
+
+
+def _close_dial_window() -> None:
+    app = QApplication([])
+    window = QWidget()
+    dial = RemoteParameterDial("码率", [("8", "8", "Mbps")], window)
+    window.show()
+    app.processEvents()
+    interface = ref(QAccessible.queryAccessibleInterface(dial))
+    interface_id = QAccessible.uniqueId(interface())
+    # 模拟退出时先释放 Python 回调；Qt 缓存监听 destroyed 的原生连接仍在。
+    QObject.disconnect(dial, SIGNAL("destroyed(QObject*)"), dial, None)
+    gc.collect()
+    assert interface() is not None
+    window.setEnabled(False)
+    assert QAccessible.queryAccessibleInterface(dial).text(QAccessible.Text.Value) == "8 Mbps"
+    window.close()
+    window.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert QAccessible.accessibleInterface(interface_id) is None
+    assert interface() is None
+
+
+def test_window_close_keeps_dial_accessible_until_native_destruction():
+    # 此回归可能令 Qt 在原生析构中终止，使用独立进程同时核对解释器正常退出。
+    result = subprocess.run(
+        [sys.executable, "-c",
+         "from tests.test_remote_parameter_dial import _close_dial_window; _close_dial_window()"],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_click_drag_and_keyboard_stay_on_valid_stops(dial, qt_application):

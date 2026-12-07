@@ -91,6 +91,8 @@ def test_main_frame_only_publishes_successful_disconnect_and_rejects_wrong_actio
     from services.devices.ios_discovery import IOSDiscoverySnapshot, IOSUSBDevice
 
     frame = SimpleNamespace(_closing=False, _ios_state="", _ios_records={}, _device_hub=Mock(),
+                            _ios_log_target=None, _global_device_bar=Mock(),
+                            _sync_log_device_context=Mock(),
                             _sync_device_labels=Mock(), left_panel=Mock(),
                             _open_workspace_feature=Mock(return_value=True))
     device = IOSUSBDevice(PHONE, "trusted", "测试手机", "iPhone15,2", "18.2")
@@ -169,6 +171,8 @@ def test_unchanged_ios_snapshot_keeps_device_rows_and_mirror_selection():
     from services.devices.ios_discovery import IOSDiscoverySnapshot, IOSUSBDevice
 
     frame = SimpleNamespace(_closing=False, _ios_state="", _ios_records={}, _device_hub=Mock(),
+                            _ios_log_target=None, _global_device_bar=Mock(),
+                            _sync_log_device_context=Mock(),
                             _sync_device_labels=Mock(), left_panel=Mock())
     snapshot = IOSDiscoverySnapshot("ready", (IOSUSBDevice(PHONE, "trusted", "手机"),))
     MainFrame._on_ios_discovery(frame, snapshot)

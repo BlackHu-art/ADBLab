@@ -166,7 +166,8 @@ def test_no_device_pages_leave_shared_surface_uncovered(
         assert host.current_feature == feature
         assert page.title_label.text()
         assert page.message_label.text()
-        assert page.choose_button.isVisibleTo(frame) is (not candidates)
+        assert page.choose_button.isVisibleTo(frame)
+        assert page.choose_button.text() == ("选择设备" if candidates else "前往设备列表")
         assert page.choose_button.focusPolicy() != Qt.FocusPolicy.NoFocus
         point = QPoint(16, 16)
         assert page.card.childAt(point) is None

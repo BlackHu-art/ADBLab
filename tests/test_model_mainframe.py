@@ -718,11 +718,15 @@ def test_main_frame_syncs_device_context_to_every_task_page():
         _home_page=home,
         _global_device_bar=bar,
         _device_hub=Mock(),
-        _sync_global_session_controls=Mock(),
+        stackedWidget=Mock(),
+        _current_feature_host=lambda: None,
         _workspace_pages=pages,
         _workspace_feature_hosts={},
         _pending_package_device="",
         _device_metadata={"device-1": {"Model": "Current model"}},
+    )
+    frame._sync_global_session_controls = Mock(
+        side_effect=lambda: MainFrame._sync_global_session_controls(frame),
     )
     frame._sync_device_metadata = lambda devices: MainFrame._sync_device_metadata(frame, devices)
     frame._sync_device_labels = lambda: MainFrame._sync_device_labels(frame)
@@ -735,7 +739,9 @@ def test_main_frame_syncs_device_context_to_every_task_page():
 
     expected = (["device-1"], ["device-1", "device-2"], "ready")
     home.set_device_context.assert_called_once_with(*expected)
-    frame._global_device_bar.set_context.assert_called_once_with(*expected)
+    frame._global_device_bar.set_context.assert_called_once_with(
+        tuple(expected[0]), tuple(expected[1]), expected[2],
+    )
     frame._device_hub.set_device_context.assert_called_once_with(*expected)
     frame._device_hub.set_device_metadata.assert_called_once_with([
         {"ip": "device-1", "Brand": "Demo", "Model": "Current model", "name": labels["device-1"]},

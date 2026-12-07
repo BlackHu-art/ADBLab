@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import weakref
-from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Protocol, cast
 
-from PySide6.QtCore import QEvent, QObject
+from PySide6.QtCore import QEvent, QMetaObject, QObject
 from PySide6.QtGui import QWindow
 from PySide6.QtWidgets import QWidget
 
@@ -59,8 +58,8 @@ class _TopLevelAttachment:
     top_level_ref: weakref.ReferenceType[QWidget]
     event_filter: QObject
     screen_handle_ref: weakref.ReferenceType[QWindow] | None = None
-    screen_slot: Callable[..., None] | None = None
-    destroyed_slot: Callable[..., None] | None = None
+    screen_connection: QMetaObject.Connection | None = None
+    destroyed_connection: QMetaObject.Connection | None = None
 
 
 _EVENT_REASONS = {

@@ -144,8 +144,9 @@ class RemoteParameterDial(QDial):
         self._motion: FrameAnimation | None = None
         accessible = _AccessibleDial(self)
         QAccessible.registerAccessibleInterface(accessible)
-        # Python 属性可能先于 QWidget 析构。信号连接持有包装，直到 Qt 移除自己的接口缓存。
-        self.destroyed.connect(lambda _obj=None, keep=accessible: None)
+        # Qt 缓存持有原生指针，PySide 仍拥有包装。用元组使动态属性保留 Python 强引用，
+        # 直到 QWidget 发出 destroyed、Qt 清完缓存；退出时释放信号回调不会影响该引用。
+        self.setProperty("_adblabDialAccessibility", (accessible,))
         self.setAccessibleName(title)
         self.setRange(0, len(self.options) - 1)
         self.setSingleStep(1)

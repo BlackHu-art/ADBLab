@@ -114,7 +114,7 @@ def test_logcat_main_window_embedded_mode_has_one_heading(qt_application):
         assert page.output.isVisibleTo(frame)
         page.set_workspace_embedded(False)
         assert page.header_card.isVisibleTo(frame)
-        assert page.dialog_title.text() == "实时 Logcat"
+        assert page.dialog_title.text() == "实时日志"
     finally:
         frame._unbind_window_screen()
         frame._close_ready = True
@@ -134,6 +134,176 @@ def test_logcat_export_worker_writes_file_and_reports_success(
     assert target.read_text(encoding="utf-8") == "first\nsecond"
     assert spy.count() == 1
     assert spy.at(0)[0] is True
+
+
+def test_ios_process_and_keyword_keep_history_new_records_and_export_in_sync(
+    qt_application, monkeypatch, tmp_path,
+):
+    page = LiveLogcatPage(device_ip="ios:test", ios_udid="a" * 40)
+    target = tmp_path / "filtered.txt"
+    monkeypatch.setattr(
+        "gui.features.logcat.stream.QFileDialog.getSaveFileName", lambda *_: (str(target), ""),
+    )
+    prefix = "Dec 07 10:00:00 "
+    match = prefix + "My App(lib)[31] <Notice>: Ready"
+    future = prefix + "My App[31] <Error>: READY again"
+    try:
+        page.activate()
+        assert page.btn_get_pkg.isVisible() and page.choose_app_action.isEnabled()
+        for line in (match, prefix + "My App[31] <Info>: ignored",
+                     prefix + "Other[52] <Info>: My App Ready"):
+            page._on_line(line, "I", 0)
+        page._flush_pending_lines()
+        page.pkg_input.setText("My App")
+        QTest.keyClick(page.pkg_input, Qt.Key.Key_Return)
+        page.keyword_input.setText("reaDY")
+        page._on_line(future, "E", 31)
+        page._on_line(prefix + "Other[52] <Error>: ready", "E", 52)
+        page._flush_pending_lines()
+        assert page.output.toPlainText().splitlines() == [match, future]
+        page._export()
+        wait_until(
+            qt_application,
+            lambda: target.exists() and page._stream_controller._export_worker is None,
+        )
+        assert target.read_text(encoding="utf-8").splitlines() == [match, future]
+        page.keyword_input.clear()
+        assert len(page.output.toPlainText().splitlines()) == 3
+    finally:
+        page.close()
+
+
+def test_ios_app_picker_and_frontmost_use_executable_for_the_selected_phone(
+    qt_application, monkeypatch,
+):
+    from gui.features.logcat import ios_worker
+    from services.devices.ios_apps import IOSApp
+
+    first = IOSApp(name="示例", bundle_id="test.app.one", executable="OneProcess")
+    second = IOSApp(name="示例", bundle_id="test.app.two", executable="TwoProcess")
+    udid = "a" * 40
+    queries = []
+
+    def catalogue(phone, *, cancelled):
+        queries.append(("list", phone))
+        return (first, second)
+
+    def frontmost(phone, *, cancelled):
+        queries.append(("current", phone))
+        return first
+
+    monkeypatch.setattr(ios_worker, "list_ios_apps", catalogue)
+    monkeypatch.setattr(ios_worker, "current_ios_app", frontmost)
+    page = LiveLogcatPage(device_ip="ios:stable", ios_udid=udid)
+    try:
+        page.activate()
+        page.choose_app_action.trigger()
+        wait_until(qt_application, lambda: page._app_picker is not None)
+        picker = page._app_picker.view
+        picker.search.setText("absent")
+        assert picker.empty.isVisible() and picker.list.currentItem() is None
+        picker.search.setText("test.app.two")
+        QTest.keyClick(picker.search, Qt.Key.Key_Return)
+        assert page.pkg_input.text() == second.executable
+        assert page._stream_controller._ios_process == second.executable
+        wait_until(qt_application, lambda: page.btn_get_pkg.isEnabled())
+        page.btn_get_pkg.click()
+        wait_until(qt_application, lambda: page._pkg_worker is None)
+        assert page.pkg_input.text() == first.executable
+        assert page._stream_controller._ios_process == first.executable
+        assert queries == [("list", udid), ("current", udid)]
+    finally:
+        page.close()
+
+
+def test_ios_late_foreground_lookup_preserves_manual_input(qt_application, monkeypatch):
+    from threading import Event
+
+    from gui.features.logcat import ios_worker
+    from services.devices.ios_apps import IOSApp
+
+    entered, release = Event(), Event()
+
+    def frontmost(phone, *, cancelled):
+        entered.set()
+        release.wait(2)
+        return IOSApp(name="迟到应用", bundle_id="test.app.late", executable="LateProcess")
+
+    monkeypatch.setattr(ios_worker, "current_ios_app", frontmost)
+    page = LiveLogcatPage(device_ip="ios:stable", ios_udid="b" * 40)
+    try:
+        page.activate()
+        page.btn_get_pkg.click()
+        wait_until(qt_application, entered.is_set)
+        QTest.keyClicks(page.pkg_input, "Manual")
+        release.set()
+        wait_until(qt_application, lambda: page._pkg_worker is None)
+        assert page.pkg_input.text() == "Manual"
+        page.set_device_connected(False)
+        assert not page.btn_get_pkg.isEnabled() and not page.choose_app_action.isEnabled()
+    finally:
+        release.set()
+        page.close()
+
+
+def test_ios_close_during_app_query_cancels_and_joins(qt_application, monkeypatch):
+    from threading import Event
+
+    from gui.features.logcat import ios_worker
+
+    entered, release, interrupted = Event(), Event(), Event()
+
+    def catalogue(_phone, *, cancelled):
+        entered.set()
+        while not release.wait(.01):
+            if cancelled():
+                interrupted.set()
+                break
+        return ()
+
+    monkeypatch.setattr(ios_worker, "list_ios_apps", catalogue)
+    page = LiveLogcatPage(device_ip="ios:test", ios_udid="a" * 40)
+    disposed = QSignalSpy(page.dispose_ready)
+    try:
+        page.activate()
+        page.choose_app_action.trigger()
+        wait_until(qt_application, entered.is_set)
+        page.close()
+        wait_until(qt_application, lambda: disposed.count() == 1)
+        assert interrupted.is_set()
+        assert page._pkg_worker is None and page._app_picker is None
+    finally:
+        release.set()
+        if not disposed.count():
+            page.close()
+
+
+@pytest.mark.parametrize(("code", "detail"), [
+    ("no_foreground", "请先在设备上打开目标应用"),
+    ("frontmost_unavailable", "请检查 iOS 开发工具"),
+])
+def test_ios_frontmost_failure_explains_recovery_and_preserves_filter(
+    qt_application, monkeypatch, code, detail,
+):
+    from gui.features.logcat import ios_worker
+    from services.devices.ios_apps import IOSAppQueryError
+
+    def unavailable(_phone, *, cancelled):
+        raise IOSAppQueryError(code)
+
+    monkeypatch.setattr(ios_worker, "current_ios_app", unavailable)
+    page = LiveLogcatPage(device_ip="ios:test", ios_udid="a" * 40)
+    try:
+        page.activate()
+        page.pkg_input.setText("Manual")
+        QTest.keyClick(page.pkg_input, Qt.Key.Key_Return)
+        page.btn_get_pkg.click()
+        wait_until(qt_application, lambda: page._pkg_worker is None)
+        assert page._stream_controller._ios_process == "Manual"
+        assert detail in page.status_bar.text()
+        assert page.choose_app_action.isEnabled()
+    finally:
+        page.close()
 
 
 def test_theme_refresh_does_not_rewrite_offline_badge(qt_application):

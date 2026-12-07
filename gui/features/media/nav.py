@@ -117,12 +117,18 @@ class ScreenshotViewerNav:
                 self._update_nav_visibility()
                 frame._notify_image_count()
 
-    def dispose(self) -> None:
-        """先封闭解码结果准入，再释放页面缓存。"""
+    def clear_read_cache(self) -> None:
+        """作废当前批次的解码并释放缓存，新批次仍可继续读图。"""
         self._generation += 1
         self._pending = False
+        if self._worker is not None:
+            self._worker.abort()
         self._cache.clear()
         self._display_key = None
+
+    def dispose(self) -> None:
+        """页面释放时停止读取并丢弃缓存。"""
+        self.clear_read_cache()
 
     def _show_pixmap(self, pixmap: QPixmap):
         frame = self._frame
@@ -373,10 +379,12 @@ class ScreenshotViewerNav:
             action.setEnabled(enabled and not frame._disposed and not frame._disposing)
         deleting = frame._delete_worker is not None
         frame._delete_action.setEnabled(enabled and not frame._disposing and not deleting)
-        frame._delete_all_action.setEnabled(
+        has_results = (
             bool(frame._image_paths) and not frame._disposed
             and not frame._disposing and not deleting
         )
+        frame._delete_all_action.setEnabled(has_results)
+        frame._clear_results_action.setEnabled(has_results and frame._add_worker is None)
         frame._add_action.setEnabled(
             not frame._disposed and not frame._disposing and frame._add_worker is None
             and not frame._actions_controller._image_dialog_open

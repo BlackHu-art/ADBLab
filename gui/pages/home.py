@@ -436,8 +436,8 @@ class HomePage(BannerScrollArea):
             (
                 "logcat",
                 FluentIcon.SCROLL,
-                tr("实时 Logcat"),
-                tr("按设备查看实时 Android 日志"),
+                tr("实时日志"),
+                tr("查看 Android 和 iOS 设备的实时日志"),
                 lambda: frame._open_workspace_feature("system", "logcat"),
             ),
             (

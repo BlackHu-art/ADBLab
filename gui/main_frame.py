@@ -98,7 +98,9 @@ from gui.workers.device_discovery import _ScannedDevices as _ScannedDevices
 from gui.workers.device_discovery import _ScanThread as _ScanThread
 from gui.workers.ios_discovery import IOSDiscoveryMonitor
 from models.device_store import DeviceStore
+from services.devices.device_context import DeviceContextSnapshot
 from services.devices.ios_discovery import IOSDiscoverySnapshot
+from services.devices.ios_identity import is_ios_device_key
 from services.run_library import RunLibrary, RunRecord
 from services.task_history import TaskHistoryStore
 from utils.app_icon import load_app_icon
@@ -264,6 +266,7 @@ class MainFrame(FluentWindow):
             self._ios_discovery.snapshot_ready.connect(self._on_ios_discovery)
         self._ios_state = ""
         self._ios_records: dict[str, dict[str, str]] = {}
+        self._ios_log_target: str | None = None
         self._continuous_scan_enabled = False
         self._closing = False
         self._accent_revision = 0
@@ -439,7 +442,7 @@ class MainFrame(FluentWindow):
         self._adb_environment.schedule()
 
     def _on_ios_discovery(self, snapshot: IOSDiscoverySnapshot) -> None:
-        """仅向概览和镜像投影苹果记录；一次发现失败不撤销既有会话。"""
+        """将 Apple USB 快照交给概览、镜像与日志，单次枚举失败保留既有记录。"""
         if self._closing or snapshot.state == "cancelled":
             return
         records = snapshot.records() if snapshot.state == "ready" else self._ios_records
@@ -447,11 +450,23 @@ class MainFrame(FluentWindow):
             return
         self._ios_records = records
         self._ios_state = snapshot.state
+        if (snapshot.state == "ready" and self._ios_log_target
+                and records.get(self._ios_log_target, {}).get("trust") != "trusted"):
+            self._ios_log_target = None
         self._device_hub.set_ios_devices(records, snapshot.state)
         remote = self.left_panel.remote_panel
         if remote is not None:
             remote.set_ios_devices(records, snapshot.state)
             self._sync_device_labels()
+        bar = self._global_device_bar
+        bar.set_device_labels({key: record["name"] for key, record in records.items()})
+        bar.set_device_details({
+            key: {
+                "brand": "Apple", "model": record.get("model_name", ""),
+                "system": record.get("system") or "iOS", "connection": "USB",
+            } for key, record in records.items()
+        })
+        self._sync_log_device_context()
 
     def _log_adb_environment(self, message: str) -> None:
         """后台诊断经主线程进入诊断记录，源码与打包环境均保留能力和耗时。"""
@@ -1157,7 +1172,7 @@ class MainFrame(FluentWindow):
             create_screenshot_page,
             requires_device=False,
             defer_payload_while_disposing=True,
-            close_label=tr("清除截图结果"),
+            show_close_action=False,
         )
         yield WindowStartupStage.APPS_HOST
 
@@ -1179,10 +1194,12 @@ class MainFrame(FluentWindow):
         system_host.register_alias("device", "overview")
         system_host.register_feature(
             "logcat",
-            tr("实时 Logcat"),
+            tr("实时日志"),
             FluentIcon.SCROLL,
             lambda key: LiveLogcatPage(
                 device_ip=key.device_id,
+                ios_udid=(self._ios_records[key.device_id]["udid"]
+                          if is_ios_device_key(key.device_id) else None),
                 task_supervisor=self.task_supervisor,
                 log_service=self.log_service,
             ),
@@ -1238,7 +1255,7 @@ class MainFrame(FluentWindow):
         bar.close_session_requested.connect(self._close_global_session)
         remote_panel.device_selection_requested.connect(self._show_remote_device_selector)
         self._device_hub.mirror_operation_requested.connect(remote_panel.request_device_operation)
-        self._device_hub.ios_selection_requested.connect(remote_panel.set_ios_selection)
+        self._device_hub.ios_selection_requested.connect(self._select_ios_overview_devices)
         remote_panel.device_operations_changed.connect(self._sync_mirror_operations)
         self._device_hub.choose_requested.connect(bar.open_picker)
         self._device_hub.connect_requested.connect(self._show_global_connection)
@@ -1366,7 +1383,7 @@ class MainFrame(FluentWindow):
              tr("截图录屏，查看并保存截图")),
             ("system", "overview", "systemPage", FluentIcon.DEVELOPER_TOOLS, tr("系统工具"),
              tr("系统命令、设备配置、网络与模拟器操作")),
-            ("system", "logcat", "logcatPage", FluentIcon.SCROLL, tr("实时 Logcat"),
+            ("system", "logcat", "logcatPage", FluentIcon.SCROLL, tr("实时日志"),
              tr("持续读取当前设备日志，支持应用过滤")),
             ("system", "performance", "performancePage", FluentIcon.SPEED_HIGH, tr("性能采集"),
              tr("配置采样，查看运行状态与采集结果")),
@@ -2006,6 +2023,22 @@ class MainFrame(FluentWindow):
             self._sync_workspace_navigation_selection(route)
         self._request_side_panel_reflow(self, ReflowReason.EXPLICIT)
 
+    def _sync_log_device_context(self) -> None:
+        """日志页接收双平台设备，Apple 勾选不向 ADB 命令或投屏会话授予操作权限。"""
+        host = getattr(self, "_workspace_feature_hosts", {}).get("system")
+        if host is None:
+            return
+        remote = self.left_panel.remote_panel
+        trusted = tuple(key for key, record in self._ios_records.items()
+                        if record.get("trust") == "trusted" and record.get("udid"))
+        chosen = remote.ios_selection if remote is not None else ()
+        if self._ios_log_target is not None:
+            chosen = (self._ios_log_target,)
+        selected_ios = tuple(key for key in trusted if key in chosen and self._ios_state == "ready")
+        host.set_additional_device_context(
+            "logcat", DeviceContextSnapshot(selected_ios, trusted, self._ios_state),
+        )
+
     def _sync_device_context(self, *_args) -> None:
         panel = getattr(self, "left_panel", None)
         if panel is None:
@@ -2021,9 +2054,6 @@ class MainFrame(FluentWindow):
             remote.set_mirror_discovery_state(state)
             remote.set_connected_devices(connected if state == "ready" else [])
             remote.set_target_devices(self._remote_operation_devices())
-        bar = getattr(self, "_global_device_bar", None)
-        if bar is not None:
-            bar.set_context(selected, connected, state)
         pages = [getattr(self, "_home_page", None)]
         pages.append(getattr(self, "_device_hub", None))
         pages.extend(getattr(self, "_workspace_pages", {}).values())
@@ -2151,6 +2181,11 @@ class MainFrame(FluentWindow):
             return
         host = self._current_feature_host()
         current = self.stackedWidget.currentWidget()
+        context = (host.device_context("logcat") if host and host.current_feature == "logcat"
+                   else self.left_panel.device_context_snapshot())
+        bar.set_context(
+            context.selected_devices, context.connected_devices, context.discovery_state,
+        )
         device_overview = (
             host is not None and host.section_key == "devices"
             and host.current_feature == "overview"
@@ -2164,11 +2199,11 @@ class MainFrame(FluentWindow):
         close = host.close_session_button
         bar.set_session_context(
             host.device_combo if requires else None,
-            close if not close.isHidden() else None,
+            close if requires and not close.isHidden() else None,
             host.session_badge if not host.session_badge.isHidden() else None,
             single=requires and host.current_feature != "performance",
             selection_locked=host.is_device_selection_locked(),
-            close_scope="session" if requires else "page",
+            close_scope="session",
         )
 
     def _select_operation_devices(self, devices: list[str]) -> None:
@@ -2186,6 +2221,20 @@ class MainFrame(FluentWindow):
             devices = devices[-1:]
             if (host is not None and host.is_device_selection_locked() and devices
                     and devices[0] != host.current_device_id):
+                return
+        if host is not None and host.current_feature == "logcat":
+            target = devices[-1] if devices else ""
+            if is_ios_device_key(target):
+                online = host.device_context("logcat").connected_devices
+                if self._ios_state != "ready" or target not in online:
+                    return
+                self._ios_log_target = target
+                self._sync_log_device_context()
+                self._choose_global_session(target)
+                return
+            self._ios_log_target = ""
+            self._sync_log_device_context()
+            if not devices and is_ios_device_key(host.current_device_id):
                 return
         self.left_panel.set_selected_devices(devices)
         if host is not None and devices:
@@ -2205,6 +2254,16 @@ class MainFrame(FluentWindow):
         remote = self._current_remote_panel()
         if remote is not None and not self._closing:
             self._device_hub.focus_device_selection()
+
+    def _select_ios_overview_devices(self, devices: list[str]) -> None:
+        """设备列表显式勾选后，日志页再次使用设备列表的 Apple 选择。"""
+        remote = self.left_panel.remote_panel
+        if remote is not None:
+            previous = remote.ios_selection
+            remote.set_ios_selection(devices)
+            if previous != remote.ios_selection:
+                self._ios_log_target = None
+                self._sync_log_device_context()
 
     def _sync_mirror_operations(self) -> None:
         """将会话状态与勾选锁投影到唯一设备列表，保留 Android 和 iOS 各自的目标。"""
@@ -2229,7 +2288,8 @@ class MainFrame(FluentWindow):
 
     def _close_global_session(self) -> None:
         host = self._current_feature_host()
-        if host is not None and host.close_session_button.isEnabled():
+        if (host is not None and host.feature_requires_device(host.current_feature)
+                and host.close_session_button.isEnabled()):
             host.close_current_session()
             self._sync_global_session_controls()
 

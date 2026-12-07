@@ -8630,5 +8630,129 @@ If shutdown or saving fails, the installer will not run. The downloaded installe
             <source>请检查 ADBLab 配置目录是否可写后重试。</source>
             <translation>Check that ADBLab can write to its configuration folder, then try again.</translation>
         </message>
+        <message>
+            <source>实时日志</source>
+            <translation>Live logs</translation>
+        </message>
+        <message>
+            <source>实时日志 - {value0}</source>
+            <translation>Live logs - {value0}</translation>
+        </message>
+        <message>
+            <source>查看 Android 和 iOS 设备的实时日志</source>
+            <translation>View live logs from Android and iOS devices</translation>
+        </message>
+        <message>
+            <source>按进程、关键词和等级筛选设备日志</source>
+            <translation>Filter device logs by process, keyword, and level.</translation>
+        </message>
+        <message>
+            <source>进程</source>
+            <translation>Process</translation>
+        </message>
+        <message>
+            <source>进程名；留空显示全部日志</source>
+            <translation>Process name (blank for all)</translation>
+        </message>
+        <message>
+            <source>进程名过滤</source>
+            <translation>Filter by process name</translation>
+        </message>
+        <message>
+            <source>输入完整进程名后按 Enter；清空后按 Enter 查看全部进程</source>
+            <translation>Enter the full process name and press Enter. Clear the field and press Enter to see all processes.</translation>
+        </message>
+        <message>
+            <source>筛选关键词</source>
+            <translation>Filter by keyword</translation>
+        </message>
+        <message>
+            <source>可调整进程名、关键词或日志等级。</source>
+            <translation>Try changing the process name, keyword, or log level.</translation>
+        </message>
+        <message>
+            <source>请输入有效的进程名</source>
+            <translation>Enter a valid process name</translation>
+        </message>
+        <message>
+            <source>进程名无效</source>
+            <translation>Invalid process name</translation>
+        </message>
+        <message>
+            <source>进程名无效，请输入进程名称后按 Enter</source>
+            <translation>Enter a valid process name and press Enter</translation>
+        </message>
+        <message>
+            <source>请先勾选并连接当前设备</source>
+            <translation>Connect and select this device first</translation>
+        </message>
+        <message>
+            <source>正在筛选进程：{value0}</source>
+            <translation>Filtering by process: {value0}</translation>
+        </message>
+        <message>
+            <source>请安装 idevicesyslog，并确认 ADBLab 能找到该工具。</source>
+            <translation>Install idevicesyslog and make sure ADBLab can find it.</translation>
+        </message>
+        <message>
+            <source>请检查 USB 连接，在 iPhone 上解锁并信任此电脑后重试。</source>
+            <translation>Check the USB connection, unlock your iPhone, and trust this computer. Then try again.</translation>
+        </message>
+        <message>
+            <source>正在采集</source>
+            <translation>Capturing logs</translation>
+        </message>
+        <message>
+            <source>日志采集无法继续，请检查设备连接后重试</source>
+            <translation>Log capture stopped. Check the device connection and try again.</translation>
+        </message>
+        <message>
+            <source>前台查询不可用，请检查 iOS 开发工具或从列表选择应用。</source>
+            <translation>The foreground app is unavailable. Check the iOS developer tools or choose an app from the list.</translation>
+        </message>
+        <message>
+            <source>搜索应用名称、标识或进程名</source>
+            <translation>Search by app name, bundle ID, or process</translation>
+        </message>
+        <message>
+            <source>未找到可筛选的应用</source>
+            <translation>No apps available to filter</translation>
+        </message>
+        <message>
+            <source>未能读取设备应用，请检查 USB 连接及设备信任状态。</source>
+            <translation>Couldn’t read apps from the device. Check its USB connection and make sure it trusts this computer.</translation>
+        </message>
+        <message>
+            <source>正在读取已安装应用…</source>
+            <translation>Reading installed apps…</translation>
+        </message>
+        <message>
+            <source>没有匹配的应用</source>
+            <translation>No matching apps</translation>
+        </message>
+        <message>
+            <source>缺少 ideviceinstaller，请安装后重试。</source>
+            <translation>Install ideviceinstaller and try again.</translation>
+        </message>
+        <message>
+            <source>获取 iOS 前台应用的进程名并筛选日志</source>
+            <translation>Filter logs by the app currently in the foreground on this device</translation>
+        </message>
+        <message>
+            <source>请先在设备上打开目标应用，再获取当前应用。</source>
+            <translation>Open the app on the device, then select Current app again.</translation>
+        </message>
+        <message>
+            <source>选择应用</source>
+            <translation>Choose an app</translation>
+        </message>
+        <message>
+            <source>选择应用后按其进程名筛选日志</source>
+            <translation>Choose an installed app to filter logs by its process name</translation>
+        </message>
+        <message>
+            <source>选择应用或输入进程名</source>
+            <translation>Choose an app or enter a process name</translation>
+        </message>
     </context>
 </TS>

@@ -201,7 +201,9 @@ class WorkspaceAreaPage(QWidget):
             return False
         if self._feature_host is None:
             return route.feature == "overview"
-        return self._feature_host.has_feature(route.feature)
+        return self._feature_host.has_feature(route.feature) and self._feature_host.accepts_device(
+            self._feature_host.canonical_feature(route.feature), route.device_id,
+        )
 
     def open_route(self, route: WorkspaceRoute) -> bool:
         """选择目标路由；页面在后台时延迟到进入前台后再激活会话。"""
@@ -262,10 +264,12 @@ class WorkspaceAreaPage(QWidget):
         self,
         selected_devices: list[str],
         connected_devices: list[str],
-        _discovery_state: str,
+        discovery_state: str,
     ) -> None:
         if self._feature_host is not None:
-            self._feature_host.set_device_context(selected_devices, connected_devices)
+            self._feature_host.set_device_context(
+                selected_devices, connected_devices, discovery_state,
+            )
 
     def _on_feature_route_changed(self, route: WorkspaceRoute) -> None:
         stable_route = self._stable_route(route)

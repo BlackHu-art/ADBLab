@@ -24,7 +24,7 @@ _INPUT_TIMEOUT = 2.0
 _KEYBOARD_TIMEOUT = 3.5
 
 
-def _worker_command() -> list[str] | None:
+def developer_worker_command() -> list[str] | None:
     """只采用明确配置、应用专用环境或当前源码解释器，避免从 PATH 启动同名程序。"""
     if sys.platform not in {"darwin", "win32"}:
         return None
@@ -97,7 +97,7 @@ class HIDTouchSession:
                 raise TouchError("touch_cancelled")
             if self._process is not None:
                 return self._process.poll() is None
-            command = _worker_command()
+            command = developer_worker_command()
             if command is None or not normalize_udid(self._udid):
                 return False
             accepted = False

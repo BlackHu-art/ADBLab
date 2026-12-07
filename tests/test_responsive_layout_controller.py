@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import gc
+import warnings
 import weakref
 from dataclasses import dataclass
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QMargins, QSize, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QMargins, QSize, QTimer, SignalInstance
 from PySide6.QtGui import QFont, QResizeEvent, QWindow
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QGridLayout, QWidget
@@ -1523,3 +1524,39 @@ def test_coordinator_detach_reattach_keeps_one_destroyed_cleanup(qt_application)
     wait_until(qt_application, lambda: coordinator.attached_top_level_count == 0)
 
     assert coordinator.detach_calls == [(id(window), False)]
+
+
+def test_detach_after_window_connections_have_already_been_released(
+    qt_application, monkeypatch,
+):
+    window = QWidget()
+    window.show()
+    handle = window.windowHandle()
+    coordinator = ResponsiveCoordinator()
+    callbacks = []
+    connect = SignalInstance.connect
+
+    def record_connection(signal, callback, *args, **kwargs):
+        if signal in (window.destroyed, handle.screenChanged):
+            callbacks.append((signal, callback))
+        return connect(signal, callback, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SignalInstance, "connect", record_connection)
+        coordinator.attach_top_level(window)
+    assert len(callbacks) == 2
+    # 单独撤销协调器的两条连接，保留 Qt 及其他调用方的窗口销毁通知。
+    for signal, callback in callbacks:
+        signal.disconnect(callback)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        coordinator.detach_top_level(window)
+        coordinator.detach_top_level(window)
+    assert coordinator.attached_top_level_count == 0
+    coordinator.attach_top_level(window)
+    handle.screenChanged.emit(handle.screen())
+    wait_until(qt_application, lambda: coordinator.diagnostics.stable)
+    assert coordinator.diagnostics.reasons == (ReflowReason.SCREEN,)
+    window.deleteLater()
+    wait_until(qt_application, lambda: coordinator.attached_top_level_count == 0)

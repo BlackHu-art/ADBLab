@@ -8,6 +8,7 @@ from core.tasks.supervision import StopDisposition, TaskStopResult
 from gui.dialogs.lifecycle import is_qobject_alive, safe_disconnect
 from gui.i18n import tr
 
+from .ios_worker import IOSAppQueryWorker
 from .worker import CurrentPackageWorker, LogcatWorker
 
 
@@ -64,6 +65,8 @@ class LiveLogcatLifecycle:
         if not self._frame._can_operate_device():
             return
         source = self._frame.sender()
+        if isinstance(source, IOSAppQueryWorker) and source is not self._frame._pkg_worker:
+            return
         if source is not None and (
             getattr(source, "_package_filter_revision", self._frame._package_filter_revision)
             != self._frame._package_filter_revision
@@ -180,7 +183,7 @@ class LiveLogcatLifecycle:
         package_worker = self._frame._pkg_worker
         if package_worker is not None:
             if self._release_pkg_worker(package_worker):
-                self._frame.btn_get_pkg.setEnabled(not self._frame._logcat_stopping)
+                self._frame._sync_device_actions()
             else:
                 release_pending = True
         worker = self._frame.worker
@@ -347,10 +350,12 @@ class LiveLogcatLifecycle:
     ):
         for signal_, handler in (
             (worker.package_ready, self._frame._on_current_pkg),
-            (worker.status_changed, self._frame._on_status),
+            (worker.status_changed, self._frame._on_app_query_status),
         ):
             if handler is not None:
                 safe_disconnect(signal_, handler)
+        if isinstance(worker, IOSAppQueryWorker):
+            safe_disconnect(worker.apps_ready, self._frame._on_ios_apps)
         handler = getattr(worker, "_dialog_finished_handler", None)
         if handler is not None and not keep_finished:
             safe_disconnect(worker.finished, handler)

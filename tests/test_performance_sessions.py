@@ -119,7 +119,7 @@ def test_multiple_selection_lists_idle_devices_without_creating_or_starting_sess
     assert page.device_ip == "demo-b"
     assert page.package_edit.text() == "com.example.pending"
     page._runner.start.assert_not_called()
-    assert host._selected_devices == ("demo-a", "demo-b")
+    assert host.device_context(host.current_feature).selected_devices == ("demo-a", "demo-b")
     assert len(host.registry.pages()) == 1
     assert host.close_session_button.isHidden()
 

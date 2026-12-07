@@ -8,8 +8,10 @@ import math
 import re
 import secrets
 import sys
+from contextlib import asynccontextmanager
 from importlib import import_module
 from importlib.metadata import version
+from pathlib import PurePosixPath
 
 _ROTATED = {"rot90", "rot270"}
 _ORIENTATION_RECHECK = .25
@@ -287,33 +289,69 @@ async def _serve_inputs(
         await lift()
 
 
+@asynccontextmanager
+async def _developer_device(raw: str, *, legacy_direct: bool = False):
+    """校验同一台有线设备；旧版 Instruments 可直连，其余使用进程私有的 USB 隧道。"""
+    lockdown_api = import_module("pymobiledevice3.lockdown")
+    mux = "127.0.0.1:27015" if sys.platform == "win32" else "/var/run/usbmuxd"
+    key = _identifier(raw)
+    lockdown = await lockdown_api.create_using_usbmux(
+        serial=raw, autopair=False, connection_type="USB", usbmux_address=mux,
+    )
+    handed_off = False
+    try:
+        if not key or _identifier(lockdown.udid) != key:
+            raise ValueError("device")
+        if legacy_direct and int(lockdown.product_version.split(".")[0]) < 17:
+            yield lockdown
+            return
+        tunnel_api = import_module("pymobiledevice3.remote.userspace_tunnel")
+        proxy = import_module("pymobiledevice3.remote.tunnel_service").CoreDeviceTunnelProxy
+
+        async def provider():
+            nonlocal handed_off
+            owner = tunnel_api.TunnelProvider(await proxy.create(lockdown), lockdown)
+            handed_off = True
+            return owner
+
+        # 使用中的连接由隧道持有；不准备开发镜像、不配对、不请求无线连接。
+        async with tunnel_api.UserspaceRsdTunnel(provider_factory=provider) as rsd:
+            if _identifier(rsd.udid) != key:
+                raise ValueError("device")
+            yield rsd
+    finally:
+        if not handed_off:
+            await lockdown.close()
+
+
+def _frontmost_record(rows: list[dict]) -> dict | None:
+    """只接受唯一前台 App 主进程；系统桌面、后台进程或扩展不能代替用户打开的应用。"""
+    apps = []
+    for row in rows:
+        if row.get("foregroundRunning") is not True or row.get("isApplication") is not True:
+            continue
+        path = PurePosixPath(row.get("realAppName") or "")
+        bundle = row.get("bundleIdentifier")
+        if (not path.parent.name.endswith(".app") or not path.name or not bundle
+                or bundle == "com.apple.springboard"):
+            continue
+        apps.append({"bundle": bundle, "executable": path.name, "name": row.get("name")})
+    return apps[0] if len(apps) == 1 else None
+
+
+async def _frontmost(raw: str) -> dict | None:
+    provider = import_module("pymobiledevice3.services.dvt.instruments.dvt_provider").DvtProvider
+    device_info = import_module("pymobiledevice3.services.dvt.instruments.device_info").DeviceInfo
+    async with _developer_device(raw, legacy_direct=True) as device:
+        async with provider(device) as dvt, device_info(dvt) as info:
+            return _frontmost_record(await info.proclist())
+
+
 async def _serve(raw: str) -> None:
     # 外部环境自行安装此可选库。冻结主程序不加载也不收集该库及其虚拟网络栈。
-    lockdown_api = import_module("pymobiledevice3.lockdown")
-    tunnel_api = import_module("pymobiledevice3.remote.userspace_tunnel")
-    proxy = import_module("pymobiledevice3.remote.tunnel_service").CoreDeviceTunnelProxy
     hid_api = import_module("pymobiledevice3.remote.core_device.hid_service")
     device_info = import_module("pymobiledevice3.remote.core_device.device_info").DeviceInfoService
-    key = _identifier(raw)
-
-    async def provider():
-        mux = "127.0.0.1:27015" if sys.platform == "win32" else "/var/run/usbmuxd"
-        lockdown = await lockdown_api.create_using_usbmux(
-            serial=raw, autopair=False, connection_type="USB", usbmux_address=mux,
-        )
-        try:
-            if _identifier(lockdown.udid) != key:
-                raise ValueError("device")
-            return tunnel_api.TunnelProvider(await proxy.create(lockdown), lockdown)
-        except BaseException:
-            await lockdown.close()
-            raise
-
-    # 只复用设备上已提供的服务；不准备镜像、不启用开发者模式、不尝试无线隧道。
-    async with tunnel_api.UserspaceRsdTunnel(provider_factory=provider) as rsd:
-        if _identifier(rsd.udid) != key:
-            raise ValueError("device")
-
+    async with _developer_device(raw) as rsd:
         errors = import_module("pymobiledevice3.exceptions")
         io_errors = (OSError, EOFError, ValueError, errors.PyMobileDevice3Exception)
 
@@ -338,10 +376,13 @@ async def _serve(raw: str) -> None:
 def main() -> int:
     """父进程按行接收就绪和完成；进程异常退出即失去准入，不向 UI 转发设备诊断。"""
     request = _command()
-    if (len(request) != 2 or request[0] != "open" or not _identifier(request[1])
+    if (len(request) != 2 or request[0] not in ("open", "frontmost") or not _identifier(request[1])
             or version("pymobiledevice3") != "11.68.0"):
         return 1
-    asyncio.run(_serve(request[1]))
+    if request[0] == "frontmost":
+        print(json.dumps(asyncio.run(_frontmost(request[1]))))
+    else:
+        asyncio.run(_serve(request[1]))
     return 0
 
 

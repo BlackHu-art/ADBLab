@@ -8630,5 +8630,129 @@ Android 裝置管理、應用程式操作與診斷工作台</translation>
             <source>请检查 ADBLab 配置目录是否可写后重试。</source>
             <translation>請確認 ADBLab 設定目錄可寫入後再試。</translation>
         </message>
+        <message>
+            <source>实时日志</source>
+            <translation>即時日誌</translation>
+        </message>
+        <message>
+            <source>实时日志 - {value0}</source>
+            <translation>即時日誌 - {value0}</translation>
+        </message>
+        <message>
+            <source>查看 Android 和 iOS 设备的实时日志</source>
+            <translation>檢視 Android 和 iOS 裝置的即時日誌</translation>
+        </message>
+        <message>
+            <source>按进程、关键词和等级筛选设备日志</source>
+            <translation>按程序、關鍵字及級別篩選裝置日誌。</translation>
+        </message>
+        <message>
+            <source>进程</source>
+            <translation>程序</translation>
+        </message>
+        <message>
+            <source>进程名；留空显示全部日志</source>
+            <translation>程序名稱（留空顯示全部日誌）</translation>
+        </message>
+        <message>
+            <source>进程名过滤</source>
+            <translation>依程序名稱篩選</translation>
+        </message>
+        <message>
+            <source>输入完整进程名后按 Enter；清空后按 Enter 查看全部进程</source>
+            <translation>輸入完整程序名稱後按 Enter；清空後按 Enter 可查看所有程序。</translation>
+        </message>
+        <message>
+            <source>筛选关键词</source>
+            <translation>篩選關鍵字</translation>
+        </message>
+        <message>
+            <source>可调整进程名、关键词或日志等级。</source>
+            <translation>可調整程序名稱、關鍵字或日誌級別。</translation>
+        </message>
+        <message>
+            <source>请输入有效的进程名</source>
+            <translation>請輸入有效的程序名稱</translation>
+        </message>
+        <message>
+            <source>进程名无效</source>
+            <translation>程序名稱無效</translation>
+        </message>
+        <message>
+            <source>进程名无效，请输入进程名称后按 Enter</source>
+            <translation>請輸入有效的程序名稱後按 Enter</translation>
+        </message>
+        <message>
+            <source>请先勾选并连接当前设备</source>
+            <translation>請先連接並勾選此裝置</translation>
+        </message>
+        <message>
+            <source>正在筛选进程：{value0}</source>
+            <translation>正在篩選程序：{value0}</translation>
+        </message>
+        <message>
+            <source>请安装 idevicesyslog，并确认 ADBLab 能找到该工具。</source>
+            <translation>請安裝 idevicesyslog，並確認 ADBLab 能找到此工具。</translation>
+        </message>
+        <message>
+            <source>请检查 USB 连接，在 iPhone 上解锁并信任此电脑后重试。</source>
+            <translation>請檢查 USB 連線，解鎖 iPhone 並信任此電腦後再試。</translation>
+        </message>
+        <message>
+            <source>正在采集</source>
+            <translation>正在擷取</translation>
+        </message>
+        <message>
+            <source>日志采集无法继续，请检查设备连接后重试</source>
+            <translation>日誌擷取已中止，請檢查裝置連線後再試</translation>
+        </message>
+        <message>
+            <source>前台查询不可用，请检查 iOS 开发工具或从列表选择应用。</source>
+            <translation>無法查詢前台應用程式，請檢查 iOS 開發工具或從清單選擇應用程式。</translation>
+        </message>
+        <message>
+            <source>搜索应用名称、标识或进程名</source>
+            <translation>搜尋應用程式名稱、識別碼或程序名稱</translation>
+        </message>
+        <message>
+            <source>未找到可筛选的应用</source>
+            <translation>找不到可篩選的應用程式</translation>
+        </message>
+        <message>
+            <source>未能读取设备应用，请检查 USB 连接及设备信任状态。</source>
+            <translation>無法讀取裝置上的應用程式，請檢查 USB 連線及裝置信任狀態。</translation>
+        </message>
+        <message>
+            <source>正在读取已安装应用…</source>
+            <translation>正在讀取已安裝的應用程式…</translation>
+        </message>
+        <message>
+            <source>没有匹配的应用</source>
+            <translation>沒有符合的應用程式</translation>
+        </message>
+        <message>
+            <source>缺少 ideviceinstaller，请安装后重试。</source>
+            <translation>缺少 ideviceinstaller，請安裝後重試。</translation>
+        </message>
+        <message>
+            <source>获取 iOS 前台应用的进程名并筛选日志</source>
+            <translation>按此 iOS 裝置的前台應用程式篩選日誌</translation>
+        </message>
+        <message>
+            <source>请先在设备上打开目标应用，再获取当前应用。</source>
+            <translation>請先在裝置上開啟目標應用程式，再取得目前的應用程式。</translation>
+        </message>
+        <message>
+            <source>选择应用</source>
+            <translation>選擇應用程式</translation>
+        </message>
+        <message>
+            <source>选择应用后按其进程名筛选日志</source>
+            <translation>選擇應用程式後，按其程序名稱篩選日誌</translation>
+        </message>
+        <message>
+            <source>选择应用或输入进程名</source>
+            <translation>選擇應用程式或輸入程序名稱</translation>
+        </message>
     </context>
 </TS>

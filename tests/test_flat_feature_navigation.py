@@ -52,7 +52,7 @@ def frame(qt_application):
         ("apps", "overview", "appsPage", "应用与诊断"),
         ("apps", "media", "screenshotsPage", "截图与屏幕"),
         ("system", "overview", "systemPage", "系统工具"),
-        ("system", "logcat", "logcatPage", "实时 Logcat"),
+        ("system", "logcat", "logcatPage", "实时日志"),
         ("system", "performance", "performancePage", "性能采集"),
     ),
 )
@@ -263,7 +263,7 @@ def test_screen_tools_share_screenshot_page_without_requiring_a_device(frame, tm
 
 
 def test_text_input_stays_in_diagnostics_across_screenshot_recreation(frame, qt_application):
-    """发送文本留在应用诊断页；截图页清除和重开不丢输入、不重复发送。"""
+    """发送文本留在应用诊断页，截图库释放和重建时仍保留输入和信号。"""
     apps = frame.left_panel._apps_tab
     daily = apps.category_stack.page("daily")
     frame._on_devices_updated(["device-a"])
@@ -285,8 +285,11 @@ def test_text_input_stays_in_diagnostics_across_screenshot_recreation(frame, qt_
         assert not page.isAncestorOf(apps.email_text_sender)
         assert not page.isAncestorOf(apps.btn_send_text)
         assert page.isAncestorOf(apps.btn_screenshot)
-        host.close_current_session()
+        assert host.registry.request_dispose(host.registry.current_key, "test")
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert not isValid(page)
+        assert apps.text_screen_tools.parentWidget() is apps.text_screen_tools_parking
+        assert apps.text_screen_tools.isHidden()
         assert isValid(apps.email_text_sender)
         assert apps.email_text_sender.text() == "hello input"
     frame.navigationInterface.widget("appsPage").click()
@@ -366,9 +369,9 @@ def test_recording_partial_retry_does_not_replace_another_inflight_download(reco
 
 
 def test_screen_tools_follow_batch_selection_and_preserve_recording_targets_after_clear(
-    frame, qt_application,
+    frame, tmp_path,
 ):
-    """清除截图只重建图片页；原录屏批次、输入和一次性信号连接继续有效。"""
+    """原地清空图库后仍可停止原批次录屏，并继续向新勾选的设备发送操作。"""
     frame._on_devices_updated(["device-a", "device-b"])
     frame._global_device_bar.selection_requested.emit(["device-a", "device-b"])
     frame.navigationInterface.widget("screenshotsPage").click()
@@ -395,22 +398,21 @@ def test_screen_tools_follow_batch_selection_and_preserve_recording_targets_afte
     assert apps.btn_stop_record.isEnabled()
     original_page = host.stack.currentWidget()
     key = host.registry.current_key
-    host.close_current_session()
-    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-    assert host.registry.get(key) is None
-    assert not isValid(original_page)
-    assert all(isValid(widget) for widget in controls)
-    assert apps.text_screen_tools.parentWidget() is apps.text_screen_tools_parking
-    assert apps.text_screen_tools.isHidden()
-    assert not apps.text_screen_tools.headerView.isHidden()
+    path = tmp_path / "capture.png"
+    pixmap = QPixmap(8, 8)
+    pixmap.fill(Qt.GlobalColor.green)
+    assert pixmap.save(str(path))
+    original_page.receive_payload([str(path)])
+    wait_for_screenshot(original_page)
+    original_page._clear_results_action.trigger()
+    assert host.stack.currentWidget() is host.registry.get(key) is original_page
+    assert original_page.image_paths == () and path.is_file()
+    assert all(original_page.isAncestorOf(widget) for widget in controls)
     assert apps._recording_batch_id == batch_id
 
     frame._global_device_bar.selection_requested.emit([])
-    frame.navigationInterface.widget("screenshotsPage").click()
     page = host.stack.currentWidget()
-    assert isinstance(page, ScreenshotPage)
-    assert page.image_paths == ()
-    assert all(page.isAncestorOf(widget) for widget in controls)
+    assert page is original_page
     assert apps.category_stack.page("daily").isAncestorOf(apps.email_text_sender)
     assert not page.isAncestorOf(apps.btn_send_text)
     assert apps.text_screen_tools.headerView.isHidden()

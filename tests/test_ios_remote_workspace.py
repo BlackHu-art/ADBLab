@@ -1,8 +1,13 @@
 """主窗展示同一份 USB 和 ADB 列表；苹果设备投屏选择与 ADB 操作目标独立。"""
 
-import pytest
-from PySide6.QtTest import QTest
+import sys
 
+import pytest
+from PySide6.QtCore import QCoreApplication, QEvent, Qt
+from PySide6.QtTest import QTest
+from shiboken6 import isValid
+
+from gui.features.logcat.ios_worker import IOSLogWorker
 from services.devices.ios_discovery import IOSDiscoverySnapshot, IOSUSBDevice
 from tests import test_global_device_context
 from tests.ui_geometry_helpers import mapped_rect, wait_for_stable_geometry, wait_until
@@ -87,3 +92,90 @@ def test_apple_usb_snapshot_before_entering_mirror_page_keeps_local_selection(fr
     restored = next(card for card in hub.device_cards if card.device_id == second_key)
     assert not restored.selection.isChecked()
     assert frame.left_panel.selected_devices == []
+
+
+def test_log_device_selection_reconnect_and_android_workspace_isolation(frame):
+    """实际顶部选择器只给日志页提供受信任的 iPhone，断连保留原会话。"""
+    iphone = IOSUSBDevice("a" * 40, "trusted", "日志测试机", "iPhone11,8", "18")
+    untrusted = IOSUSBDevice("b" * 40, "untrusted", "待信任手机", "iPhone", "17")
+    key = iphone.record()["ip"]
+    frame._on_devices_updated(["ios:5555"])
+    frame._on_ios_discovery(IOSDiscoverySnapshot("ready", (iphone, untrusted)))
+    frame._open_workspace_feature("system", "logcat")
+    bar = frame._global_device_bar
+    bar.open_picker()
+    picker = bar._picker
+    assert set(picker._rows) == {"ios:5555", key}
+    assert picker._rows[key].name_label.toolTip() == "iPhone XR"
+    picker._rows[key].check_box.click()
+    host = frame._workspace_feature_hosts["system"]
+    page = host.stack.currentWidget()
+    assert page.device_ip == key and page.ios_udid == iphone.udid and page._can_operate_device()
+    assert bar.targets_button.accessibleName().startswith("当前设备 · iPhone XR")
+    assert "iOS 18" in picker._rows[key].toolTip()
+    assert frame.left_panel.selected_devices == []
+    assert not frame.left_panel.remote_panel.ios_selection
+
+    frame._open_workspace_feature("system", "performance")
+    assert host.current_device_id != key
+    bar.open_picker()
+    assert set(bar._picker._rows) == {"ios:5555"}
+    assert not frame._open_workspace_feature("devices", "files", device_id=key)
+    frame._on_ios_discovery(IOSDiscoverySnapshot("ready"))
+    frame._open_workspace_feature("system", "logcat", device_id=key)
+    assert host.stack.currentWidget() is page and not page._can_operate_device()
+
+    frame._on_ios_discovery(IOSDiscoverySnapshot("ready", (iphone,)))
+    assert host.stack.currentWidget() is page and not page._can_operate_device()
+    bar.open_picker()
+    bar._picker._rows[key].check_box.click()
+    assert page._can_operate_device()
+
+
+def test_close_ios_log_from_device_row_waits_for_selection_in_logs(
+    frame, qt_application, monkeypatch,
+):
+    monkeypatch.setattr(IOSLogWorker, "_capture_command", lambda self: [
+        sys.executable, "-u", "-c", "import time; print('Dec 7 10:00:01 App[1] <Info>: test');"
+        "time.sleep(15)",
+    ])
+    phone = IOSUSBDevice("a" * 40, "trusted", "测试手机", "iPhone11,8", "18")
+    target = phone.record()["ip"]
+    snapshot = IOSDiscoverySnapshot("ready", (phone,))
+    frame.show()
+    frame._on_devices_updated(["pixel"])
+    frame._on_ios_discovery(snapshot)
+    frame._open_workspace_feature("system", "logcat", device_id="pixel")
+    host = frame._workspace_feature_hosts["system"]
+    android_key = host.registry.current_key
+    android_page = host.stack.currentWidget()
+    bar = frame._global_device_bar
+    bar.open_picker()
+    picker = bar._picker
+    picker._rows[target].check_box.click()
+    key = host.registry.current_key
+    page = host.stack.currentWidget()
+    page.start_action.trigger()
+    wait_until(qt_application, lambda: bool(page.entries))
+    assert picker.close_button.isVisible() and picker.close_button.isEnabled()
+
+    QTest.mouseClick(picker.close_button, Qt.MouseButton.LeftButton)
+    wait_until(qt_application, lambda: host.registry.get(key) is None)
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not isValid(page)
+    frame._on_ios_discovery(snapshot)
+    host.deactivate()
+    assert host.activate_route(host.pending_route)
+    assert frame.isVisible() and not frame._close_started
+    assert host.current_feature == "logcat" and host.current_device_id == ""
+    assert host.stack.currentWidget() is host.no_device_page
+    assert host.registry.current_key is None
+    assert host.registry.get(android_key) is android_page
+    assert not picker.close_button.isVisible()
+    assert not picker._rows[target].check_box.isChecked()
+
+    bar.open_picker()
+    picker._rows[target].check_box.click()
+    assert host.registry.current_key.generation == key.generation + 1
+    assert host.registry.current_key.device_id == target
+    assert host.stack.currentWidget().worker is None

@@ -82,7 +82,11 @@ def test_all_pages_device_selection_and_reopen_without_transient_windows(
         assert BaseStyles.current_theme() == theme
         frame._on_devices_updated(["demo-a", "demo-b"])
         routes = list(frame._workspace_navigation_keys)
-        assert len(routes) == 9
+        assert routes == [
+            ("devices", "overview"), ("devices", "files"),
+            ("apps", "manager"), ("apps", "overview"), ("apps", "media"),
+            ("system", "overview"), ("system", "logcat"), ("system", "performance"),
+        ]
 
         def select_device(device):
             bar = frame._global_device_bar
@@ -139,9 +143,11 @@ def test_all_pages_device_selection_and_reopen_without_transient_windows(
                 if feature == "media":
                     assert tools is not None
                 parking = first._device_tools_parking if tools is not None else None
-                if feature == "performance":
-                    # 性能页没有用户关闭按钮，单独验证真实资源释放后的重建。
+                if feature in {"performance", "media"}:
+                    # 非设备会话关闭入口的页面仍需验证宿主释放后的重建。
                     assert not host.close_session_button.isEnabled()
+                    host.close_current_session()
+                    assert host.registry.get(first_key) is first
                     host.registry.request_dispose(first_key, "test")
                 else:
                     assert host.close_session_button.isEnabled()
@@ -151,7 +157,12 @@ def test_all_pages_device_selection_and_reopen_without_transient_windows(
                     assert tools.parentWidget() is parking
                 QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
                 assert not isValid(first)
-                assert frame._open_workspace_feature(section, feature)
+                if feature in {"files", "manager", "logcat"}:
+                    assert host.current_feature == feature
+                    assert host.stack.currentWidget() is host.no_device_page
+                    select_device("demo-a")
+                else:
+                    assert frame._open_workspace_feature(section, feature)
                 qt_application.processEvents()
                 reopened = host.stack.currentWidget()
                 reopened_key = host.registry.current_key
@@ -692,7 +703,9 @@ def test_closing_inline_session_increments_generation(qt_application):
     first = host.stack.currentWidget()
 
     host.close_current_session()
-    host.open_feature("files")
+    assert host.current_feature == "files"
+    assert host.stack.currentWidget() is host.no_device_page
+    host.open_feature("files", preferred_device="device-1")
     second = host.stack.currentWidget()
 
     assert isinstance(first, _LifecyclePage)
@@ -707,13 +720,49 @@ def test_closed_offline_session_is_not_silently_recreated(qt_application):
     host.register_feature("files", "文件管理", FluentIcon.FOLDER, _LifecyclePage)
     host.set_device_context(["device-1"], ["device-1"])
     host.open_feature("files")
-    host.set_device_context([], [])
-
     host.close_current_session()
+    host.set_device_context([], [])
     host.open_feature("files")
 
     assert host.stack.currentWidget() is host.no_device_page
     assert all(key.device_id != "device-1" for key in host.registry.keys())
+
+
+@pytest.mark.parametrize("feature", ["files", "manager", "logcat"])
+def test_device_close_requires_checked_visible_session_and_stays_in_feature(
+    qt_application, feature,
+):
+    host = WorkspaceFeatureHost("devices", "概览", QWidget())
+    host.register_feature(feature, "功能", FluentIcon.FOLDER, _LifecyclePage)
+    host.set_device_context(["b"], ["a", "b"])
+    host.open_feature(feature, preferred_device="b")
+    other_key = host.registry.current_key
+    other_page = host.stack.currentWidget()
+    host.open_feature(feature, preferred_device="a")
+    key = host.registry.current_key
+    page = host.stack.currentWidget()
+
+    for selection, connected in (([], ["a", "b"]), (["b"], ["a", "b"]), (["a"], ["b"])):
+        host.set_device_context(selection, connected)
+        assert host.close_session_button.isHidden()
+        host.close_current_session()
+        assert host.registry.get(key) is page
+        assert page.dispose_reasons == []
+
+    host.set_device_context(["a"], ["a", "b"])
+    assert not host.close_session_button.isHidden()
+    host.close_current_session()
+    host.close_current_session()
+    host.set_device_context(["a"], ["a", "b"])
+    host.activate_route(WorkspaceRoute("devices", feature))
+    assert host.current_feature == feature
+    assert host.stack.currentWidget() is host.no_device_page
+    assert not host.close_session_button.isEnabled()
+    assert host.registry.current_key is None
+    assert host.registry.get(other_key) is other_page
+
+    host.open_feature(feature, preferred_device="a")
+    assert host.registry.current_key == FeatureSessionKey(feature, "a", key.generation + 1)
 
 
 def test_host_preserves_all_device_sessions_and_marks_offline_candidate(qt_application):
@@ -1000,7 +1049,7 @@ def test_async_disposal_cannot_reactivate_closing_session(qt_application):
     assert page.activations == [None]
     assert host.close_session_button.isEnabled() is False
     page.dispose_ready.emit(page.key)
-    host.open_feature("logcat")
+    host.open_feature("logcat", preferred_device="device-1")
     reopened = host.stack.currentWidget()
     assert isinstance(reopened, _LifecyclePage)
     assert reopened is not page

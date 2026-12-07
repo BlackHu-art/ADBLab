@@ -242,7 +242,11 @@ class ScreenshotViewerUI:
             )
         bar.moreButton.setToolTip(tr("More image actions"))
         bar.moreButton.setAccessibleName(tr("More image actions"))
-        # 右键单张删除保留独立动作，命令栏和更多菜单只暴露删除全部。
+        frame._clear_results_action = Action(FluentIcon.BROOM.icon(), tr("清除截图结果"), frame)
+        frame._clear_results_action.triggered.connect(frame.clear_results)
+        frame._command_icons.append((frame._clear_results_action, FluentIcon.BROOM))
+        bar.addHiddenAction(frame._clear_results_action)
+        # 单张文件删除仅从当前图片的右键菜单进入。
         frame._delete_action = Action(FluentIcon.DELETE.icon(), tr("Delete"), frame)
         frame._delete_action.setToolTip(tr("Delete screenshot"))
         frame._delete_action.triggered.connect(frame._delete_file)
