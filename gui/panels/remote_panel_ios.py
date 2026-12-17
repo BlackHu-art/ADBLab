@@ -11,6 +11,7 @@ from gui.i18n import tr
 from gui.session_tasks import SessionTaskSnapshot
 from gui.widgets.device_context_bar import DeviceRowOperation
 from gui.workers.ios_mirror import IOSMirrorBindings, IOSMirrorProcess
+from services.devices.device_capabilities import trusted_ios_target
 
 _USB_REENUMERATES = sys.platform == "win32"
 
@@ -77,17 +78,30 @@ class IOSMirrors(QObject):
                 self._numbers[key] = self._next_number
                 self._next_number += 1
         if state == "ready":
-            self.selection = tuple(key for key in self.selection if self.admitted(key))
+            self.selection = self.selected_targets()
             for device in self.sessions.keys() - self.records.keys():
                 self.stop(device)
         self._numbers = {key: n for key, n in self._numbers.items() if key in self.records
                          or (key in self.sessions and self.sessions[key].process is not None)}
         self.changed.emit()
 
+    def set_selection(self, devices: list[str]) -> None:
+        """失败时保留原选择，只有可信快照才可改写用户目标。"""
+        if self.discovery != "ready":
+            return
+        selected = tuple(dict.fromkeys(device for device in devices if self.admitted(device)))
+        if self.selection != selected:
+            self.selection = selected
+            self.changed.emit()
+
+    def selected_targets(self) -> tuple[str, ...]:
+        """批量启动和列表呈现使用相同的就绪设备。"""
+        return tuple(device for device in self.selection if self.admitted(device))
+
     def admitted(self, device: str) -> bool:
         record = self.records.get(device)
         return bool(self.discovery == "ready" and device in self._enumerated and record
-                    and record.get("udid") and record.get("trust") == "trusted")
+                    and trusted_ios_target(record))
 
     def labels(self) -> dict[str, str]:
         labels = {}
@@ -96,6 +110,20 @@ class IOSMirrors(QObject):
             name = record.get("name") or record.get("Model") or tr("Apple 设备")
             labels[device] = f"{number} · {name}"
         return labels
+
+    def request_operation(
+        self, device: str, action: str, operation: DeviceRowOperation, label: str,
+    ) -> None:
+        """复核最新行操作，已失选的运行中窗口仍可查看和停止。"""
+        if not operation.enabled:
+            return
+        if action == "stop" and operation.action in {"focus", "stop"}:
+            self.stop(device)
+        elif action == operation.action:
+            if action == "focus":
+                self.focus(device)
+            elif action in {"start", "retry"}:
+                self.start(device, label)
 
     def start(self, device: str, label: str) -> None:
         """按本次发现的 USB 身份启动；各代次的退出或晚到首帧只修改自己的会话。"""

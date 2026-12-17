@@ -422,7 +422,7 @@ def test_main_window_wires_settings_to_manual_check_without_startup_request(
     monkeypatch.setattr(AppSettings, "instance", classmethod(lambda _cls: settings))
     monkeypatch.setattr(DeviceStore, "get_full_devices_info", lambda _devices: [])
     monkeypatch.setattr(
-        "gui.main_frame.QtAppUpdate", lambda parent: QtAppUpdate(parent, manager=manager),
+        "gui.workspace_builder.QtAppUpdate", lambda parent: QtAppUpdate(parent, manager=manager),
     )
     window = build_main_frame(settings=settings)
     try:
@@ -478,7 +478,7 @@ def test_update_check_keeps_focus_and_theme_independent(
     monkeypatch.setattr(AppSettings, "instance", classmethod(lambda _cls: settings))
     monkeypatch.setattr(DeviceStore, "get_full_devices_info", lambda _devices: [])
     monkeypatch.setattr(
-        "gui.main_frame.QtAppUpdate", lambda parent: QtAppUpdate(parent, manager=manager),
+        "gui.workspace_builder.QtAppUpdate", lambda parent: QtAppUpdate(parent, manager=manager),
     )
     opened = []
     monkeypatch.setattr(

@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-11-09
+last_verified: 2026-12-17
 related: [ARCHITECTURE.md, MODULE_MAP.md, RISKS_AND_DEBT.md]
 ---
 
@@ -23,7 +23,7 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, RISKS_AND_DEBT.md]
 文件四种读写事务在`services/file_operations.py`，复用原命令/字节协议与注入执行器；Qt worker
 只适配信号和取消，TransferWorker继续拥有原长进程生命周期。新事务服务不反向导入worker或GUI。
 应用与文件页面直接导入 `gui/workers/` 的两个实现；旧 models worker 路径
-通过同模块别名兼容。worker 不导入 models/controllers/qfluentwidgets 或其它 GUI 模块，仍依赖
+通过同模块别名兼容。应用和文件 worker 不导入 models/controllers/qfluentwidgets 或其它 GUI 模块，仍依赖
 PySide6、执行基础设施及业务服务；gui/workers 和 gui/adapters 包根不聚合叶子。
 连续发现的 `_ScanThread` 与载荷位于 `gui/workers/device_discovery.py`，依赖执行基础设施，
 不导入其它 GUI 模块；MainFrame 保留实例生命周期与同对象旧导出。媒体 Controller 按截图、录屏和诊断
@@ -69,12 +69,22 @@ PySide6、执行基础设施及业务服务；gui/workers 和 gui/adapters 包�
 - 上游仓库默认分支是 PyQt5 变体，不能作为本项目 API 依据。历史 Gallery 页面改写及许可归属记录
   在根目录 `THIRD_PARTY_NOTICES.md`；该记录不构成运行时依赖。
 
+`services` 不导入 GUI、Qt、controllers 或 models。设备服务不依赖 `services.remote`。
+iOS 应用查询与镜像共用 `services/devices/ios_usbmux.py` 和 `ios_developer.py`，旧
+`services.remote.ios_native.usbmux` 保留同一模块的兼容入口。镜像专用的 HID、WDA 启动和触控仍在
+`services/remote/ios_native/`。分层与直接调用 subprocess 的静态检查见
+[架构约束测试](../../tests/test_architecture_contracts.py)。
+
 ## 外部系统与工具依赖
 
 | 外部依赖 | 用途 | 解析/调用位置 | 缺失行为 |
 | --- | --- | --- | --- |
-| ADB | 几乎所有设备操作 | `utils/adb_resolver.py` 解析或固定客户端，`services/adb_clients.py` 识别版本，CommandRunner/MobilePerf 执行；平台顺序、缓存与模式见 [ADB_FAST](../guides/ADB_FAST.md#客户端选择与执行模式) | 操作失败，由设置页提示未找到客户端，不阻止窗口启动；支持内置包的平台自检文件、权限和版本命令 |
-| scrcpy | 投屏和视频流 | `services/remote/scrcpy_service.py`、`utils/tool_manifest.py` | Remote 启动失败；工具准备和平台范围见 [构建指南](../guides/BUILD_AND_RUN.md#linux-本地开发) |
+| ADB | Android 设备操作 | `utils/adb_resolver.py` 解析或固定客户端，`services/adb_clients.py` 识别版本，CommandRunner/MobilePerf 执行；平台顺序、缓存与模式见 [ADB_FAST](../guides/ADB_FAST.md#客户端选择与执行模式) | 操作失败，由设置页提示未找到客户端，不阻止窗口启动；支持内置包的平台自检文件、权限和版本命令 |
+| scrcpy | Android 投屏和视频流 | `services/remote/scrcpy_service.py`、`utils/tool_manifest.py` | Remote 启动失败；工具准备和平台范围见 [构建指南](../guides/BUILD_AND_RUN.md#linux-本地开发) |
+| idevice_id、idevicepair、ideviceinfo | Apple USB 发现、信任与属性 | `services/devices/ios_discovery.py` | 区分无法枚举、未信任和属性缺失，Android 发现独立运行 |
+| idevicesyslog、ideviceinstaller | iOS 日志与应用列表 | `gui/features/logcat/ios_worker.py`、`services/devices/ios_apps.py` | 缺少应用列表工具时仍可手动输入进程名 |
+| Apple 开发服务、USBMux / WDA | 可选的输入和前台应用查询 | `services/devices/ios_developer.py`、`ios_usbmux.py` | 触控方式视设备与主机可用能力而定 |
+| macOS CoreMediaIO / AVFoundation，Windows 镜像驱动及 iPhoneMirror.Core.dll | 有线画面 | [iOS 使用指南](../guides/IOS_USB_MIRROR.md) | 缺少采集条件会影响镜像，日志不依赖采集驱动 |
 | Android device | 命令执行和数据源 | 各 ADB model | 返回 device not found/offline 等错误 |
 | AAPT2 / aapt | 本地 APK 元数据解析 | `utils/apk_tools.py`、`models/adb_app.py`；内置平台与兼容选择见 [APK 解析工具](../guides/BUILD_AND_RUN.md#apk-解析工具) | 返回工具缺失或解析失败，不影响其他设备功能 |
 | Java + `resources/chkbugreport-0.5-215.jar` | bugreport 转换 | `models/adb_testing.py` | 转换失败，但原始 bugreport 可能仍存在 |
@@ -90,6 +100,8 @@ ADBLab 不提供 HTTP/REST/WebSocket/RPC 服务。桌面 GUI 由 `main.py` 启�
 `main.py --self-check gui` 启动最小窗口检查 Qt 显示后端和事件循环。
 `--mobileperf-worker --config <path>` 运行性能采集子进程，`--startup-splash <server_name>`
 运行启动画面子进程，通过 `QLocalServer`/`QLocalSocket` 与主进程通信。
+`--ios-mirror-worker` 进入 `gui.workers.ios_mirror_preview.run_worker()`，与主窗口通过标准流交换控制和状态。
+打包自检不验证手机信任、驱动、采集授权或 WDA 是否可用。
 Windows 冻结程序需要隔离原生工具环境时，由 `core/native_process.py` 调用 `--adblab-native-launch`。
 这些进程入口的归属见[启动与组合根](ARCHITECTURE.md#启动与组合根)。
 

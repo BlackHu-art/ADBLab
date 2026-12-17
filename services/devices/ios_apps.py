@@ -10,10 +10,10 @@ from dataclasses import dataclass
 from xml.parsers.expat import ExpatError
 
 from core.exec import CommandRunner
+from services.devices.ios_developer import developer_worker_command
 from services.devices.ios_discovery import resolve_ios_tool
 from services.devices.ios_identity import normalize_udid
-from services.remote.ios_native.hid import developer_worker_command
-from services.remote.ios_native.usbmux import TouchError, wda_request
+from services.devices.ios_usbmux import TouchError, wda_request
 
 
 class IOSAppQueryError(Exception):

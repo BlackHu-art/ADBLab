@@ -2,7 +2,8 @@
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
 
-from services.devices.ios_discovery import discover_ios_devices
+from gui.adapters.thread_lifecycle import thread_active
+from services.devices.ios_discovery import IOSDiscoverySnapshot, discover_ios_devices
 
 
 class IOSDiscoveryThread(QThread):
@@ -10,8 +11,16 @@ class IOSDiscoveryThread(QThread):
 
     snapshot_ready = Signal(object)
 
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._previous: IOSDiscoverySnapshot | None = None
+
     def run(self) -> None:
-        snapshot = discover_ios_devices(self.isInterruptionRequested)
+        snapshot = discover_ios_devices(
+            self.isInterruptionRequested, previous=self._previous,
+            on_basic=self.snapshot_ready.emit,
+        )
+        self._previous = snapshot if snapshot.state == "ready" else None
         if not self.isInterruptionRequested() and snapshot.state != "cancelled":
             self.snapshot_ready.emit(snapshot)
 
@@ -55,6 +64,9 @@ class IOSDiscoveryMonitor(QObject):
             self.snapshot_ready.emit(snapshot)
 
     def _scan_finished(self) -> None:
+        if not self._closing and thread_active(self._worker):
+            QTimer.singleShot(20, self, self._scan_finished)
+            return
         self._inflight = False
         if self._pending:
             self._pending = False
@@ -73,4 +85,4 @@ class IOSDiscoveryMonitor(QObject):
 
     def is_running(self) -> bool:
         """返回原生线程运行状态，投递完成信号不代表已经退出。"""
-        return self._worker.isRunning()
+        return thread_active(self._worker)

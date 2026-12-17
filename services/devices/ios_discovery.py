@@ -8,7 +8,8 @@ import re
 import shutil
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import monotonic
 
@@ -167,6 +168,8 @@ def list_usb_udids(
 def discover_ios_devices(
     cancelled: Callable[[], bool] = lambda: False, *,
     resolve: Callable[[str], str | None] = resolve_ios_tool, run=CommandRunner.run,
+    previous: IOSDiscoverySnapshot | None = None,
+    on_basic: Callable[[IOSDiscoverySnapshot], None] | None = None,
 ) -> IOSDiscoverySnapshot:
     """限时执行 USB 发现和目标属性白名单查询；取消和损坏名单均不提交断连。"""
     if cancelled():
@@ -183,38 +186,63 @@ def discover_ios_devices(
     ids = _enumerate_usb(enumerator, cancelled, run)
     if ids is None:
         return IOSDiscoverySnapshot("cancelled" if cancelled() else "unavailable")
-    devices = []
-    for udid in ids.values():
+    if not ids:
+        return IOSDiscoverySnapshot("ready")
+
+    cached = {normalize_udid(d.udid): d for d in previous.devices} if previous else {}
+
+    def identify(udid: str) -> IOSUSBDevice | None:
+        if cancelled():
+            return None
+        trust = _trust_state(query([pairing, "-u", udid, "validate"]))
+        if trust != "trusted":
+            return IOSUSBDevice(udid, trust)
+        values: dict[str, str] = {}
+        for name, key in _BASIC_PROPERTIES.items():
+            if cancelled():
+                return None
+            result = query([info, "-s", "-u", udid, "-k", key])
+            value = result.output.strip() if result.success else ""
+            values[name] = value if value.isprintable() and len(value) <= 128 else ""
+        if values["model"] and not values["model"].startswith(("iPhone", "iPad")):
+            return None
+        old = cached.get(normalize_udid(udid))
+        if (old and old.trust == trust and old.model and old.version
+                and (old.model, old.version) == (values["model"], values["version"])):
+            # 新设备加入时保留其他行的原有布局，动态值在详情阶段整批替换。
+            return replace(old, udid=udid, name=values["name"])
+        return IOSUSBDevice(udid, trust, **values)
+
+    def enrich(device: IOSUSBDevice) -> IOSUSBDevice:
+        if device.trust != "trusted":
+            return device
+        udid = device.udid
+        deadline = monotonic() + _HARDWARE_BUDGET
+        values: dict[str, str] = {}
+        for name, (domain, key) in _HARDWARE_PROPERTIES.items():
+            # 只有机型与系统版本均匹配时才会传入缓存。动态属性失败必须清空。
+            if name in {"cpu_arch", "build_version"} and getattr(device, name):
+                continue
+            values[name] = ""
+            remaining = deadline - monotonic()
+            if remaining <= 0 or cancelled():
+                continue
+            scope = ["-u", udid, "-q", domain] if domain else ["-s", "-u", udid]
+            result = query([info, *scope, "-k", key], min(1.0, remaining))
+            value = result.output.strip() if result.success else ""
+            if value.isprintable() and len(value) <= 32 and not contains_udid(value):
+                values[name] = value
+        return replace(device, **values)
+
+    # 整轮名单确认后再发布，避免把尚未完成的设备误判为拔线。退出前等待本轮查询池。
+    with ThreadPoolExecutor(max_workers=min(len(ids), 3), thread_name_prefix="ios-usb") as pool:
+        devices = tuple(d for d in pool.map(identify, ids.values()) if d is not None)
         if cancelled():
             return IOSDiscoverySnapshot("cancelled")
-        trust = _trust_state(query([pairing, "-u", udid, "validate"]))
-        values: dict[str, str] = {}
-        if trust == "trusted":
-            for name, key in _BASIC_PROPERTIES.items():
-                if cancelled():
-                    return IOSDiscoverySnapshot("cancelled")
-                result = query([info, "-s", "-u", udid, "-k", key])
-                value = result.output.strip() if result.success else ""
-                usable = value.isprintable() and len(value) <= 128
-                values[name] = value if usable else ""
-            if values["model"] and not values["model"].startswith(("iPhone", "iPad")):
-                continue
-            # 扩展项共享每台设备的时间预算，慢服务不能拖住其他设备的信任与基础信息。
-            deadline = monotonic() + _HARDWARE_BUDGET
-            for name, (domain, key) in _HARDWARE_PROPERTIES.items():
-                if cancelled():
-                    return IOSDiscoverySnapshot("cancelled")
-                remaining = deadline - monotonic()
-                if remaining <= 0:
-                    break
-                # 电量和存储要求已配对的会话，简单查询只能用于根域的公开属性。
-                scope = ["-u", udid, "-q", domain] if domain else ["-s", "-u", udid]
-                result = query([info, *scope, "-k", key], min(1.0, remaining))
-                if result.success:
-                    value = result.output.strip()
-                    if value.isprintable() and len(value) <= 32 and not contains_udid(value):
-                        values[name] = value
-        devices.append(IOSUSBDevice(udid, trust, **values))
+        basic = IOSDiscoverySnapshot("ready", devices)
+        if on_basic and basic != previous and any(d.trust == "trusted" for d in devices):
+            on_basic(basic)
+        details = tuple(pool.map(enrich, devices))
     if cancelled():
         return IOSDiscoverySnapshot("cancelled")
-    return IOSDiscoverySnapshot("ready", tuple(devices))
+    return IOSDiscoverySnapshot("ready", details)

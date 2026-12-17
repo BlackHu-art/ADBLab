@@ -17,7 +17,7 @@ from xml.parsers.expat import ExpatError
 
 from core.exec import CommandRunner, ProcessRunner
 from services.devices.ios_identity import normalize_udid
-from services.remote.ios_native.usbmux import TouchError, wda_port_open, wda_request
+from services.devices.ios_usbmux import TouchError, wda_port_open, wda_request
 from utils.atomic_text import atomic_write_text
 from utils.user_data import user_data_root
 

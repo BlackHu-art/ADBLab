@@ -931,3 +931,36 @@ def test_app_manager_offline_state_keeps_cached_content_and_blocks_new_adb_work(
     finally:
         page.close()
         app.processEvents()
+
+
+def test_dispose_keeps_finished_worker_until_native_join(qt_application):
+    """finished 比原生收尾更早时保留页面和线程，仅在确认退出后释放。"""
+    from PySide6.QtCore import QThread
+
+    from tests.ui_geometry_helpers import wait_until
+
+    class JoiningWorker(QThread):
+        joined = False
+
+        def wait(self, timeout=0):
+            assert timeout == 0
+            return self.joined
+
+        def abort(self):
+            self.requestInterruption()
+
+    page = AppManagerPage(device_ip="test")
+    worker = JoiningWorker(page)
+    page._track_worker(worker)
+    emitted = []
+    page.dispose_ready.connect(lambda: emitted.append(True))
+    try:
+        assert not page.request_dispose("test")
+        page._prune_worker(worker)
+        assert worker in page._workers and not emitted
+        worker.joined = True
+        wait_until(qt_application, lambda: bool(emitted))
+        assert worker not in page._workers and emitted == [True]
+    finally:
+        worker.joined = True
+        page.close()

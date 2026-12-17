@@ -2,21 +2,18 @@
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import math
-import os
 import queue
 import subprocess
-import sys
+import sys as sys
 import threading
 import time
-from pathlib import Path
 
 from core.exec import ProcessRunner
+from services.devices import ios_developer
 from services.devices.ios_identity import normalize_udid
-from services.remote.ios_native.usbmux import TouchError
-from utils.resource_path import resource_path
+from services.devices.ios_usbmux import TouchError
 from utils.user_data import user_data_root
 
 _START_TIMEOUT = 5.0
@@ -25,22 +22,8 @@ _KEYBOARD_TIMEOUT = 3.5
 
 
 def developer_worker_command() -> list[str] | None:
-    """只采用明确配置、应用专用环境或当前源码解释器，避免从 PATH 启动同名程序。"""
-    if sys.platform not in {"darwin", "win32"}:
-        return None
-    external = os.environ.get("ADBLAB_IOS_HID_PYTHON")
-    if external:
-        python = Path(external)
-    else:
-        venv = user_data_root() / "tools" / "ios-hid"
-        python = venv / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
-        if (not python.is_file() and not getattr(sys, "frozen", False)
-                and importlib.util.find_spec("pymobiledevice3") is not None):
-            python = Path(sys.executable)
-    worker = Path(resource_path("services/remote/ios_native/hid_worker.py"))
-    if not python.is_absolute() or not python.is_file() or not worker.is_file():
-        return None
-    return [str(python), "-I", "-u", str(worker)]
+    """沿用旧版 HID 的本地目录替换入口，解析规则由设备层维护。"""
+    return ios_developer.developer_worker_command(data_root=user_data_root)
 
 
 class HIDTouchSession:

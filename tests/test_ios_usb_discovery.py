@@ -121,7 +121,7 @@ def test_scan_stop_waits_for_inflight_and_no_snapshot_after_shutdown(monkeypatch
     entered = Event()
     release = Event()
 
-    def query(cancelled):
+    def query(cancelled, **_options):
         entered.set()
         release.wait(2)
         assert cancelled()

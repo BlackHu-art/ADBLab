@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-07
+last_verified: 2026-12-17
 related: [MODULE_MAP.md, DATA_FLOW.md, ARCHITECTURE.md, UI_IMPLEMENTATION.md]
 ---
 
@@ -44,8 +44,8 @@ related: [MODULE_MAP.md, DATA_FLOW.md, ARCHITECTURE.md, UI_IMPLEMENTATION.md]
 
 ### Workspace 路由目录
 
-下表是 Workspace 可见路由的单一事实来源，注册入口为
-[MainFrame 的 Workspace 构建](../../gui/main_frame.py)。首页、设置、任务中心和设备列表不显示
+下表记录 Workspace 可见路由。[路由定义](../../gui/workspace_router.py)提供导航项与兼容别名，
+[工作区构建器](../../gui/workspace_builder.py)将它们注册到主窗口。首页、设置、任务中心和设备列表不显示
 顶部设备栏；连接、刷新和断开所选设备集中在设备列表工具栏。设备信息随发现查询自动更新，
 在设备卡片中展开查看。功能页的单选、多选、关闭入口及设备显示归属统一见
 [操作反馈指南](../guides/OPERATION_RESULTS.md#统一操作设备入口)。

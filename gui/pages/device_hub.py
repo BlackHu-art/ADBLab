@@ -45,6 +45,7 @@ from gui.styles.fluent import apply_focus_indicator, apply_label_role
 from gui.styles.icon_loader import DEVICE_ICON, ResourceIcon
 from gui.widgets.device_context_bar import DeviceRowOperation
 from gui.widgets.frame_animation import FrameAnimation
+from services.devices.device_capabilities import ios_selectable
 
 
 def _metadata_text(value: object) -> str:
@@ -481,9 +482,7 @@ class _DeviceCard(QWidget):
         self._selected = selected
         name = _overview_device_name(self.device_id, metadata)
         self._device_name = name
-        display = f"{number} · {name}" if number else name
-        self.setAccessibleName(display)
-        self.name_label.setText(display)
+        self._set_display_name(number)
         brand = _metadata_text(metadata.get("Brand"))
         if brand == "ADB" or self.device_id.casefold() in brand.casefold():
             brand = ""
@@ -534,7 +533,7 @@ class _DeviceCard(QWidget):
         connection = "USB" if ios else _connection_kind(self.device_id)
         status = f"{connection} · {connection_state}"
         selected_status = f"{status} · {tr('已选')}"
-        selectable = available and (not ios or metadata.get("trust") == "trusted")
+        selectable = available and (not ios or ios_selectable(state, metadata))
         # 同一设备的两种勾选态共用较长文案的预算，防止图标平移和设备名称反复省略。
         self.status_label.width_sample = selected_status if selectable else ""
         self.status_label.setText(selected_status if selected else status)
@@ -568,6 +567,29 @@ class _DeviceCard(QWidget):
         self._reflow()
         self.update()
 
+    def _set_display_name(self, number: str) -> None:
+        name = self._device_name
+        display = f"{number} · {name}" if number else name
+        self.setAccessibleName(display)
+        self.name_label.setText(display)
+
+    def update_number(self, number: str, operation: DeviceRowOperation | None) -> None:
+        """其他设备更名引起同名编号变化时，仅同步标题及关联的辅助文案。"""
+        self._set_display_name(number)
+        self._sync_mirror_descriptions(operation.detail if operation else "")
+        self._reflow()
+
+    def _sync_mirror_descriptions(self, detail: str) -> None:
+        self.remote_button.setAccessibleName(
+            f"{self.remote_button.text()} · {self.accessibleName()}"
+        )
+        self.remote_button.setToolTip(detail or (
+            tr("请先勾选这台设备") if self.selection.isEnabled() and not self._selected
+            and self._mirror_action in {"start", "retry"} else self.remote_button.accessibleName()
+        ))
+        self.stop_button.setAccessibleName(f"{tr('停止投屏')} · {self.accessibleName()}")
+        self.stop_button.setToolTip(self.stop_button.accessibleName())
+
     def _set_mirror_operation(
         self, operation: DeviceRowOperation | None, can_start: bool,
     ) -> None:
@@ -585,16 +607,10 @@ class _DeviceCard(QWidget):
         )
         self.remote_button.setIcon(ResourceIcon(icon))
         self.remote_button.setText(text)
-        self.remote_button.setAccessibleName(f"{text} · {self.accessibleName()}")
         detail = operation.detail if operation else ""
-        self.remote_button.setToolTip(detail or (
-            tr("请先勾选这台设备") if self.selection.isEnabled() and not self._selected
-            and action in {"start", "retry"} else self.remote_button.accessibleName()
-        ))
+        self._sync_mirror_descriptions(detail)
         self.stop_button.setVisible(self._ios and action == "focus")
         self.stop_button.setEnabled(self._ios and action == "focus" and enabled)
-        self.stop_button.setAccessibleName(f"{tr('停止投屏')} · {self.accessibleName()}")
-        self.stop_button.setToolTip(self.stop_button.accessibleName())
         status = operation.status if operation else ""
         self.mirror_status.setText(status)
         self.mirror_status.setVisible(bool(status and status != tr("待启动")))
@@ -1312,6 +1328,9 @@ class DeviceHubPage(QWidget):
             signature = (meta, selected, state, locked, operation, number)
             if previous != signature:
                 self._card_signatures[device] = signature
+                if previous is not None and previous[:-1] == signature[:-1]:
+                    card.update_number(number, operation)
+                    continue
                 card.set_snapshot(meta, selected, state, selection_locked=locked,
                                   operation=operation, number=number)
 
@@ -1349,8 +1368,8 @@ class DeviceHubPage(QWidget):
         if self._mirror_selection_locked:
             return
         if device_id in self._ios_metadata:
-            if (self._ios_selection_locked or self._ios_state != "ready"
-                    or self._ios_metadata[device_id].get("trust") != "trusted"):
+            if (self._ios_selection_locked
+                    or not ios_selectable(self._ios_state, self._ios_metadata[device_id])):
                 return
             selected = [device for device in self._ios_selected if device != device_id]
             if checked:

@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-10-23
+last_verified: 2026-12-17
 related: [PROJECT_OVERVIEW.md, ARCHITECTURE.md, BUSINESS_FLOW.md]
 ---
 
@@ -17,7 +17,8 @@ related: [PROJECT_OVERVIEW.md, ARCHITECTURE.md, BUSINESS_FLOW.md]
 | MainFrame | 主窗口和 GUI 组合根 | `gui/main_frame.py::MainFrame` |
 | 应用翻译资源 | 以 Qt `.qm` 词库保存并内嵌在 Python 资源模块中的界面译文 | `gui/i18n.py`；生成与验证见 [构建指南](../guides/BUILD_AND_RUN.md) |
 | SidePanel | 持有业务概览面板和共享设备状态的兼容门面 | `gui/panels/side_panel.py::SidePanel` |
-| DeviceContext | SidePanel 拥有的纯 Python 设备状态；保存发现列表、稳定展示顺序、勾选及发现状态，输出不可变快照 | `services/devices/device_context.py::DeviceContext` |
+| DeviceContext | SidePanel 拥有的纯 Python Android 设备状态；保存发现列表、稳定展示顺序、勾选及发现状态，输出不可变快照 | `services/devices/device_context.py::DeviceContext` |
+| DeviceContextSnapshot | 当前功能的不可变快照。日志可合并两个平台的目标，`unconfirmed_devices` 保留暂不可选的设备行 | `services/devices/device_context.py`、`services/devices/device_catalog.py` |
 | DeviceManager | 隐藏的原设备面板控制器；向共享 DeviceContext 提交选择并投影列表，不拥有单设备会话 registry | `gui/panels/device_manager.py::DeviceManager` |
 | DeviceContextBar | 页面堆叠外的设备选择及会话控件；内部管理连接弹层，连接入口锚定设备概览 | `gui/widgets/device_context_bar.py::DeviceContextBar` |
 | DeviceHubPage | 设备概览与工作流入口，只显示发现快照，不持有独立选择或设备命令 | `gui/pages/device_hub.py::DeviceHubPage` |
@@ -59,7 +60,7 @@ related: [PROJECT_OVERVIEW.md, ARCHITECTURE.md, BUSINESS_FLOW.md]
 | OperationMetadata | `async_command` 为 operation 调用组装的信封：operation/unit/task/target 身份、预期 artifact、owner/generation token | `services/tasks/envelope.py` |
 | InstallBatchUseCase | 安装批次 start/complete/fail/cancel/retry、部分失败与失败项重试状态机 | `services/apps/install_batch.py` |
 | ResponsiveCoordinator | 响应式布局的度量、重排和溢出收敛入口 | `gui/widgets/responsive_coordinator.py` |
-| Remote | 左侧“远程控制”的 scrcpy 多设备投屏与 ADB 输入广播；镜像进程保留启动目标，停止不改向当前勾选 | `gui/panels/remote_panel.py`、`services/remote/` |
+| Remote | 设备列表中的投屏功能，含 Android scrcpy 和 iOS USB 镜像；镜像进程保留启动目标，停止不改向当前勾选 | `gui/panels/remote_panel.py`、`services/remote/` |
 | MobilePerf | 随项目移植的 Android 性能采集内核 | `mobileperf/` |
 | MobilePerfRunner | GUI 到 MobilePerf 子进程的适配器 | `services/mobileperf_runner.py` |
 | MobilePerfRunConfig | 运行参数数据类，可写临时 config | `services/mobileperf_runner.py` |

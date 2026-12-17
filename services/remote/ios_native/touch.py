@@ -15,9 +15,9 @@ from typing import TypeGuard
 from uuid import UUID
 
 from services.devices.ios_identity import normalize_udid
+from services.devices.ios_usbmux import TouchError as TouchError
+from services.devices.ios_usbmux import wda_request as _request
 from services.remote.ios_native.keyboard import KEY_USAGES, MAX_QUEUED_KEYS, valid_text
-from services.remote.ios_native.usbmux import TouchError as TouchError
-from services.remote.ios_native.usbmux import wda_request as _request
 from services.remote.ios_native.wda_gesture import WDAGesture
 from services.remote.ios_native.wda_runner import PreparedWDARunner
 from utils.user_data import user_data_root

@@ -335,6 +335,7 @@ class DevicePicker(QWidget):
         super().__init__(parent)
         self._rendered_devices: tuple[str, ...] | None = None
         self._connected: tuple[str, ...] = ()
+        self._unconfirmed: tuple[str, ...] = ()
         self._labels: dict[str, str] = {}
         self._details: dict[str, dict[str, str]] = {}
         self._rows: dict[str, _DeviceRow] = {}
@@ -591,8 +592,10 @@ class DevicePicker(QWidget):
         names: dict[str, str] | None = None,
         *, labels: dict[str, str] | None = None,
         details: dict[str, dict[str, str]] | None = None,
+        unconfirmed: tuple[str, ...] = (),
     ) -> None:
         """只呈现共享候选及必要的离线当前会话，不采集额外设备信息。"""
+        self._unconfirmed = unconfirmed
         self._selected = tuple(selected)
         if self._single_selection:
             self._selected = self._selected[:1]
@@ -640,7 +643,7 @@ class DevicePicker(QWidget):
             self._rendered_devices = devices
             _apply_popup_fonts(self)
         for device, row in self._rows.items():
-            connected = device in self._connected
+            connected = device in self._connected and device not in self._unconfirmed
             selectable = (connected and not self._selection_locked
                           and not self._operation_selection_locked)
             item = row.item
@@ -675,6 +678,7 @@ class DevicePicker(QWidget):
             row.version_label.set_full_text(version_text)
             row.connection_label.set_full_text(connection)
             row.status_label.setText(
+                tr("连接待确认") if device in self._unconfirmed else
                 tr("离线") if not connected else tr("当前")
                 if self._single_selection and device == current else ""
             )
@@ -1108,6 +1112,7 @@ class DeviceContextBar(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._selected: tuple[str, ...] = ()
         self._connected: tuple[str, ...] = ()
+        self._unconfirmed: tuple[str, ...] = ()
         self._picker: DevicePicker | None = None
         self._selector_reveal: _DevicePickerReveal | None = None
         self._selector_open = False
@@ -1237,22 +1242,32 @@ class DeviceContextBar(QWidget):
                 # 原生窗口延迟重设旧色板时仍保持内容区使用当前应用主题。
                 self.setPalette(application.palette())
 
-    def set_context(self, selected: Iterable[str], connected: Iterable[str], state: str) -> None:
+    def set_context(
+        self, selected: Iterable[str], connected: Iterable[str], state: str, *,
+        unconfirmed: tuple[str, ...] = (),
+    ) -> None:
+        """保持缓存行位置，独立刷新各平台的操作资格。"""
         chosen, online = tuple(dict.fromkeys(selected)), tuple(dict.fromkeys(connected))
-        if (chosen, online, state) == (self._selected, self._connected, self._discovery_state):
+        if (chosen, online, state, unconfirmed) == (
+            self._selected, self._connected, self._discovery_state, self._unconfirmed,
+        ):
             return
+        self._unconfirmed = unconfirmed
         self._discovery_state = state
         self._selected = chosen
         self._connected = online
         for device in self._connected:
             self.device_label(device)
+        confirmed = len(set(online).difference(unconfirmed))
+        summary = tr("连接待确认") if online else tr("未发现设备")
+        if confirmed:
+            summary = tr("在线 {count} 台").format(count=confirmed)
         text = {"scanning": tr("正在扫描"), "unavailable": tr("ADB 暂不可用")}.get(
-            state, tr("在线 {count} 台").format(count=len(self._connected))
-            if self._connected else tr("未发现设备")
+            state, summary,
         )
         self.status_label.setText(text)
         status_color = {"scanning": "LOG_INFO", "unavailable": "LOG_WARNING"}.get(
-            state, "LOG_SUCCESS" if self._connected else "TEXT_SECONDARY"
+            state, "LOG_SUCCESS" if confirmed else "TEXT_SECONDARY"
         )
         self.status_label.setTextColor(
             QColor(BaseStyles.color_for("Light", status_color)),
@@ -1389,7 +1404,7 @@ class DeviceContextBar(QWidget):
                     self._picker_selection(), self._connected,
                     names={device: self.device_display_name(device)
                            for device in self._device_numbers},
-                    details=self._device_details,
+                    details=self._device_details, unconfirmed=self._unconfirmed,
                 )
                 self._picker.set_close_context(self._close_action, scope=self._close_scope)
                 self._picker.set_discovery_state(self._discovery_state)
@@ -1501,13 +1516,16 @@ class DeviceContextBar(QWidget):
         target = str(self.session_combo.currentData() or "")
         blocker = QSignalBlocker(self.session_target)
         self.session_target.setChecked(bool(target and target in self._selected))
-        self.session_target.setEnabled(bool(target and target in self._connected))
+        self.session_target.setEnabled(bool(
+            target and target in self._connected and target not in self._unconfirmed
+        ))
         del blocker
 
     def _toggle_session_target(self, checked: bool) -> None:
         """明确勾选仅更新当前设备归属，保留其他操作目标和已有会话。"""
         target = str(self.session_combo.currentData() or "")
-        if not target or target not in self._connected or self._operation_selection_locked:
+        if (not target or target not in self._connected or target in self._unconfirmed
+                or self._operation_selection_locked):
             return
         selected = [device for device in self._selected if device != target]
         if checked:

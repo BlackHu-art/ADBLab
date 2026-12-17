@@ -15,13 +15,16 @@
 - 测试主要使用 monkeypatch、临时目录和轻量 fake/stub，不默认连接真实 Android 设备。
 - `ui` 与 `integration` marker 以 `tests/conftest.py` 的集中登记为主：`_UI_TEST_FILES` 标记整份
   Qt 测试文件，`_UI_TEST_FUNCTIONS` 标记混合文件中的 Qt 节点，`_INTEGRATION_TEST_FILES` 标记集成文件；
+  收集时也根据 `_QT_FIXTURES` 自动给直接或间接依赖 Qt 夹具的节点加上 `ui`，保留 `integration` 标记。
   少数文件在文件内就地 `pytestmark` 或函数级 `@pytest.mark` 标注；新增 Qt 测试文件时同步登记，
   混合文件按节点标记 Qt 用例，不能因为文件名像纯逻辑就漏标。
   `unit` marker 已注册但尚未系统分配，不能把 `not ui` 等同为显式 unit 集。
 - `not ui` 只改变测试选择，不承诺完全不导入 Qt：全集收集及部分 Controller 模块仍会导入 Qt。
   `test_test_collection.py` 另以禁止 Qt 导入的子进程验证明确的纯逻辑集合，并验证纯逻辑与 Qt
   用例交替执行时的界面、归档存储隔离。显式依赖 `qt_application`、`isolated_ui_state` 或其 probe
-  的用例即使没有 `ui` marker，也会启用完整 Qt 清理。
+  的用例会启用完整 Qt 清理。iOS 自动扫描隔离和背景图替换只在 Qt 夹具内设置。
+- `test_architecture_contracts.py` 核对服务层导入、外部进程启动位置和入口参数文档。
+  `test_flat_feature_navigation.py` 对照实际挂载的业务路由与[路由表](../project-knowledge/BUSINESS_FLOW.md#workspace-路由目录)。
 
 ## 测试域
 

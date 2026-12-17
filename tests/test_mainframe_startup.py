@@ -343,7 +343,7 @@ def test_stage_failure_preserves_exception_and_cleans_partial_children(
         leaked.extend((child, timer))
         raise ValueError("synthetic settings failure")
 
-    monkeypatch.setattr("gui.main_frame.SettingsPage", broken_settings)
+    monkeypatch.setattr("gui.workspace_builder.SettingsPage", broken_settings)
     for position in (position for position in STARTUP_POSITIONS if position < 82):
         assert frame.advance_startup() == position
     with pytest.raises(ValueError, match="synthetic settings failure"):
@@ -371,7 +371,7 @@ def test_auxiliary_pages_yield_between_construction_and_allow_cancellation(
     startup, qt_application, monkeypatch,
 ):
     """任务内容、外壳、设置和首页分别让出事件循环，后续页面不会抢先创建。"""
-    import gui.main_frame as module
+    import gui.workspace_builder as module
 
     events = []
     for name in ("TaskCenterPage", "GalleryPage", "SettingsPage", "HomePage"):
@@ -590,7 +590,7 @@ def test_task_page_is_owned_when_its_gallery_constructor_fails(
         unmounted.append(content)
         raise ValueError("synthetic gallery failure")
 
-    monkeypatch.setattr("gui.main_frame.GalleryPage", broken_gallery)
+    monkeypatch.setattr("gui.workspace_builder.GalleryPage", broken_gallery)
     with pytest.raises(ValueError, match="synthetic gallery failure"):
         frame.advance_startup()
     aborted = QSignalSpy(frame.startup_aborted)
@@ -609,7 +609,7 @@ def test_abort_waits_for_ios_scan_before_destroying_window(startup, qt_applicati
     release = threading.Event()
     cancelled_at_return = []
 
-    def scan(cancelled):
+    def scan(cancelled, **_options):
         entered.set()
         release.wait(3)
         cancelled_at_return.append(cancelled())

@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-11-07
+last_verified: 2026-12-17
 related: [BUSINESS_FLOW.md, DEPENDENCY_MAP.md, RISKS_AND_DEBT.md]
 ---
 
@@ -10,7 +10,8 @@ related: [BUSINESS_FLOW.md, DEPENDENCY_MAP.md, RISKS_AND_DEBT.md]
 
 | 数据对象 | 来源 | 转换/处理 | 存储/去向 | 生命周期 |
 | --- | --- | --- | --- | --- |
-| 设备标识与状态 | `adb devices`、用户输入的 IP:port | `utils.adb_targets` 校验；`ADBDevice` 只解析 `device` 状态行；SidePanel 统一提交 scanning/ready/empty/unavailable | DeviceManager、全局设备栏、设备概览/工作区上下文、Qt signals；属性缓存于 DeviceStore | 成功扫描才替换在线列表；查询失败保留旧快照；仅 IP 连接元数据跨会话保存 |
+| iOS USB 设备快照 | libimobiledevice | 重新确认信任，分阶段读属性 | 设备列表、投屏与日志页 | 窗口内存，公开展示不使用实际 USB 标识 |
+| Android 设备标识与状态 | `adb devices`、用户输入的 IP:port | `utils.adb_targets` 校验；`ADBDevice` 只解析 `device` 状态行；SidePanel 统一提交 scanning/ready/empty/unavailable | DeviceManager、全局设备栏、设备概览/工作区上下文、Qt signals；属性缓存于 DeviceStore | 成功扫描才替换在线列表；查询失败保留旧快照；仅 IP 连接元数据跨会话保存 |
 | `CommandResult` | subprocess 返回码/stdout/stderr/timeout | CommandRunner 规范化；model 转 dict；Controller handler 分派 | 日志、UI、批次状态 | 单次命令 |
 | 无线配对请求与续连快照 | 本轮随机二维码口令或用户六位码、已明确配对的 GUID | 固定客户端/环境与请求代次；秘密经 stdin，原始命令输出仅在服务内部解析；UI 只接收状态/原因 | 请求与 PNG 仅在内存；`PairedOnly` 续连快照只有 GUID 和原环境，不含口令 | 工作线程结束释放请求；取消、收起、离页、关窗或环境失效撤销续连；不将二维码、配对码或配对端口写入历史 |
 | AppSettings | 默认值、旧 resources JSON、用户设置及运行时 UI 更新 | 加载按白名单合并；加载/更新共用已知字段规范化；RLock 内更新、500ms 防抖、写锁后取最新快照并原子替换 | 用户配置 `app_settings.json` | 跨会话；批量更新只调度一次保存；运行时未知键不等于可跨重启保留的正式键 |
@@ -25,7 +26,7 @@ related: [BUSINESS_FLOW.md, DEPENDENCY_MAP.md, RISKS_AND_DEBT.md]
 | 应用图标 | 同一临时 DEX helper 读取原生 Drawable | service 校验有界 PNG 字节及同次渲染的元数据身份；GUI 线程解码并创建 QIcon；每批最多 12 个 | `AppManagerIcons` 的逐设备页面缓存，最多 512 项 | 只在当前页面会话；刷新隔离旧代次，元数据验证身份相同才复用图标；远端 helper 按本批次精确路径清理，不写主机图标缓存文件 |
 | 文件列表选择与当前项 | 当前目录表格的原始文件名、当前列和多选集合 | 成功交付目录列表后分批重建、排序并按名称恢复；完整构建后才提交快照 | File Explorer 页面的 Qt 选择模型与上一份完整快照；不持久化 | 归当前目录所有；刷新、导航及失败处理见 [文件管理流程](BUSINESS_FLOW.md#6-文件浏览与传输) |
 | 截图/录屏 | 设备 screencap/screenrecord | 截图二进制流写同目录临时文件，完整 PNG 解码后原子发布；录屏先拉取到目标同目录临时文件再原子发布，失败保留每设备一份原批次身份供重试（最多 64 份）；截图批次后台追加到既有媒体会话 | 用户保存目录、ScreenshotPage | 截图文件持续存在直到用户单张或全部删除，删除失败项保留；设备端录屏只在保存成功后删除，下载失败不删除；重试身份只存在于内存、不跨重启；页面数据持续到会话关闭 |
-| logcat/诊断 | adb logcat、bugreport、ANR | 过滤、批量渲染、安全 ZIP 解压、可选 JAR 转换 | UI 缓冲、txt/zip/目录 | UI 缓冲有上限；导出文件持久化 |
+| 实时日志与诊断 | adb logcat、idevicesyslog、bugreport、ANR | 过滤、批量渲染、安全 ZIP 解压、可选 JAR 转换 | UI 缓冲、txt/zip/目录 | UI 缓冲有上限；导出文件持久化 |
 | MobilePerf 配置 | PerformancePage | dataclass 校验/归一化、临时 config | 临时目录、worker 子进程环境 | 确认进程、reader 和清理义务全部释放后才清理；停止未确认时保留临时目录 |
 | MobilePerf 指标 | dumpsys/proc/SurfaceFlinger/流量等 | 多 monitor 采样、CSV、Report 汇总 | 结果目录 CSV/XLSX/设备信息/heapdump | 运行期间累积，结果持久化 |
 | `OperationMetadata` | Controller/use case 提交时构造 | `async_command` 组装信封，owner/generation token 校验响应归属与代次 | `command_finished(method, result)` 回 Controller；批次终态经 `InstallBatchUseCase` 汇总 | 单次操作；晚到/错代结果被丢弃 |
@@ -35,6 +36,21 @@ related: [BUSINESS_FLOW.md, DEPENDENCY_MAP.md, RISKS_AND_DEBT.md]
 | 运行时工具缓存 | PyInstaller onefile bundle | 按版本校验并复制，普通工具与 scrcpy 桥接使用不同校验深度，见下方文件型存储表 | 平台 cache 目录 `runtime/<version>` | 跨进程复用；开发/onedir 不复制 |
 
 ## 设备发现与元数据流
+
+### 设备目录与 Apple USB
+
+`IOSDiscoveryMonitor` 串行启动扫描，合并重复的手动刷新。每轮先枚举 USB 名单，最多并行查询三台设备，
+重新确认信任、名称、机型和系统版本。名单完整后，有受信任设备且信息变化时先交付基础快照，
+再交付硬件详情。两次都按枚举顺序发布，避免把慢设备当成已断开。相邻成功轮次中，同一受信任设备的
+机型和系统版本均非空且未变时复用 CPU 架构与构建号。电池和容量每轮重读，读取失败清空对应值。
+停止后封闭结果投递，等待本轮查询池退出。
+
+`device_catalog.ios_log_context()` 仅纳入具有有效目标的受信任记录。日志目标未指定时跟随概览勾选，
+明确清空时保留空选择。日志页通过 `combined_context()` 合并两个平台，对发现失败的平台保留缓存行，
+用 `DeviceContextSnapshot.unconfirmed_devices` 标出暂不可选的目标。设备栏只统计已确认在线的设备，提交入口再次核对目标。
+平台恢复后按成功名单更新，原会话的停止仍指向启动时的设备。Apple 选择不写入 Android 的批量目标。
+
+### Android 发现与缓存
 
 连续扫描线程及带代次的列表/状态载荷实现在 `gui/workers/device_discovery.py`。
 `gui/main_frame.py` 保留同一类对象的旧导出；MainFrame 继续拥有线程、连接信号、防抖和关闭，
@@ -75,7 +91,7 @@ sequenceDiagram
 手动刷新起止使旧代次失效，手动刷新在途时拒收连续扫描结果，避免旧快照覆盖较新的刷新。
 每次手动刷新另有唯一请求身份，成功、失败和提交异常都只结算一次；并发手动刷新只允许最新
 请求发布结果，旧请求先返回不能清除新请求的扫描状态。
-单台元数据返回只更新该设备卡片，拓扑和选择上下文不重复广播到全部页面。
+单台元数据返回只刷新该设备的完整快照。同名关系变化时同步其他卡的编号和辅助文案，拓扑和选择上下文不重复广播到全部页面。
 同拓扑并发刷新合并为一个活动任务及一次待处理刷新；概览和兼容补查共用截止时间与关闭信号。
 同一 Controller 的设备概览查询最多三台并行，不同拓扑代次共享并发额度；每台返回即发布，
 慢设备不阻塞其他设备的显示。批次拥有子查询池，父任务等待子池退出，关闭后排队项不再查询。
@@ -174,7 +190,7 @@ DeviceStore 使用持久化锁串行化加载与保存，内存状态由独立�
 | 旧设备元数据 | `resources/connected_devices.yaml` | 空映射占位（ADR-0006 清空当前种子文件中的设备标识） | DeviceStore 首次迁移 | 无用户文件时加载；空快照不写用户文件 | 当前种子不含设备记录；这一事实不等于日志、结果文件或 Git 历史已完成隐私审计 |
 | 启动失败诊断 | 用户数据根目录 `logs/startup-diagnostics.log` | 最近一次失败启动的阶段、耗时和错误类型；最多 200 条脱敏摘要 | `core/startup_diagnostics.py`、`main.py` | 退出时以临时文件和 `os.replace` 原子替换；写入失败保留原始启动异常 | 成功启动不覆盖上次失败；正常启动诊断复用现有 application-diagnostics 日志，不含启动器及 onefile 解包时间 |
 | 页面背景图 | 用户配置目录 `banner.png` | 首页和设置页共用的本地栅格图像 | [用户头图存储](../../utils/banner_image.py) | 导入 PNG、JPEG、BMP 或 WebP，源文件限 32 MiB、2400 万像素；按图像方向转正、等比缩至最长边 2560 像素，以 PNG 原子替换 | 只保存应用自己的副本；恢复默认时清理副本，文件缺失或损坏时显示内置图 |
-| App Manager 预设 | 用户选择的 JSON | name/author/description/selected_packages | `AppManagerPage._create_preset/_load_preset` | UTF-8 读写、结构校验和异常提示 | 无 schema；保存为直接覆盖，非原子写 |
+| App Manager 预设 | 用户选择的 JSON | name/author/description/selected_packages | `AppManagerPage._create_preset/_load_preset` | UTF-8 读写、结构校验和异常提示 | 无独立 schema，使用 `atomic_write_text` 原子替换 |
 | 测试结果与命名方案 | JSON；用户配置目录 `test_runs.json` | version=1、runs、presets；结果包含类型、包、可用版本与型号、起止时间、终态、参数和显式本地附件路径；参数顶层拒绝 `device_id`/`device_ip`/`serialnum`/`serial_number` 四个身份键 | `services/run_library.py`、`gui/run_library.py` | 实例内后台串行；跨进程锁内读取最新快照并应用单次操作；临时文件 + fsync + os.replace，成功后发布快照 | 最近 200 条结果、50 个方案、单文件 4 MiB、参数 16 KiB；损坏或未来版本只读保护；跨实例协调边界见下文；淘汰索引不删除产物 |
 | MobilePerf 临时配置 | 临时目录 `mobileperf_run.conf`，同目录 `mobileperf.stop`、`mobileperf.adb-mode` 与 `clients/` 归属记录 | INI sections/values；停止文件只作退出信号；模式文件仅为 auto/fast/native；归属记录保存本次进程身份与未释放远端义务 | `MobilePerfRunConfig.write_config`、`MobilePerfRunner`、`StartUp.parse_data_from_config`、`MobilePerfAdbExecutor`、`core.owned_process` | 每次运行独立临时目录；模式和客户端记录通过同目录临时文件原子发布 | 进程、reader、模式线程与清理义务确认释放后清理；停止未确认保留目录，详见 [进程归属](ARCHITECTURE.md#运行时并发模型)；配置包含设备/包/路径，模式不进入用户设置 |
 | MobilePerf 结果 | 用户结果目录 | CSV/XLSX/txt/log/heapdump | 各 monitor、`Report`、`StartUp.pull_*` | CSV 等文件独立写入；XLSX 完整关闭后原子发布，失败保留原报告 | 可能包含设备和业务敏感数据；无保留/加密策略 |

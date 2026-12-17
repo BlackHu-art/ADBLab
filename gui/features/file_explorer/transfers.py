@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
-from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
 from core.log_service import LogService
 from core.tasks.qt_supervisor import QtTaskSupervisor
@@ -68,8 +68,6 @@ class FileTransferCoordinator(QObject):
             method = getattr(worker, "is_active", None)
             if callable(method):
                 return bool(method())
-            if isinstance(worker, QThread):
-                return worker.isRunning() or not worker.wait(0)
             return QThreadGroupShutdownTask._running(worker)
         except RuntimeError:
             return False

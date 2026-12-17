@@ -248,6 +248,9 @@ def test_ui_fixture_dispatch_preserves_state_and_storage_between_test_kinds(tmp_
         "-q", "-p", "tests.conftest", "--confcutdir", str(tmp_path), str(probe),
     ])
     assert len(result["passed"]) == 4
+    marks = {node.split("::")[-1]: tags for node, tags in result["collected"].items()}
+    assert "ui" in marks["test_unmarked_indirect_fixture"]
+    assert "ui" not in marks["test_pure_before_ui"]
 
 
 def test_ui_fixture_keeps_preferences_and_late_theme_callbacks_inside_test_storage(tmp_path):
@@ -341,7 +344,7 @@ def test_registered_ui_functions_exist_and_carry_the_ui_marker(tmp_path):
 
     from tests.conftest import _INTEGRATION_TEST_FILES, _UI_TEST_FILES, _UI_TEST_FUNCTIONS
 
-    # 文件级名单相交时，elif 会静默吞掉 integration 标记，先在这里拦住。
+    # 人工登记的整文件分类仍应互斥，依赖 Qt 的集成节点另行补标。
     assert not set(_UI_TEST_FILES) & set(_INTEGRATION_TEST_FILES)
     targets = sorted(_UI_TEST_FUNCTIONS)
     collected = _run_pytest(

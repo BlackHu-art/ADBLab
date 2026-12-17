@@ -8,6 +8,7 @@ from PySide6.QtTest import QTest
 from shiboken6 import isValid
 
 from gui.features.logcat.ios_worker import IOSLogWorker
+from gui.i18n import tr
 from services.devices.ios_discovery import IOSDiscoverySnapshot, IOSUSBDevice
 from tests import test_global_device_context
 from tests.ui_geometry_helpers import mapped_rect, wait_for_stable_geometry, wait_until
@@ -179,3 +180,44 @@ def test_close_ios_log_from_device_row_waits_for_selection_in_logs(
     assert host.registry.current_key.generation == key.generation + 1
     assert host.registry.current_key.device_id == target
     assert host.stack.currentWidget().worker is None
+
+
+def test_log_picker_keeps_failed_platform_visible_but_rejects_new_selection(frame):
+    """单平台枚举失败不覆盖另一平台的选择，也不能让缓存行呈现假勾选。"""
+    phone = IOSUSBDevice("a" * 40, "trusted", "测试手机", "iPhone11,8", "18")
+    key = phone.record()["ip"]
+    ready = IOSDiscoverySnapshot("ready", (phone,))
+    frame._on_devices_updated(["android"])
+    frame._on_ios_discovery(ready)
+    frame._open_workspace_feature("system", "logcat")
+    bar = frame._global_device_bar
+    bar.open_picker()
+    picker = bar._picker
+    host = frame._workspace_feature_hosts["system"]
+    frame._on_ios_discovery(IOSDiscoverySnapshot("unavailable"))
+    apple = picker._rows[key].check_box
+    assert not apple.isEnabled()
+    assert bar.status_label.text() == tr("在线 {count} 台").format(count=1)
+    frame._select_operation_devices([key])
+    assert host.current_device_id != key
+    apple.click()
+    assert not apple.isChecked() and host.current_device_id != key
+    picker._rows["android"].check_box.click()
+    assert host.current_device_id == "android"
+
+    frame._on_ios_discovery(ready)
+    frame.left_panel.set_device_discovery_state("unavailable")
+    assert not picker._rows["android"].check_box.isEnabled()
+    assert bar.status_label.text() == tr("在线 {count} 台").format(count=1)
+    picker._rows[key].check_box.click()
+    assert host.current_device_id == key
+    page = host.stack.currentWidget()
+    assert page._can_operate_device()
+    frame._on_ios_discovery(IOSDiscoverySnapshot("tools_missing"))
+    assert host.stack.currentWidget() is page and not page._can_operate_device()
+    assert not picker._rows[key].check_box.isEnabled()
+    frame._on_ios_discovery(ready)
+    assert page._can_operate_device()
+    frame.left_panel.set_device_discovery_state("ready")
+    assert bar.status_label.text() == tr("在线 {count} 台").format(count=2)
+    assert picker._rows["android"].check_box.isEnabled()

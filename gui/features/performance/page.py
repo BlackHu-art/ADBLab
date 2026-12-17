@@ -30,6 +30,7 @@ from qfluentwidgets import (
 
 from core.settings_manager import AppSettings
 from core.tasks.supervision import ThreadedShutdownTask
+from gui.adapters.thread_lifecycle import thread_active
 from gui.dialogs.fluent_dialog import FluentMessageBox
 from gui.dialogs.lifecycle import (
     QThreadGroupShutdownTask,
@@ -629,10 +630,7 @@ class PerformancePage(QWidget):
     @staticmethod
     def _package_worker_active(worker: CurrentPackageWorker) -> bool:
         """finished 可能早于线程尾部清理，非阻塞 join 才能解除释放屏障。"""
-        try:
-            return worker.isRunning() or not worker.wait(0)
-        except RuntimeError:
-            return False
+        return thread_active(worker)
 
     def build_config(self) -> MobilePerfRunConfig:
         """从表单冻结一次运行配置；保存路径会追加当前设备标记。

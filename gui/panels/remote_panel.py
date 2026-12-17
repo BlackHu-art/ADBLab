@@ -507,13 +507,8 @@ class RemotePanel(BasePanel):
 
     def set_ios_selection(self, devices: list[str]) -> None:
         """只接受已信任的在线 USB 设备，准备或停止期间保留原选择。"""
-        ios = self._ios_mirrors
-        if self._closing or self.is_mirror_selection_locked() or ios.discovery != "ready":
-            return
-        selected = tuple(dict.fromkeys(device for device in devices if ios.admitted(device)))
-        if ios.selection != selected:
-            ios.selection = selected
-            self._refresh_ios_mirrors()
+        if not self._closing and not self.is_mirror_selection_locked():
+            self._ios_mirrors.set_selection(devices)
 
     def _sync_android_settings_visibility(self) -> None:
         """按在线平台显示设置，勾选操作保留当前展开状态和列表位置。"""
@@ -914,15 +909,8 @@ class RemotePanel(BasePanel):
         operation = self.device_operations().get(device)
         ios = self._ios_mirrors
         if device in ios.records or device in ios.sessions:
-            if self._closing or operation is None:
-                return
-            if action == "stop" and operation.action in {"focus", "stop"} and operation.enabled:
-                ios.stop(device)
-            elif action == operation.action and operation.enabled:
-                if action == "focus":
-                    ios.focus(device)
-                elif action in {"start", "retry"}:
-                    ios.start(device, self._mirror_device_name(device))
+            if not self._closing and operation is not None:
+                ios.request_operation(device, action, operation, self._mirror_device_name(device))
             return
         expected = operation.action if operation else "start"
         if action != expected or (operation is not None and not operation.enabled):
@@ -944,7 +932,7 @@ class RemotePanel(BasePanel):
             return
         sessions = getattr(self, "_device_sessions", {})
         ios = self._ios_mirrors
-        ios_selected = [device for device in ios.selection if ios.admitted(device)]
+        ios_selected = ios.selected_targets()
         android_selected = self.selected_devices
         selected = [*android_selected, *ios_selected]
         active = {device: session for device, session in sessions.items()
@@ -1779,7 +1767,7 @@ class RemotePanel(BasePanel):
             return
         if self.is_mirror_selection_locked():
             return
-        for device in ios.selection:
+        for device in ios.selected_targets():
             ios.start(device, self._mirror_device_name(device))
         if not self.selected_devices or getattr(self, "_discovery_state", "ready") != "ready":
             return

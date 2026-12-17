@@ -37,7 +37,9 @@ from gui.widgets.adaptive_navigation import AdaptiveNavigation
 from gui.widgets.layout_settle import settle_widget_layout
 from gui.widgets.material_card import MaterialCard as CardWidget
 from gui.widgets.performance_sessions import PerformanceSessions
+from services.devices.device_catalog import combined_context
 from services.devices.device_context import DeviceContextSnapshot
+from services.devices.device_selection import selectable
 from services.devices.ios_identity import is_ios_device_key
 
 
@@ -592,13 +594,7 @@ class WorkspaceFeatureHost(QWidget):
         """按功能取已选与在线目标，跨平台日志可以拥有独立于 ADB 的设备范围。"""
         default = self._default_context
         extra = self._additional_contexts.get(feature)
-        if extra is None or not extra.connected_devices:
-            return default
-        return DeviceContextSnapshot(
-            default.selected_devices + extra.selected_devices,
-            default.connected_devices + extra.connected_devices,
-            "ready" if extra.discovery_state == "ready" else default.discovery_state,
-        )
+        return default if extra is None else combined_context(default, extra)
 
     def set_additional_device_context(self, feature: str, context: DeviceContextSnapshot) -> None:
         """特定功能可接入其他平台的设备，保留默认 ADB 目标与后台会话。"""
@@ -612,7 +608,7 @@ class WorkspaceFeatureHost(QWidget):
             return True
         context = self._additional_contexts.get(feature)
         return context is not None and (
-            device_id in context.connected_devices
+            selectable(context, device_id)
             or any(key.feature == feature and key.device_id == device_id
                    for key in self.registry.keys())
         )

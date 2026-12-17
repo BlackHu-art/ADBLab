@@ -3,7 +3,8 @@
 ADBLab 是一款基于 Python 3.11、PySide6 和 PySide6-Fluent-Widgets 的 Android
 设备管理、自动化测试与性能诊断桌面应用，主要面向 Windows。项目将 ADB、scrcpy、
 logcat、dumpsys、Monkey、文件管理和性能采集能力整合到统一界面，并对长任务、外部进程、
-配置写入和窗口关闭进行集中管理。
+配置写入和窗口关闭进行集中管理。macOS 和 Windows 也支持 USB 连接的 iPhone、iPad
+识别、投屏与实时日志，具体条件见 [iOS 使用指南](docs/guides/IOS_USB_MIRROR.md)。
 
 应用版本以 [`utils/app_metadata.py`](utils/app_metadata.py) 为唯一来源。
 
@@ -53,7 +54,7 @@ py -3.11 -m venv .venv
 新检出的仓库不包含 `runtime-tools/`；首次使用设备功能前，Windows/Linux x64 与 macOS x64/arm64 需按
 [平台启动说明](docs/guides/BUILD_AND_RUN.md#启动)准备 ADB/scrcpy 工具；scrcpy 专用 helper
 供快速投屏与打包自检使用，未构建时源码投屏采用原生兼容模式。
-上述平台的发行包内置 ADB/scrcpy；macOS 使用 onedir `.app`，无需另装 Homebrew 或投屏工具。
+上述平台的发行包内置 Android 所需的 ADB/scrcpy，macOS 使用 onedir `.app`。iOS 各项功能的主机依赖需另行准备。
 
 ## 项目结构
 

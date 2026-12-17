@@ -94,3 +94,43 @@ def test_storage_units_and_partial_capacity_reads():
     assert storage("64000000000", "12500000000") == ("64 GB", "12.5 GB")
     assert storage("64000000000", "65000000000") == ("64 GB", None)
     assert storage("unavailable", "12500000000") == (None, "12.5 GB")
+
+
+def test_two_devices_identified_before_details_and_cache_only_static_values():
+    """两台设备可同时验证信任，详情前先交付完整名单，失败指标不会沿用旧值。"""
+    from threading import Barrier
+
+    other = "b" * 40
+    barrier = Barrier(2)
+    basic = []
+    keys = []
+    stale = False
+
+    def run(args, **kwargs):
+        if args[0] == "idevice_id":
+            return CommandResult(True, f"{_PHONE}\n{other}")
+        if args[0] == "idevicepair":
+            barrier.wait(2)
+            return CommandResult(True)
+        key = args[-1]
+        keys.append(key)
+        if key == "CPUArchitecture":
+            assert len(basic) == 1
+        if key == "BatteryCurrentCapacity":
+            return CommandResult(False) if stale else CommandResult(True, "82")
+        return CommandResult(True, _ROOT.get(key, ""))
+
+    def scan(previous=None):
+        return ios_discovery.discover_ios_devices(
+            resolve=lambda name: name, run=run, on_basic=basic.append, previous=previous,
+        )
+
+    first = scan()
+    assert [d.udid for d in basic[0].devices] == [_PHONE, other]
+    assert all(d.battery_level == "82" for d in first.devices)
+    keys.clear()
+    stale = True
+    refreshed = scan(first)
+    assert len(basic) == 1
+    assert "CPUArchitecture" not in keys and "BuildVersion" not in keys
+    assert all(not d.battery_level and d.cpu_arch == "arm64e" for d in refreshed.devices)

@@ -827,3 +827,18 @@ def test_device_connection_errors_translate_and_valid_address_stays_original(
     assert not form.error_label.isVisible()
     assert connections.count() == 1
     assert connections.at(0) == ["192.0.2.20:5555"]
+
+
+def test_registered_workspace_matches_documented_routes(frame):
+    """按实际挂载的路由核对文档，不限制展示顺序或文案。"""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    guide = (root / "docs/project-knowledge/BUSINESS_FLOW.md").read_text(encoding="utf-8")
+    rows = re.findall(r"^\| `([\w-]+)/([\w-]+)` \|", guide, re.MULTILINE)
+    assert len(rows) == len(set(rows))
+    assert set(rows) == set(frame._workspace_navigation_keys)
+    for section, feature in rows:
+        host = frame._workspace_feature_hosts[section]
+        assert host.has_feature(feature) and host.canonical_feature(feature) == feature

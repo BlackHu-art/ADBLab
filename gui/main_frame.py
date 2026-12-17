@@ -21,18 +21,14 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QCloseEvent, QColor, QFocusEvent, QResizeEvent
 from PySide6.QtWidgets import (
     QApplication,
-    QVBoxLayout,
     QWidget,
 )
 from qfluentwidgets import (
     CardWidget,
-    FluentIcon,
-    FluentStyleSheet,
     FluentTitleBar,
     FluentWindow,
     MessageBox,
     NavigationDisplayMode,
-    NavigationItemPosition,
     NavigationPanel,
     setCustomStyleSheet,
 )
@@ -49,9 +45,9 @@ from core.settings_manager import AppSettings, set_error_sink
 from core.startup_diagnostics import StartupDiagnostics
 from core.tasks.qt_supervisor import QtTaskSupervisor
 from core.tasks.supervision import TaskStopResult
+from gui import device_context_coordinator, session_coordinator, workspace_builder, workspace_router
 from gui.action_feedback import ActionFeedbackPresenter
 from gui.adapters.apk_file_picker import QtApkFilePicker
-from gui.adapters.app_update import QtAppUpdate
 from gui.adapters.device_connection_lifecycle import QtDeviceConnectionLifecycle
 from gui.adapters.installer_handoff import QtInstallerHandoff
 from gui.close_controller import CloseController
@@ -60,32 +56,17 @@ from gui.i18n import tr
 from gui.macos_window_material import MacWindowMaterial
 from gui.main_frame_actions import MainFrameActions
 from gui.notifications import show_toast
-from gui.pages.device_hub import DeviceHubPage, _connection_kind, _device_name, _metadata_text
-from gui.pages.fluent_pages import (
-    GalleryPage,
-    HomePage,
-    SettingsPage,
-    WorkspaceAreaPage,
-    WorkspaceSectionPage,
-)
-from gui.pages.tasks_page import TaskCenterPage, _operation_label
+from gui.pages.tasks_page import _operation_label
 from gui.pages.workspace_features import WorkspaceFeatureHost, WorkspaceRoute
 from gui.panels.side_panel import SidePanel
-from gui.run_library import RunLibraryController
 from gui.screen_adapter import QtScreenAdapter, ScreenAdapter
-from gui.session_tasks import SessionTaskOwner, SessionTaskRegistry
+from gui.session_tasks import SessionTaskOwner
 from gui.startup_stages import WindowStartupStage
-from gui.styles.icon_loader import DEVICE_ICON
-from gui.task_feedback import TaskFeedbackCoordinator
-from gui.widgets.device_context_bar import DeviceContextBar
 from gui.widgets.frame_animation import FrameAnimation
 from gui.widgets.frameless_resize import FramelessResizeController
 from gui.widgets.layout_settle import settle_responsive_layout
-from gui.widgets.navigation_theme import NavigationThemeToggle
-from gui.widgets.page_transition import PageTransition
 from gui.widgets.responsive_controller import ReflowReason
 from gui.widgets.task_navigation import TaskNavigationButton
-from gui.widgets.workspace_edge import WorkspaceEdge
 from gui.window_effects import is_macos_glass_supported
 from gui.window_layout import (
     DEFAULT_WINDOW_SIZE,
@@ -97,12 +78,10 @@ from gui.workers.device_discovery import _ScanDiscoveryState as _ScanDiscoverySt
 from gui.workers.device_discovery import _ScannedDevices as _ScannedDevices
 from gui.workers.device_discovery import _ScanThread as _ScanThread
 from gui.workers.ios_discovery import IOSDiscoveryMonitor
-from models.device_store import DeviceStore
-from services.devices.device_context import DeviceContextSnapshot
+from models.device_store import DeviceStore as DeviceStore
+from services.devices.device_selection import mirror_targets
 from services.devices.ios_discovery import IOSDiscoverySnapshot
-from services.devices.ios_identity import is_ios_device_key
-from services.run_library import RunLibrary, RunRecord
-from services.task_history import TaskHistoryStore
+from services.run_library import RunRecord
 from utils.app_icon import load_app_icon
 
 from .styles import BaseStyles, FontRole
@@ -115,9 +94,23 @@ from .styles.fluent import (
 from .styles.theme import apply_dark_title_bar
 
 if TYPE_CHECKING:
+    from PySide6.QtWidgets import QAbstractScrollArea, QVBoxLayout
+
     from core.installer_handoff import InstallerHandoff
+    from gui.adapters.app_update import QtAppUpdate
     from gui.adapters.installer_update import QtInstallerUpdate
+    from gui.pages.device_hub import DeviceHubPage
+    from gui.pages.fluent_pages import GalleryPage, HomePage, SettingsPage, WorkspaceAreaPage
+    from gui.pages.tasks_page import TaskCenterPage
+    from gui.run_library import RunLibraryController
+    from gui.session_tasks import SessionTaskRegistry
+    from gui.task_feedback import TaskFeedbackCoordinator
+    from gui.widgets.device_context_bar import DeviceContextBar
+    from gui.widgets.navigation_theme import NavigationThemeToggle
+    from gui.widgets.page_transition import PageTransition
+    from gui.widgets.workspace_edge import WorkspaceEdge
     from services.app_update import InstallerAsset
+    from services.task_history import TaskHistoryStore
 
 
 def _debug_log(owner, event: str, **fields) -> None:
@@ -131,6 +124,39 @@ def _debug_log(owner, event: str, **fields) -> None:
 
 
 class MainFrame(FluentWindow):
+    # 由工作区生成器分阶段挂载。启动中止路径仍须允许成员尚未创建。
+    if TYPE_CHECKING:
+        _central_widget: QWidget
+        run_library: RunLibraryController
+        _global_device_bar: DeviceContextBar
+        _content_surface: QWidget
+        _content_layout: QVBoxLayout
+        _page_transition: PageTransition
+        _workspace_edge: WorkspaceEdge
+        _device_hub: DeviceHubPage
+        _device_scroll_area: QAbstractScrollArea
+        _workspace_feature_hosts: dict[str, WorkspaceFeatureHost]
+        _devices_page: WorkspaceAreaPage
+        _apps_page: WorkspaceAreaPage
+        _system_page: WorkspaceAreaPage
+        _workspace_pages: dict[str, WorkspaceAreaPage]
+        _task_history: TaskHistoryStore
+        _task_page: TaskCenterPage
+        _tasks_page: GalleryPage
+        _session_task_registry: SessionTaskRegistry
+        _task_feedback: TaskFeedbackCoordinator
+        _settings_page: SettingsPage
+        _app_update: QtAppUpdate
+        _home_page: HomePage
+        _workspace_navigation_page_keys: dict[str, str]
+        _workspace_navigation_keys: dict[tuple[str, str], str]
+        _theme_navigation_widget: NavigationThemeToggle
+        _navigation_labels: dict[str, str]
+        _navigation_focus_scroll: QAbstractScrollArea
+        _navigation_focus_viewport: QWidget
+        _device_popup_location: tuple[str, str]
+        _visible_workspace_section: str | None
+
     startup_aborted = Signal()
     SHUTDOWN_DEADLINE_SECONDS = 6.0
     SHUTDOWN_FINALIZER_RESERVE_SECONDS = 1.0
@@ -442,31 +468,7 @@ class MainFrame(FluentWindow):
         self._adb_environment.schedule()
 
     def _on_ios_discovery(self, snapshot: IOSDiscoverySnapshot) -> None:
-        """将 Apple USB 快照交给概览、镜像与日志，单次枚举失败保留既有记录。"""
-        if self._closing or snapshot.state == "cancelled":
-            return
-        records = snapshot.records() if snapshot.state == "ready" else self._ios_records
-        if self._ios_state == snapshot.state and records == self._ios_records:
-            return
-        self._ios_records = records
-        self._ios_state = snapshot.state
-        if (snapshot.state == "ready" and self._ios_log_target
-                and records.get(self._ios_log_target, {}).get("trust") != "trusted"):
-            self._ios_log_target = None
-        self._device_hub.set_ios_devices(records, snapshot.state)
-        remote = self.left_panel.remote_panel
-        if remote is not None:
-            remote.set_ios_devices(records, snapshot.state)
-            self._sync_device_labels()
-        bar = self._global_device_bar
-        bar.set_device_labels({key: record["name"] for key, record in records.items()})
-        bar.set_device_details({
-            key: {
-                "brand": "Apple", "model": record.get("model_name", ""),
-                "system": record.get("system") or "iOS", "connection": "USB",
-            } for key, record in records.items()
-        })
-        self._sync_log_device_context()
+        device_context_coordinator.on_ios_discovery(self, snapshot)
 
     def _log_adb_environment(self, message: str) -> None:
         """后台诊断经主线程进入诊断记录，源码与打包环境均保留能力和耗时。"""
@@ -1022,532 +1024,21 @@ class MainFrame(FluentWindow):
             pass
 
     def _init_panels_steps(self) -> Iterator[int]:
-        """页面先完成归属再交还事件循环，局部宿主引用由生成器保存。"""
-
-        from gui.features.app_manager import AppManagerPage
-        from gui.features.file_explorer import FileExplorerPage
-        from gui.features.logcat import LiveLogcatPage
-        from gui.features.media import ScreenshotPage
-        from gui.features.performance import PerformancePage
-
-        self._central_widget = self.stackedWidget
-        self.run_library = RunLibraryController(RunLibrary.for_user(), self)
-        self.run_library.error.connect(self._on_run_library_error)
-
-        self._global_device_bar = DeviceContextBar(self)
-        self._global_device_bar.selector_transition_changed.connect(
-            self._on_selector_transition_changed,
-        )
-        self.widgetLayout.removeWidget(self.stackedWidget)
-        # 设备栏与页面共用一个材质面，避免两次半透明合成或接缝处出现色带。
-        self._content_surface = QWidget(self)
-        self._content_surface.setObjectName("workspaceSurface")
-        self._content_surface.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        FluentStyleSheet.FLUENT_WINDOW.apply(self._content_surface)
-        self._content_layout = QVBoxLayout(self._content_surface)
-        self._content_layout.setContentsMargins(0, 0, 0, 0)
-        self._content_layout.setSpacing(0)
-        self._content_layout.addWidget(self._global_device_bar)
-        # 滚动区铺满材质面；阅读留白由滚动内容承担，避免覆盖滚动条随正文内缩。
-        self.stackedWidget.hBoxLayout.setContentsMargins(0, 0, 0, 0)
-        self._content_layout.addWidget(self.stackedWidget, 1)
-        self.widgetLayout.addWidget(self._content_surface, 1)
-        # 页面几何由布局独占；视觉过渡只作用于透明内容，不移动或淡出共享材质。
-        self.stackedWidget.setAnimationEnabled(False)
-        self._page_transition = PageTransition(self._content_surface, self.stackedWidget)
-        self._workspace_edge = WorkspaceEdge(
-            self._content_surface, self._CONTENT_CORNER_RADIUS,
-            cast(Callable[[], QColor], self.getBackgroundColor),
-        )
-        self._content_surface.installEventFilter(self)
-        self._sync_material_surface_styles()
-        self._device_hub = DeviceHubPage(self)
-        self._device_hub.details_transition_changed.connect(
-            self._on_device_details_transition_changed,
-        )
-        self._device_hub.details_geometry_changed.connect(self._sync_device_reveal_geometry)
-        # 旧设备视图作为兼容状态源保留在协调器下；不拆走仍被响应式绑定引用的控件。
-        self.left_panel.device_widget.setParent(self.left_panel)
-        self.left_panel.device_widget.hide()
-
-        def build_overview(
-            index: int,
-            route: str,
-        ) -> WorkspaceSectionPage:
-            scroll, content = self.left_panel.take_overview_content(index)
-            if content is None:
-                content = QWidget()
-            return WorkspaceSectionPage(
-                f"{route}OverviewPage",
-                content,
-                scroll_area=scroll,
-                parent=self,
-            )
-
-        apps_overview = build_overview(0, "apps")
-        yield WindowStartupStage.APPS_OVERVIEW
-        system_overview = build_overview(1, "system")
-        yield WindowStartupStage.SYSTEM_OVERVIEW
-        # 镜像表单和设备卡共用一个滚动视口，响应式协调器继续观察这一个实际视口。
-        device_scroll, mirror_controls = self.left_panel.take_overview_content(2)
-        if mirror_controls is None:
-            raise RuntimeError("device mirroring controls were not initialized")
-        device_scroll.setObjectName("deviceScrollArea")
-        self._device_scroll_area = device_scroll
-        device_scroll.verticalScrollBar().rangeChanged.connect(self._on_device_scroll_range_changed)
-        devices_overview = WorkspaceSectionPage(
-            "devicesOverviewPage", self._device_hub, scroll_area=device_scroll, parent=self,
-        )
-        yield WindowStartupStage.REMOTE_OVERVIEW
-
-        apps_panel = self.left_panel.app_panel
-        system_panel = self.left_panel.system_panel
-        remote_panel = self.left_panel.remote_panel
-        if apps_panel is None or system_panel is None or remote_panel is None:
-            raise RuntimeError("workspace overview panel was not initialized")
-        self._device_hub.set_mirror_controls(mirror_controls, remote_panel.settings_toggle)
-        remote_panel.bind_mirror_shortcuts(self._device_hub)
-        remote_panel.settings_reveal.geometry_changed.connect(self._sync_device_reveal_geometry)
-        for panel in (apps_panel, system_panel):
-            panel.panel_header.hide()
-            panel.category_stack.set_navigation_visible(False)
-
-        devices_host = WorkspaceFeatureHost(
-            "devices",
-            tr("设备列表"),
-            devices_overview,
-            self,
-        )
-        devices_host.configure_overview_category(
-            "overview",
-            icon=DEVICE_ICON,
-        )
-        devices_host.register_feature(
-            "files",
-            tr("文件管理"),
-            FluentIcon.FOLDER,
-            lambda key: FileExplorerPage(
-                device_ip=key.device_id, task_supervisor=self.task_supervisor,
-            ),
-            close_label=tr("关闭文件管理"),
-        )
-        devices_host.register_alias("remote", "overview")
-        devices_host.register_alias("remote-control", "overview")
-        yield WindowStartupStage.DEVICES_HOST
-
-        apps_host = WorkspaceFeatureHost(
-            "apps",
-            tr("应用与诊断"),
-            apps_overview,
-            self,
-        )
-        apps_host.configure_overview_category(
-            "overview",
-            icon=FluentIcon.CODE,
-            activate=lambda _device_id: apps_panel.category_stack.set_current("daily"),
-        )
-        apps_host.register_feature(
-            "manager",
-            tr("应用管理"),
-            FluentIcon.APPLICATION,
-            lambda key: AppManagerPage(device_ip=key.device_id),
-            close_label=tr("关闭应用管理"),
-        )
-        apps_host.register_alias("packages", "manager")
-        apps_host.register_alias("monkey", "overview")
-        apps_host.register_alias("diagnostics", "overview")
-
-        def create_screenshot_page(_key):
-            page = ScreenshotPage()
-            page.set_device_tools(
-                apps_panel.text_screen_tools, apps_panel.text_screen_tools_parking,
-            )
-            page.back_requested.connect(apps_host.show_overview)
-            return page
-
-        apps_host.register_feature(
-            "media",
-            tr("截图与屏幕"),
-            FluentIcon.CAMERA,
-            create_screenshot_page,
-            requires_device=False,
-            defer_payload_while_disposing=True,
-            show_close_action=False,
-        )
-        yield WindowStartupStage.APPS_HOST
-
-        system_host = WorkspaceFeatureHost(
-            "system",
-            tr("系统工具"),
-            system_overview,
-            self,
-        )
-        system_host.configure_overview_category(
-            "overview",
-            icon=FluentIcon.COMMAND_PROMPT,
-            activate=lambda _device_id: system_panel.category_stack.set_current(
-                "commands"
-            ),
-        )
-        system_host.register_alias("connectivity", "overview")
-        system_host.register_alias("settings", "overview")
-        system_host.register_alias("device", "overview")
-        system_host.register_feature(
-            "logcat",
-            tr("实时日志"),
-            FluentIcon.SCROLL,
-            lambda key: LiveLogcatPage(
-                device_ip=key.device_id,
-                ios_udid=(self._ios_records[key.device_id]["udid"]
-                          if is_ios_device_key(key.device_id) else None),
-                task_supervisor=self.task_supervisor,
-                log_service=self.log_service,
-            ),
-            close_label=tr("关闭日志会话"),
-        )
-
-        def create_performance_page(key):
-            try:
-                package_name = self.left_panel.current_package_text()
-            except RuntimeError:
-                package_name = ""
-            page = PerformancePage(
-                device_ip=key.device_id,
-                package_name=package_name,
-            )
-            page.setProperty(
-                "run_device_label", self._global_device_bar.device_label(key.device_id),
-            )
-            page.set_run_library(self.run_library)
-            return page
-
-        system_host.register_feature(
-            "performance",
-            tr("性能采集"),
-            FluentIcon.SPEED_HIGH,
-            create_performance_page,
-            show_close_action=False,
-        )
-
-        self._workspace_feature_hosts = {
-            "devices": devices_host,
-            "apps": apps_host,
-            "system": system_host,
-        }
-        for host in self._workspace_feature_hosts.values():
-            host.feature_selector.set_navigation_visible(False)
-            host.set_external_device_controls(True)
-            host.controls_changed.connect(self._sync_global_session_controls)
-            host.route_requested.connect(self._on_nav_requested)
-            host.choose_device_requested.connect(
-                self._global_device_bar.open_picker
-            )
-
-        bar = self._global_device_bar
-        bar.selection_requested.connect(self._select_operation_devices)
-        bar.connect_requested.connect(self.left_panel.signals.connect_requested)
-        self._device_hub.disconnect_requested.connect(
-            lambda: self.left_panel.signals.disconnect_requested.emit(
-                self.left_panel.selected_devices
-            )
-        )
-        bar.session_requested.connect(self._choose_global_session)
-        bar.close_session_requested.connect(self._close_global_session)
-        remote_panel.device_selection_requested.connect(self._show_remote_device_selector)
-        self._device_hub.mirror_operation_requested.connect(remote_panel.request_device_operation)
-        self._device_hub.ios_selection_requested.connect(self._select_ios_overview_devices)
-        remote_panel.device_operations_changed.connect(self._sync_mirror_operations)
-        self._device_hub.choose_requested.connect(bar.open_picker)
-        self._device_hub.connect_requested.connect(self._show_global_connection)
-        self._device_hub.refresh_requested.connect(self._request_device_refresh)
-        self._device_hub.selection_requested.connect(self._select_operation_devices)
-        self._device_hub.device_action_requested.connect(self._open_device_tool)
-
-        self._devices_page = WorkspaceAreaPage(
-            "devicesPage",
-            "devices",
-            tr("设备列表"),
-            tr("双击设备行选择或取消操作目标，右侧按钮打开该设备工具"),
-            devices_host,
-            feature_host=devices_host,
-            parent=self,
-        )
-        self._apps_page = WorkspaceAreaPage(
-            "appsPage",
-            "apps",
-            tr("应用与诊断"),
-            tr("应用包操作、Monkey 测试与诊断报告"),
-            apps_host,
-            feature_host=apps_host,
-            parent=self,
-        )
-        self._system_page = WorkspaceAreaPage(
-            "systemPage",
-            "system",
-            tr("系统工具"),
-            tr("系统命令、设备配置、网络与模拟器操作"),
-            system_host,
-            feature_host=system_host,
-            parent=self,
-        )
-        for host in (devices_host, apps_host, system_host):
-            host_layout = host.layout()
-            assert host_layout is not None
-            # 正文页自带顶部留白；宿主不再叠加，设备栏下方保持同一阅读起点。
-            host_layout.setContentsMargins(0, 0, 0, 0)
-            for state in (host.no_device_page, host.closing_page):
-                state_layout = state.layout()
-                assert state_layout is not None
-                # 等待和关闭状态的卡片也属于正文，不能随滚动外壳贴到窗口边缘。
-                state_layout.setContentsMargins(32, 0, 32, 24)
-            sessions_layout = host.performance_sessions.layout()
-            assert sessions_layout is not None
-            # 固定会话控件不属于下方滚动内容，单独与正文阅读边界对齐。
-            sessions_layout.setContentsMargins(32, 0, 32, 0)
-            host.manage_devices_requested.connect(lambda: self._on_nav_requested("devices"))
-        self._workspace_pages = {
-            "devices": self._devices_page,
-            "apps": self._apps_page,
-            "system": self._system_page,
-        }
-        yield WindowStartupStage.WORKSPACE
-
-        self._task_history = TaskHistoryStore()
-        self._task_page = TaskCenterPage(
-            self.adb_controller.operation_manager,
-            history_store=self._task_history,
-            stop_hook=self._stop_operation_from_task_center,
-            run_library=self.run_library,
-            external_details=True,
-            parent=self,
-        )
-        assert self._task_page.run_results is not None
-        self._task_page.run_results.reuse_requested.connect(self._reuse_test_run)
-        yield WindowStartupStage.TASK_CENTER
-
-        self._tasks_page = GalleryPage(
-            "tasksPage",
-            tr("任务中心"),
-            tr("查看任务进度、测试归档与本次操作结果"),
-            self._task_page,
-            scroll=False,
-            parent=self,
-        )
-        self._session_task_registry = SessionTaskRegistry(
-            self._session_task_owners, self._session_task_labels,
-        )
-        self._task_feedback = TaskFeedbackCoordinator(
-            self._task_page,
-            self._content_surface,
-            session_registry=self._session_task_registry,
-            navigation_parent=self.navigationInterface,
-            show_task_center=lambda: self._on_nav_requested("tasks"),
-            open_source=lambda section: self._action_feedback.open_section(section),
-            open_session_source=self._open_session_task_source,
-            is_task_center=lambda: self.stackedWidget.currentWidget() is self._tasks_page,
-            parent=self,
-        )
-        self._task_feedback.drawer.installEventFilter(self._workspace_edge)
-        yield WindowStartupStage.TASKS_PAGE
-
-        self._settings_page = SettingsPage(self, self, defer_startup_detection=True)
-        self._app_update = QtAppUpdate(self)
-        self._settings_page.about_panel.updateRequested.connect(self._app_update.check)
-        self._app_update.changed.connect(self._settings_page.about_panel.set_update_snapshot)
-        self._wire_installer_update()
-        yield WindowStartupStage.SETTINGS_PAGE
-
-        self._home_page = HomePage(self, self)
-        self._settings_page.banner.set_builtin_banner_layout(self._home_page.banner.layout())
-        self._settings_page.bannerImageChanged.connect(self._home_page.banner.set_custom_image)
-        self._home_page.banner.set_custom_image(self._settings_page.banner.custom_image)
-        self._sync_material_surface_styles()
-        yield WindowStartupStage.HOME_PAGE
-
-        # 导航亚克力会在云母上再做一层实时模糊，拖动和滚动时容易掉帧。
-        self.navigationInterface.setAcrylicEnabled(False)
-        self.addSubInterface(self._home_page, FluentIcon.HOME, tr("首页"))
-        self.navigationInterface.addSeparator(NavigationItemPosition.SCROLL)
-        self._workspace_navigation_page_keys: dict[str, str] = {}
-        self._workspace_navigation_keys: dict[tuple[str, str], str] = {}
-        workspace_navigation = (
-            ("devices", "overview", "devicesPage", DEVICE_ICON, tr("设备列表"),
-             tr("双击设备行选择或取消操作目标，右侧按钮打开该设备工具")),
-            ("devices", "files", "filesPage", FluentIcon.FOLDER, tr("文件管理"),
-             tr("浏览、传输和管理当前设备的文件")),
-            ("apps", "manager", "appManagerPage", FluentIcon.APPLICATION, tr("应用管理"),
-             tr("查看已安装应用，管理列表中的应用")),
-            ("apps", "overview", "appsPage", FluentIcon.CODE, tr("应用与诊断"),
-             tr("应用包操作、文本输入、Monkey 测试与诊断报告")),
-            ("apps", "media", "screenshotsPage", FluentIcon.CAMERA, tr("截图与屏幕"),
-             tr("截图录屏，查看并保存截图")),
-            ("system", "overview", "systemPage", FluentIcon.DEVELOPER_TOOLS, tr("系统工具"),
-             tr("系统命令、设备配置、网络与模拟器操作")),
-            ("system", "logcat", "logcatPage", FluentIcon.SCROLL, tr("实时日志"),
-             tr("持续读取当前设备日志，支持应用过滤")),
-            ("system", "performance", "performancePage", FluentIcon.SPEED_HIGH, tr("性能采集"),
-             tr("配置采样，查看运行状态与采集结果")),
-        )
-        for section, page in self._workspace_pages.items():
-            # 物理宿主继续保有会话，左栏直接选择语义功能；不重复创建页面或业务资源。
-            page.setProperty("isStackedTransparent", False)
-            self.stackedWidget.addWidget(page)
-            self._workspace_navigation_page_keys[section] = page.objectName()
-        for section, feature, route_key, icon, label, subtitle in workspace_navigation:
-            self.navigationInterface.addItem(
-                routeKey=route_key, icon=icon, text=label,
-                onClick=lambda _clicked=False, s=section, f=feature: (
-                    self._open_workspace_feature(s, f)
-                ),
-                position=NavigationItemPosition.SCROLL, tooltip=label,
-            )
-            self._workspace_navigation_keys[(section, feature)] = route_key
-            self._workspace_pages[section].set_route_presentation(feature, label, subtitle)
-        self.navigationInterface.addSeparator(NavigationItemPosition.SCROLL)
-        self._tasks_page.setProperty("isStackedTransparent", False)
-        self.stackedWidget.addWidget(self._tasks_page)
-        self.navigationInterface.addWidget(
-            routeKey=self._tasks_page.objectName(),
-            widget=self._task_feedback.navigation_button,
-            onClick=lambda: self._on_nav_requested("tasks"),
-            position=NavigationItemPosition.SCROLL,
-            tooltip=tr("任务中心"),
-        )
-        self._theme_navigation_widget = NavigationThemeToggle(self.navigationInterface)
-        self.navigationInterface.addWidget(
-            routeKey="themeToggle",
-            widget=self._theme_navigation_widget,
-            onClick=self._toggle_theme,
-            position=NavigationItemPosition.BOTTOM,
-            tooltip=self._theme_navigation_widget.toolTip(),
-        )
-        self.addSubInterface(
-            self._settings_page,
-            FluentIcon.SETTING,
-            tr("设置"),
-            NavigationItemPosition.BOTTOM,
-        )
-        self._navigation_labels = {
-            self._home_page.objectName(): tr("首页"),
-            self._tasks_page.objectName(): tr("任务中心"),
-            self._settings_page.objectName(): tr("设置"),
-        }
-        self._navigation_labels.update({
-            route_key: label for _s, _f, route_key, _icon, label, _subtitle in workspace_navigation
-        })
-        self._sync_navigation_typography()
-        panel = self.navigationInterface.panel
-        self._navigation_focus_scroll = panel.scrollArea
-        self._navigation_focus_viewport = panel.scrollArea.viewport()
-        self._navigation_keyboard_focus = False
-        panel.scrollArea.installEventFilter(self)
-        panel.scrollArea.viewport().installEventFilter(self)
-        try:
-            panel.menuButton.clicked.disconnect(panel.toggle)
-        except (RuntimeError, TypeError):
-            pass
-        panel.menuButton.clicked.connect(self._toggle_navigation_panel)
-        try:
-            panel.returnButton.clicked.disconnect(panel.history.pop)
-        except (RuntimeError, TypeError):
-            pass
-        try:
-            panel.history.emptyChanged.disconnect(panel.returnButton.setDisabled)
-        except (RuntimeError, TypeError):
-            pass
-        panel.returnButton.clicked.connect(self._navigate_back)
-        panel.expandAni.stateChanged.connect(self._on_navigation_transition_state_changed)
-        panel.expandAni.finished.connect(self._on_navigation_animation_finished)
-        self.navigationInterface.setUpdateIndicatorPosOnCollapseFinished(True)
-        self.navigationInterface.displayModeChanged.connect(
-            self._on_navigation_display_mode_changed
-        )
-        self._sync_navigation_accessibility()
-
-        self._connect_all_signals()
-        for page in self._workspace_pages.values():
-            page.routeChanged.connect(self._on_workspace_route_changed)
-            page.routeChanged.connect(self._sync_global_session_controls)
-        self._visible_workspace_section: str | None = None
-        self.stackedWidget.currentChanged.connect(self._on_stacked_page_changed)
-        self.stackedWidget.currentChanged.connect(self._task_feedback.dismiss)
-        current = self.stackedWidget.currentWidget()
-        if current is not None:
-            self._current_navigation_location = self._navigation_location_for_page(
-                current
-            )
-        self._update_navigation_back_button()
-        self.left_panel.device_discovery_state_changed.connect(self._sync_device_context)
-        self.left_panel.responsive_layout_settled.connect(
-            self._on_side_panel_responsive_layout_settled
-        )
-        BaseStyles.theme_changed.connect(self._on_theme_changed)
-        BaseStyles.accent_color_changed.connect(self._on_accent_color_changed)
-        BaseStyles.ui_font_changed.connect(self._on_ui_font_changed)
-        self._bind_system_theme_changes()
-        self._sync_plain_container_palettes()
-        self._sync_device_context()
+        """按原启动阶段交还事件循环，保留构造器注入与异常中止边界。"""
+        yield from workspace_builder.build_workspace(self)
 
     def _remote_operation_devices(self) -> list[str]:
         """发现状态不可靠时撤销新操作准入，但不停止已有远程会话。"""
-        context = self.left_panel.device_context_snapshot()
-        if context.discovery_state != "ready":
-            return []
-        return [device for device in context.selected_devices
-                if device in context.connected_devices]
+        return mirror_targets(self.left_panel.device_context_snapshot())
 
     def _session_task_owners(self) -> tuple[SessionTaskOwner, ...]:
-        """只枚举已有会话；隐藏、离线及失选不改变原资源 owner，不触发页面创建。"""
-        owners = []
-        for host in getattr(self, "_workspace_feature_hosts", {}).values():
-            for key in host.registry.keys():
-                if key.feature not in ("performance", "logcat"):
-                    continue
-                page = host.registry.get(key)
-                if page is not None and isValid(page):
-                    owners.append(cast(SessionTaskOwner, page))
-        panel = getattr(self, "left_panel", None)
-        remote = panel.remote_panel if panel is not None else None
-        if remote is not None and isValid(remote):
-            owners.append(cast(SessionTaskOwner, remote))
-        return tuple(owners)
+        return session_coordinator.session_task_owners(self)
 
     def _session_task_labels(self, owner: SessionTaskOwner) -> tuple[str, ...] | None:
-        """展示采用原会话的安全设备名称，不把当前全局选择当作持续任务目标。"""
-        bar = getattr(self, "_global_device_bar", None)
-        if bar is not None:
-            for host in getattr(self, "_workspace_feature_hosts", {}).values():
-                for key in host.registry.keys():
-                    if host.registry.get(key) is owner and key.device_id:
-                        return (bar.device_label(key.device_id),)
-        return None
+        return session_coordinator.session_task_labels(self, owner)
 
     def _open_session_task_source(self, task_key: str) -> bool:
-        """只定位公开快照匹配的现有 owner，不为旧记录创建替代页面或改全局选择。"""
-        if self._closing or not task_key.startswith("session:"):
-            return False
-        owner_key = task_key.removeprefix("session:")
-        for section, host in self._workspace_feature_hosts.items():
-            for key in host.registry.keys():
-                if key.feature not in ("logcat", "performance"):
-                    continue
-                owner = host.registry.get(key)
-                if owner is None or not isValid(owner) or host.registry.is_disposing(key):
-                    continue
-                snapshot = cast(SessionTaskOwner, owner).task_snapshot()
-                if snapshot is not None and snapshot.key == owner_key:
-                    return self._open_workspace_feature(
-                        section, key.feature, device_id=key.device_id,
-                    )
-        remote = self.left_panel.remote_panel
-        if remote is not None and isValid(remote):
-            if any(snapshot.key == owner_key for snapshot in remote.task_snapshots()):
-                opened = self._open_workspace_feature("devices", "overview")
-                device = remote.task_device(owner_key)
-                if opened and device is not None:
-                    self._device_hub.locate_device(device)
-                return opened
-        return False
+        return session_coordinator.open_session_task_source(self, task_key)
 
     def _stop_operation_from_task_center(self, operation_id: str) -> None:
         """把任务中心取消动作路由到拥有实际资源的控制器用例。"""
@@ -1575,20 +1066,13 @@ class MainFrame(FluentWindow):
 
     @staticmethod
     def _stable_workspace_route(route: WorkspaceRoute) -> WorkspaceRoute:
-        """返回可进入历史的稳定位置，排除一次性激活参数。"""
-
-        return WorkspaceRoute(route.section, route.feature, route.device_id)
+        return workspace_router.stable_workspace_route(route)
 
     def _navigation_location_for_page(
         self,
         page: QWidget | None,
     ) -> str | WorkspaceRoute | None:
-        workspace_pages = getattr(self, "_workspace_pages", {})
-        for workspace_page in workspace_pages.values():
-            if workspace_page is page:
-                return self._stable_workspace_route(workspace_page.current_route)
-        route_key = getattr(page, "objectName", lambda: "")()
-        return str(route_key) or None
+        return workspace_router.navigation_location_for_page(self, page)
 
     def _commit_navigation_location(
         self,
@@ -1596,63 +1080,18 @@ class MainFrame(FluentWindow):
         *,
         record_history: bool,
     ) -> None:
-        """原子提交当前语义位置，并维护去重的应用级返回栈。"""
-
-        if isinstance(location, WorkspaceRoute):
-            location = MainFrame._stable_workspace_route(location)
-        current = getattr(self, "_current_navigation_location", None)
-        if location is None or location == current:
-            MainFrame._update_navigation_back_button(self)
-            return
-        history = getattr(self, "_navigation_history", None)
-        if history is None:
-            history = []
-            self._navigation_history = history
-        if record_history and current is not None:
-            if not history or history[-1] != current:
-                history.append(current)
-                del history[:-100]
-        self._current_navigation_location = location
-        MainFrame._update_navigation_back_button(self)
+        workspace_router.commit_navigation_location(
+            self, location, record_history=record_history,
+        )
 
     def _update_navigation_back_button(self) -> None:
-        navigation = getattr(self, "navigationInterface", None)
-        if navigation is None:
-            return
-        can_go_back = bool(getattr(self, "_navigation_history", ()))
-        navigation.panel.returnButton.setEnabled(can_go_back)
+        workspace_router.update_navigation_back_button(self)
 
     def _navigate_to_location(self, location: str | WorkspaceRoute) -> bool:
-        """在不产生新历史项的前提下恢复一个语义位置。"""
-
-        if isinstance(location, WorkspaceRoute):
-            return self._open_workspace_feature(
-                location.section,
-                location.feature,
-                device_id=location.device_id,
-                _record_history=False,
-            )
-        for index in range(self.stackedWidget.count()):
-            page = self.stackedWidget.widget(index)
-            if page is not None and page.objectName() == location:
-                self.switchTo(page, _record_history=False, _target_location=location)
-                return True
-        return False
+        return workspace_router.navigate_to_location(self, location)
 
     def _navigate_back(self, *_args) -> None:
-        """返回上一个功能入口；设备弹层不改变页面或返回历史。"""
-
-        self._navigation_reopen_after_collapse = False
-        self._navigation_reopen_requires_wide = False
-        self._collapse_navigation_menu_after_switch()
-        history = getattr(self, "_navigation_history", [])
-        if not history:
-            self._update_navigation_back_button()
-            return
-        target = history.pop()
-        if not self._navigate_to_location(target):
-            history.append(target)
-        self._update_navigation_back_button()
+        workspace_router.navigate_back(self, *_args)
 
     def _responsive_coordinator(self):
         """返回左侧栏与各功能面板共享的响应式协调器，尚未创建时返回 None。"""
@@ -2007,154 +1446,22 @@ class MainFrame(FluentWindow):
         panel.scrollArea.ensureVisible(0, center.y(), 0, item.height() // 2 + 12)
 
     def _on_workspace_route_changed(self, route: WorkspaceRoute) -> None:
-        page = getattr(self, "_workspace_pages", {}).get(route.section)
-        if page is self.stackedWidget.currentWidget():
-            if self._stable_workspace_route(route) != self._current_navigation_location:
-                self._task_feedback.dismiss()
-            location = (route.section, route.feature)
-            if location != getattr(self, "_device_popup_location", None):
-                self._global_device_bar.dismiss_popups()
-                self._device_popup_location = location
-            if not getattr(self, "_workspace_navigation_in_progress", False):
-                self._commit_navigation_location(
-                    route,
-                    record_history=False,
-                )
-            self._sync_workspace_navigation_selection(route)
-        self._request_side_panel_reflow(self, ReflowReason.EXPLICIT)
+        workspace_router.on_workspace_route_changed(self, route)
 
     def _sync_log_device_context(self) -> None:
-        """日志页接收双平台设备，Apple 勾选不向 ADB 命令或投屏会话授予操作权限。"""
-        host = getattr(self, "_workspace_feature_hosts", {}).get("system")
-        if host is None:
-            return
-        remote = self.left_panel.remote_panel
-        trusted = tuple(key for key, record in self._ios_records.items()
-                        if record.get("trust") == "trusted" and record.get("udid"))
-        chosen = remote.ios_selection if remote is not None else ()
-        if self._ios_log_target is not None:
-            chosen = (self._ios_log_target,)
-        selected_ios = tuple(key for key in trusted if key in chosen and self._ios_state == "ready")
-        host.set_additional_device_context(
-            "logcat", DeviceContextSnapshot(selected_ios, trusted, self._ios_state),
-        )
+        device_context_coordinator.sync_log_device_context(self)
 
     def _sync_device_context(self, *_args) -> None:
-        panel = getattr(self, "left_panel", None)
-        if panel is None:
-            return
-        context = panel.device_context_snapshot()
-        selected = list(context.selected_devices)
-        if self._pending_package_device and selected != [self._pending_package_device]:
-            self._package_query_invalidated = True
-        connected = list(context.connected_devices)
-        state = context.discovery_state
-        remote = panel.remote_panel
-        if remote is not None:
-            remote.set_mirror_discovery_state(state)
-            remote.set_connected_devices(connected if state == "ready" else [])
-            remote.set_target_devices(self._remote_operation_devices())
-        pages = [getattr(self, "_home_page", None)]
-        pages.append(getattr(self, "_device_hub", None))
-        pages.extend(getattr(self, "_workspace_pages", {}).values())
-        for page in pages:
-            setter = getattr(page, "set_device_context", None)
-            if callable(setter):
-                setter(selected, connected, state)
-        self._sync_device_metadata(connected)
-        self._sync_global_session_controls()
+        device_context_coordinator.sync_device_context(self, *_args)
 
     def _sync_device_metadata(self, devices: list[str], *, incremental: bool = False) -> None:
-        """展示元数据独立于设备选择上下文；单设备响应只刷新该设备卡片。"""
-        panel = self.left_panel
-        bar = getattr(self, "_global_device_bar", None)
-        hub = getattr(self, "_device_hub", None)
-        if hub is not None:
-            records = {info["ip"]: info for info in DeviceStore.get_full_devices_info(devices)}
-            for device in devices:
-                records.setdefault(device, {"ip": device}).update(
-                    self._device_metadata.get(device, {})
-                )
-            if bar is not None:
-                def projected_name(device: str) -> str:
-                    record = records[device]
-                    if any(
-                        _metadata_text(record.get(key))
-                        for key in ("name", "alias", "Brand", "Model")
-                    ):
-                        return _device_name(device, record)
-                    # 只沿用安全名称；带序号的任务标签重新参与命名会在每次刷新时重复前缀。
-                    return bar.device_display_name(device)
-
-                names = {device: projected_name(device) for device in devices}
-                for device, name in names.items():
-                    records[device]["name"] = name
-                if bar.set_device_labels(names):
-                    # 电量等指标不改变显示名称，不应反复重建选择器和会话标签。
-                    labels = bar.device_labels()
-                    self.adb_controller.action_results.set_target_labels(labels)
-                    apps = panel.app_panel
-                    if apps is not None:
-                        apps.set_device_labels(labels)
-                    for host in self._workspace_feature_hosts.values():
-                        host.performance_sessions.set_device_labels(labels)
-                    self._sync_device_labels()
-                # 展示属性独立投影；仅品牌或版本变化也须更新已展开行，不改任务归属名称。
-                bar.set_device_details({
-                    device: {
-                        "brand": _metadata_text(info.get("Brand")),
-                        "model": _metadata_text(info.get("Model")),
-                        "android_version": (
-                            _metadata_text(info.get("Aversion"))
-                            or _metadata_text(info.get("Android Version"))
-                        ),
-                        "connection": _connection_kind(device),
-                    }
-                    for device, info in records.items()
-                })
-            if incremental:
-                for record in records.values():
-                    hub.update_device_metadata(record)
-            else:
-                hub.set_device_metadata(list(records.values()))
+        device_context_coordinator.sync_device_metadata(self, devices, incremental=incremental)
 
     def _sync_device_labels(self) -> None:
-        """同名设备卡复用会话的稳定编号；发现排序变化不改变用户看到的目标。"""
-        remote = self.left_panel.remote_panel
-        labels = self._global_device_bar.device_labels()
-        if remote is not None:
-            labels.update(remote.ios_device_labels())
-        self._device_hub.set_device_labels(labels)
+        device_context_coordinator.sync_device_labels(self)
 
     def _on_device_info_updated(self, device: str, info: dict) -> None:
-        """只保留在线设备的展示字段；补充信息不写入用户配置或缓存唯一标识。"""
-
-        if (
-            self._closing
-            or device not in self.left_panel.device_context_snapshot().connected_devices
-        ):
-            return
-        generation = info.get("_overview_generation")
-        if generation is not None and not self.adb_controller.is_device_overview_current(
-            device, generation,
-        ):
-            return
-        metrics = (
-            "Resolution", "Density", "Total Memory", "Available Memory", "Storage Total",
-            "Storage Available", "Battery Level", "Battery Status",
-        )
-        fields = (
-            "Brand", "Model", "Aversion", "SDK Version", "CPU Architecture", "Hardware", *metrics,
-        )
-        metadata = self._device_metadata.setdefault(device, {})
-        # 每次刷新都是新的设备快照，缺失的动态指标不能继续冒充本轮读取结果。
-        for field in metrics:
-            metadata.pop(field, None)
-        for field in fields:
-            value = str(info.get(field, "")).strip()
-            if value and value.casefold() not in ("unknown", "n/a", "-"):
-                metadata[field] = value
-        self._sync_device_metadata([device], incremental=True)
+        device_context_coordinator.on_device_info_updated(self, device, info)
 
     def _open_device_tool(self, section: str, feature: str, device_id: str) -> None:
         """概览快捷入口只接受已选在线目标，多选时保持其他目标不变。"""
@@ -2174,73 +1481,10 @@ class MainFrame(FluentWindow):
         return None
 
     def _sync_global_session_controls(self) -> None:
-        """设备任务显示当前页标题和所需目标入口，无设备任务保持独立页面。"""
-
-        bar = getattr(self, "_global_device_bar", None)
-        if bar is None:
-            return
-        host = self._current_feature_host()
-        current = self.stackedWidget.currentWidget()
-        context = (host.device_context("logcat") if host and host.current_feature == "logcat"
-                   else self.left_panel.device_context_snapshot())
-        bar.set_context(
-            context.selected_devices, context.connected_devices, context.discovery_state,
-        )
-        device_overview = (
-            host is not None and host.section_key == "devices"
-            and host.current_feature == "overview"
-        )
-        bar.setVisible(host is not None and not device_overview)
-        bar.set_page_title(current.accessibleName() if current is not None else "")
-        if host is None:
-            bar.set_session_context(None, None)
-            return
-        requires = host.feature_requires_device(host.current_feature)
-        close = host.close_session_button
-        bar.set_session_context(
-            host.device_combo if requires else None,
-            close if requires and not close.isHidden() else None,
-            host.session_badge if not host.session_badge.isHidden() else None,
-            single=requires and host.current_feature != "performance",
-            selection_locked=host.is_device_selection_locked(),
-            close_scope="session",
-        )
+        session_coordinator.sync_global_session_controls(self)
 
     def _select_operation_devices(self, devices: list[str]) -> None:
-        """一次选择同时提交操作目标并切换单设备会话，避免查看与准入互相脱节。"""
-        remote = self._current_remote_panel()
-        if remote is not None and (
-            remote.is_mirror_selection_locked()
-            or self.left_panel.device_context_snapshot().discovery_state != "ready"
-        ):
-            return
-        host = self._current_feature_host()
-        single = bool(host is not None and host.feature_requires_device(host.current_feature)
-                      and host.current_feature != "performance")
-        if single:
-            devices = devices[-1:]
-            if (host is not None and host.is_device_selection_locked() and devices
-                    and devices[0] != host.current_device_id):
-                return
-        if host is not None and host.current_feature == "logcat":
-            target = devices[-1] if devices else ""
-            if is_ios_device_key(target):
-                online = host.device_context("logcat").connected_devices
-                if self._ios_state != "ready" or target not in online:
-                    return
-                self._ios_log_target = target
-                self._sync_log_device_context()
-                self._choose_global_session(target)
-                return
-            self._ios_log_target = ""
-            self._sync_log_device_context()
-            if not devices and is_ios_device_key(host.current_device_id):
-                return
-        self.left_panel.set_selected_devices(devices)
-        if host is not None and devices:
-            if single or (host.current_feature == "performance"
-                          and host.current_device_id not in devices):
-                self._choose_global_session(devices[0])
+        device_context_coordinator.select_operation_devices(self, devices)
 
     def _current_remote_panel(self):
         """仅在设备概览可见时提供页内镜像焦点和勾选保护。"""
@@ -2256,42 +1500,16 @@ class MainFrame(FluentWindow):
             self._device_hub.focus_device_selection()
 
     def _select_ios_overview_devices(self, devices: list[str]) -> None:
-        """设备列表显式勾选后，日志页再次使用设备列表的 Apple 选择。"""
-        remote = self.left_panel.remote_panel
-        if remote is not None:
-            previous = remote.ios_selection
-            remote.set_ios_selection(devices)
-            if previous != remote.ios_selection:
-                self._ios_log_target = None
-                self._sync_log_device_context()
+        device_context_coordinator.select_ios_overview_devices(self, devices)
 
     def _sync_mirror_operations(self) -> None:
-        """将会话状态与勾选锁投影到唯一设备列表，保留 Android 和 iOS 各自的目标。"""
-        remote = self.left_panel.remote_panel
-        if remote is not None:
-            locked = remote.is_mirror_selection_locked()
-            self._device_hub.set_ios_selection(remote.ios_selection, locked)
-            self._device_hub.set_mirror_operations(
-                remote.device_operations(), selection_locked=locked,
-            )
+        device_context_coordinator.sync_mirror_operations(self)
 
     def _choose_global_session(self, device_id: str) -> None:
-        """会话切换走原宿主入口，运行锁生效且不改写批量目标。"""
-
-        host = self._current_feature_host()
-        if host is None or not host.device_combo.isEnabled():
-            return
-        for index in range(host.device_combo.count()):
-            if host.device_combo.itemData(index) == device_id:
-                host.device_combo.setCurrentIndex(index)
-                break
+        session_coordinator.choose_global_session(self, device_id)
 
     def _close_global_session(self) -> None:
-        host = self._current_feature_host()
-        if (host is not None and host.feature_requires_device(host.current_feature)
-                and host.close_session_button.isEnabled()):
-            host.close_current_session()
-            self._sync_global_session_controls()
+        session_coordinator.close_global_session(self)
 
     def _show_global_connection(self) -> None:
         """仅在概览显式切换连接区；复用组件，每次展开读取当前历史快照。"""
@@ -2345,39 +1563,7 @@ class MainFrame(FluentWindow):
             self.adb_controller.accept_wireless_connection(outcome)
 
     def _on_nav_requested(self, key: str | WorkspaceRoute) -> None:
-        """把业务键映射到对应的 FluentWindow 主页面。"""
-        if not getattr(self, "_startup_complete", True) or getattr(self, "_closing", False):
-            return
-
-        if isinstance(key, WorkspaceRoute):
-            self._open_workspace_feature(
-                key.section,
-                key.feature,
-                device_id=key.device_id,
-                payload=key.payload,
-            )
-            return
-
-        pages = {
-            "home": getattr(self, "_home_page", None),
-            "devices": getattr(self, "_devices_page", None),
-            "apps": getattr(self, "_apps_page", None),
-            "system": getattr(self, "_system_page", None),
-            "tasks": getattr(self, "_tasks_page", None),
-            "settings": getattr(self, "_settings_page", None),
-        }
-        if key == "remote":
-            self._open_workspace_feature("devices", "overview")
-            return
-        page = pages.get(key)
-        if page is None:
-            return
-        if key in getattr(self, "_workspace_pages", {}):
-            self._open_workspace_feature(key, "overview")
-            return
-        self.switchTo(page)
-        if key == "tasks":
-            self._task_page.refresh()
+        workspace_router.on_nav_requested(self, key)
 
     def _on_run_library_error(self, message: str) -> None:
         """保存错误在当前页提示，不导航或把底层设备路径写入日志。"""
@@ -2425,50 +1611,10 @@ class MainFrame(FluentWindow):
         self, section: str, feature: str, *, device_id: str, payload,
         _record_history: bool,
     ) -> bool:
-        """在现有准入和代次规则下打开路由，不把业务执行推迟到动画结束。"""
-
-        if not getattr(self, "_startup_complete", True) or getattr(self, "_closing", False):
-            return False
-        if section == "remote":
-            section = "devices"
-        page = getattr(self, "_workspace_pages", {}).get(section)
-        if page is None:
-            return False
-        route = WorkspaceRoute(section, feature, device_id, payload)
-        if not page.supports_route(route):
-            self.log_service.log(
-                "WARNING",
-                f"Unknown workspace route: {section}/{feature}",
-            )
-            return False
-        previous_transition = getattr(
-            self,
-            "_workspace_navigation_in_progress",
-            False,
+        return workspace_router.open_workspace_feature_now(
+            self, section, feature, device_id=device_id, payload=payload,
+            _record_history=_record_history,
         )
-        self._workspace_navigation_in_progress = True
-        try:
-            opened = page.open_route(route)
-        finally:
-            self._workspace_navigation_in_progress = previous_transition
-        if not opened:
-            self.log_service.log(
-                "WARNING",
-                f"Unknown workspace route: {section}/{feature}",
-            )
-            return False
-        stable_route = MainFrame._stable_workspace_route(page.current_route)
-        MainFrame._commit_navigation_location(
-            self,
-            stable_route,
-            record_history=_record_history,
-        )
-        self.switchTo(
-            page,
-            _record_history=False,
-            _target_location=stable_route,
-        )
-        return opened
 
     def _setup_shortcuts(self) -> None:
         self._actions.setup_shortcuts()
@@ -3059,29 +2205,10 @@ class MainFrame(FluentWindow):
         ]
 
     def _on_devices_updated(self, devices: list[str]):
-        """仅在设备列表变化后刷新设备界面。"""
-        if getattr(self, "_closing", False):
-            return
-        self._device_metadata = {
-            device: info for device, info in self._device_metadata.items() if device in devices
-        }
-        self.left_panel.update_device_list(devices)
-        self.left_panel.refresh_device_choices()
-        self._update_device_actions()
+        return device_context_coordinator.on_devices_updated(self, devices)
 
     def _update_device_actions(self, _devices=None) -> None:
-        """更新首页入口提示；无设备时由目标页提供可恢复空态。"""
-
-        selected_count = len(self.left_panel.selected_devices)
-        cards = getattr(getattr(self, "_home_page", None), "tool_cards", {})
-        for key in ("app_mgr", "file_explorer", "logcat", "performance"):
-            card = cards.get(key)
-            if card is not None:
-                card.setEnabled(True)
-                card.setToolTip(
-                    "" if selected_count else tr("打开后可前往设备页选择操作设备")
-                )
-        self._sync_device_context()
+        device_context_coordinator.update_device_actions(self, _devices)
 
 
     def _show_settings(self):

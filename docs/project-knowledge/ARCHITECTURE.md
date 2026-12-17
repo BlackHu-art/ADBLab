@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-11-08
+last_verified: 2026-12-17
 related: [MODULE_MAP.md, BUSINESS_FLOW.md, DATA_FLOW.md, DEPENDENCY_MAP.md, UI_IMPLEMENTATION.md]
 ---
 
@@ -45,6 +45,9 @@ flowchart LR
     Model --> Exec["CommandRunner / ProcessRunner / ADBBridge"]
     Service --> Exec
     Exec --> Device["ADB / Android / scrcpy"]
+    Exec --> USB["libimobiledevice / Apple USB"]
+    GUI --> Mirror["iOS 镜像子进程"]
+    Mirror --> USB
     Service --> MP["MobilePerf 隔离子进程"]
     MP --> Device
     GUI --> Store["设置 / 设备元数据 / 测试结果库 / 日志"]
@@ -53,7 +56,8 @@ flowchart LR
 
 ## 启动与组合根
 
-- `main.py::_dispatch_cli()` 分派打包自检、MobilePerf worker 和内部原生工具启动器
+- `main.py::_dispatch_cli()` 分派打包自检、MobilePerf worker、
+  iOS 镜像预览 `--ios-mirror-worker` 和内部原生工具启动器
   `--adblab-native-launch`，以及启动图标显示入口 `--startup-splash`；普通启动进入 `_run_gui()`。
   GUI 在创建 QApplication 前加载设置、应用缩放并缓冲诊断；先显示纯 Qt 的透明启动图标，
   首次绘制后才加载 Fluent、安装翻译器、初始化 LogService、转交诊断并加载主题。翻译器保持到
@@ -101,7 +105,10 @@ flowchart LR
 - `MainFrame` 组合 SidePanel、ADBController、QtTaskSupervisor、RunLibraryController 和页面树。
   六个物理页面为 Home、Devices/Apps/System 三个业务宿主、Tasks、Settings；可见左栏功能通过
   `WorkspaceRoute` 映射到宿主，具体目录只在 [路由表](BUSINESS_FLOW.md#workspace-路由目录)维护。
-- `SidePanel` 是隐藏的兼容协调器，拥有纯 Python `DeviceContext` 和业务面板控制器；可见内容
+  页面、信号入口和关闭顺序归主窗口所有。分段装配在 `gui/workspace_builder.py`，路由与返回在
+  `gui/workspace_router.py`，发现结果与选择同步在 `gui/device_context_coordinator.py`，
+  当前会话、设备栏与任务来源协调在 `gui/session_coordinator.py`。各模块使用窗口实例，不共享窗口状态。
+- `SidePanel` 是隐藏的兼容协调器，拥有 Android 的纯 Python `DeviceContext` 和业务面板控制器；可见内容
   由业务宿主持有。它在构建控件前创建上下文并注入 DeviceManager，列表、顶部栏与设备概览
   都经同一适配入口提交选择；列表复选只投影状态，不再作为查询真源。独立构造的 DeviceManager
   可拥有自己的上下文，窗口之间不共享状态。上下文不依赖 Qt，不管理扫描、元数据或持久化，
@@ -110,10 +117,14 @@ flowchart LR
   `set_selected_devices()` 提交选择；连接历史返回值副本。公开的面板属性及
   `take_overview_content()` 明确组合与视觉归属，不再由主窗口穿透内部设备控件和缓存。
   协调器和 Remote 控制器按 QObject 父子关系随窗口/视图释放，不能仅靠 Python 引用管理寿命。
+- Apple USB 发现和投屏选择独立于 ADB。设备目录、准入判断和目标选择分别在
+  `services/devices/device_catalog.py`、`device_capabilities.py`、`device_selection.py`。
+  实时日志页按平台合并只读快照。一次扫描失败只冻结对应平台的缓存行，成功枚举后再确认离线。
 - `DeviceContextBar` 在页面堆叠外提供页面标题及当前任务所需的设备入口，不拥有会话或运行锁。
   批量页显示选择数量，固定设备页显示当前设备；已有入口共用普通 QWidget 承载的页内
   `DevicePicker`，与正文共用材质面，展开时由布局分配高度，不创建设备选择浮窗。
-  单选页选择目标时同时切换对应会话，多选页保留全部目标，均提交到同一 DeviceManager。
+  单选页选择目标时同时切换对应会话，多选页保留全部目标。Android 选择经 DeviceManager 提交，
+  iOS 日志目标单独保存在当前窗口，不覆盖 Android 勾选或 iOS 投屏目标。
   具体页面范围、单行布局和关闭动作归属见[设备入口](../guides/OPERATION_RESULTS.md#统一操作设备入口)。
   会话设备编号在当前运行内固定，组合根向结果和采集区域投影显示名称；必要状态和原关闭动作
   只从当前宿主投影，选择器不建立新的任务状态源。
@@ -299,7 +310,9 @@ flowchart LR
 | `ADBAdvanced._record_pool` | 双槽池等待录屏完成并保存，超过槽位的保存请求排队；模型关闭同时等待运行与排队任务收口 |
 | `gui.workers.device_discovery._ScanThread` | 主窗口拥有实例并接线、停止与等待；快速查询走可取消的 CommandRunner，原生查询走 ProcessRunner，保留 15 秒超时和 100ms 停止检查；旧 MainFrame 模块导出同一类对象，快照和防抖契约不变 |
 | `QtAdbRuntime` / `AdbRuntime` | 窗口拥有 Qt 适配器；唯一后台线程检测服务和设备能力，活动快速请求独占短连接；后台通知抵达 GUI 后读取最新快照，模式与实际能力分别投影；关闭先取消探测和在途请求，清理后最终封闭 |
-| 功能页 QThread/worker | 应用、文件、Logcat、包查询；由页面与 TaskSupervisor 管理释放屏障 |
+| IOSDiscoveryMonitor / IOSDiscoveryThread | 窗口拥有，单轮限并发，扫描期间的多次手动刷新合并为一次后续扫描。关闭封闭投递、取消命令并等待工作线程退出 |
+| IOSMirrorProcess | 每台设备单独管理预览子进程，停止与回收由镜像会话负责 |
+| 功能页 QThread/worker | 页面与 TaskSupervisor 协作释放。收到 finished 后，通过 `gui/adapters/thread_lifecycle.py` 的非阻塞 `wait(0)` 确认原生线程退出。未退出时延后释放，保留所有权 |
 | FileTransferCoordinator / 文件预览线程 | 页面串行调度传输，预览优先排队但不抢占运行中的普通传输；动态监督 worker、子进程及准备前登记的清理义务，后台等待实际 join 和进程退出；图片线程交付 QImage，GUI 拥有有界像素缓存；文本读取保留原始字节，保存和另存为也由受监督的后台任务执行 |
 | 截图校验/读取/删除 QThread | 页面独占有界像素缓存；只通过信号向 GUI 交付 QImage，当前图先显示；本地图校验、快照删除与读取均由 TaskSupervisor 监督，停止后以非阻塞 join 确认释放 |
 | QtTaskSupervisor cleanup QThreadPool | 执行单资源及 owner 级停止和等待，与普通命令全局池分离 |

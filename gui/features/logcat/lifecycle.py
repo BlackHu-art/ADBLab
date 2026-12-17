@@ -5,6 +5,7 @@ import weakref
 from PySide6.QtCore import QTimer
 
 from core.tasks.supervision import StopDisposition, TaskStopResult
+from gui.adapters.thread_lifecycle import thread_joined
 from gui.dialogs.lifecycle import is_qobject_alive, safe_disconnect
 from gui.i18n import tr
 
@@ -76,18 +77,7 @@ class LiveLogcatLifecycle:
         self._frame.pkg_input.setText(package)
         self._frame._apply_package_filter(package)
 
-    @staticmethod
-    def _thread_is_joined(worker) -> bool:
-        """非阻塞确认 QThread 的原生收尾已经完成。"""
-
-        wait = getattr(worker, "wait", None)
-        if not callable(wait):
-            return True
-        try:
-            return bool(wait(0))
-        except RuntimeError:
-            # C++ 对象已经释放时，不再存在需要等待的原生线程。
-            return True
+    _thread_is_joined = staticmethod(thread_joined)
 
     def _release_pkg_worker(self, worker: CurrentPackageWorker) -> bool:
         """释放已经停止的包名查询线程，并返回它是否仍是当前线程。"""

@@ -26,14 +26,15 @@ def isolated_local_emulator_discovery(monkeypatch):
     monkeypatch.setattr(adb_discovery, "_listening_emulator_ports", lambda: set())
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def isolated_ios_usb_discovery(monkeypatch):
     """常规窗口测试不接触真实 USB 设备；协议和线程专项使用各自的合成输入。"""
     from gui.workers import ios_discovery
     from services.devices.ios_discovery import IOSDiscoverySnapshot
 
     monkeypatch.setattr(
-        ios_discovery, "discover_ios_devices", lambda _cancelled: IOSDiscoverySnapshot("ready"),
+        ios_discovery, "discover_ios_devices",
+        lambda _cancelled, **_options: IOSDiscoverySnapshot("ready"),
     )
 
 
@@ -41,9 +42,7 @@ def isolated_ios_usb_discovery(monkeypatch):
 def isolated_app_settings(tmp_path, monkeypatch):
     """保留真实设置行为，隔离配置、迁移来源、单例和延迟写入生命周期。"""
     from core import settings_manager
-    from utils import banner_image
 
-    monkeypatch.setattr(banner_image, "user_config_path", lambda name: str(tmp_path / name))
     monkeypatch.setattr(settings_manager, "SETTINGS_FILE", str(tmp_path / "settings.json"))
     monkeypatch.setattr(settings_manager, "LEGACY_SETTINGS_FILE", str(tmp_path / "legacy.json"))
     monkeypatch.setattr(settings_manager.AppSettings, "_instance", None)
@@ -108,11 +107,14 @@ def isolated_qt_run_library_storage(
     monkeypatch.setattr(run_library, "user_data_root", lambda: tmp_path)
 
 
+_QT_FIXTURES = frozenset({"qt_application", "isolated_ui_state", "isolated_ui_state_probe"})
+
+
 @pytest.fixture(autouse=True)
 def ui_test_context(request):
     """按 ui 标记或显式夹具依赖隔离 Qt，不从模块导入推断测试分类。"""
-    qt_fixtures = {"qt_application", "isolated_ui_state", "isolated_ui_state_probe"}
-    if request.node.get_closest_marker("ui") or qt_fixtures.intersection(request.fixturenames):
+    if request.node.get_closest_marker("ui") or _QT_FIXTURES.intersection(request.fixturenames):
+        request.getfixturevalue("isolated_ios_usb_discovery")
         request.getfixturevalue("isolated_qt_run_library_storage")
         request.getfixturevalue("isolated_ui_state")
 
@@ -128,7 +130,9 @@ def isolated_ui_state_probe():
 
 
 @pytest.fixture
-def isolated_ui_state(qt_application, isolated_ui_state_probe, isolated_app_settings):
+def isolated_ui_state(
+    qt_application, isolated_ui_state_probe, isolated_app_settings, tmp_path, monkeypatch,
+):
     """在设置隔离仍有效时销毁窗口、恢复 UI，最后由设置夹具停止持久化计时器。"""
     from PySide6.QtCore import QCoreApplication, QEvent
     from PySide6.QtGui import QFont
@@ -137,7 +141,9 @@ def isolated_ui_state(qt_application, isolated_ui_state_probe, isolated_app_sett
     from gui.styles.fonts import _font
     from gui.styles.typography import typography_manager
     from tests.ui_lifecycle_helpers import cleanup_ui_windows
+    from utils import banner_image
 
+    monkeypatch.setattr(banner_image, "user_config_path", lambda name: str(tmp_path / name))
     initial_theme = BaseStyles.current_theme()
     initial_font = QFont(qt_application.font())
     initial_font_config = BaseStyles.current_font_config()
@@ -348,11 +354,12 @@ def pytest_collection_modifyitems(config, items):
     """为本地选择标记 ui / integration；unit 尚未系统分配，其余保持默认。"""
     for item in items:
         function_name = getattr(item, "originalname", item.name)
-        if item.path.name in _UI_TEST_FILES or function_name in _UI_TEST_FUNCTIONS.get(
-            item.path.name, ()
-        ):
-            item.add_marker(pytest.mark.ui)
-        elif item.path.name in _INTEGRATION_TEST_FILES:
+        requires_qt = _QT_FIXTURES.intersection(getattr(item, "fixturenames", ()))
+        if (requires_qt or item.path.name in _UI_TEST_FILES
+                or function_name in _UI_TEST_FUNCTIONS.get(item.path.name, ())):
+            if item.get_closest_marker("ui") is None:
+                item.add_marker(pytest.mark.ui)
+        if item.path.name in _INTEGRATION_TEST_FILES:
             item.add_marker(pytest.mark.integration)
 
 

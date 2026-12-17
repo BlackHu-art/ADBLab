@@ -10,7 +10,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtGui import QIcon
+from PySide6.QtWidgets import QApplication, QPushButton, QWidget
 from qfluentwidgets import SmoothScrollArea
 
 from core.exec import CREATE_NEW_CONSOLE
@@ -442,6 +443,15 @@ def test_main_frame_init_defers_adb_bootstrap_until_ui_is_built():
     fake_side_panel.remote_panel = SimpleNamespace(
         panel_header=QWidget(),
         remote_status_badge=QWidget(),
+        settings_toggle=QPushButton(),
+        settings_reveal=Mock(),
+        bind_mirror_shortcuts=Mock(),
+        request_device_operation=Mock(),
+        set_mirror_discovery_state=Mock(),
+        ios_selection=(),
+        ios_device_labels=Mock(return_value={}),
+        is_mirror_selection_locked=Mock(return_value=False),
+        device_operations=Mock(return_value={}),
         device_selection_requested=Mock(),
         device_operations_changed=Mock(),
         category_stack=Mock(),
@@ -463,7 +473,7 @@ def test_main_frame_init_defers_adb_bootstrap_until_ui_is_built():
         patch("gui.main_frame.LogService"),
         patch("gui.main_frame.SidePanel") as side_panel_cls,
         patch("gui.main_frame.ADBController") as controller_cls,
-        patch("gui.main_frame.resource_path", return_value=""),
+        patch("gui.main_frame.load_app_icon", return_value=QIcon()),
         patch("gui.main_frame.MainFrame._bootstrap_adb_async", fake_bootstrap),
         patch("utils.adb_resolver.resolve_adb_path") as resolve,
     ):

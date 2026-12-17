@@ -15,6 +15,7 @@ from gui.dialogs.fluent_dialog import FluentDialog, FluentMessageBox
 from gui.dialogs.lifecycle import (
     alive_callback,
     alive_forwarding_callback,
+    defer_worker_release,
     fit_secondary_window_to_owner_screen,
     is_qobject_alive,
 )
@@ -492,6 +493,8 @@ class AppManagerBatch:
         self._frame._workers.append(w)
 
     def _prune_worker(self, w):
+        if defer_worker_release(self._frame, w):
+            return
         if w in self._frame._workers:
             self._frame._workers.remove(w)
         if is_qobject_alive(w) and hasattr(w, "deleteLater"):
