@@ -166,6 +166,58 @@ def test_visible_resize_defers_and_coalesces_settings_reflow(
     assert calls == [True, False]
 
 
+def test_theme_presets_select_once_and_restore_without_writing(settings_page):
+    from PySide6.QtWidgets import QToolButton
+
+    from utils.app_icon import ICON_PRESETS
+
+    page, values, writes, frame = settings_page
+    card = page.accent_card
+    buttons = card.color_button.findChildren(QToolButton)
+    assert len(buttons) == 6
+    assert [button.accessibleName() for button in buttons] == [tr(p.name) for p in ICON_PRESETS]
+    assert all(button.toolTip() and not button.icon().isNull() for button in buttons)
+    assert [button for button in buttons if button.isChecked()] == [buttons[0]]
+    changed = []
+    card.colorChanged.connect(changed.append)
+    for index, button in enumerate(buttons):
+        button.click()
+        button.click()
+        assert [b for b in buttons if b.isChecked()] == [button]
+        assert card.contentLabel.text() == button.accessibleName()
+        assert card.color_button.color == QColor(ICON_PRESETS[index].accent)
+    assert changed == [QColor(p.accent) for p in ICON_PRESETS[1:]]
+    page.prepare_shutdown()
+    assert writes == [{"accent_color": ICON_PRESETS[-1].accent}]
+    restored = SettingsPage(frame)
+    try:
+        assert restored.accent_card.contentLabel.text() == buttons[-1].accessibleName()
+        assert restored.accent_card.color_button.color == QColor(values["accent_color"])
+        assert len(writes) == 1
+    finally:
+        restored.close()
+
+
+def test_legacy_color_remains_until_user_chooses_a_preset(settings_page):
+    from PySide6.QtWidgets import QToolButton
+
+    page, values, writes, frame = settings_page
+    values["accent_color"] = "#112233"
+    restored = SettingsPage(frame)
+    try:
+        card = restored.accent_card
+        buttons = card.color_button.findChildren(QToolButton)
+        assert not any(b.isChecked() for b in buttons)
+        assert card.color_button.color == QColor("#112233")
+        assert not writes
+        QTest.keyClick(buttons[0], Qt.Key.Key_Space)
+        assert buttons[0].isChecked()
+        restored.prepare_shutdown()
+        assert writes == [{"accent_color": DEFAULTS["accent_color"]}]
+    finally:
+        restored.close()
+
+
 def test_accent_color_changes_are_coalesced_and_flushed_on_shutdown(
     qt_application, settings_page, monkeypatch,
 ):

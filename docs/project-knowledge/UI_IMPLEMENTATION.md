@@ -103,6 +103,10 @@ enabled 状态，也不拦截后台记录、选择或正文更新；独立使用
   当成永久状态。主题、强调色、字体是不同更新来源。主题切换在 Fluent 重建前公布目标明暗，
   暂缓顶层窗口绘制，完成 QSS、应用色板和项目回调后恢复，异常出口同样恢复原绘制状态。
   这避免原生 PaletteChange 回调重申旧的云母明暗；全量 QSS 重建本身仍有计算耗时。
+- 「设置 → 个性化 → 主题色系」通过[六款 A 图标](../../gui/widgets/theme_presets.py)直接单选。
+  图标保持透明，选中项下方显示同色圆点，卡片说明显示名称。连续点选只应用最后一次选择。
+  主题色系同步更新强调色、运行中的应用图标和主窗口图标，下次启动显示对应静态 A。
+  旧版自定义色继续生效，沿用原色图标且不勾选预设。恢复默认设置后选中原色。
 - [window_effects](../../gui/window_effects.py) 管 Windows 窗口材质；
   [material](../../gui/styles/material.py) 根据实际宿主同步控件材质，覆盖延迟创建和重挂。
   设置中启用云母不等于每个平台、每个窗口都已启用原生云母。
@@ -221,7 +225,7 @@ BasePanel 的必填字段通过控件持有的反馈对象使用 Fluent `setErro
 
 图标缓存按来源、主题色和属性区分，GUI 线程复用有界 SVG 解析器，后台绘图独立解析；保留当前
 painter 的缩放、旋转和透明度，不缓存整页云母背景，不替换未知图标或库的全局绘制函数。
-应用与主窗口图标通过 [load_app_icon](../../utils/app_icon.py) 使用已有高清 PNG，由 Qt 按请求尺寸
+应用与主窗口图标通过 [load_app_icon](../../utils/app_icon.py) 选择匹配的高清 PNG，由 Qt 按请求尺寸
 和 DPR 缩放；PNG 缺失或无法解码时回退 ICO。加载器不依赖 Fluent，保持启动首帧前的导入边界。
 文件浏览器是有意保留的例外：[file_explorer_icon](../../gui/features/file_explorer/list.py) 使用 Qt
 原生 SVG 图标，避免 Windows 退出阶段的 Python QIconEngine 生命周期问题；主题变化时由页面

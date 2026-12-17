@@ -2779,6 +2779,38 @@ Type: {value1} | Status: {value2}</translation>
             <translation>Force stop app</translation>
         </message>
         <message>
+            <source>主题色系</source>
+            <translation>Theme palette</translation>
+        </message>
+        <message>
+            <source>原色</source>
+            <translation>Original</translation>
+        </message>
+        <message>
+            <source>冰川蓝</source>
+            <translation>Glacier blue</translation>
+        </message>
+        <message>
+            <source>薄荷青</source>
+            <translation>Mint</translation>
+        </message>
+        <message>
+            <source>鸢尾紫</source>
+            <translation>Iris violet</translation>
+        </message>
+        <message>
+            <source>钛灰蓝</source>
+            <translation>Titanium blue</translation>
+        </message>
+        <message>
+            <source>日落橙</source>
+            <translation>Sunset orange</translation>
+        </message>
+        <message>
+            <source>旧版自定义色</source>
+            <translation>Legacy custom color</translation>
+        </message>
+        <message>
             <source>强调色</source>
             <translation>Accent color</translation>
         </message>

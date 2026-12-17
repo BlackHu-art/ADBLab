@@ -2779,6 +2779,38 @@ Modified: {value7}</source>
             <translation>强行停止应用</translation>
         </message>
         <message>
+            <source>主题色系</source>
+            <translation>主题色系</translation>
+        </message>
+        <message>
+            <source>原色</source>
+            <translation>原色</translation>
+        </message>
+        <message>
+            <source>冰川蓝</source>
+            <translation>冰川蓝</translation>
+        </message>
+        <message>
+            <source>薄荷青</source>
+            <translation>薄荷青</translation>
+        </message>
+        <message>
+            <source>鸢尾紫</source>
+            <translation>鸢尾紫</translation>
+        </message>
+        <message>
+            <source>钛灰蓝</source>
+            <translation>钛灰蓝</translation>
+        </message>
+        <message>
+            <source>日落橙</source>
+            <translation>日落橙</translation>
+        </message>
+        <message>
+            <source>旧版自定义色</source>
+            <translation>旧版自定义色</translation>
+        </message>
+        <message>
             <source>强调色</source>
             <translation>强调色</translation>
         </message>

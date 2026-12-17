@@ -136,7 +136,7 @@ class StartupController(QObject):
                     name, (perf_counter() - started_at) * 1000,
                     (perf_counter() - self._started_at) * 1000,
                 )
-                # 不等待动画走完，下一阶段仍在下一轮事件循环尽早执行。
+                # 将下一阶段交给下一轮事件循环，留出处理用户取消的机会。
                 self._timer.start(0)
         except BaseException as error:
             self._stop(error)
@@ -180,8 +180,8 @@ class StartupController(QObject):
             return
         self._paint_timeout.stop()
         self._splash.set_progress(100, animate=False)
-        # 让完成态至少被真实绘制一次，避免 100% 与关闭发生在同一帧。
-        self._handoff_timer.start(80)
+        # 静态图标无需停留展示完成态，下一轮事件循环交接并复核主窗是否已关闭。
+        self._handoff_timer.start(0)
 
     def _on_paint_timeout(self) -> None:
         """主窗未在预算内绘制时仍完成交接，避免启动窗永久停留。"""

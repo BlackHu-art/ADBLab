@@ -18,9 +18,9 @@ related: [MODULE_MAP.md, DATA_FLOW.md, ARCHITECTURE.md, UI_IMPLEMENTATION.md]
   多实例仍可共享运行，维护时新入口失败，CLI/worker 返回 73；GUI 提供可操作提示。
   安装中断、卸载中断或损坏身份不会回退为免安装模式；恢复边界见
   [Windows 安装、升级与恢复](../guides/BUILD_AND_RUN.md#windows-安装升级与恢复边界)。
-- **主流程**：GUI 入口在 QApplication 创建前读取显示缩放，先显示透明瓶子启动图标，再安装
-  Qt、Fluent 和应用翻译、应用字体与主题，并分段创建 MainFrame；液体从左向右显示阶段进度，
-  主窗首帧完成便关闭图标，不额外等待动画或设备连接。调度与中止清理见
+- **主流程**：GUI 入口在 QApplication 创建前读取显示缩放和主题色系，先显示透明背景的静态 A，
+  再安装 Qt、Fluent 和应用翻译、应用字体与主题，并分段创建 MainFrame。
+  主窗首帧完成便关闭图标，不额外等待设备连接。调度与中止清理见
   [启动与组合根](ARCHITECTURE.md#启动与组合根)。构建
   Home、三个业务宿主页、Tasks、Settings 六个物理页面。主左栏直接登记下表中的八个业务功能，
   加上首页、任务和设置共十一个一级入口。宽屏显示完整菜单，窄屏显示图标栏并可打开覆盖菜单。

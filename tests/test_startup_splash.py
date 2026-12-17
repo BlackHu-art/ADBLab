@@ -1,4 +1,4 @@
-"""启动画面仅改变原液体的亮度，并在首绘、关闭和缩放时保持契约。"""
+"""启动画面始终保持选中的静态图标，覆盖首绘、关闭和缩放。"""
 
 import json
 import os
@@ -23,6 +23,7 @@ from PySide6.QtGui import QCursor, QGuiApplication, QIcon, QImage, QPainter, QPi
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget
 
+from utils.app_icon import ICON_PRESETS
 from utils.resource_path import resource_path
 
 
@@ -52,19 +53,6 @@ def _original_frame(dpr=1.0, source=None):
     return frame
 
 
-def _pixel(image, x, y):
-    from gui.widgets.startup_splash import (
-        LIQUID_SCALE,
-        SPLASH_MARGIN,
-    )
-
-    dpr = image.devicePixelRatio()
-    return image.pixelColor(
-        round((SPLASH_MARGIN + x * LIQUID_SCALE) * dpr),
-        round((SPLASH_MARGIN + y * LIQUID_SCALE) * dpr),
-    )
-
-
 def _wait_until(predicate, timeout=1500):
     deadline = QElapsedTimer()
     deadline.start()
@@ -86,33 +74,25 @@ def splash(qt_application):
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
-def test_liquid_progress_preserves_original_art_and_alpha(splash):
-    original = _original_frame(splash.devicePixelRatioF())
-    frames = []
-    for progress in (0, 50, 100):
-        splash.set_progress(progress, animate=False)
-        image = splash.grab().toImage()
-        frames.append(image)
-        # 瓶口、瓶身、白色符号和液体之外的下边缘不能被进度遮罩染色。
-        for x, y in (
-            (128, 38), (89, 135), (151, 157), (20, 200), (128, 233),
-            (64, 165), (80, 167), (96, 170), (208, 171),
-            (128, 230), (48, 230), (216, 230),
-        ):
-            assert _pixel(image, x, y) == _pixel(original, x, y)
-        assert image.pixelColor(0, 0).alpha() == 0
-        actual_alpha = bytes(image.convertToFormat(QImage.Format.Format_RGBA8888).constBits())[3::4]
-        source_alpha = bytes(
-            original.convertToFormat(QImage.Format.Format_RGBA8888).constBits(),
-        )[3::4]
-        assert actual_alpha == source_alpha
-    assert _pixel(frames[0], 70, 200) != _pixel(original, 70, 200)
-    assert _pixel(frames[0], 185, 200) != _pixel(original, 185, 200)
-    for x, y in ((70, 186), (185, 188), (128, 222)):
-        assert _pixel(frames[0], x, y) != _pixel(original, x, y)
-    assert _pixel(frames[1], 70, 200) == _pixel(original, 70, 200)
-    assert _pixel(frames[1], 185, 200) != _pixel(original, 185, 200)
-    assert frames[2] == original
+@pytest.mark.parametrize("preset", ICON_PRESETS, ids=lambda p: p.name)
+def test_splash_preserves_selected_art_and_alpha_at_every_stage(qt_application, preset):
+    from gui.widgets.startup_splash import StartupSplash
+
+    widget = StartupSplash(accent=preset.accent.lower())
+    widget.show()
+    try:
+        expected = _original_frame(widget.devicePixelRatioF(), QImage(resource_path(preset.image)))
+        assert widget.grab().toImage() == expected
+        for progress in (0, 50, 100):
+            widget.set_progress(progress)
+            assert widget.grab().toImage() == expected
+        assert widget.grab().toImage().pixelColor(0, 0).alpha() == 0
+    finally:
+        widget.finish()
+        widget.deleteLater()
+
+
+def test_transparent_startup_window_preserves_platform_flags(splash):
     from gui.widgets.startup_splash import SPLASH_SIZE
 
     assert splash.size() == QSize(SPLASH_SIZE, SPLASH_SIZE)
@@ -122,123 +102,52 @@ def test_liquid_progress_preserves_original_art_and_alpha(splash):
     assert not splash.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
 
 
-@pytest.mark.parametrize(
-    ("progress", "edge_points"),
-    [
-        (
-            0,
-            [
-                (30, 200), (28, 210), (34, 218), (42, 222), (64, 174),
-                (218, 190), (222, 200), (224, 210), (214, 222),
-            ],
-        ),
-        (50, [(218, 190), (222, 200), (224, 210), (214, 222)]),
-    ],
-)
-def test_unfinished_liquid_does_not_retain_bright_side_or_bottom_edges(
-    splash, progress, edge_points,
-):
-    original = _original_frame(splash.devicePixelRatioF())
-    splash.set_progress(progress, animate=False)
-    unfinished = splash.grab().toImage()
-
-    for x, y in edge_points:
-        source_color = _pixel(original, x, y)
-        actual = _pixel(unfinished, x, y)
-        assert source_color.green() >= 150
-        assert actual.green() <= source_color.green() * .75, (progress, x, y, actual)
+@pytest.mark.parametrize("animate", [True, False])
+def test_stage_notifications_do_not_schedule_paint_or_start_animation(splash, animate):
+    snapshot = splash.grab().toImage()
+    for value, expected in ((40, 40), (30, 40), (float("nan"), 40), (200, 100)):
+        splash.set_progress(value, animate=animate)
+        assert splash._progress == expected
+        assert not splash.findChildren(QTimer)
+        QTest.qWait(35)
+        assert splash.grab().toImage() == snapshot
 
 
-def test_animation_only_advances_and_stops_at_the_completed_stage(splash):
-    original = _original_frame(splash.devicePixelRatioF())
-    samples = []
-    splash.set_progress(100)
-    splash.set_progress(30)
-    assert any(timer.isActive() for timer in splash.findChildren(QTimer))
-    deadline = QElapsedTimer()
-    deadline.start()
-    while deadline.elapsed() < 1500:
-        image = splash.grab().toImage()
-        samples.append(sum(
-            _pixel(image, x, 200) != _pixel(original, x, 200) for x in range(40, 215)
-        ))
-        if not any(timer.isActive() for timer in splash.findChildren(QTimer)):
-            break
-        QTest.qWait(10)
-    assert samples[0] > 0 and samples[-1] == 0
-    assert samples == sorted(samples, reverse=True)
-    assert not any(timer.isActive() for timer in splash.findChildren(QTimer))
-    splash.set_progress(-5, animate=False)
-    assert splash.grab().toImage() == original
-
-
-def test_stage_progress_paints_continuously_while_waiting_for_the_next_stage(qt_application):
+def test_waiting_for_next_stage_does_not_repaint(qt_application):
     from gui.widgets.startup_splash import StartupSplash
 
-    painted = []
-    clock = QElapsedTimer()
+    class PaintProbe(StartupSplash):
+        paints = 0
 
-    class ObservedSplash(StartupSplash):
         def paintEvent(self, event):
-            painted.append((clock.elapsed(), self._progress))
+            self.paints += 1
             super().paintEvent(event)
 
-    widget = ObservedSplash()
-    clock.start()
+    widget = PaintProbe()
     try:
         widget.show()
-        qt_application.processEvents()
-        widget.set_progress(40)
-        QTest.qWait(480)
-        intermediate = [(stamp, progress) for stamp, progress in painted if 0 < progress < 40]
-        assert len({progress for _stamp, progress in intermediate}) >= 12, painted
-        assert intermediate[-1][0] - intermediate[0][0] >= 300, painted
-        assert [progress for _stamp, progress in painted] == sorted(
-            progress for _stamp, progress in painted
-        )
-        assert all(progress <= 40 for _stamp, progress in painted)
+        _wait_until(lambda: widget.paints > 0)
+        QTest.qWait(80)
+        initial = widget.paints
+        for stage in (0, 10, 60, 90, 100):
+            widget.set_progress(stage)
+            QTest.qWait(40)
+        assert widget.paints == initial
     finally:
         widget.finish()
         widget.deleteLater()
 
 
-@pytest.mark.parametrize("progress", [0, 40])
-def test_waiting_animation_changes_pixels_without_advancing_completed_progress(splash, progress):
-    splash.set_progress(progress)
-    _wait_until(lambda: splash._progress == progress)
-    original = _original_frame(splash.devicePixelRatioF()).convertToFormat(
-        QImage.Format.Format_RGBA8888,
-    )
-    original_alpha = bytes(original.constBits())[3::4]
-    frames = []
-    for _ in range(8):
-        image = splash.grab().toImage().convertToFormat(QImage.Format.Format_RGBA8888)
-        frame = bytes(image.constBits())
-        frames.append(frame)
-        assert frame[3::4] == original_alpha
-        assert splash._progress == progress
-        QTest.qWait(35)
-    assert len(set(frames)) >= 4, "Waiting must remain visible before the next completed stage"
-
-
-def test_explicit_static_progress_disables_waiting_animation(splash):
-    splash.set_progress(40, animate=False)
-    snapshot = splash.grab().toImage()
-    QTest.qWait(100)
-    assert splash.grab().toImage() == snapshot
-    assert not any(timer.isActive() for timer in splash.findChildren(QTimer))
-
-
-def test_blocking_startup_stages_paint_intermediate_progress_without_extra_wait(qt_application):
+def test_blocking_startup_stages_keep_static_frame_and_hand_off(qt_application):
     from gui.startup import StartupController
     from gui.widgets.startup_splash import StartupSplash
 
-    painted = []
+    progress_values = []
 
     class ObservedSplash(StartupSplash):
-        def paintEvent(self, event):
-            painted.append(self._progress)
-            super().paintEvent(event)
+        def set_progress(self, value, *, animate=False):
+            super().set_progress(value, animate=animate)
+            progress_values.append(self._progress)
 
     class Window(QWidget):
         startup_aborted = Signal()
@@ -260,7 +169,7 @@ def test_blocking_startup_stages_paint_intermediate_progress_without_extra_wait(
     def stages():
         startup.set_window(window)
         for index in range(11):
-            # 模拟 QWidget 构造占用 GUI 线程，期间动画定时器没有机会触发。
+            # 模拟主窗分段构造占用 GUI 线程。
             time.sleep(.08)
             yield f"stage-{index}", (index + 1) * 8
 
@@ -269,9 +178,7 @@ def test_blocking_startup_stages_paint_intermediate_progress_without_extra_wait(
     loop.exec()
     watchdog.stop()
     assert ready == [True]
-    intermediate = {progress for progress in painted if 0 < progress < 100}
-    assert len(intermediate) >= 5, painted
-    assert painted == sorted(painted)
+    assert progress_values == [*range(8, 89, 8), 100]
     assert not widget.isVisible()
     window.close()
     startup.deleteLater()
@@ -313,7 +220,7 @@ def test_paint_timeout_hands_off_without_waiting_for_paint(qt_application):
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
-def test_handoff_holds_completed_frame_before_finishing(qt_application):
+def test_handoff_finishes_after_paint_on_next_event_loop_turn(qt_application):
     from gui.startup import StartupController
     from gui.widgets.startup_splash import StartupSplash
 
@@ -350,7 +257,7 @@ def test_handoff_holds_completed_frame_before_finishing(qt_application):
 
 
 @pytest.mark.parametrize("termination", ["finish", "close"])
-def test_completion_and_user_close_stop_animation_without_duplicate_signals(splash, termination):
+def test_completion_and_user_close_do_not_start_animation_or_duplicate_signals(splash, termination):
     cancelled = []
     splash.cancelled.connect(lambda: cancelled.append(True))
     splash.set_progress(90)
@@ -400,12 +307,17 @@ def test_first_painted_is_queued_once_and_hidden_render_does_not_start(qt_applic
 def test_finish_before_first_paint_delivery_cancels_start_signal(qt_application):
     from gui.widgets.startup_splash import StartupSplash
 
-    widget = StartupSplash()
+    # Cocoa 在 show 返回前就可能派发排队信号，必须在排队和投递之间触发关闭。
+    class CancelBeforeDelivery(StartupSplash):
+        def _publish_first_frame(self):
+            self.finish()
+            super()._publish_first_frame()
+
+    widget = CancelBeforeDelivery()
     painted = []
     widget.first_painted.connect(lambda: painted.append(True))
     widget.show()
-    widget.repaint()
-    widget.finish()
+    _wait_until(lambda: not widget.isVisible())
     qt_application.processEvents()
     assert painted == []
 
@@ -457,7 +369,7 @@ def test_missing_high_resolution_image_falls_back_once_and_repaint_does_not_read
         widget.set_progress(progress, animate=False)
         widget.repaint()
         image = widget.grab().toImage()
-        assert _pixel(image, 128, 40).alpha() > 0
+        assert image.pixelColor(image.width() // 2, image.height() // 5).alpha() > 0
     assert resolved == initial_paths
     best_icon = QIcon(resource_path("icon.ico")).pixmap(256, 256).toImage()
     assert widget.grab().toImage() == _original_frame(widget.devicePixelRatioF(), best_icon)
@@ -469,33 +381,22 @@ def test_cold_qt_splash_uses_dpr_without_loading_fluent_or_settings(tmp_path, sc
     script = """
 import json, sys
 from PySide6.QtWidgets import QApplication
-from gui.widgets.startup_splash import LIQUID_SCALE, SPLASH_MARGIN, StartupSplash
+from gui.widgets.startup_splash import StartupSplash
 app = QApplication([])
 widget = StartupSplash()
 widget.show()
 app.processEvents()
-edge_greens = {}
+original = widget.grab().toImage()
 for progress in (0, 50, 100):
-    widget.set_progress(progress, animate=False)
-    frame = widget.grab().toImage()
-    dpr = frame.devicePixelRatio()
-    edge_greens[progress] = [
-        frame.pixelColor(
-            round((SPLASH_MARGIN + x * LIQUID_SCALE) * dpr),
-            round((SPLASH_MARGIN + y * LIQUID_SCALE) * dpr),
-        ).green()
-        for x, y in (
-            (30, 200), (28, 210), (34, 218), (42, 222), (64, 174),
-            (218, 190), (222, 200), (224, 210), (214, 222),
-        )
-    ]
+    widget.set_progress(progress)
+    assert widget.grab().toImage() == original
+assert original.pixelColor(original.width() // 2, original.height() // 5).alpha() > 0
 pixmap = widget.grab()
 print(json.dumps({
     'logical': [widget.width(), widget.height()],
     'physical': [pixmap.width(), pixmap.height()],
     'dpr': pixmap.devicePixelRatio(),
     'alpha': pixmap.toImage().pixelColor(0, 0).alpha(),
-    'edge_greens': edge_greens,
     'forbidden': [name for name in sys.modules if name == 'qfluentwidgets'
                   or name == 'gui.styles' or name == 'core.settings_manager'],
 }))
@@ -518,11 +419,3 @@ widget.finish()
     assert payload["dpr"] == float(scale)
     assert payload["alpha"] == 0
     assert payload["forbidden"] == []
-    for actual, completed in zip(
-        payload["edge_greens"]["0"], payload["edge_greens"]["100"], strict=True,
-    ):
-        assert actual <= completed * .75
-    for actual, completed in zip(
-        payload["edge_greens"]["50"][5:], payload["edge_greens"]["100"][5:], strict=True,
-    ):
-        assert actual <= completed * .75

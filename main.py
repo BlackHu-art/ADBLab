@@ -202,6 +202,8 @@ def _self_check_packaging() -> int:
     from PySide6.QtCore import QCoreApplication, QFile, QTranslator
     from PySide6.QtGui import QImage
 
+    from utils.app_icon import ICON_PRESETS
+
     # TLS 插件发现需要 Qt 应用对象；自检只加载后端，不访问更新服务。
     _tls_application = QCoreApplication.instance() or QCoreApplication([])
     try:
@@ -243,7 +245,9 @@ def _self_check_packaging() -> int:
                 else resolved.is_file()
             ),
         )
-    check("image:startup-icon", not QImage(resource_path("resources/app-icon.png")).isNull())
+    for preset in ICON_PRESETS:
+        label = "startup-icon" if preset is ICON_PRESETS[0] else preset.image
+        check(f"image:{label}", not QImage(resource_path(preset.image)).isNull())
     # 用无秘密的样例验证二维码写出器被完整收集，不发起配对或 ADB 连接。
     try:
         import io
@@ -471,9 +475,10 @@ def _run_gui_session(trace, *, handoff=None) -> int:
     if automatic_platform:
         # 自动候选已由 Qt 完成连接验证，子进程继承实际平台，避免混用 X11/Wayland。
         os.environ["QT_QPA_PLATFORM"] = app.platformName()
-    app.setWindowIcon(load_app_icon())
+    accent = str(settings.get("accent_color", "#0F6CBD"))
+    app.setWindowIcon(load_app_icon(accent))
     setup_qt_search_paths()
-    splash = StartupSplashProcess(parent=app)
+    splash = StartupSplashProcess(parent=app, accent=accent)
     startup = StartupController(splash, parent=app)
     startup.diagnostics = trace
     splash.diagnostic.connect(lambda message: trace.record("splash-process", detail=message))
@@ -498,7 +503,7 @@ def _run_gui_session(trace, *, handoff=None) -> int:
             log_service.log(level, message)
         startup_diagnostics.clear()
         BaseStyles.reload_from_settings()
-        BaseStyles.set_accent_color(settings.get("accent_color", "#0F6CBD"))
+        BaseStyles.set_accent_color(accent)
         BaseStyles.switch_theme(settings.get("theme", "System"))
         yield "appearance", 25
 

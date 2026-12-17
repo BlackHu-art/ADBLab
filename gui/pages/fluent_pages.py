@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from qfluentwidgets import (
-    ColorPickerButton,
     ComboBox,
     ExpandLayout,
     FluentIcon,
@@ -55,6 +54,7 @@ from gui.widgets.setting_card_layout import (
 )
 from gui.widgets.setting_card_layout import apply_setting_text_style
 from gui.widgets.settings_scroll import SettingsWheelScroll
+from gui.widgets.theme_presets import ThemePresetSelector
 from gui.window_effects import is_macos_glass_supported, is_mica_supported
 from services.adb_clients import clear_client_probe_cache
 from utils.adb_resolver import (
@@ -149,7 +149,7 @@ class SettingsPage(BannerScrollArea):
         self._frame = frame
         self._settings = AppSettings.instance()
         self._startup_detection_scheduled = False
-        # 取色器会在拖动时逐帧发出 colorChanged；合并到停止拖动后只应用一次全局 QSS。
+        # 图标和名称即时反馈，连续点选只为最终选择刷新全局样式。
         self._accent_apply_timer = QTimer(self)
         self._accent_apply_timer.setSingleShot(True)
         self._accent_apply_timer.setInterval(120)
@@ -233,8 +233,8 @@ class SettingsPage(BannerScrollArea):
         )
         self.accent_card = AccentColorSettingCard(
             FluentIcon.PALETTE,
-            tr("强调色"),
-            tr("应用到主要按钮、选中状态和键盘焦点"),
+            tr("主题色系"),
+            tr("原色"),
             str(self._settings.get("accent_color", "#0F6CBD")),
             appearance,
         )
@@ -652,6 +652,7 @@ class SettingsPage(BannerScrollArea):
         margins = self.expand_layout.contentsMargins()
         width = max(1, viewport_width - margins.left() - margins.right())
         self.banner_image_card.reflow_actions(width)
+        self.accent_card.color_button.reflow(_SettingsCardPresentation.body_width(width))
         for presentation in self._card_presentations:
             presentation.reflow(width)
         for group in self._setting_groups:
@@ -734,7 +735,7 @@ class SettingsPage(BannerScrollArea):
         )
 
     def _set_accent_color(self, color: QColor) -> None:
-        """记录取色器最新颜色；停止拖动 120ms 后再应用，避免逐帧全量重建。"""
+        """合并快速切换的预设，避免反复刷新全局样式。"""
         self._pending_accent = QColor(color)
         self._accent_apply_timer.start()
 
@@ -888,7 +889,7 @@ class ComboSettingCard(SettingCard):
 
 
 class AccentColorSettingCard(SettingCard):
-    """参考 CustomColorSettingCard 的 AppSettings 适配版。"""
+    """保留设置页的卡片布局，用当前款式名称和六个图标呈现主题色系。"""
 
     colorChanged = Signal(QColor)
 
@@ -901,20 +902,21 @@ class AccentColorSettingCard(SettingCard):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(icon, title, content, parent)
-        self.color_button = ColorPickerButton(
-            QColor(color),
-            tr("选择 ADBLab 强调色"),
-            self,
-        )
-        self.color_button.setToolTip(tr("选择主要按钮和选中状态使用的颜色"))
+        self.color_button = ThemePresetSelector(QColor(color), self)
+        self._sync_name()
         self.hBoxLayout.addWidget(self.color_button, 0, Qt.AlignmentFlag.AlignRight)
         self.hBoxLayout.addSpacing(16)
+        self.color_button.colorChanged.connect(self._sync_name)
         self.color_button.colorChanged.connect(self.colorChanged.emit)
 
+    def _sync_name(self) -> None:
+        name = self.color_button.selected_name()
+        self.contentLabel.setText(name)
+        self.color_button.setAccessibleDescription(name)
+
     def set_color(self, color: str) -> None:
-        blocker = QSignalBlocker(self.color_button)
         self.color_button.setColor(QColor(color))
-        del blocker
+        self._sync_name()
 
 
 __all__ = [

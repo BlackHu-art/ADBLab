@@ -638,18 +638,19 @@ class MainFrame(FluentWindow):
                     )
 
     def _setup_window(self):
+        from core.settings_manager import AppSettings
+
+        s = AppSettings.instance()
+        accent = str(s.get("accent_color", "#0F6CBD"))
         self.setWindowTitle("ADBLab")
-        self.setWindowIcon(load_app_icon())
+        self.setWindowIcon(load_app_icon(accent))
         # 复用系统标题标签，名称处的鼠标操作仍交给标题栏处理拖动和双击。
         label = cast(FluentTitleBar, self.titleBar).titleLabel
         label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         label.show()
         getattr(self.titleBar, "iconLabel").hide()
         self._sync_title_bar_typography()
-        from core.settings_manager import AppSettings
-
-        s = AppSettings.instance()
-        BaseStyles.set_accent_color(str(s.get("accent_color", "#0F6CBD")))
+        BaseStyles.set_accent_color(accent)
         self.setMicaEffectEnabled(bool(s.get("mica_enabled", True)))
         self.navigationInterface.setExpandWidth(220)
         self.navigationInterface.setMinimumExpandWidth(
@@ -1679,9 +1680,12 @@ class MainFrame(FluentWindow):
             refresh_fluent_widget_style(widget)
         setattr(page, "_accent_applied_revision", revision)
 
-    def _on_accent_color_changed(self, _color: str) -> None:
+    def _on_accent_color_changed(self, color: str) -> None:
         """强调色变化后刷新主窗口及当前可见页面，隐藏页延迟到显示时补刷。"""
 
+        icon = load_app_icon(color)
+        QApplication.setWindowIcon(icon)
+        self.setWindowIcon(icon)
         self._accent_revision = getattr(self, "_accent_revision", 0) + 1
         self._sync_plain_container_palettes()
         refresh_fluent_widget_style(self)

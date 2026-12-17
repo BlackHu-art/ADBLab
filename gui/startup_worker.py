@@ -26,7 +26,7 @@ def _configure_macos_splash_application() -> None:
     if requested and not any(item.partition(":")[0] == "cocoa" for item in requested.split(";")):
         return
     # Qt 会在初始化和 applicationDidFinishLaunching 中把进程提升为普通前台应用。
-    # 此开关必须保留至子进程退出，否则独立动画会短暂产生第二个 Python Dock 图标。
+    # 此开关必须保留至子进程退出，否则独立启动窗会短暂产生第二个 Python Dock 图标。
     os.environ["QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM"] = "1"
     import AppKit
 
@@ -47,8 +47,7 @@ class _SplashSession(QObject):
         self._closed = False
         self._cancelling = False
         self._buffer = bytearray()
-        self._splash = StartupSplash()
-        self._splash.set_progress(0, animate=os.environ.get("ADBLAB_STARTUP_ANIMATE", "1") != "0")
+        self._splash = StartupSplash(accent=os.environ.get("ADBLAB_STARTUP_ACCENT", ""))
         self._splash.first_painted.connect(lambda: self._send("ready"))
         self._splash.cancelled.connect(self._cancelled)
         self._socket = QLocalSocket(self)
@@ -118,15 +117,14 @@ class _SplashSession(QObject):
                 self.close()
             elif message.get("type") == "progress":
                 value = message.get("value")
-                animate = message.get("animate")
                 if (not isinstance(value, (int, float)) or isinstance(value, bool)
-                        or not math.isfinite(value) or not isinstance(animate, bool)):
+                        or not math.isfinite(value)):
                     self.close()
                     return
-                self._splash.set_progress(value, animate=animate)
+                self._splash.set_progress(value)
 
     def close(self) -> None:
-        """先停止动画和连接，再退出事件循环；正常关闭不回报用户取消。"""
+        """先关闭图标和连接，再退出事件循环；正常关闭不回报用户取消。"""
         if self._closed:
             return
         self._closed = True

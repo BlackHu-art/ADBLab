@@ -68,7 +68,9 @@ def test_gui_entry_supplies_large_application_icon(qt_application, monkeypatch):
     monkeypatch.setattr(main, "configure_gui_platform", lambda _argv: False)
     monkeypatch.setattr(main, "_configure_console_logging", lambda _settings: None)
     monkeypatch.setattr(main, "_configure_gui_scaling", lambda _value: None)
-    monkeypatch.setattr(settings_manager.AppSettings, "instance", lambda **_kwargs: {})
+    monkeypatch.setattr(
+        settings_manager.AppSettings, "instance", lambda **_kwargs: {"accent_color": "#C94A1B"},
+    )
     monkeypatch.setattr(settings_manager, "_error_sink", None)
     monkeypatch.setattr("utils.adb_resolver.set_client_preference", lambda _value: None)
     monkeypatch.setattr("PySide6.QtWidgets.QApplication", Application)
@@ -76,7 +78,10 @@ def test_gui_entry_supplies_large_application_icon(qt_application, monkeypatch):
     with pytest.raises(IconAssigned):
         main._run_gui_session(SimpleNamespace(record=lambda *_args, **_kwargs: None))
 
-    assert icons[0].pixmap(QSize(512, 512)).size() == QSize(512, 512)
+    pixmap = icons[0].pixmap(QSize(512, 512))
+    assert pixmap.size() == QSize(512, 512)
+    expected = QIcon(resource_path("resources/app-icons/sunset.png"))
+    assert pixmap.toImage() == expected.pixmap(QSize(512, 512)).toImage()
 
 
 @pytest.mark.ui
@@ -97,3 +102,40 @@ def test_mainframe_supplies_large_window_icon(qt_application):
         MainFrame._setup_window(window)
 
     assert window.windowIcon().pixmap(QSize(512, 512)).size() == QSize(512, 512)
+
+
+@pytest.mark.ui
+def test_preset_click_updates_application_and_window_icons(qt_application, monkeypatch):
+    from PySide6.QtWidgets import QToolButton
+
+    from core.settings_manager import AppSettings
+    from gui.styles import BaseStyles
+    from tests.test_main_window_layout import _MainFrameSettings, build_main_frame
+    from tests.ui_geometry_helpers import wait_until
+
+    settings = _MainFrameSettings()
+    monkeypatch.setattr(AppSettings, "instance", classmethod(lambda cls: settings))
+    monkeypatch.setattr("gui.main_frame.MainFrame._start_startup_services", lambda _self: None)
+    original_icon = qt_application.windowIcon()
+    original_color = BaseStyles.accent_color()
+    frame = build_main_frame(settings=settings)
+    try:
+        card = frame._settings_page.accent_card
+        buttons = card.color_button.findChildren(QToolButton)
+        for index, color, path in (
+            (3, "#7742D6", "resources/app-icons/violet.png"),
+            (0, "#0F6CBD", "resources/app-icon.png"),
+        ):
+            buttons[index].click()
+            wait_until(qt_application, lambda: settings.get("accent_color") == color)
+            expected = QIcon(resource_path(path)).pixmap(128, 128).toImage()
+            assert BaseStyles.accent_color() == color
+            assert qt_application.windowIcon().pixmap(128, 128).toImage() == expected
+            assert frame.windowIcon().pixmap(128, 128).toImage() == expected
+            assert frame.titleBar.iconLabel.isHidden()
+    finally:
+        BaseStyles.set_accent_color(original_color)
+        qt_application.setWindowIcon(original_icon)
+        frame._unbind_window_screen()
+        frame._close_ready = True
+        frame.close()

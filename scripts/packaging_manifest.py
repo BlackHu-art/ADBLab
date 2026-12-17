@@ -18,6 +18,7 @@ COMMON_DATA = (
     ("resources/chkbugreport-0.5-215.jar", "resources"),
     ("resources/app-icon-helper.jar", "resources"),
     ("resources/app-icon.png", "resources"),
+    ("resources/app-icons", "resources/app-icons"),
     ("resources/ZFB.jpg", "resources"),
     ("THIRD_PARTY_NOTICES.md", "licenses"),
     ("mobileperf/LICENSE", "licenses/mobileperf"),

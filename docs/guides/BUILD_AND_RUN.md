@@ -560,7 +560,10 @@ GitHub 发布响应，提供该信任源下的完整性，当前没有发布者�
 全部任务设置 `PYTHONUTF8=1` 和 `PYTHONIOENCODING=utf-8`，避免 Windows runner 的默认代码页使中文日志输出失败。
 CI 通过 `scripts/build_app.py` 生成 PyInstaller CLI 参数，和本地 `ADBLab.spec` 共用
 `scripts/packaging_manifest.py` 的资源及子模块白名单。平台产物名、onefile/onedir、windowed
-与图标选择仍由 workflow matrix 决定；`--dry-run` 只显示命令，不构建或写入产物。
+与图标选择仍由 workflow matrix 决定。Windows 的 CI 和仓库 spec 使用 `icon.ico`。
+`resources/app-icon.png` 和 `icon.ico` 均为原色 A，`--icon` 可指定其他图标。
+运行时还会加载 `resources/app-icons/` 下其余五款 PNG，切换色系不会改写包文件与系统快捷方式。
+`--dry-run` 只显示命令，不构建或写入产物。
 CLI 生成的 spec 位于 `build/app-spec`，资源、入口及图标路径按仓库根解析，避免默认名称
 `ADBLab` 覆盖受控的根目录 spec；生成文件不进入版本控制。
 CLI 与本地 spec 在构建前运行工具准备脚本，任一准备步骤失败即停止构建。onefile 继续把工具复制到

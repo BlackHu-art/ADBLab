@@ -226,7 +226,7 @@ DeviceStore 使用持久化锁串行化加载与保存，内存状态由独立�
 
 | 分类 | 配置键 | 使用位置 |
 | --- | --- | --- |
-| 外观 | `theme`、`accent_color`、`mica_enabled`、`font_family`、`ui_font_size`、`log_font_size` | BaseStyles、qfluentwidgets、MainFrame、SettingsPage、日志/功能页/瞬态对话框；主题为 System/Light/Dark，强调色规范化为 `#RRGGBB`，窗口材质首选项为布尔值（Windows 云母、macOS 主窗口磨砂）；空字体族表示系统默认，UI 字号为 Auto 或 8–22 整数，日志字号为 7–16 整数 |
+| 外观 | `theme`、`accent_color`、`mica_enabled`、`font_family`、`ui_font_size`、`log_font_size` | BaseStyles、qfluentwidgets、MainFrame、SettingsPage、日志/功能页/瞬态对话框；主题为 System/Light/Dark，强调色沿用 `#RRGGBB`，同时匹配[应用图标预设](../../utils/app_icon.py)，旧版自定义色保留至用户主动切换，窗口材质首选项为布尔值（Windows 云母、macOS 主窗口磨砂）；空字体族表示系统默认，UI 字号为 Auto 或 8–22 整数，日志字号为 7–16 整数 |
 | 显示缩放 | `ui_scale` | GUI 创建 QApplication 前读取；Auto 保留系统/外部环境，数值接受 1、1.25、1.5、1.75、2，无效值回退 Auto；设置后重启生效，不修改 schema v3 |
 | 界面语言 | `language` | Auto、zh_CN、zh_HK、en_US；无效值回退 Auto。设置页保存后提示重启，恢复默认回填 Auto；启动时按系统中文脚本/地区选择简繁中文，其他系统语言回退英文。只增加正式默认键，沿用 schema v3 |
 | 窗口 | `window_width`、`window_height`、`always_on_top`；旧分栏键仅在设置层保留 | MainFrame、SettingsPage；默认 1250×700、设计最小 860×500；屏幕工作区不足时由 `gui/window_layout.py` 下调实际最小尺寸 |

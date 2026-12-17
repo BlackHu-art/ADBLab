@@ -60,12 +60,17 @@ class SettingsCardPresentation:
         """按实际文本列宽测量；特定卡片可在自然高度之上预留稳定的行高。"""
         return max(label.fontMetrics().height(), label.heightForWidth(width))
 
+    @staticmethod
+    def body_width(width: int) -> int:
+        """左右内距、图标和图文间隔各占 16 像素，剩余宽度由文字和操作共享。"""
+        return max(1, width - 64)
+
     def reflow(self, width: int) -> None:
         """窄卡片把操作移至说明下方；完整保留说明和按钮的可读尺寸。"""
 
         card = self.card
-        body_width = max(1, width - 64)
-        # ColorPickerButton 等控件的最小宽度可大于 sizeHint；按实际布局约束
+        body_width = self.body_width(width)
+        # 操作控件的最小宽度可大于 sizeHint；按实际布局约束
         # 预留操作空间，避免较长译文按过宽的文本列测高后被裁切。
         action_width = max(
             self.control.minimumWidth(), self.control.minimumSizeHint().width(),
