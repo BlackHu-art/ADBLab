@@ -49,6 +49,7 @@ class LiveLogcatPage(QWidget):
     _package_label: BodyLabel
     level_combo: ComboBox
     pkg_input: LineEdit
+    keyword_input: LineEdit
     btn_get_pkg: TransparentPushButton
     _filters_layout: QGridLayout
     _controls: QWidget

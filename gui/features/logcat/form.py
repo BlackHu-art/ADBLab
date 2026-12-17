@@ -235,7 +235,6 @@ class LiveLogcatForm:
         self._frame.btn_get_pkg.setAccessibleName(tr("当前应用"))
         self._frame.btn_get_pkg.setMinimumWidth(120)
         self._frame.btn_get_pkg.clicked.connect(self._frame._fetch_current_pkg)
-        self._frame.keyword_input = None
         self._frame.choose_app_action = None
         if ios:
             choose = Action(FluentIcon.ARROW_DOWN, tr("选择应用"), self._frame.pkg_input)
@@ -245,11 +244,11 @@ class LiveLogcatForm:
             choose.triggered.connect(self._frame._stream_controller._fetch_ios_apps)
             self._frame.choose_app_action = choose
             self._frame.pkg_input.textEdited.connect(self._frame._invalidate_package_query)
-            keyword = self._frame.keyword_input = LineEdit(self._frame._controls)
-            keyword.setPlaceholderText(tr("筛选关键词"))
-            keyword.setAccessibleName(tr("筛选关键词"))
-            keyword.setClearButtonEnabled(True)
-            keyword.textChanged.connect(self._frame._stream_controller._set_keyword)
+        keyword = self._frame.keyword_input = LineEdit(self._frame._controls)
+        keyword.setPlaceholderText(tr("筛选关键词"))
+        keyword.setAccessibleName(tr("筛选关键词"))
+        keyword.setClearButtonEnabled(True)
+        keyword.textChanged.connect(self._frame._stream_controller._set_keyword)
         self._frame._filter_controls = (
             self._frame._level_label,
             self._frame.level_combo,
@@ -421,12 +420,11 @@ class LiveLogcatForm:
         for column, control in enumerate(self._frame._filter_controls):
             layout.addWidget(control, 0, column)
         layout.setColumnStretch(3, 1)
-        if keyword is not None:
-            if available_width >= required + 120 + spacing:
-                layout.addWidget(keyword, 0, 5)
-                layout.setColumnStretch(5, 1)
-            else:
-                layout.addWidget(keyword, 1, 0, 1, 5)
+        if available_width >= required + 120 + spacing:
+            layout.addWidget(keyword, 0, 5)
+            layout.setColumnStretch(5, 1)
+        else:
+            layout.addWidget(keyword, 1, 0, 1, 5)
         self._reflow_action_buttons(available_width)
         self._frame.layout().activate()
         self._frame._reflowing_filters = False
@@ -484,11 +482,8 @@ class LiveLogcatForm:
         # qfluentwidgets ComboBox/LineEdit 默认像素字号，这里显式覆盖为点位角色字体。
         self._frame.level_combo.setFont(ui_font)
         self._frame.pkg_input.setFont(mono_font)
-        filter_inputs = [self._frame.level_combo, self._frame.pkg_input]
-        if self._frame.keyword_input is not None:
-            self._frame.keyword_input.setFont(ui_font)
-            filter_inputs.append(self._frame.keyword_input)
-        for widget in filter_inputs:
+        self._frame.keyword_input.setFont(ui_font)
+        for widget in (self._frame.level_combo, self._frame.pkg_input, self._frame.keyword_input):
             widget.setMaximumHeight(16777215)
             widget.setMinimumHeight(widget.fontMetrics().height() + 16)
         for label in (self._frame._level_label, self._frame._package_label):

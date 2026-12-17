@@ -442,6 +442,28 @@ def test_package_switch_cancels_only_unrendered_old_generation(page, qt_applicat
     newer = _feed(page, 900, prefix="new package")
     _finish(page, qt_application)
     assert page.output.toPlainText().splitlines() == displayed + newer
+    # 输入关键词会重建视图，已取消的旧应用待绘制批次不能被重新带回。
+    page.keyword_input.setText("old package")
+    _finish(page, qt_application)
+    assert page.output.toPlainText().splitlines() == displayed
+
+
+def test_package_switch_during_keyword_rebuild_keeps_history_but_drops_pending_duplicate(
+    page, qt_application, monkeypatch,
+):
+    monkeypatch.setattr(LogcatWorker, "start", lambda _worker: None)
+    page._start()
+    history = _feed(page, 600, prefix="history")
+    _finish(page, qt_application)
+    page.keyword_input.setText("history")
+    assert page._line_flush_timer.isActive()
+    page._on_line(history[0], "I")
+    page._apply_package_filter("com.example.new")
+    _finish(page, qt_application)
+    assert page.output.toPlainText().splitlines() == history
+    page.keyword_input.clear()
+    _finish(page, qt_application)
+    assert page.output.toPlainText().splitlines() == history
 
 
 def test_user_scroll_during_rebuild_supersedes_saved_reading_position(page, qt_application):

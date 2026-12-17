@@ -141,6 +141,25 @@ class LiveLogcatStream(QObject):
         self._frame._unseen_lines = 0
         self._flush_pending_lines()
 
+    def _discard_pending_capture(self) -> None:
+        """切换应用时丢弃旧采集批次的未显示记录，保留队首正在重绘的历史。"""
+        frame = self._frame
+        discarded = set()
+        while len(frame._pending_visible_entries) > self._rebuild_remaining:
+            discarded.add(id(frame._pending_visible_entries.pop()))
+            frame._pending_visible_lines.pop()
+        if discarded:
+            # 同一行文本可以多次出现，按记录身份同步清理原始缓存，防止筛选时复现。
+            frame.entries = deque(
+                (entry for entry in frame.entries if id(entry) not in discarded),
+                maxlen=frame.MAX_BUFFER,
+            )
+        if not self._rebuild_remaining:
+            self._cancel_render()
+            if frame._pending_evicted_visible and frame._view_active:
+                self._schedule_line_flush()
+        self._update_content_actions()
+
     def _cancel_render(self) -> None:
         """取消旧代次的待绘制内容；采集原始缓存由调用方按操作语义处理。"""
         self._render_generation += 1
@@ -277,7 +296,11 @@ class LiveLogcatStream(QObject):
             if self._empty_filter_wait == "switching":
                 return tr("正在切换应用过滤"), tr("正在等待当前过滤条件下的新日志。")
         if (self._ios_process or self._keyword) and (self._frame.entries or state == "running"):
-            return tr("当前条件下暂无日志"), tr("可调整进程名、关键词或日志等级。")
+            detail = (
+                tr("可调整进程名、关键词或日志等级。")
+                if self._frame.ios_udid is not None else tr("请调整搜索或筛选条件。")
+            )
+            return tr("当前条件下暂无日志"), detail
         if self._frame.entries:
             detail = (
                 tr("可调整日志等级，或等待符合条件的新日志。") if state == "running"
@@ -400,11 +423,7 @@ class LiveLogcatStream(QObject):
                 return
             if worker.update_package(requested):
                 self._empty_filter_wait = "switching"
-                self._refresh_empty_hint()
-                # 旧代次尚未落屏的内容不能越过 Enter 提交形成的过滤边界。
-                self._cancel_render()
-                if self._frame._pending_evicted_visible and self._frame._view_active:
-                    self._schedule_line_flush()
+                self._discard_pending_capture()
                 message = (
                     tr('正在切换应用过滤：{value0}').format(value0=requested)
                     if requested

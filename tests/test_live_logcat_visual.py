@@ -136,6 +136,53 @@ def test_logcat_export_worker_writes_file_and_reports_success(
     assert spy.at(0)[0] is True
 
 
+def test_android_keyword_filters_history_new_lines_and_export_without_resetting_app(
+    qt_application, monkeypatch, tmp_path,
+):
+    """关键词即时筛选本地缓存，清空后仍保留已提交的包名与等级。"""
+    page = LiveLogcatPage(device_ip="demo-a")
+    target = tmp_path / "filtered.txt"
+    monkeypatch.setattr(
+        "gui.features.logcat.stream.QFileDialog.getSaveFileName", lambda *_: (str(target), ""),
+    )
+    try:
+        page.resize(980, 640)
+        page.activate()
+        page.pkg_input.setText("com.example.demo")
+        QTest.keyClick(page.pkg_input, Qt.Key.Key_Return)
+        page.level_combo.setCurrentIndex(page.level_combo.findData("E"))
+        page._on_line("E Demo: Ready #1", "E", 101)
+        page._on_line("E Demo: other", "E", 101)
+        page._flush_pending_lines()
+        page._on_line("E Demo: pending", "E", 101)
+        assert page.keyword_input is not None and page.keyword_input.isVisible()
+        page.keyword_input.setText("  rEaDy  ")
+        page._on_line("I Demo: ready", "I", 101)
+        page._on_line("E Demo: READY #2", "E", 101)
+        page._flush_pending_lines()
+        expected = ["E Demo: Ready #1", "E Demo: READY #2"]
+        assert page.output.toPlainText().splitlines() == expected
+        page._export()
+        wait_until(
+            qt_application,
+            lambda: target.exists() and page._stream_controller._export_worker is None,
+        )
+        assert target.read_text(encoding="utf-8").splitlines() == expected
+        page.keyword_input.setText("无匹配记录")
+        assert not page.export_action.isEnabled()
+        assert page.output.document().isEmpty()
+        assert "进程名" not in page.output.placeholderText()
+        assert "筛选" in page.output.placeholderText()
+        page.keyword_input.clear()
+        assert page.pkg_input.text() == "com.example.demo"
+        assert page.level_combo.currentData() == "E"
+        assert page.output.toPlainText().splitlines() == [
+            "E Demo: Ready #1", "E Demo: other", "E Demo: pending", "E Demo: READY #2",
+        ]
+    finally:
+        page.close()
+
+
 def test_ios_process_and_keyword_keep_history_new_records_and_export_in_sync(
     qt_application, monkeypatch, tmp_path,
 ):
@@ -363,7 +410,14 @@ def test_logcat_controls_follow_font_and_fit_narrow_content(
         assert button.height() >= button.fontMetrics().height() + 12
         assert button.isEnabled() == button.action().isEnabled()
         assert button.isChecked() == button.action().isChecked()
-    controls = (page.level_combo, page.pkg_input, page.btn_get_pkg, page.status_bar)
+    controls = (page.level_combo, page.pkg_input, page.btn_get_pkg, page.status_bar,
+                page.keyword_input)
+    keyword_rect = page.keyword_input.geometry()
+    app_rect = page.btn_get_pkg.geometry()
+    if width == 980:
+        assert keyword_rect.left() > app_rect.right()
+    else:
+        assert keyword_rect.top() > app_rect.bottom()
     visible_buttons = tuple(button for button in (*buttons, page._command_bar.moreButton)
                             if button.isVisible())
     for control in (*controls, *visible_buttons):
