@@ -2324,6 +2324,9 @@ class MainFrame(FluentWindow):
         if visible:
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, not active)
             self.show()
+            # Cocoa 重新显示窗口时可能撤销刚恢复的最大化，待原生窗口就绪后补回。
+            if state & Qt.WindowState.WindowMaximized and self.windowState() != state:
+                self.setWindowState(state)
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, without_activation)
             if active and not self.isMinimized():
                 self.activateWindow()

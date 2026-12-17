@@ -98,6 +98,20 @@ def qt_application():
 
 
 @pytest.fixture
+def all_controls_tab_focus(qt_application):
+    """在 Qt 进程内启用完整控件链，结束后恢复原生 Tab 偏好，不修改系统设置。"""
+    from PySide6.QtCore import Qt
+
+    hints = qt_application.styleHints()
+    previous = hints.tabFocusBehavior()
+    hints.setTabFocusBehavior(Qt.TabFocusBehavior.TabFocusAllControls)
+    try:
+        yield
+    finally:
+        hints.setTabFocusBehavior(previous)
+
+
+@pytest.fixture
 def isolated_qt_run_library_storage(
     qt_application, isolated_run_library_storage, tmp_path, monkeypatch,
 ):

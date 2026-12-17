@@ -677,6 +677,8 @@ class AppManagerForm:
             for widget in controls
         ]
         if columns == 7:
+            # 单行需给大字号搜索文本及右侧的清除、搜索按钮保留自然宽度。
+            widths[1] = max(widths[1], self._frame.search_input.sizeHint().width())
             required_width = sum(widths) + spacing * 6
         elif columns == 5:
             required_width = max(widths[0], widths[2]) + spacing + max(

@@ -685,6 +685,7 @@ def test_empty_states_offer_connection_without_placeholder_devices(qt_applicatio
 
 
 @pytest.mark.parametrize("theme", ["Light", "Dark"])
+@pytest.mark.usefixtures("all_controls_tab_focus")
 def test_connection_toggle_only_shows_focus_border_for_keyboard(qt_application, theme):
     BaseStyles.switch_theme(theme)
     window, page = _show_page(qt_application)

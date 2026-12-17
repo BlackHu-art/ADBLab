@@ -27,18 +27,6 @@ pytestmark = pytest.mark.ui
 
 
 @pytest.fixture
-def all_controls_tab_focus(qt_application):
-    """在 Qt 进程内启用完整控件链，结束后恢复原生 Tab 偏好，不修改系统设置。"""
-    hints = qt_application.styleHints()
-    previous = hints.tabFocusBehavior()
-    hints.setTabFocusBehavior(Qt.TabFocusBehavior.TabFocusAllControls)
-    try:
-        yield
-    finally:
-        hints.setTabFocusBehavior(previous)
-
-
-@pytest.fixture
 def compact_remote(qt_application, monkeypatch, isolated_app_settings):
     panel, remote, scroll, content = _show_feature_panel(
         "remote", 780, 12, qt_application, monkeypatch,

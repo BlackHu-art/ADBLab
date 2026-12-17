@@ -648,7 +648,10 @@ def test_logcat_resize_that_removes_scroll_range_keeps_reading_paused(qt_applica
     page.resize(700, 600)
     page.activate()
     try:
-        for index in range(32):
+        # 按实际字高制造少量溢出，确保缩放前可滚动、放大后完整容纳。
+        qt_application.processEvents()
+        visible_lines = page.output.viewport().height() // page.output.fontMetrics().lineSpacing()
+        for index in range(visible_lines + 8):
             page._on_line(f"record {index}", "I")
         page._flush_pending_lines()
         qt_application.processEvents()

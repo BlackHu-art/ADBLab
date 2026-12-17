@@ -280,6 +280,8 @@ class _DeviceCard(QWidget):
         self.setObjectName("deviceWorkCard")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         self.selection = CheckBox(self)
+        # Cocoa 会扣除原生复选框的外边距，按 Fluent 实际控件边界预留图标间距。
+        self.selection.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
         self.selection.setToolTip(tr("勾选为批量操作目标，不切换已打开的设备会话"))
         self.selection.clicked.connect(
             lambda checked: self.selection_toggled.emit(self.device_id, checked)
