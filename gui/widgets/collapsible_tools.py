@@ -87,8 +87,9 @@ class ContentReveal(QWidget):
                 self.show()
                 self.content.show()
                 parent = self.parentWidget()
-                if parent is not None and parent.layout() is not None:
-                    parent.layout().activate()
+                layout = parent.layout() if parent is not None else None
+                if layout is not None:
+                    layout.activate()
                 self._sync_content_size(retarget=False)
             finally:
                 self._preparing = False

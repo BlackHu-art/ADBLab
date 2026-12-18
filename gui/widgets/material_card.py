@@ -100,4 +100,4 @@ def configure_setting_card_material(card: SettingCard) -> None:
     if isinstance(observer, _SettingCardMaterial):
         observer.refresh(force=True)
     else:
-        card._adblab_setting_card_material = _SettingCardMaterial(card)
+        setattr(card, "_adblab_setting_card_material", _SettingCardMaterial(card))

@@ -501,11 +501,13 @@ def test_mobileperf_runner_stop_requests_mobileperf_report_shutdown(tmp_path):
     cfg = MobilePerfRunConfig(package="com.example.app", save_path=str(tmp_path / "out"))
 
     runner.start(cfg)
-    with patch.object(
+    with patch("services.mobileperf_runner.time") as clock, patch.object(
         runner,
         "_request_stop_context",
         wraps=runner._request_stop_context,
     ) as request_stop:
+        # 固定停止请求的计时起点，让文件写入耗时不影响等待预算的精确断言。
+        clock.monotonic.return_value = 100.0
         code = runner.stop(timeout=7)
 
     assert code == 0

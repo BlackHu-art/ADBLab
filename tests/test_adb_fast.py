@@ -3,6 +3,7 @@
 import io
 import socket
 import struct
+from types import SimpleNamespace
 
 import pytest
 
@@ -100,7 +101,9 @@ def run_shell(serial="test-device"):
     return code, stdout.getvalue(), stderr.getvalue()
 
 
-def test_shell_preserves_binary_streams_exit_code_and_command(connect):
+def test_shell_preserves_binary_streams_exit_code_and_command(connect, monkeypatch):
+    # 本用例核对完整的连接预算，排除本机调度和计时精度造成的耗时。
+    monkeypatch.setattr(adb_transport, "time", SimpleNamespace(monotonic=lambda: 100.0))
     install, calls = connect
     sock = install(
         b"OKAYOKAY" + frame(1, b"a b\x00\xff") + frame(2, b"failure") + frame(3, b"\x07")

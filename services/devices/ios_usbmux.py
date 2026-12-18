@@ -98,10 +98,13 @@ def _shutdown(stream: socket.socket) -> None:
 def _device_socket(udid: str, port: int, deadline: float) -> Iterator[socket.socket]:
     if not udid or normalize_udid(udid) != udid:
         raise TouchError("touch_usb_unavailable")
-    windows = sys.platform == "win32"
-    with socket.socket(socket.AF_INET if windows else socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+    if sys.platform == "win32":
+        family, address = socket.AF_INET, ("127.0.0.1", 27015)
+    else:
+        family, address = socket.AF_UNIX, "/var/run/usbmuxd"
+    with socket.socket(family, socket.SOCK_STREAM) as stream:
         stream.settimeout(_remaining(deadline))
-        stream.connect(("127.0.0.1", 27015) if windows else "/var/run/usbmuxd")
+        stream.connect(address)
         _bind_device(stream, udid, port, deadline)
         yield stream
 

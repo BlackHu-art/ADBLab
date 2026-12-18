@@ -103,7 +103,7 @@ class PreparedWDARunner:
             raise TouchError("touch_cancelled")
 
     def _acquire(self) -> None:
-        if self._lease is not None:
+        if sys.platform != "darwin" or self._lease is not None:
             return
         import fcntl
 
@@ -158,8 +158,7 @@ class PreparedWDARunner:
         with self._operation:
             self._check()
             try:
-                if sys.platform == "darwin":
-                    self._acquire()
+                self._acquire()
                 if self._idle_port():
                     return False
                 if sys.platform != "darwin":

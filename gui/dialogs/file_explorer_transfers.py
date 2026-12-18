@@ -16,7 +16,6 @@ if TYPE_CHECKING:
     from gui.features.file_explorer.transfers import Protocol as Protocol
     from gui.features.file_explorer.transfers import QObject as QObject
     from gui.features.file_explorer.transfers import Qt as Qt
-    from gui.features.file_explorer.transfers import QThread as QThread
     from gui.features.file_explorer.transfers import (
         QThreadGroupShutdownTask as QThreadGroupShutdownTask,
     )

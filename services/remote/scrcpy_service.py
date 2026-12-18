@@ -91,6 +91,8 @@ class _PtyStdout(io.RawIOBase):
 
 def _open_posix_stdout() -> tuple[io.TextIOWrapper, int]:
     """spawn 前建好输出 reader；子进程看到 terminal 后会逐行交付 C stdio。"""
+    if os.name != "posix":
+        raise OSError(errno.ENOSYS, "当前平台不支持 POSIX 伪终端")
     import pty
 
     master, slave = pty.openpty()

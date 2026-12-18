@@ -26,6 +26,7 @@ FIRST_PARTY_PYTHON_PATHS = (
     Path("utils"),
 )
 RUNTIME_RESOURCE_DATA = (
+    ("services/remote/ios_native/hid_worker.py", "services/remote/ios_native"),
     ("resources/icons", "resources/icons"),
     ("resources/images/gallery_header.png", "resources/images"),
     ("resources/images/LICENSE.gallery.txt", "licenses/gallery"),
@@ -35,6 +36,7 @@ RUNTIME_RESOURCE_DATA = (
     ("resources/chkbugreport-0.5-215.jar", "resources"),
     ("resources/app-icon-helper.jar", "resources"),
     ("resources/app-icon.png", "resources"),
+    ("resources/app-icons", "resources/app-icons"),
     ("resources/ZFB.jpg", "resources"),
     ("THIRD_PARTY_NOTICES.md", "licenses"),
     ("mobileperf/LICENSE", "licenses/mobileperf"),
