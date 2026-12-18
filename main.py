@@ -554,11 +554,12 @@ def _run_gui_session(trace, *, handoff=None) -> int:
     # 排队退出，让中止信号所在轮次的 QObject 延迟释放先收口。
     startup.failed.connect(lambda _error: QTimer.singleShot(0, app, lambda: app.exit(1)))
     startup.cancelled.connect(lambda: QTimer.singleShot(0, app, lambda: app.exit(0)))
-    try:
-        startup.start(initialize())
-        exit_code = app.exec()
-    finally:
-        _finish_gui(startup, splash, log_service, trace)
+    with startup.handle_session_interrupts():
+        try:
+            startup.start(initialize())
+            exit_code = app.exec()
+        finally:
+            _finish_gui(startup, splash, log_service, trace)
     if startup.error is not None:
         raise startup.error
     return exit_code

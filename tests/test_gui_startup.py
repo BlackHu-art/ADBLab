@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import signal
 import threading
 
 import pytest
@@ -50,6 +51,28 @@ def _drain_until(predicate):
             return
         QTest.qWait(5)
     assert predicate(), "启动事件没有完成"
+
+
+@pytest.mark.parametrize("host_handler", [signal.SIG_IGN, lambda _signum, _frame: None])
+def test_gui_respects_host_interrupt_policy(qt_application, host_handler):
+    from gui.startup import StartupController
+
+    splash = _Splash([])
+    startup = StartupController(splash)
+    previous = signal.signal(signal.SIGINT, host_handler)
+    try:
+        with startup.handle_session_interrupts():
+            assert signal.getsignal(signal.SIGINT) is host_handler
+        assert signal.getsignal(signal.SIGINT) is host_handler
+
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        with startup.handle_session_interrupts():
+            # 调试宿主可在窗口运行时接管信号，退出时也应保留最新的处理器。
+            signal.signal(signal.SIGINT, host_handler)
+        assert signal.getsignal(signal.SIGINT) is host_handler
+    finally:
+        signal.signal(signal.SIGINT, previous)
+        startup.deleteLater()
 
 
 @pytest.mark.parametrize("cancel", [False, True])

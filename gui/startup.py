@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Generator
+import signal
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from time import perf_counter
 from typing import TYPE_CHECKING
 
@@ -213,6 +215,42 @@ class StartupController(QObject):
     def cancel(self) -> None:
         """停止调度并收口已建资源；重复取消及交接后的取消均无副作用。"""
         self._stop(None)
+
+    @contextmanager
+    def handle_session_interrupts(self) -> Iterator[None]:
+        """将默认 SIGINT 交给 GUI 的关闭流程，保留宿主已有的信号处理。"""
+        previous = signal.getsignal(signal.SIGINT)
+        if previous is not signal.default_int_handler:
+            yield
+            return
+
+        pending = False
+
+        def mark_pending(_signum, _frame):
+            # 信号可落入任意 Python 槽，延后关闭以免打断当前操作或重入 Qt。
+            nonlocal pending
+            pending = True
+
+        def deliver():
+            if pending:
+                timer.stop()
+                if not self._done:
+                    self.cancel()
+                elif not self._stopping and self._window is not None:
+                    self._window.close()
+
+        # Qt 空闲时可能一直停在原生事件循环，定时回到 Python 才能交付控制台中断。
+        timer = QTimer(self)
+        timer.timeout.connect(deliver)
+        signal.signal(signal.SIGINT, mark_pending)
+        try:
+            timer.start(200)
+            yield
+        finally:
+            if signal.getsignal(signal.SIGINT) is mark_pending:
+                signal.signal(signal.SIGINT, previous)
+            timer.stop()
+            timer.deleteLater()
 
     def _stop(self, error: BaseException | None) -> None:
         if self._stopping or self._done:
