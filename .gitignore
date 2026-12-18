@@ -13,6 +13,7 @@ __pycache__/
 .codex/
 .vscode/
 .idea/
+.DS_Store
 .mypy_cache/
 .playwright-cli/
 .pytest_cache/
