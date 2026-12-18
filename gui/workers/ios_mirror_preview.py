@@ -538,7 +538,10 @@ def _preview(udid, source, output, binding: str) -> int:
 
     def prepare_touch():
         # Xcode 冷启动可能让手机切换前台界面。准备期间的点按不能排队后发送。
-        hint.hide()
+        if not hint.isHidden():
+            # 重连可能先于下一帧完成，须提前收回提示区，避免延迟缩放取消新手势。
+            hint.hide()
+            window.fit_frame(backend.frame_size)
         window.setWindowTitle('ADBLab · iOS · ' + tr("正在连接触控…"))
         surface.setCursor(Qt.CursorShape.BusyCursor)
         submit_input(touch.prepare)
