@@ -26,17 +26,17 @@ from scripts.windows_installer.manifest import (
 )
 from utils.archive import safe_extract_zip
 
-LEGACY_VERSION = "3.3.2"
-LEGACY_TAG_SHA = "e0c0d0487ee350c2ba8e3389a84ec998b616de33"
-LEGACY_ASSET_ID = 653828320
-LEGACY_SIZE = 157937553
-LEGACY_SHA256 = "10f7322a6d9189b36dba50097d9d9f4e6c51fbbc7426af989d7c55a56765e8bc"
-LEGACY_ARCHIVE = "ADBLab-win-x64-v3.3.2.zip"
-LEGACY_ENTRY = "ADBLab-win-x64-v3.3.2.exe"
+LEGACY_VERSION = "3.3.4"
+LEGACY_TAG_SHA = "574f0d2b39ae55ce126cb60db58cfefaa0d64a5e"
+LEGACY_ASSET_ID = 678907718
+LEGACY_SIZE = 166091782
+LEGACY_SHA256 = "c5d0744580c046573a87e3b80ffe2344e00c64ad48dadd52cf2affe959950445"
+LEGACY_ARCHIVE = "ADBLab-win-x64-v3.3.4.zip"
+LEGACY_ENTRY = "ADBLab-win-x64-v3.3.4.exe"
 LEGACY_URL = (
-    "https://github.com/BlackHu-art/ADBLab/releases/download/v3.3.2/" + LEGACY_ARCHIVE
+    "https://github.com/BlackHu-art/ADBLab/releases/download/v3.3.4/" + LEGACY_ARCHIVE
 )
-LEGACY_INSTALLER = "legacy-zip-v3.3.2-test-setup.exe"
+LEGACY_INSTALLER = "legacy-zip-v3.3.4-test-setup.exe"
 
 
 def _download_archive(destination: Path) -> None:
@@ -127,7 +127,7 @@ def prepare_legacy_installer(iscc: Path, workspace: Path) -> Path:
     (workspace / "legacy-origin.json").write_text(
         json.dumps(receipt, indent=2) + "\n", encoding="utf-8",
     )
-    print("Prepared official v3.3.2 ZIP payload with current test-only wrapper; "
+    print("Prepared official v3.3.4 ZIP payload with current test-only wrapper; "
           "not a historical installer", flush=True)
     return executable
 
@@ -142,7 +142,7 @@ def _create_sentinels() -> dict[Path, bytes]:
             b'{"version":1,"runs":[{"run_id":"installer-legacy-ci-run","kind":"monkey",'
             b'"package_name":"com.example.installer.fixture","started_at":1792800000,'
             b'"finished_at":1792800001,"state":"succeeded","parameters":{},'
-            b'"artifacts":[],"device_label":"CI synthetic data","app_version":"3.3.2",'
+            b'"artifacts":[],"device_label":"CI synthetic data","app_version":"3.3.4",'
             b'"message":"No device command executed"}],"presets":['
             b'{"preset_id":"installer-legacy-ci","name":"CI synthetic history",'
             b'"kind":"monkey","parameters":{},"updated_at":1792800000}]}\n'
@@ -180,7 +180,7 @@ def run_legacy_upgrade(
     if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) is None or (
         tuple(map(int, version.split("."))) <= tuple(map(int, LEGACY_VERSION.split(".")))
     ):
-        raise ValueError("旧载荷验收要求正式目标版本高于 3.3.2")
+        raise ValueError("旧载荷验收要求正式目标版本高于 3.3.4")
     check_installer_file(installer)
     if product.registered_installations() or any(path.exists() for path in product._shortcuts()):
         raise ValueError("一次性 runner 已有产品登记或快捷方式，拒绝接管")
