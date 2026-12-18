@@ -144,6 +144,10 @@ def remote_rail_style(background: str) -> str:
         QToolButton[remoteKeyboardFocus="true"]:focus,
         QPushButton[remoteKeyboardFocus="true"]:focus {{ border-color: {color("BORDER_FOCUS")}; }}
         QToolButton:disabled, QPushButton:disabled {{ color: {color("TEXT_DISABLED")}; }}
+        QScrollBar::handle:vertical {{ background: {color("SCROLLBAR_HANDLE")}; }}
+        QScrollBar[adblabScrolling="true"]::handle:vertical,
+        QScrollBar::handle:vertical:hover, QScrollBar::handle:vertical:pressed {{
+            background: {color("SCROLLBAR_HANDLE_HOVER")}; }}
     """
 
 
@@ -748,8 +752,6 @@ class RemoteToolbar(RemoteToolbarSurface):
             f"rgba({selection.red()}, {selection.green()}, {selection.blue()}, {selection.alpha()})"
         )
         scroll_background = BaseStyles.color("SCROLLBAR_BG")
-        scroll_handle = BaseStyles.color("SCROLLBAR_HANDLE")
-        scroll_hover = BaseStyles.color("SCROLLBAR_HANDLE_HOVER")
         style = remote_rail_style(toolbar_background) + f"""
         QFrame#remoteToolbarPopup {{
             background: {popup_background}; border: 1px solid {border}; border-radius: 10px;
@@ -764,9 +766,7 @@ class RemoteToolbar(RemoteToolbarSurface):
         }}
         QScrollBar:vertical {{ background: {scroll_background}; width: 8px;
             margin: 0; border: none; border-radius: 4px; }}
-        QScrollBar::handle:vertical {{ background: {scroll_handle};
-            min-height: 24px; border-radius: 4px; }}
-        QScrollBar::handle:vertical:hover {{ background: {scroll_hover}; }}
+        QScrollBar::handle:vertical {{ min-height: 24px; border-radius: 4px; }}
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
             height: 0; border: none; background: transparent; }}
         QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{

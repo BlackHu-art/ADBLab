@@ -148,13 +148,12 @@ class _PreviewWindow(QWidget):
 
         color = BaseStyles.color
         side = BaseStyles.control_height()
-        self.controls.setStyleSheet(remote_rail_style(color("TOOLBAR_BG")) + f"""
-            QScrollArea {{ background: transparent; border: none; }}
-            QScrollBar:vertical {{ width: 3px; margin: 0; background: transparent; }}
-            QScrollBar::handle:vertical {{ background: {color("SCROLLBAR_HANDLE")};
-                min-height: 12px; border-radius: 1px; }}
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
-            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: none; }}
+        self.controls.setStyleSheet(remote_rail_style(color("TOOLBAR_BG")) + """
+            QScrollArea { background: transparent; border: none; }
+            QScrollBar:vertical { width: 3px; margin: 0; background: transparent; }
+            QScrollBar::handle:vertical { min-height: 12px; border-radius: 1px; }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }
         """)
         apply_font_role(self.controls, FontRole.UI)
         for button in self._buttons.values():

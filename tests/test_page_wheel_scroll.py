@@ -16,6 +16,7 @@ from qfluentwidgets import ListWidget, PlainTextEdit, ScrollArea, SmoothScrollAr
 from gui.styles import fluent
 from gui.widgets.settings_scroll import SettingsWheelScroll
 from tests.test_settings_scroll import _wheel
+from tests.ui_geometry_helpers import wait_until
 
 pytestmark = pytest.mark.ui
 
@@ -95,6 +96,24 @@ def test_touchpad_follows_pixels_from_visible_position(make_area, qt_application
                phase=Qt.ScrollPhase.ScrollUpdate, inverted=True)
         assert bar.value() == before - pixels
     assert area._wheel_scroll._animation.state() == QAbstractAnimation.State.Stopped
+
+
+def test_scroll_handle_stays_visible_and_fades_back_after_scrolling(make_area, qt_application):
+    area = make_area("smooth")
+    assert QTest.qWaitForWindowExposed(area)
+    QTest.mouseMove(area.windowHandle(), area.rect().center())
+    handle = area.delegate.vScrollBar.handle
+    idle = handle.opacity
+    assert 0 < idle < 1
+    _wheel(qt_application, area.viewport(), delta=0, pixel=QPoint(0, -40),
+           phase=Qt.ScrollPhase.ScrollUpdate)
+    wait_until(qt_application, lambda: handle.opacity > idle)
+    wait_until(qt_application, lambda: handle.opacity == pytest.approx(idle))
+    assert area.verticalScrollBar().value() == 40
+    area.verticalScrollBar().setValue(60)
+    wait_until(qt_application, lambda: handle.opacity > idle)
+    area.hide()
+    assert handle.opacity == idle
 
 
 def test_scroll_handle_drag_keeps_subpixel_distance_between_events(make_area):

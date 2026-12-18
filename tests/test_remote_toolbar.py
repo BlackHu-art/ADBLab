@@ -838,9 +838,14 @@ def test_more_scrollbar_tracks_theme_and_remains_usable(qt_application, monkeypa
                 BaseStyles.color("SCROLLBAR_HANDLE_HOVER"),
             )
 
+        QTest.mouseMove(host.windowHandle(), popup.mapTo(host, QPoint(6, 6)))
         QTest.keyClick(scrollbar, Qt.Key.Key_End)
         qt_application.processEvents()
         assert scrollbar.value() == scrollbar.maximum()
+        thumb = subcontrol(QStyle.SubControl.SC_ScrollBarSlider)
+        assert _render_widget(scrollbar).pixelColor(thumb.center()) == QColor(
+            BaseStyles.color("SCROLLBAR_HANDLE_HOVER"),
+        )
         last = next(button for button in _buttons(toolbar)
                     if button.property("remoteKey") == "MEDIA_NEXT")
         last_rect = QRect(last.mapTo(scroll.viewport(), QPoint()), last.size())

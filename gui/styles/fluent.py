@@ -35,7 +35,11 @@ from gui.styles.icon_loader import cached_fluent_icon
 from gui.styles.material import ensure_material_observer, is_mica_active
 from gui.styles.theme import ThemeMixin
 from gui.styles.typography import FontRole
-from gui.widgets.settings_scroll import SettingsWheelScroll, VerticalHandleDrag
+from gui.widgets.settings_scroll import (
+    ScrollHandleFeedback,
+    SettingsWheelScroll,
+    VerticalHandleDrag,
+)
 from gui.widgets.transient_menu import TransientMenuFocusGuard
 
 _WidgetT = TypeVar("_WidgetT", bound=QWidget)
@@ -55,6 +59,19 @@ def _fluent_scroll_delegate(area: QWidget):
 def use_instant_scroll(area: _WidgetT) -> _WidgetT:
     """关闭 Fluent 的默认缓动，供专用视图或局部滚轮控制器接管输入。"""
 
+    delegate = _fluent_scroll_delegate(area)
+    bars = []
+    if delegate is not None:
+        bars.append(delegate.vScrollBar)
+        # 实时日志的横条有独立的悬停显隐规则，常驻滑块才需要静止态。
+        if not isinstance(area, QPlainTextEdit):
+            bars.append(delegate.hScrollBar)
+    elif isinstance(area, QAbstractScrollArea):
+        bars.append(area.verticalScrollBar())
+    for bar in bars:
+        if bar.findChild(ScrollHandleFeedback) is None:
+            ScrollHandleFeedback(bar)
+
     setter = getattr(area, "setScrollAnimation", None)
     if callable(setter):
         setter(Qt.Orientation.Vertical, 0)
@@ -64,7 +81,6 @@ def use_instant_scroll(area: _WidgetT) -> _WidgetT:
     if callable(smooth_setter):
         smooth_setter(SmoothMode.NO_SMOOTH, Qt.Orientation.Vertical)
         smooth_setter(SmoothMode.NO_SMOOTH, Qt.Orientation.Horizontal)
-    delegate = _fluent_scroll_delegate(area)
     if delegate is not None:
         delegate.vScrollBar.setScrollAnimation(0)
         delegate.hScrollBar.setScrollAnimation(0)

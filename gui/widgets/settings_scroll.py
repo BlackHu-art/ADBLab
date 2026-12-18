@@ -11,12 +11,83 @@ from PySide6.QtCore import (
     QObject,
     QSignalBlocker,
     Qt,
+    QTimer,
 )
 from PySide6.QtGui import QMouseEvent, QWheelEvent
-from PySide6.QtWidgets import QAbstractScrollArea, QApplication
-from qfluentwidgets import SmoothScrollBar
+from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QScrollBar
+from qfluentwidgets import ScrollBarHandleDisplayMode, SmoothScrollBar
 
 from gui.widgets.frame_animation import FrameAnimation
+
+
+class ScrollHandleFeedback(QObject):
+    """只观察可见滑块的位置和指针，不接管滚动输入或改动命中区域。"""
+
+    # Fluent 已按主题提供半透明的黑色或白色，再降低静止时的对比度。
+    _IDLE_OPACITY = 0.23
+
+    def __init__(self, bar: SmoothScrollBar | QScrollBar) -> None:
+        super().__init__(bar)
+        self._bar = bar
+        self._active = False
+        self._idle = QTimer(self)
+        self._idle.setSingleShot(True)
+        self._idle.setInterval(520)
+        self._idle.timeout.connect(self._fade_back)
+        if isinstance(bar, SmoothScrollBar):
+            # 导航原本会完全隐藏滑块。复用控件自己的动画，避免两个时钟同时写透明度。
+            bar.setHandleDisplayMode(ScrollBarHandleDisplayMode.ALWAYS)
+            bar.handle.opacityAni.stop()
+            bar.handle.setOpacity(self._IDLE_OPACITY)
+        bar.valueChanged.connect(self._show_feedback)
+        bar.installEventFilter(self)
+
+    def _show_feedback(self) -> None:
+        if not self._bar.isVisible():
+            return
+        self._idle.start()
+        if not self._active:
+            self._set_active(True)
+
+    def _fade_back(self) -> None:
+        if self._bar.underMouse() or self._bar.isSliderDown():
+            return
+        self._set_active(False)
+
+    def _set_active(self, active: bool) -> None:
+        self._active = active
+        bar = self._bar
+        if isinstance(bar, QScrollBar):
+            # 原生侧栏只在状态切换时刷新这个滚动条的样式，避免滚动逐帧重算整页。
+            bar.setProperty("adblabScrolling", active)
+            bar.style().unpolish(bar)
+            bar.style().polish(bar)
+            bar.update()
+            return
+        handle = bar.handle
+        animation = handle.opacityAni
+        animation.stop()
+        if not bar.isVisible():
+            handle.setOpacity(self._IDLE_OPACITY)
+            return
+        animation.setStartValue(handle.opacity)
+        animation.setEndValue(1.0 if active else self._IDLE_OPACITY)
+        animation.setDuration(90 if active else 240)
+        animation.start()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        kind = event.type()
+        if kind == QEvent.Type.Hide:
+            self._idle.stop()
+            if self._active or isinstance(self._bar, SmoothScrollBar):
+                self._set_active(False)
+        elif kind in (QEvent.Type.Enter, QEvent.Type.MouseButtonPress):
+            if isinstance(self._bar, SmoothScrollBar):
+                self._show_feedback()
+        elif kind in (QEvent.Type.Leave, QEvent.Type.MouseButtonRelease, QEvent.Type.UngrabMouse):
+            if self._active:
+                self._idle.start()
+        return False
 
 
 class VerticalHandleDrag(QObject):
