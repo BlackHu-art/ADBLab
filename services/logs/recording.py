@@ -4,7 +4,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from queue import Empty, Full, Queue
 from uuid import uuid4
@@ -139,7 +139,8 @@ class Recorder:
                         stamp, lines = self._queue.get(timeout=0.1)
                     except Empty:
                         continue
-                    head = datetime.fromtimestamp(stamp).astimezone().isoformat()
+                    # 从确定的 UTC 时刻转本地时间，避免 Windows 在消解夏令时歧义时回探到负时间戳。
+                    head = datetime.fromtimestamp(stamp, UTC).astimezone().isoformat()
                     for line in lines:
                         text = redact(line) if mask else line
                         row = f"{head}\t{text}\n".encode()

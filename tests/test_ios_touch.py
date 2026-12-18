@@ -612,7 +612,7 @@ def _fake_socket(monkeypatch, rows, *, result=0, reply_tag=1):
     stream.makefile.return_value = io.BytesIO(
         b"HTTP/1.1 200 OK\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body
     )
-    monkeypatch.setattr(socket, "socket", lambda *args: stream)
+    monkeypatch.setattr(socket, "socket", MagicMock(return_value=stream))
     return stream
 
 
@@ -620,6 +620,9 @@ def _fake_socket(monkeypatch, rows, *, result=0, reply_tag=1):
 def test_usb_transport_exact_handle_network_order_and_no_host_http(monkeypatch, platform):
     target = "01234567-0123456789ABCDEF"
     monkeypatch.setattr(usbmux, "sys", SimpleNamespace(platform=platform))
+    # Windows 的 socket 模块没有 AF_UNIX，模拟 macOS 时也要提供地址族。
+    if platform == "darwin":
+        monkeypatch.setattr(socket, "AF_UNIX", object(), raising=False)
     stream = _fake_socket(monkeypatch, [
         _record("a" * 40, "USB", 1),
         _record(target, "Network", 12),
@@ -629,6 +632,8 @@ def test_usb_transport_exact_handle_network_order_and_no_host_http(monkeypatch, 
     answer = usbmux.wda_request(target.replace("-", "").lower(), "POST", path,
                                 {"x": 10, "y": 40}, time.monotonic() + 1.5)
     assert answer["sessionId"] == OWN
+    family = socket.AF_INET if platform == "win32" else socket.AF_UNIX
+    socket.socket.assert_called_once_with(family, socket.SOCK_STREAM)
     address = ("127.0.0.1", 27015) if platform == "win32" else "/var/run/usbmuxd"
     stream.connect.assert_called_once_with(address)
     messages = [args.args[0] for args in stream.sendall.call_args_list]
