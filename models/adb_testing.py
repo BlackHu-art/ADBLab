@@ -7,7 +7,6 @@ import errno
 import logging
 import os
 import random
-import shlex
 import shutil
 import subprocess
 import tempfile
@@ -24,6 +23,7 @@ from PySide6.QtGui import QImageReader
 from core.adb_query import query_timeout
 from core.exec import CommandRunner, ProcessRunner, command_outcome
 from core.monkey_process import MonkeyProcessLease
+from services.logs.devices import logcat_command, report_command
 from utils.adb_values import normalize_android_package
 from utils.archive import safe_extract_zip
 from utils.atomic_text import atomic_write_text
@@ -387,14 +387,7 @@ class ADBTesting(ADBModelCore):
 
     # 设备日志
 
-    @staticmethod
-    def _oneshot_logcat_command(device_ip: str, option: str) -> list[str]:
-        """保留 adb logcat 的主机标签过滤环境和设备默认缓冲区，仅允许有限操作。"""
-        if option not in {"-c", "-d"}:
-            raise ValueError("Invalid one-shot logcat option")
-        # 与 AOSP 客户端一样传递 ANDROID_LOG_TAGS；作为设备 shell 值引用以防命令注入。
-        tags = shlex.quote(os.environ.get("ANDROID_LOG_TAGS", ""))
-        return ["adb", "-s", device_ip, "shell", f"ANDROID_LOG_TAGS={tags}", "logcat", option]
+    _oneshot_logcat_command = staticmethod(logcat_command)
 
     @async_command(long_running=True)
     def retrieve_device_logs_async(self, device_ip: str, log_path: str) -> dict:
@@ -893,10 +886,10 @@ class ADBTesting(ADBModelCore):
             log(f"Created directory: {os.path.basename(target_dir)}")
             log("Running: adb bugreport ... this may take several minutes (up to 10 minutes)")
             if android_version >= (8, 0):
-                bugreport_cmd = ["adb", "-s", device_ip, "bugreport", target_dir]
+                bugreport_cmd = report_command(device_ip, "bugreport", target_dir)
             else:
                 output_file = os.path.join(target_dir, "bugreport.txt")
-                bugreport_cmd = ["adb", "-s", device_ip, "bugreport", output_file]
+                bugreport_cmd = report_command(device_ip, "bugreport", output_file)
 
             bugreport = self._run_bugreport_process(bugreport_cmd)
             if not bugreport["success"]:
@@ -1065,7 +1058,7 @@ class ADBTesting(ADBModelCore):
                 "message": "Failed to prepare the ANR output directory.",
             }
         r = self._run(
-            ["adb", "-s", device_ip, "pull", "/data/anr", device_anr_dir],
+            report_command(device_ip, "anr", device_anr_dir),
             timeout=30,
             device_ip=device_ip,
         )

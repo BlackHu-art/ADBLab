@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-17
+last_verified: 2026-12-18
 related: [ARCHITECTURE.md, MODULE_MAP.md, RISKS_AND_DEBT.md]
 ---
 
@@ -83,6 +83,7 @@ iOS 应用查询与镜像共用 `services/devices/ios_usbmux.py` 和 `ios_develo
 | scrcpy | Android 投屏和视频流 | `services/remote/scrcpy_service.py`、`utils/tool_manifest.py` | Remote 启动失败；工具准备和平台范围见 [构建指南](../guides/BUILD_AND_RUN.md#linux-本地开发) |
 | idevice_id、idevicepair、ideviceinfo | Apple USB 发现、信任与属性 | `services/devices/ios_discovery.py` | 区分无法枚举、未信任和属性缺失，Android 发现独立运行 |
 | idevicesyslog、ideviceinstaller | iOS 日志与应用列表 | `gui/features/logcat/ios_worker.py`、`services/devices/ios_apps.py` | 缺少应用列表工具时仍可手动输入进程名 |
+| idevicesyslog archive、idevicecrashreport | 最近 10 分钟系统日志归档、保留原件的崩溃报告 | `services/logs/devices.py` | [工具条件与失败处理](../guides/IOS_USB_MIRROR.md#导出设备报告) |
 | Apple 开发服务、USBMux / WDA | 可选的输入和前台应用查询 | `services/devices/ios_developer.py`、`ios_usbmux.py` | 触控方式视设备与主机可用能力而定 |
 | macOS CoreMediaIO / AVFoundation，Windows 镜像驱动及 iPhoneMirror.Core.dll | 有线画面 | [iOS 使用指南](../guides/IOS_USB_MIRROR.md) | 缺少采集条件会影响镜像，日志不依赖采集驱动 |
 | Android device | 命令执行和数据源 | 各 ADB model | 返回 device not found/offline 等错误 |

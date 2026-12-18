@@ -1332,7 +1332,7 @@ def test_task_stop_callback_releases_worker_after_process_exits_late():
     assert dialog.worker is None
     assert dialog._supervisor_task_id is None
     assert dialog.start_btn.isEnabled()
-    assert not dialog.stop_btn.isEnabled()
+    assert not dialog.stop_action.isEnabled()
     dialog.close()
 
 

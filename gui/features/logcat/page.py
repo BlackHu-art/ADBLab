@@ -23,7 +23,9 @@ from gui.dialogs.lifecycle import safe_disconnect
 from gui.i18n import tr
 from gui.session_tasks import SessionTaskSnapshot
 from gui.styles import BaseStyles
+from gui.styles.tokens import WORKSPACE_INSET
 
+from .export import LogReports
 from .form import LiveLogcatForm, _LogcatStatusLabel
 from .lifecycle import LiveLogcatLifecycle
 from .stream import LiveLogcatStream
@@ -54,6 +56,7 @@ class LiveLogcatPage(QWidget):
     _filters_layout: QGridLayout
     _controls: QWidget
     output: PlainTextEdit
+    start_action: QAction
     stop_action: QAction
 
     def __init__(
@@ -64,6 +67,8 @@ class LiveLogcatPage(QWidget):
         log_service=None,
         *,
         ios_udid: str | None = None,
+        report_dispatch=None,
+        report_available=None,
     ):
         super().__init__(parent)
         self._form_controller = LiveLogcatForm(self)
@@ -123,6 +128,7 @@ class LiveLogcatPage(QWidget):
         )
         self.setWindowIcon(FluentIcon.SCROLL.icon())
         self.setMinimumSize(0, 0)
+        self.reports = LogReports(self, report_dispatch, report_available)
         self._init_ui()
         self._apply_theme()
         BaseStyles.theme_changed.connect(self._apply_theme)
@@ -148,11 +154,12 @@ class LiveLogcatPage(QWidget):
         # 工具栏独立保留宿主留白；正文两侧对称，仅预留边缘滚动条所需空间。
         margins = (0, 8, 0, 0) if embedded else (8, 8, 8, 8)
         layout.setContentsMargins(*margins)
-        inset = 32 if embedded else 0
+        inset = WORKSPACE_INSET if embedded else 0
         controls_layout = self._controls.layout()
         assert controls_layout is not None
         controls_layout.setContentsMargins(inset, 0, inset, 0)
-        self.output.setViewportMargins(14, 0, 14, 14)
+        text_inset = WORKSPACE_INSET if embedded else 14
+        self.output.setViewportMargins(text_inset, 0, text_inset, 14)
         self._reflow_filters()
 
     def minimumSizeHint(self):
@@ -196,6 +203,7 @@ class LiveLogcatPage(QWidget):
         """暂停批量绘制但继续消费日志，防止切页隐式停止设备进程。"""
 
         self._view_active = False
+        self.reports.reset_cleanup()
         if self.ios_udid is not None:
             self._invalidate_package_query()
         self._stream_controller._render_paused = True
@@ -420,6 +428,16 @@ class LiveLogcatPage(QWidget):
         return (
             getattr(self, "_stream_controller", None) or LiveLogcatStream(self)
         )._fetch_current_pkg()
+
+    @Slot()
+    def toggle_capture(self):
+        """停止期间不接受第二次操作，未勾选设备仍可停止已开启的采集。"""
+        if self._closing or self._logcat_stopping:
+            return
+        if self.stop_action.isEnabled():
+            self.stop_action.trigger()
+        elif self.start_action.isEnabled():
+            self.start_action.trigger()
 
     def _start(self):
         return (getattr(self, "_stream_controller", None) or LiveLogcatStream(self))._start()
@@ -650,6 +668,7 @@ class LiveLogcatPage(QWidget):
         )
         self._close_pending = True
         self._closing = True
+        self.reports.reset_cleanup()
         if self._app_picker is not None:
             self._app_picker.close()
         if export_pending:

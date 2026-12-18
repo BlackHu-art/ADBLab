@@ -26,7 +26,8 @@ related: [BUSINESS_FLOW.md, DEPENDENCY_MAP.md, RISKS_AND_DEBT.md]
 | 应用图标 | 同一临时 DEX helper 读取原生 Drawable | service 校验有界 PNG 字节及同次渲染的元数据身份；GUI 线程解码并创建 QIcon；每批最多 12 个 | `AppManagerIcons` 的逐设备页面缓存，最多 512 项 | 只在当前页面会话；刷新隔离旧代次，元数据验证身份相同才复用图标；远端 helper 按本批次精确路径清理，不写主机图标缓存文件 |
 | 文件列表选择与当前项 | 当前目录表格的原始文件名、当前列和多选集合 | 成功交付目录列表后分批重建、排序并按名称恢复；完整构建后才提交快照 | File Explorer 页面的 Qt 选择模型与上一份完整快照；不持久化 | 归当前目录所有；刷新、导航及失败处理见 [文件管理流程](BUSINESS_FLOW.md#6-文件浏览与传输) |
 | 截图/录屏 | 设备 screencap/screenrecord | 截图二进制流写同目录临时文件，完整 PNG 解码后原子发布；录屏先拉取到目标同目录临时文件再原子发布，失败保留每设备一份原批次身份供重试（最多 64 份）；截图批次后台追加到既有媒体会话 | 用户保存目录、ScreenshotPage | 截图文件持续存在直到用户单张或全部删除，删除失败项保留；设备端录屏只在保存成功后删除，下载失败不删除；重试身份只存在于内存、不跨重启；页面数据持续到会话关闭 |
-| 实时日志与诊断 | adb logcat、idevicesyslog、bugreport、ANR | 过滤、批量渲染、安全 ZIP 解压、可选 JAR 转换 | UI 缓冲、txt/zip/目录 | UI 缓冲有上限；导出文件持久化 |
+| 实时日志 | adb logcat、idevicesyslog | 按应用、进程、等级和关键词筛选 | 最近 8,000 条记录、筛选结果文本 | 采集会话内保留，用户选择保存位置 |
+| 日志诊断 | 当前已勾选的在线设备 | Android 复用应用与诊断的任务，iOS 按设备导出原件 | Android 任务产物或 iOS ZIP | [保存和清理范围](../guides/LOG_EXPORT.md)。Android Bugreport 仍安全解压并可转换 HTML |
 | MobilePerf 配置 | PerformancePage | dataclass 校验/归一化、临时 config | 临时目录、worker 子进程环境 | 确认进程、reader 和清理义务全部释放后才清理；停止未确认时保留临时目录 |
 | MobilePerf 指标 | dumpsys/proc/SurfaceFlinger/流量等 | 多 monitor 采样、CSV、Report 汇总 | 结果目录 CSV/XLSX/设备信息/heapdump | 运行期间累积，结果持久化 |
 | `OperationMetadata` | Controller/use case 提交时构造 | `async_command` 组装信封，owner/generation token 校验响应归属与代次 | `command_finished(method, result)` 回 Controller；批次终态经 `InstallBatchUseCase` 汇总 | 单次操作；晚到/错代结果被丢弃 |

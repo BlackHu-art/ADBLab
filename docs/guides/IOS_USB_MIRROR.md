@@ -42,7 +42,7 @@ Windows 启动镜像时，会向支持该功能的 iPhoneMirror 核心库请求�
    也可以先在手机上打开它，再点「当前应用」。
    日志页按应用实际的可执行进程名筛选。也可以手动输入进程名后按 Enter，清空并按 Enter 恢复全部进程。
    关键词与日志等级可叠加使用。这里显示设备提供的系统日志，App 自己保存的文件需通过该 App 导出。
-4. 点击「停止采集」可保留当前内容。「导出」把当前筛选后仍在缓存内的行保存为 UTF-8 文本。
+4. 再次点击采集按钮可停止并保留当前内容。点击保存图标可将当前筛选结果导出为 UTF-8 文本。
    要结束这台设备的会话，展开顶部设备列表，在已勾选的当前设备行点「关闭日志会话」。页面留在「实时日志」，
    重新选择设备后即可开始新的采集。
 
@@ -51,6 +51,19 @@ Windows 可使用 [MSYS2 UCRT64 包](https://packages.msys2.org/packages/mingw-w
 「当前应用」优先通过设备的开发服务读取前台进程，使用[现有 iOS 开发工具环境](#为主机准备可选-hid-工具)。
 开发服务不可用时，可通过已在设备专用端口运行的 WDA 查询前台 Bundle ID，再用已安装应用列表解析进程名。
 查询不会启动或切换手机上的应用。
+
+## 导出设备报告
+
+在[实时日志工具栏](LOG_EXPORT.md)点击「提取日志」或「崩溃报告」。macOS 和 Windows 使用相同的
+libimobiledevice 工具名，Windows 使用对应的 `.exe`。工具优先取当前平台的内置路径，再查询 PATH。
+仅安装实时日志工具不保证具备全部能力。
+
+- 系统归档依赖 [idevicesyslog](https://github.com/libimobiledevice/libimobiledevice/blob/master/docs/idevicesyslog.1)
+  的 `archive` 子命令。通过 `--start-time` 请求最近 10 分钟的记录。ZIP 内保留工具生成的 TAR，内容和可用时长由设备决定。
+- [idevicecrashreport](https://github.com/libimobiledevice/libimobiledevice/blob/master/docs/idevicecrashreport.1)
+  必须支持 `--keep`，仅复制设备报告。无法确认该选项时会停止操作，手机原件保留。
+
+提取设备报告无需启动 WDA 或镜像。
 
 ## 逐台操作
 

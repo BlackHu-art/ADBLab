@@ -8786,5 +8786,117 @@ If shutdown or saving fails, the installer will not run. The downloaded installe
             <source>选择应用或输入进程名</source>
             <translation>Choose an app or enter a process name</translation>
         </message>
+        <message>
+            <source>保存失败</source>
+            <translation>Save failed</translation>
+        </message>
+        <message>
+            <source>压缩包 (*.zip)</source>
+            <translation>ZIP archive (*.zip)</translation>
+        </message>
+        <message>
+            <source>取消导出</source>
+            <translation>Cancel export</translation>
+        </message>
+        <message>
+            <source>导出中</source>
+            <translation>Exporting</translation>
+        </message>
+        <message>
+            <source>已取消导出</source>
+            <translation>Export cancelled</translation>
+        </message>
+        <message>
+            <source>持续保存</source>
+            <translation>Continuous save</translation>
+        </message>
+        <message>
+            <source>文本文件 (*.txt)</source>
+            <translation>Text files (*.txt)</translation>
+        </message>
+        <message>
+            <source>时间范围</source>
+            <translation>Time range</translation>
+        </message>
+        <message>
+            <source>未保存</source>
+            <translation>Unsaved</translation>
+        </message>
+        <message>
+            <source>行</source>
+            <translation>lines</translation>
+        </message>
+        <message>
+            <source>请重新选择</source>
+            <translation>Reselect</translation>
+        </message>
+        <message>
+            <source>部分导出完成</source>
+            <translation>Export partially completed</translation>
+        </message>
+        <message>
+            <source>系统日志</source>
+            <translation>System logs</translation>
+        </message>
+        <message>
+            <source>崩溃报告</source>
+            <translation>Crash reports</translation>
+        </message>
+        <message>
+            <source>所选范围没有日志，请调整时间或数据来源</source>
+            <translation>No entries in this range. Change the time or source.</translation>
+        </message>
+        <message>
+            <source>请检查工具、保存位置和日志文件</source>
+            <translation>Check the tools, save location and log files.</translation>
+        </message>
+        <message>
+            <source>未获取到报告，请检查设备记录及访问权限</source>
+            <translation>No reports found. Check the device logs and permissions.</translation>
+        </message>
+        <message>
+            <source>脱敏</source>
+            <translation>Redact</translation>
+        </message>
+        <message>
+            <source>页面缓存</source>
+            <translation>Page buffer</translation>
+        </message>
+        <message>
+            <source>系统日志归档</source>
+            <translation>System log archive</translation>
+        </message>
+        <message>
+            <source>全部缓存</source>
+            <translation>Full buffer</translation>
+        </message>
+        <message>
+            <source>从当前设备提取日志到保存目录</source>
+            <translation>Save logs from this device to the output folder</translation>
+        </message>
+        <message>
+            <source>清除当前设备日志，保留页面内容</source>
+            <translation>Clear device logs and keep the displayed entries</translation>
+        </message>
+        <message>
+            <source>提取最近 10 分钟的系统日志原件</source>
+            <translation>Save the last 10 minutes of raw system logs</translation>
+        </message>
+        <message>
+            <source>复制崩溃报告，保留设备原件</source>
+            <translation>Copy crash reports and keep the originals on the device</translation>
+        </message>
+        <message>
+            <source>确认清理</source>
+            <translation>Confirm</translation>
+        </message>
+        <message>
+            <source>再次点击清理当前设备日志，此操作不可撤销</source>
+            <translation>Click again to clear device logs. This cannot be undone.</translation>
+        </message>
+        <message>
+            <source>请确认清理</source>
+            <translation>Confirm clear</translation>
+        </message>
     </context>
 </TS>

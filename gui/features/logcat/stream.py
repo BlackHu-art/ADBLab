@@ -2,14 +2,13 @@
 
 import os
 import re
-import tempfile
 import uuid
 import weakref
 from collections import deque
 from datetime import datetime
 from math import ceil
 
-from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QTimer, Slot
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QFileDialog, QPlainTextEdit
 from qfluentwidgets import Flyout, FlyoutAnimationType
@@ -17,6 +16,8 @@ from qfluentwidgets import Flyout, FlyoutAnimationType
 from gui.dialogs.fluent_dialog import FluentMessageBox
 from gui.dialogs.lifecycle import is_qobject_alive, safe_disconnect
 from gui.i18n import tr
+from gui.workers.log_export import DeviceLogExportWorker
+from services.logs.export import ExportRequest
 from utils.adb_values import normalize_android_package
 
 from .ios_app_picker import IOSAppPicker
@@ -31,34 +32,11 @@ from .worker import (
 )
 
 
-class LogcatExportWorker(QThread):
-    """在后台把已冻结的可见日志写入目标文件，GUI 线程只收完成结果。"""
-
-    completed = Signal(bool, str)
+class LogcatExportWorker(DeviceLogExportWorker):
+    """筛选文本与设备报告共用取消及原子写入协议。"""
 
     def __init__(self, text: str, path: str, parent=None):
-        super().__init__(parent)
-        self._text = text
-        self._path = path
-
-    def run(self):
-        directory = os.path.dirname(os.path.abspath(self._path))
-        tmp_path = ""
-        try:
-            fd, tmp_path = tempfile.mkstemp(prefix=".logcat_", suffix=".tmp", dir=directory)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(self._text)
-            os.replace(tmp_path, self._path)
-        except Exception as exc:
-            if tmp_path:
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
-            message = str(exc) if isinstance(exc, OSError) else type(exc).__name__
-            self.completed.emit(False, message)
-            return
-        self.completed.emit(True, "")
+        super().__init__(ExportRequest("visible", visible=(text,)), path, parent)
 
 
 class LiveLogcatStream(QObject):
@@ -82,7 +60,7 @@ class LiveLogcatStream(QObject):
         self._render_paused = False
         self._rebuild_reading = None
         self._rebuild_remaining = 0
-        self._export_worker: LogcatExportWorker | None = None
+        self._export_worker: DeviceLogExportWorker | None = None
         self._export_in_progress = False
         self._export_path = ""
         self._export_registrations = []
@@ -688,6 +666,12 @@ class LiveLogcatStream(QObject):
                 tr("已关闭自动换行，可横向滚动查看完整日志"), tr("换行已关"),
             )
 
+    def visible_lines(self) -> tuple[str, ...]:
+        """冻结逻辑可见队列，包含尚未绘制的行，排除已淘汰记录。"""
+        return tuple(entry[0] for entries in (
+            self._frame._rendered_visible_entries, self._frame._pending_visible_entries,
+        ) for entry in entries)
+
     def _export(self):
         from core.settings_manager import AppSettings
 
@@ -704,18 +688,20 @@ class LiveLogcatStream(QObject):
         )
         if not fp or not self._can_export():
             return
-        # 文档可能只完成部分绘制；逻辑可见队列包含完整筛选结果，且排除已淘汰记录。
-        text = "\n".join(
-            entry[0] for entries in (
-                self._frame._rendered_visible_entries, self._frame._pending_visible_entries,
-            ) for entry in entries
-        )
-        worker = LogcatExportWorker(text, fp, self._frame)
+        text = "\n".join(self.visible_lines())
+        self.launch_export(LogcatExportWorker(text, fp, self._frame), fp)
+
+    def launch_export(self, worker, fp: str) -> None:
+        """所有文件写入共用单任务准入、线程回收和应用关闭屏障。"""
+        if not self._can_export():
+            worker.deleteLater()
+            return
         worker.completed.connect(self._frame._on_export_completed)
         worker.finished.connect(self._frame._on_export_finished)
         self._export_worker = worker
         self._export_path = fp
         self._export_in_progress = True
+        self._frame.reports.export_state_changed(True)
         self._update_content_actions()
         try:
             self.register_shutdown_tasks(
@@ -727,7 +713,7 @@ class LiveLogcatStream(QObject):
         except RuntimeError as exc:
             self._release_export_worker()
             self._update_content_actions()
-            FluentMessageBox.critical(self._frame, tr("日志导出失败"), str(exc))
+            self._on_export_completed(False, str(exc))
 
     def _can_export(self) -> bool:
         """模态文件框前后均复核页面生命期，关闭后禁止新增本地任务。"""
@@ -775,6 +761,7 @@ class LiveLogcatStream(QObject):
         self._export_registrations.clear()
         self._export_worker = None
         self._export_in_progress = False
+        self._frame.reports.export_state_changed(False)
         if hasattr(worker, "completed"):
             safe_disconnect(worker.completed, self._frame._on_export_completed)
         safe_disconnect(worker.finished, self._frame._on_export_finished)
@@ -789,6 +776,11 @@ class LiveLogcatStream(QObject):
         if not is_qobject_alive(frame) or frame._closing:
             return
         if success:
+            if message:
+                title = tr("部分导出完成")
+                frame.status_bar.setText(title)
+                FluentMessageBox.warning(frame, title, message)
+                return
             frame.status_bar.setText(
                 tr('日志已导出：{value0}').format(
                     value0=os.path.basename(self._export_path),
@@ -796,7 +788,12 @@ class LiveLogcatStream(QObject):
                 tr("已导出"),
             )
             return
-        FluentMessageBox.critical(frame, tr("日志导出失败"), message)
+        if message == "已取消导出":
+            frame.status_bar.setText(tr("已取消导出"), tr("已取消"))
+            return
+        title = tr("日志导出失败")
+        frame.status_bar.setText(title)
+        FluentMessageBox.critical(frame, title, message)
 
     def _on_export_finished(self) -> None:
         frame = self._frame_ref()
@@ -876,6 +873,9 @@ class LiveLogcatStream(QObject):
         if self._passes(level, text):
             self._frame._pending_visible_entries.append(entry)
             self._frame._pending_visible_lines.append(text)
+            # 首行匹配后就能导出，用户无需等到下一批绘制才能保存。
+            if len(self._frame._pending_visible_entries) == 1 and not self._export_in_progress:
+                self._frame.export_action.setEnabled(True)
         if getattr(self._frame, "_view_active", True):
             self._schedule_line_flush()
         self._frame.clear_action.setEnabled(True)

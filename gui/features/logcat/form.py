@@ -264,19 +264,21 @@ class LiveLogcatForm:
         btn_row.setContentsMargins(0, 0, 0, 0)
         btn_row.setSpacing(8)
         bar = self._frame._command_bar = LogcatCommandBar(self._frame.actions)
-        bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         bar.setButtonTight(True)
         bar.setIconSize(QSize(16, 16))
         bar.moreButton.setToolTip(tr("更多"))
         bar.moreButton.setAccessibleName(tr("更多"))
         bar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        # 任务中心仍可单独请求停止，工具栏只有一个随真实采集状态切换的入口。
+        self._frame.start_action = Action(tr("开始"), self._frame)
+        self._frame.stop_action = Action(tr("停止"), self._frame)
+        self._frame.start_action.triggered.connect(self._frame._start)
+        self._frame.stop_action.triggered.connect(self._frame._stop)
         self._frame._command_icons = []
         for name, icon, title, short_title, tooltip, callback in (
             ("start", FluentIcon.PLAY, "开始采集", "开始", "开始读取当前设备的日志，已有内容会清空",
-             self._frame._start),
-            ("stop", FluentIcon.PAUSE, "停止采集", "停止",
-             "停止当前日志采集，保留页面与已显示的日志",
-             self._frame._stop),
+             self._frame.toggle_capture),
             ("follow", FluentIcon.DOWN, "跟随最新", "跟随",
              "上翻时暂停跟随；点击后回到最新日志，采集始终继续",
              self._frame._stream_controller._toggle_follow),
@@ -285,7 +287,7 @@ class LiveLogcatForm:
              self._frame._toggle_wrap),
             ("export", FluentIcon.SAVE, "导出", "导出", "将当前筛选后显示的日志保存为文本文件",
              self._frame._export),
-            ("clear", FluentIcon.BROOM, "清空", "清空",
+            ("clear", FluentIcon.DELETE, "清空", "清空",
              "清空已缓冲和显示的日志，正在运行的采集继续",
              self._frame._clear),
         ):
@@ -297,12 +299,29 @@ class LiveLogcatForm:
             action.setCheckable(name in ("follow", "wrap"))
             action.setChecked(name == "follow")
             action.triggered.connect(callback)
-            setattr(self._frame, f"{name}_action", action)
+            if name == "start":
+                self._frame.capture_action = action
+            else:
+                setattr(self._frame, f"{name}_action", action)
             setattr(self._frame, f"{name}_btn", bar.addAction(action))
             self._frame._command_icons.append((action, icon))
             if action.isCheckable():
                 # 手动滚动也会改变跟随状态，不能只监听鼠标触发的 triggered。
                 action.toggled.connect(self._frame._refresh_reading_icons)
+        bar.addSeparator()
+        self._frame.report_buttons = []
+        for key, icon, label, title, hint in self._frame.reports.commands:
+            action = Action(icon.icon(), tr(label), self._frame)
+            action.setData(key)
+            action.setProperty("accessibleName", tr(title))
+            action.setToolTip(tr(hint))
+            action.triggered.connect(self._frame.reports.request)
+            if self._frame.ios_udid is None:
+                self._frame._command_icons.append((action, icon))
+            button = bar.addAction(action)
+            assert button is not None
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            self._frame.report_buttons.append(button)
         btn_row.addWidget(bar, 1)
 
         self._frame._status_group = QWidget(self._frame.actions)
@@ -434,6 +453,8 @@ class LiveLogcatForm:
         bar = getattr(self._frame, "_command_bar", None)
         if bar is None:
             return
+        for button in self._frame.report_buttons:
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         for button in (*bar.commandButtons, bar.moreButton):
             button.setFont(bar.font())
             hint = button.sizeHint()
@@ -450,11 +471,21 @@ class LiveLogcatForm:
             status = self._frame.status_bar
             # 预留约六个全宽字符，长错误仅省略绘制，按钮不足时使用原生菜单。
             preferred = status.fontMetrics().horizontalAdvance("\u3000" * 6) + 36
-            self._frame._status_group.setFixedWidth(min(preferred, max(100, available_width // 4)))
+            status_width = min(preferred, max(100, available_width // 4))
+            # 先收起报告文案，再让原生「更多」接管极窄宽度。切换采集状态不重排。
+            room = available_width - self._frame.actions.layout().spacing()
+            if bar.suitableWidth() + 100 > room:
+                for button in self._frame.report_buttons:
+                    button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+                    button.setFixedWidth(button.sizeHint().width())
+            status_width = min(status_width, max(100, room - bar.suitableWidth()))
+            self._frame._status_group.setFixedWidth(status_width)
+            bar.updateGeometry()
 
     def _refresh_reading_icons(self) -> None:
         """仅在阅读状态或有效颜色变化时刷新动作图标，不触发布局及日志重排。"""
         accent = themeColor()
+        self._sync_capture_button()
         for action, icon in self._frame._command_icons:
             if not action.isCheckable():
                 continue
@@ -495,6 +526,7 @@ class LiveLogcatForm:
             if not action.isCheckable():
                 action.setIcon(icon.icon())
         self._refresh_reading_icons()
+        self._frame.reports.refresh()
         self._frame.btn_get_pkg.setIcon(FluentIcon.APPLICATION.icon())
         self._frame.output.setFont(log_font)
         self._frame.output.document().setDefaultFont(log_font)
@@ -543,13 +575,41 @@ class LiveLogcatForm:
         # 只保留定时器尾沿；同步再跑一次会让每次拖动都重排两遍筛选栏。
         self._frame._filter_reflow_timer.start(0)
 
+    def _sync_capture_button(self) -> None:
+        """按钮图标、悬停提示和窄窗菜单同时跟随采集任务，不从点击次数推断状态。"""
+        page = self._frame
+        action = page.capture_action
+        stopping = page._logcat_stopping
+        running = page.stop_action.isEnabled() or stopping
+        if running:
+            title = tr("停止中") if stopping else tr("停止采集")
+            hint = (
+                tr("正在停止采集…") if stopping
+                else tr("停止当前日志采集，保留页面与已显示的日志")
+            )
+            action.setIcon(cached_fluent_icon(FluentIcon.PAUSE).icon(color=themeColor()))
+            action.setText(tr("停止中") if stopping else tr("停止"))
+        else:
+            title = tr("开始采集")
+            hint = tr("开始读取当前设备的日志，已有内容会清空")
+            action.setIcon(FluentIcon.PLAY.icon())
+            action.setText(tr("开始"))
+        target = page.stop_action if running else page.start_action
+        action.setEnabled(target.isEnabled())
+        action.setToolTip(hint)
+        action.setProperty("accessibleName", title)
+        page.start_btn.setAccessibleName(title)
+        page.start_btn.setAccessibleDescription(hint)
+
     def _set_running_actions(self, running: bool, *, stopping: bool = False) -> None:
         """统一维护日志采集按钮状态，避免异步路径出现状态分叉。"""
 
         self._frame._logcat_stopping = stopping
         has_device = self._frame._can_operate_device()
-        self._frame.start_action.setEnabled(has_device and not running)
+        self._frame.start_action.setEnabled(has_device and not running and not stopping)
         self._frame.stop_action.setEnabled(running and not stopping)
+        self._sync_capture_button()
+        self._frame.reports.refresh()
         package_lookup_active = bool(
             self._frame._pkg_worker is not None and self._frame._pkg_worker.isRunning()
         )

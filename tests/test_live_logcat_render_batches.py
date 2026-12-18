@@ -123,6 +123,7 @@ def test_export_start_failure_restores_action_and_owner(page, monkeypatch, tmp_p
                         lambda *_args: errors.append(True))
     page._export()
     assert errors == [True]
+    assert page.status_bar.text() == "日志导出失败"
     assert page._stream_controller._export_worker is None
     assert page._task_supervisor.supervisor.active_count == 0
     assert page.export_action.isEnabled()

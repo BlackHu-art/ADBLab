@@ -1491,6 +1491,16 @@ def test_logcat_route_injects_mainframe_owned_services(qt_application):
         assert page.device_ip == "device-1"
         assert page._task_supervisor is frame.task_supervisor
         assert page._log_service is frame.log_service
+        with patch.object(frame.left_panel, "signals") as signals:
+            for button, signal in zip(page.report_buttons, (
+                signals.capture_bugreport_requested, signals.pull_anr_file_requested,
+                signals.retrieve_logs_requested, signals.cleanup_logs_requested,
+            ), strict=True):
+                button.click()
+                if button.action().data() == "cleanup":
+                    signal.emit.assert_not_called()
+                    button.click()
+                signal.emit.assert_called_once_with(["device-1"])
     finally:
         frame._unbind_window_screen()
         frame._close_ready = True

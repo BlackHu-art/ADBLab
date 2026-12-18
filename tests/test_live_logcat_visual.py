@@ -53,11 +53,13 @@ def _click_menu_action(menu, action):
 
 
 def _assert_commands_reachable(page, qt_application):
-    """六个操作必须由行内按钮和真实溢出菜单完整覆盖。"""
+    """日志和设备操作必须由行内按钮和真实溢出菜单完整覆盖。"""
     bar = page._command_bar
     assert isinstance(bar, CommandBar)
-    expected = {getattr(page, f"{name}_action")
-                for name in ("start", "stop", "follow", "wrap", "export", "clear")}
+    expected = {
+        page.capture_action, page.follow_action, page.wrap_action, page.export_action,
+        page.clear_action, *(button.action() for button in page.report_buttons),
+    }
     assert set(bar.actions()) == expected
     visible = {button.action() for button in bar.commandButtons if button.isVisible()}
     if visible == expected:
@@ -395,14 +397,16 @@ def test_logcat_controls_follow_font_and_fit_narrow_content(
         for child in page.findChildren(QWidget) if child.parentWidget() is page
     ]
     assert page.start_btn.accessibleName() == "开始采集"
-    assert page.stop_btn.accessibleName() == "停止采集"
+    assert page.start_btn.action() is page.capture_action
     assert page.follow_btn.accessibleName() == "跟随最新"
     assert page.wrap_btn.accessibleName() == "自动换行"
     for name, text in (
-        ("start", "开始"), ("stop", "停止"), ("follow", "跟随"),
+        ("start", "开始"), ("follow", "跟随"),
         ("wrap", "换行"), ("export", "导出"), ("clear", "清空"),
     ):
-        assert getattr(page, f"{name}_btn").text() == text
+        button = getattr(page, f"{name}_btn")
+        assert button.text() == text
+        assert button.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonIconOnly
     assert page.follow_btn.toolTip()
     buttons = tuple(page._command_bar.commandButtons)
     for button in buttons:
@@ -854,6 +858,7 @@ def test_logcat_overflow_clear_tracks_content_and_dispatches_once(qt_application
     """空日志禁用清空，菜单打开后新增日志也能同步启用，并只清理一次。"""
     page = LiveLogcatPage(device_ip="demo-a")
     page.resize(420, 700)
+    page._command_bar.setFixedWidth(100)
     page.show()
     qt_application.processEvents()
     try:
@@ -897,6 +902,7 @@ def test_logcat_overflow_reading_action_toggles_once_and_returns_inline(
     )
     page = LiveLogcatPage(device_ip="demo-a")
     page.resize(420, 700)
+    page._command_bar.setFixedWidth(100)
     page.show()
     qt_application.processEvents()
     try:
@@ -915,6 +921,8 @@ def test_logcat_overflow_reading_action_toggles_once_and_returns_inline(
             assert "已暂停跟随" in page.cache_ring.toolTip()
         else:
             assert page.output.lineWrapMode() == page.output.LineWrapMode.WidgetWidth
+        page._command_bar.setMinimumWidth(0)
+        page._command_bar.setMaximumWidth(16777215)
         page.resize(1800, 700)
         qt_application.processEvents()
         assert button.isVisible()

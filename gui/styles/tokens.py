@@ -55,6 +55,9 @@ SPACING = {
     "xxl": 24,
 }
 
+# 主工作区的标题、工具行和正文共用同一阅读边界，覆盖滚动条仍贴窗口右沿。
+WORKSPACE_INSET = 20
+
 # 圆角与旧 RADIUS_SM/MD/LG/XL 常量保持数值一致（golden 契约）。
 RADIUS = {
     "sm": 4,

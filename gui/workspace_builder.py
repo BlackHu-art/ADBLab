@@ -33,6 +33,7 @@ from gui.widgets.navigation_theme import NavigationThemeToggle
 from gui.widgets.page_transition import PageTransition
 from gui.widgets.workspace_edge import WorkspaceEdge
 from gui.workspace_router import navigation_entries, register_aliases
+from services.devices.device_selection import selectable
 from services.devices.ios_identity import is_ios_device_key
 from services.run_library import RunLibrary
 from services.task_history import TaskHistoryStore
@@ -217,11 +218,36 @@ def _build_hosts(frame: MainFrame) -> Iterator[int]:
         ),
     )
     register_aliases(system_host)
+
+    def report_available(device: str, udid: str | None) -> bool:
+        """只接受当前日志会话的已确认在线设备，不能沿用其他分区的选择。"""
+        context = system_host.device_context("logcat")
+        if device not in context.selected_devices or not selectable(context, device):
+            return False
+        if not is_ios_device_key(device):
+            return udid is None
+        record = frame._ios_records.get(device, {})
+        return bool(udid and record.get("trust") == "trusted" and record.get("udid") == udid)
+
+    def dispatch_report(kind: str, device: str) -> None:
+        """转发到原报告信号，保留任务归属和产物反馈，目标始终为当前单台 Android。"""
+        if not report_available(device, None):
+            return
+        signals = frame.left_panel.signals
+        {
+            "bugreport": signals.capture_bugreport_requested,
+            "anr": signals.pull_anr_file_requested,
+            "history": signals.retrieve_logs_requested,
+            "cleanup": signals.cleanup_logs_requested,
+        }[kind].emit([device])
+
     system_host.register_feature(
         "logcat",
         tr("实时日志"),
         FluentIcon.SCROLL,
         lambda key: LiveLogcatPage(
+            report_dispatch=dispatch_report,
+            report_available=report_available,
             device_ip=key.device_id,
             ios_udid=(frame._ios_records[key.device_id]["udid"]
                       if is_ios_device_key(key.device_id) else None),

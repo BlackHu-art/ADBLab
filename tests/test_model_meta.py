@@ -429,7 +429,7 @@ def test_live_logcat_fluent_action_icons_follow_theme():
         icons = []
         for theme_name in ("Light", "Dark"):
             BaseStyles.switch_theme(theme_name)
-            buttons = (dialog.btn_get_pkg, dialog.start_btn, dialog.stop_btn,
+            buttons = (dialog.btn_get_pkg, dialog.start_btn, *dialog.report_buttons,
                        dialog.clear_btn, dialog.export_btn, dialog.wrap_btn)
             assert all(not button.icon().isNull() for button in buttons)
             icons.append([button.icon().pixmap(24, 24).toImage() for button in buttons])

@@ -139,8 +139,8 @@ def test_embedded_log_alignment_and_edge_scrollbars(qt_application, monkeypatch,
     try:
         for embedded in (False, True):
             page.set_workspace_embedded(embedded)
-            assert page.output.viewportMargins().left() == 14
-            assert page.output.viewportMargins().right() == 14
+            assert page.output.viewportMargins().left() == (20 if embedded else 14)
+            assert page.output.viewportMargins().right() == (20 if embedded else 14)
         page.output.setPlainText("\n".join(
             f"line {index} " + "content " * 120 for index in range(100)
         ))
@@ -154,8 +154,8 @@ def test_embedded_log_alignment_and_edge_scrollbars(qt_application, monkeypatch,
         ).x()
         assert page.output.geometry().left() == 0
         assert page.output.geometry().right() == page.width() - 1
-        assert text_left == page.width() - 1 - viewport_right == 14
-        assert controls_left == 32
+        assert text_left == page.width() - 1 - viewport_right == 20
+        assert controls_left == text_left
         vertical = page.output.scrollDelegate.vScrollBar
         horizontal = page.output.scrollDelegate.hScrollBar
         assert vertical.isVisible()
@@ -292,7 +292,7 @@ def test_empty_hint_is_centered_without_changing_log_insets(
         with_content = output.viewport().grab().toImage()
         output.setPlaceholderText("")
         assert output.viewport().grab().toImage() == with_content
-        assert output.viewportMargins().left() == output.viewportMargins().right() == 14
+        assert output.viewportMargins().left() == output.viewportMargins().right() == 20
     finally:
         page.close()
 
@@ -305,16 +305,19 @@ def test_reading_button_feedback_matches_toolbar(qt_application, theme):
     page.show()
     try:
         qt_application.processEvents()
+        # Cocoa 的原生移入事件可能晚于 mouseMove 返回，截图必须比较相同悬停状态。
         reference = page.start_btn
         for state in ("hover", "pressed", "keyboard"):
             backgrounds = []
             for button in (reference, page.follow_btn, page.wrap_btn):
                 if state == "keyboard":
                     QTest.mouseMove(page.pkg_input, page.pkg_input.rect().center())
+                    wait_until(qt_application, lambda: not button.underMouse())
                     button.setFocus(Qt.FocusReason.TabFocusReason)
                     assert button.hasFocus()
                 else:
                     QTest.mouseMove(button, button.rect().center())
+                    wait_until(qt_application, button.underMouse)
                 if state == "pressed":
                     QTest.mousePress(button, Qt.MouseButton.LeftButton)
                 image = button.grab().toImage()
@@ -511,6 +514,7 @@ def test_reading_icon_colors_stay_in_sync_in_overflow_menu(
     ))
     page = LiveLogcatPage(device_ip="demo")
     page.resize(420, 700)
+    page._command_bar.setFixedWidth(100)
     page.show()
     try:
         qt_application.processEvents()
@@ -533,6 +537,8 @@ def test_reading_icon_colors_stay_in_sync_in_overflow_menu(
                 assert bool(_accent_pixels(image)) == action.isChecked()
             finally:
                 menu.close()
+        page._command_bar.setMinimumWidth(0)
+        page._command_bar.setMaximumWidth(16777215)
         page.resize(1500, 700)
         qt_application.processEvents()
         for action, button in ((page.follow_action, page.follow_btn),

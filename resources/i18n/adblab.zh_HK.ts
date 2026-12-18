@@ -8786,5 +8786,117 @@ Android 裝置管理、應用程式操作與診斷工作台</translation>
             <source>选择应用或输入进程名</source>
             <translation>選擇應用程式或輸入程序名稱</translation>
         </message>
+        <message>
+            <source>保存失败</source>
+            <translation>儲存失敗</translation>
+        </message>
+        <message>
+            <source>压缩包 (*.zip)</source>
+            <translation>壓縮檔 (*.zip)</translation>
+        </message>
+        <message>
+            <source>取消导出</source>
+            <translation>取消匯出</translation>
+        </message>
+        <message>
+            <source>导出中</source>
+            <translation>匯出中</translation>
+        </message>
+        <message>
+            <source>已取消导出</source>
+            <translation>已取消匯出</translation>
+        </message>
+        <message>
+            <source>持续保存</source>
+            <translation>持續儲存</translation>
+        </message>
+        <message>
+            <source>文本文件 (*.txt)</source>
+            <translation>文字檔案 (*.txt)</translation>
+        </message>
+        <message>
+            <source>时间范围</source>
+            <translation>時間範圍</translation>
+        </message>
+        <message>
+            <source>未保存</source>
+            <translation>未儲存</translation>
+        </message>
+        <message>
+            <source>行</source>
+            <translation>行</translation>
+        </message>
+        <message>
+            <source>请重新选择</source>
+            <translation>請重新選擇</translation>
+        </message>
+        <message>
+            <source>部分导出完成</source>
+            <translation>部分匯出完成</translation>
+        </message>
+        <message>
+            <source>系统日志</source>
+            <translation>系統日誌</translation>
+        </message>
+        <message>
+            <source>崩溃报告</source>
+            <translation>崩潰報告</translation>
+        </message>
+        <message>
+            <source>所选范围没有日志，请调整时间或数据来源</source>
+            <translation>所選範圍沒有日誌，請調整時間或資料來源</translation>
+        </message>
+        <message>
+            <source>请检查工具、保存位置和日志文件</source>
+            <translation>請檢查工具、儲存位置和日誌檔案</translation>
+        </message>
+        <message>
+            <source>未获取到报告，请检查设备记录及访问权限</source>
+            <translation>未取得報告，請檢查裝置記錄及存取權限</translation>
+        </message>
+        <message>
+            <source>脱敏</source>
+            <translation>遮蔽敏感資訊</translation>
+        </message>
+        <message>
+            <source>页面缓存</source>
+            <translation>頁面快取</translation>
+        </message>
+        <message>
+            <source>系统日志归档</source>
+            <translation>系統日誌封存</translation>
+        </message>
+        <message>
+            <source>全部缓存</source>
+            <translation>全部快取</translation>
+        </message>
+        <message>
+            <source>从当前设备提取日志到保存目录</source>
+            <translation>將目前裝置的記錄儲存到輸出資料夾</translation>
+        </message>
+        <message>
+            <source>清除当前设备日志，保留页面内容</source>
+            <translation>清除目前裝置的記錄，保留頁面內容</translation>
+        </message>
+        <message>
+            <source>提取最近 10 分钟的系统日志原件</source>
+            <translation>擷取最近 10 分鐘的系統記錄原件</translation>
+        </message>
+        <message>
+            <source>复制崩溃报告，保留设备原件</source>
+            <translation>複製當機報告，保留裝置原件</translation>
+        </message>
+        <message>
+            <source>确认清理</source>
+            <translation>確認清理</translation>
+        </message>
+        <message>
+            <source>再次点击清理当前设备日志，此操作不可撤销</source>
+            <translation>再按一下清理目前裝置的記錄，此操作無法還原</translation>
+        </message>
+        <message>
+            <source>请确认清理</source>
+            <translation>請確認清理</translation>
+        </message>
     </context>
 </TS>
