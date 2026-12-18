@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes as ct
+import sys
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -41,6 +42,8 @@ def match_screen_source(udid: str, devices, binding: str, wired: frozenset[str] 
 
 @cache
 def _delegate_type():
+    if sys.platform != 'darwin':
+        raise CaptureError('backend_incompatible')
     import AVFoundation  # noqa: F401
     import CoreMedia
     import Foundation
@@ -154,15 +157,25 @@ class WiredSourceDiscovery:
             self.wired_enabled = False
 
 
+def _load_capture_frameworks() -> tuple[Any, Any, Any, Any, Any]:
+    """仅在创建 macOS 采集后端时加载框架，其他平台可以独立使用设备匹配逻辑。"""
+    if sys.platform != 'darwin':
+        raise CaptureError('backend_incompatible')
+    import AVFoundation
+    import CoreMediaIO
+    import dispatch
+    import objc
+    import Quartz
+
+    return AVFoundation, CoreMediaIO, dispatch, objc, Quartz
+
+
 class MacCapture:
     """每个辅助进程只打开一个源；后台启动采集，退出预览事件循环后同步释放。"""
 
     def __init__(self):
-        import AVFoundation
-        import CoreMediaIO
-
-        self.av: Any = AVFoundation
-        self.source_monitor = WiredSourceDiscovery(CoreMediaIO, ct.CDLL(
+        self.av, cmio, self._dispatch, self._objc, self._graphics = _load_capture_frameworks()
+        self.source_monitor = WiredSourceDiscovery(cmio, ct.CDLL(
             '/System/Library/Frameworks/CoreMediaIO.framework/CoreMediaIO',
         ))
         self.discovery: Any = None
@@ -215,11 +228,8 @@ class MacCapture:
 
     def copy_frame(self) -> VideoFrame:
         """在截图工作线程复制本会话的解码帧；持有源缓冲直到色彩转换结束。"""
-        import objc
-        import Quartz
-
-        graphics = cast(Any, Quartz)
-        with cast(Any, objc).autorelease_pool():
+        graphics = self._graphics
+        with self._objc.autorelease_pool():
             source = self.delegate.latest_image if self.delegate is not None else None
             if source is None:
                 raise CaptureError("frame_unavailable")
@@ -271,10 +281,7 @@ class MacCapture:
         )
 
     def _connect(self, device) -> None:
-        import dispatch
-        import objc
-
-        runtime = cast(Any, objc)
+        runtime = self._objc
         av = self.av
         session = av.AVCaptureSession.alloc().init()
         input_, _ = av.AVCaptureDeviceInput.deviceInputWithDevice_error_(device, None)
@@ -291,7 +298,7 @@ class MacCapture:
         self.output = output
         self.delegate = _delegate_type().alloc().init()
         self._attach_preview()
-        self.queue = cast(Any, dispatch).dispatch_queue_create(b'ADBLab.ios.preview', None)
+        self.queue = self._dispatch.dispatch_queue_create(b'ADBLab.ios.preview', None)
         output.setSampleBufferDelegate_queue_(self.delegate, self.queue)
 
         def start_session():
@@ -308,11 +315,8 @@ class MacCapture:
 
     def _attach_preview(self) -> None:
         """在 Cocoa 主线程挂载原生层，macOS 14 起从采集回调直接提交像素缓冲。"""
-        import objc
-        import Quartz
-
-        graphics = cast(Any, Quartz)
-        view = cast(Any, objc).objc_object(c_void_p=self.view)
+        graphics = self._graphics
+        view = self._objc.objc_object(c_void_p=self.view)
         view.setWantsLayer_(True)
         root = view.layer()
         display = self.av.AVSampleBufferDisplayLayer
@@ -412,10 +416,8 @@ class MacCapture:
         if self.session is not None:
             self.session.stopRunning()
         if self.queue is not None:
-            import dispatch
-
             # 解绑后仍可能有一帧正在入队；先排空原串行队列，再移除图层及释放设备。
-            cast(Any, dispatch).dispatch_sync(self.queue, lambda: None)
+            self._dispatch.dispatch_sync(self.queue, lambda: None)
         if self.layer is not None:
             self.layer.removeFromSuperlayer()
         self.layer = self.output = self.session = self.device = self.delegate = self.queue = None

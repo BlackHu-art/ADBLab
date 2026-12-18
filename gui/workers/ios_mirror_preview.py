@@ -169,7 +169,7 @@ class _PreviewWindow(QWidget):
 
     def _attach_cocoa_controls(self) -> None:
         """将本预览的两个 Cocoa 窗口原生关联，标题栏拖动期间由窗口系统一起移动。"""
-        if QApplication.platformName() != "cocoa":
+        if sys.platform != "darwin" or QApplication.platformName() != "cocoa":
             return
         import AppKit
         import objc

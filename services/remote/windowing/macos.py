@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from math import isfinite
@@ -18,6 +19,8 @@ from services.remote.windowing.contracts import (
 
 def _load_macos() -> tuple[Any, Any, Any, Any]:
     """仅在 cocoa 后端实例化时加载现有 PyObjC 依赖，不在导入时打开原生资源。"""
+    if sys.platform != "darwin":
+        raise ImportError("原生窗口跟随需要 macOS")
     import AppKit
     import ApplicationServices
     import objc

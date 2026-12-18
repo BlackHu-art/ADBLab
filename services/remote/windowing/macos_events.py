@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from typing import Any
 
 
 def _load_runtime() -> tuple[Any, Any]:
     """延迟加载现有 macOS 依赖，普通模块导入不创建 RunLoop 或系统订阅。"""
+    if sys.platform != "darwin":
+        raise ImportError("原生窗口事件需要 macOS")
     import CoreFoundation
     import objc
 

@@ -8,7 +8,7 @@ from typing import Any
 
 def macos_native_api() -> tuple[Any, Any] | None:
     """仅在 Cocoa GUI 使用可选的 AppKit 桥接，供主窗口材质与程序坞共用。"""
-    if not is_macos_glass_supported():
+    if sys.platform != "darwin" or not is_macos_glass_supported():
         return None
     try:
         import AppKit

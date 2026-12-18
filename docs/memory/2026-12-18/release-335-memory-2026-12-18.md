@@ -13,3 +13,11 @@
   包含模拟 Windows 及 Linux 工具行为的用例，部分已单独复测。未完成全量验收。
   该记录只描述提交前状态，实际发布需核对 [Actions](https://github.com/BlackHu-art/ADBLab/actions)
   和 [Release](https://github.com/BlackHu-art/ADBLab/releases/tag/v3.3.5)。
+
+## 补充验证
+
+- [首次构建](https://github.com/BlackHu-art/ADBLab/actions/runs/50290741837)的 Windows
+  Pyright 报 24 项缺少 PyObjC 框架。仅指定 Windows 目标仍能访问本机已安装的 macOS 包。
+  已在窗口材质、镜像工具栏、窗口跟随与采集后端按平台隔离原生导入，保留 PyInstaller 静态收集。
+- 在隔离上述框架的临时环境中复现 24 个导入错误。修正后 Windows 目标全项目检查及 macOS
+  变更文件检查均为零错误，Cocoa 相关测试 36 项及打包自检 50 项通过。此次构建未生成版本标签。
