@@ -30,6 +30,9 @@ def build_command(
     ]
     if windowed or platform == "darwin":
         command.append("--windowed")
+    if platform == "darwin" and not icon:
+        # Finder 和 Dock 从应用包读取图标，PyInstaller 会将项目原图转换为多尺寸 ICNS。
+        icon = "resources/app-icon.png"
     if icon:
         command.extend(("--icon", icon if icon == "NONE" else str(ROOT / icon)))
     # 生成的 spec 位于子目录，源文件必须相对仓库解析，避免改变资源根目录。

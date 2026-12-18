@@ -1,5 +1,6 @@
 """应用与主窗口图标应保留高分辨率资源，兼容普通和高 DPI 请求。"""
 
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -136,6 +137,59 @@ def test_preset_click_updates_application_and_window_icons(qt_application, monke
     finally:
         BaseStyles.set_accent_color(original_color)
         qt_application.setWindowIcon(original_icon)
+        frame._unbind_window_screen()
+        frame._close_ready = True
+        frame.close()
+
+
+@pytest.mark.ui
+@pytest.mark.skipif(sys.platform != "darwin", reason="需要 macOS Dock")
+def test_source_window_minimizes_with_current_preview_and_application_badge(
+    qt_application, monkeypatch,
+):
+    """每次最小化都保留当前窗口内容与蓝色品牌角标，还原后解除自定义预览。"""
+    if qt_application.platformName() != "cocoa":
+        pytest.skip("需要 Cocoa 原生窗口")
+
+    import AppKit
+    import objc
+    from PySide6.QtGui import QImage
+
+    from tests.test_main_window_layout import build_main_frame
+    from tests.ui_geometry_helpers import wait_until
+
+    monkeypatch.setattr("gui.main_frame.MainFrame._start_startup_services", lambda _self: None)
+    frame = build_main_frame()
+    frame.show()
+    cover = QWidget(frame)
+    cover.setObjectName("dockPreviewMarker")
+    cover.setGeometry(frame.rect())
+    cover.show()
+    native = objc.objc_object(c_void_p=int(frame.winId())).window()
+    tile = native.dockTile()
+    try:
+        for background in ("red", "green"):
+            cover.setStyleSheet(f"#dockPreviewMarker {{ background: {background}; }}")
+            cover.raise_()
+            qt_application.processEvents()
+            frame.showMinimized()
+            wait_until(qt_application, native.isMiniaturized)
+            view = tile.contentView()
+            assert view is not None
+            assert not tile.showsApplicationBadge()
+            bitmap = AppKit.NSBitmapImageRep.imageRepWithData_(view.image().TIFFRepresentation())
+            png = bitmap.representationUsingType_properties_(AppKit.NSBitmapImageFileTypePNG, {})
+            preview = QImage.fromData(bytes(png)).scaled(48, 48)
+            center = preview.pixelColor(24, 24)
+            assert (center.red() > center.green()) == (background == "red")
+            assert max(center.red(), center.green()) > center.blue() + 70
+            corner = (preview.pixelColor(x, y) for y in range(24, 48) for x in range(24, 48))
+            assert any(color.alpha() > 128 and color.blue() > color.red() + 40 for color in corner)
+            frame.showNormal()
+            wait_until(qt_application, lambda: not native.isMiniaturized())
+            assert tile.contentView() is None
+            assert tile.showsApplicationBadge()
+    finally:
         frame._unbind_window_screen()
         frame._close_ready = True
         frame.close()

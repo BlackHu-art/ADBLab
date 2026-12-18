@@ -71,6 +71,11 @@ def test_macos_build_defaults_to_windowed_app_and_rejects_onefile():
     command = build_command(name="example", platform="darwin")
     assert "--onedir" in command
     assert "--windowed" in command
+    assert Path(command[command.index("--icon") + 1]) == ROOT / "resources/app-icon.png"
+    for override in ("custom.icns", "NONE"):
+        command = build_command(name="example", platform="darwin", icon=override)
+        expected = str(ROOT / override) if override != "NONE" else "NONE"
+        assert command[command.index("--icon") + 1] == expected
     with pytest.raises(ValueError, match="onedir"):
         build_command(name="example", platform="darwin", onefile=True)
 

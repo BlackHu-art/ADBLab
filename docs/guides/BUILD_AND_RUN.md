@@ -48,6 +48,26 @@ Poetry、PDM 或 npm 构建入口。
 PyCharm 等 IDE 执行 `pip install -r requirements.txt` 时会报 `No module named pip`。此时运行
 `.venv\Scripts\python.exe -m ensurepip --upgrade` 补种 pip 即可。
 
+### PyCharm 导入与解释器
+
+直接打开仓库根目录，并在 Settings → Python → Interpreter 中选择项目已有的虚拟环境：
+Windows 使用 `.venv/Scripts/python.exe`，macOS/Linux 使用 `.venv/bin/python`。
+确认 IDE 显示 Python 3.11；macOS 自带的 `/usr/bin/python3` 可能仍为 3.9，不能作为本项目
+的基础解释器。已经用错误版本创建的 `.venv` 需要先备份，再用 Python 3.11 重新创建；
+仅修改 IDE 中的环境名称不会改变 Python 版本。
+
+macOS/Linux 可在项目根目录核实环境并安装现有开发依赖：
+
+```bash
+.venv/bin/python --version
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python -m pip check
+```
+
+运行配置使用 `main.py`、项目解释器和仓库根目录作为 Working directory；测试使用 pytest。
+重建环境后若 IDE 仍显示旧版本或缺少依赖，通过 Add Interpreter → Add Local Interpreter →
+Select existing 重新选择上述 Python 路径，让 IDE 刷新解释器与包索引。
+
 ## 配置
 
 - 不需要在仓库内创建普通运行配置。首次读取后，AppSettings 会把旧 `resources/app_settings.json` 迁移到用户配置目录。
@@ -560,8 +580,8 @@ GitHub 发布响应，提供该信任源下的完整性，当前没有发布者�
 全部任务设置 `PYTHONUTF8=1` 和 `PYTHONIOENCODING=utf-8`，避免 Windows runner 的默认代码页使中文日志输出失败。
 CI 通过 `scripts/build_app.py` 生成 PyInstaller CLI 参数，和本地 `ADBLab.spec` 共用
 `scripts/packaging_manifest.py` 的资源及子模块白名单。平台产物名、onefile/onedir、windowed
-与图标选择仍由 workflow matrix 决定。Windows 的 CI 和仓库 spec 使用 `icon.ico`。
-`resources/app-icon.png` 和 `icon.ico` 均为原色 A，`--icon` 可指定其他图标。
+由 workflow matrix 决定。macOS 默认用 `resources/app-icon.png` 生成应用包的多尺寸 ICNS，
+供 Finder 和程序坞读取。Windows 的 CI 和仓库 spec 使用 `icon.ico`。两者均为原色 A，`--icon` 可指定其他图标。
 运行时还会加载 `resources/app-icons/` 下其余五款 PNG，切换色系不会改写包文件与系统快捷方式。
 `--dry-run` 只显示命令，不构建或写入产物。
 CLI 生成的 spec 位于 `build/app-spec`，资源、入口及图标路径按仓库根解析，避免默认名称

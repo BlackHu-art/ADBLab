@@ -2495,6 +2495,11 @@ class MainFrame(FluentWindow):
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange:
+            if (sys.platform == "darwin"
+                    and (event.oldState() ^ self.windowState()) & Qt.WindowState.WindowMinimized):
+                from gui.macos_dock_icon import update_minimized_dock_icon
+
+                update_minimized_dock_icon(self)
             self._sync_mac_material()
             self._finish_user_resize_transaction()
             controller = getattr(self, "_resize_controller", None)

@@ -3,25 +3,15 @@
 from __future__ import annotations
 
 import logging
-import sys
 from typing import Any
 from weakref import ref
 
 from PySide6.QtCore import QObject, Signal, Slot
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QWidget
+
+from gui.window_effects import macos_native_api as _native_api
 
 _logger = logging.getLogger(__name__)
-
-
-def _native_api() -> tuple[Any, Any] | None:
-    if sys.platform != "darwin" or QApplication.platformName() != "cocoa":
-        return None
-    try:
-        import AppKit
-        import objc
-    except (ImportError, OSError):
-        return None
-    return AppKit, objc
 
 
 def _reduce_transparency(workspace: Any) -> bool:
