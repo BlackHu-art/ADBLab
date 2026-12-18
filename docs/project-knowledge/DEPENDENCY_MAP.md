@@ -47,7 +47,9 @@ PySide6、执行基础设施及业务服务；gui/workers 和 gui/adapters 包�
 | PySide6 / Addons / Essentials / shiboken6 | GUI、线程、信号槽、Qt 对象有效性检查及 QtNetwork 异步 HTTPS | `requirements.txt`、`gui/`、`models/adb_model.py`、`core/log_service.py`、`gui/adapters/app_update.py` |
 | PyYAML | DeviceStore YAML | `models/device_store.py` |
 | Segno | 内存生成无线 ADB 配对 PNG；固定整数模块尺寸与白色静区，不读写二维码文件 | `services/adb_pairing.py`；版本见运行依赖与约束，BSD-3-Clause 原文随包收集 |
-| PyInstaller | 本地/CI 打包 | `requirements-build.txt`、`ADBLab.spec`、workflow |
+| Pillow | Fluent 的 full 选项引入，参与下拉材质图像处理 | 运行清单引入约束，升级后复核材质、背景图与文件预览 |
+| virtualenv、python-discovery、filelock | pre-commit 的开发环境依赖 | 三者需配套解析，运行清单不会因约束而自动安装它们 |
+| PyInstaller、setuptools | 本地/CI 打包 | `requirements-build.txt`、`ADBLab.spec`、workflow |
 | psutil | TCP 端口占用查找、进程终止，以及 PID/创建时间组成的进程身份核验 | `core/process_utils.py`、`core/native_process.py`、`core/owned_process.py` |
 | PySide6-Fluent-Widgets (qfluentwidgets) | 窗口、导航、控件、主题和消息 | `requirements.txt`、`gui/`；许可记录见 [THIRD_PARTY_NOTICES](../../THIRD_PARTY_NOTICES.md) |
 | PySideSix-Frameless-Window (qframelesswindow) | 项目直接使用的无边框对话框 | `requirements.txt`、`gui/dialogs/fluent_dialog.py`；显式声明，避免依赖 Fluent 的传递安装行为 |
