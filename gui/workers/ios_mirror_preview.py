@@ -86,13 +86,13 @@ class _PreviewWindow(QWidget):
     def _build_controls(self) -> None:
         from gui.i18n import tr
         from gui.styles import BaseStyles
-        from gui.styles.fluent import apply_focus_indicator
+        from gui.styles.fluent import apply_focus_indicator, use_smooth_scroll
         from gui.widgets.remote_toolbar import configure_remote_rail
 
         self.controls.setObjectName("iosPreviewControls")
         self.controls.setAccessibleName(tr("设备操作"))
         self.controls.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self._control_scroll = QScrollArea(self.controls)
+        self._control_scroll = use_smooth_scroll(QScrollArea(self.controls))
         self._control_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._control_scroll.setWidgetResizable(True)
         self._control_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)

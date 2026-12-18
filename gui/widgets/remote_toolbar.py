@@ -41,7 +41,7 @@ from shiboken6 import isValid
 
 from gui.i18n import tr
 from gui.styles import BaseStyles, FontRole
-from gui.styles.fluent import apply_font_role
+from gui.styles.fluent import apply_font_role, use_smooth_scroll
 from gui.styles.icon_loader import ResourceIcon, get_themed_icon
 from gui.widgets.remote_toolbar_material import RemoteToolbarMaterial
 
@@ -421,7 +421,7 @@ class RemoteToolbar(RemoteToolbarSurface):
         self._target.setTextFormat(Qt.TextFormat.PlainText)
         self._target.setWordWrap(True)
         popup_layout.addWidget(self._target)
-        scroll = QScrollArea(self._popup)
+        scroll = use_smooth_scroll(QScrollArea(self._popup))
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)

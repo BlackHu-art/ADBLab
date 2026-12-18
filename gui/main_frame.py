@@ -106,6 +106,7 @@ if TYPE_CHECKING:
     from gui.run_library import RunLibraryController
     from gui.session_tasks import SessionTaskRegistry
     from gui.task_feedback import TaskFeedbackCoordinator
+    from gui.widgets.device_connection import DeviceConnectionPanel
     from gui.widgets.device_context_bar import DeviceContextBar
     from gui.widgets.navigation_theme import NavigationThemeToggle
     from gui.widgets.page_transition import PageTransition
@@ -268,6 +269,7 @@ class MainFrame(FluentWindow):
         self._adb_pairing = None
         self._connection_panel = None
         self._connection_transition_active = False
+        self._mirror_settings_transition_active = False
         self._device_details_transition_active = False
         self._selector_transition_active = False
         self._navigation_transition_active = False
@@ -979,11 +981,24 @@ class MainFrame(FluentWindow):
         previous = self._device_scroll_vertical_maximum
         followed_previous_bottom = previous > 0 and bar.value() >= previous - 2
         self._device_scroll_vertical_maximum = maximum
-        if self._connection_transition_active or self._device_details_transition_active:
-            # 连接区和详情展开只推移后续内容，不逐帧跟底拖动阅读位置。
+        if self._device_reveal_active():
+            # 展开只推移后续内容，不逐帧跟底拖动阅读位置。
             return
         if maximum > previous and followed_previous_bottom:
             bar.setValue(maximum)
+
+    def _device_reveal_active(self) -> bool:
+        return (self._connection_transition_active or self._mirror_settings_transition_active
+                or self._device_details_transition_active)
+
+    def _on_mirror_settings_transition_changed(
+        self, state: QAbstractAnimation.State, _previous: QAbstractAnimation.State,
+    ) -> None:
+        active = state != QAbstractAnimation.State.Stopped
+        if self._mirror_settings_transition_active == active or (self._closing and active):
+            return
+        self._mirror_settings_transition_active = active
+        self._sync_viewport_transition_gate()
 
     def _on_connection_transition_changed(self, active: bool) -> None:
         """连接区与同页详情可同时展开，结束一处不能提前恢复整个工作区布局。"""
@@ -1024,8 +1039,7 @@ class MainFrame(FluentWindow):
     def _sync_viewport_transition_gate(self) -> None:
         """等最后一个活动过渡结束，涵盖跨页时仍在收尾的旧页面。"""
         self.left_panel.set_viewport_transition_active(
-            self._connection_transition_active or self._device_details_transition_active
-            or self._selector_transition_active
+            self._device_reveal_active() or self._selector_transition_active
             or self._navigation_transition_active
         )
 
@@ -1465,36 +1479,40 @@ class MainFrame(FluentWindow):
     def _close_global_session(self) -> None:
         session_coordinator.close_global_session(self)
 
-    def _show_global_connection(self) -> None:
-        """仅在概览显式切换连接区；复用组件，每次展开读取当前历史快照。"""
-
+    def _prepare_global_connection(self) -> "DeviceConnectionPanel | None":
+        """按下时只准备隐藏表单。移出按钮取消点击时不启动扫码，也不展开。"""
         if self._closing or not self._device_hub.isVisibleTo(self):
-            return
-        panel = self._connection_panel
-        if panel is not None and panel.is_expanded:
-            panel.collapse()
-            return
+            return None
+        if self._connection_panel is not None:
+            return self._connection_panel
         from gui.adapters.adb_pairing import QtAdbPairing
         from gui.widgets.device_connection import DeviceConnectionPanel
 
         if self._adb_pairing is None:
             self._adb_pairing = QtAdbPairing(self.task_supervisor, self)
             self._adb_pairing.connected.connect(self._on_wireless_connected)
+        panel = DeviceConnectionPanel(
+            self._adb_pairing, history=self.left_panel.connection_history(),
+            parent=self._device_hub, animated=True,
+        )
+        self._connection_panel = panel
+        self._device_hub.set_connection_panel(panel)
+        panel.transition_changed.connect(self._on_connection_transition_changed)
+        panel.reveal_geometry_changed.connect(self._sync_device_reveal_geometry)
+        panel.address_connect_requested.connect(self._connect_address)
+        self.adb_controller.signals.connection_completed.connect(panel.complete_address_connection)
+        panel.expanded_changed.connect(self._device_hub.set_connection_expanded)
+        return panel
+
+    def _show_global_connection(self) -> None:
+        """快速点击和键盘激活也能直接展开，确认点击后才允许启动配对。"""
+        panel = self._prepare_global_connection()
         if panel is None:
-            panel = DeviceConnectionPanel(
-                self._adb_pairing, parent=self._device_hub, animated=True,
-            )
-            self._connection_panel = panel
-            self._device_hub.set_connection_panel(panel)
-            panel.transition_changed.connect(self._on_connection_transition_changed)
-            panel.reveal_geometry_changed.connect(self._sync_device_reveal_geometry)
-            panel.address_connect_requested.connect(self._connect_address)
-            self.adb_controller.signals.connection_completed.connect(
-                panel.complete_address_connection
-            )
-            panel.expanded_changed.connect(self._device_hub.set_connection_expanded)
-        panel.expand(history=self.left_panel.connection_history())
-        self._device_hub.set_connection_expanded(panel.is_expanded)
+            return
+        if panel.is_expanded:
+            panel.collapse()
+        else:
+            panel.expand(history=self.left_panel.connection_history())
 
     def _connect_address(self, target: str, request_id: str) -> None:
         """地址请求沿用任务反馈准入，并把终态关联到仍然打开的连接面板。"""

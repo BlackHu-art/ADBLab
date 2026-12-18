@@ -818,9 +818,12 @@ def test_more_scrollbar_tracks_theme_and_remains_usable(qt_application, monkeypa
                 QStyle.ComplexControl.CC_ScrollBar, option, control, scrollbar,
             )
 
+        # 便携模式的弹层是子控件，两种模式都通过实际顶层窗口分派悬停。
+        host = popup.window()
+        assert host.windowHandle() is not None
         for theme in ("Dark", "Light", "Dark"):
             BaseStyles.switch_theme(theme)
-            QTest.mouseMove(popup, QPoint(6, 6))
+            QTest.mouseMove(host.windowHandle(), popup.mapTo(host, QPoint(6, 6)))
             qt_application.processEvents()
             assert scrollbar.isVisible() and scrollbar.maximum() > 0
             thumb = subcontrol(QStyle.SubControl.SC_ScrollBarSlider)
@@ -829,7 +832,7 @@ def test_more_scrollbar_tracks_theme_and_remains_usable(qt_application, monkeypa
             image = _render_widget(scrollbar)
             assert image.pixelColor(thumb.center()) == QColor(BaseStyles.color("SCROLLBAR_HANDLE"))
             assert image.pixelColor(track.center()) == QColor(BaseStyles.color("SCROLLBAR_BG"))
-            QTest.mouseMove(scrollbar, thumb.center())
+            QTest.mouseMove(host.windowHandle(), scrollbar.mapTo(host, thumb.center()))
             qt_application.processEvents()
             assert _render_widget(scrollbar).pixelColor(thumb.center()) == QColor(
                 BaseStyles.color("SCROLLBAR_HANDLE_HOVER"),

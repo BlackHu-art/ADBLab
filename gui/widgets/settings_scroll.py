@@ -1,4 +1,4 @@
-"""像素滚动视图的连续阻尼过渡，不改变原生控件和触控板的输入处理。"""
+"""区分滚轮、触控板和滑块输入，避免不同来源的滚动目标互相覆盖。"""
 
 from __future__ import annotations
 
@@ -12,11 +12,47 @@ from PySide6.QtCore import (
     QSignalBlocker,
     Qt,
 )
-from PySide6.QtGui import QWheelEvent
+from PySide6.QtGui import QMouseEvent, QWheelEvent
 from PySide6.QtWidgets import QAbstractScrollArea, QApplication
 from qfluentwidgets import SmoothScrollBar
 
 from gui.widgets.frame_animation import FrameAnimation
+
+
+class VerticalHandleDrag(QObject):
+    """从按下位置累计位移，避免 Fluent 逐次截断小步拖动产生的误差。"""
+
+    def __init__(self, bar: SmoothScrollBar) -> None:
+        super().__init__(bar)
+        self._bar = bar
+        self._anchor: tuple[float, int] | None = None
+        # Fluent 的滚轮目标独立于可见值。外部定位后，下一次小刻度必须从当前值继续。
+        bar.valueChanged.connect(bar.resetValue)
+        bar.installEventFilter(self)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        kind = event.type()
+        if kind in (QEvent.Type.MouseButtonRelease, QEvent.Type.Hide, QEvent.Type.UngrabMouse):
+            self._anchor = None
+        if not isinstance(event, QMouseEvent):
+            return False
+        bar = self._bar
+        if kind == QEvent.Type.MouseButtonPress:
+            self._anchor = None
+            if (event.button() == Qt.MouseButton.LeftButton
+                    and bar.handle.geometry().contains(event.position().toPoint())):
+                self._anchor = event.position().y(), bar.value()
+        elif (kind == QEvent.Type.MouseMove and self._anchor is not None
+              and bar.isSliderDown() and event.buttons() & Qt.MouseButton.LeftButton):
+            start_y, start_value = self._anchor
+            # 使用原控件扣掉上下箭头和滑块后的轨道长度，保留轨道点击和释放信号。
+            fraction = (event.position().y() - start_y) / max(1, bar._slideLength())
+            distance = round(fraction * (bar.maximum() - bar.minimum()))
+            bar.scrollTo(start_value + distance, useAni=False)
+            bar.sliderMoved.emit()
+            event.accept()
+            return True
+        return False
 
 
 class SettingsWheelScroll(QObject):
@@ -109,15 +145,25 @@ class SettingsWheelScroll(QObject):
             if self._shutdown or not self._area.isEnabled():
                 event.accept()
                 return True
-            delta = event.angleDelta()
-            # 这些事件已有原生语义，尤其像素滚动不应再被第二段缓动叠加。
-            if (
-                not self._area.isVisible() or not event.pixelDelta().isNull()
-                or delta.x() != 0 or delta.y() == 0 or delta.y() % 120 != 0
-                or event.modifiers() != Qt.KeyboardModifier.NoModifier
-                or event.buttons() != Qt.MouseButton.NoButton
-                or event.phase() != Qt.ScrollPhase.NoScrollPhase or event.inverted()
-            ):
+            if (not self._area.isVisible()
+                    or event.modifiers() != Qt.KeyboardModifier.NoModifier
+                    or event.buttons() != Qt.MouseButton.NoButton):
+                self.cancel()
+                return False
+            delta, pixels = event.angleDelta(), event.pixelDelta()
+            phased = event.phase() != Qt.ScrollPhase.NoScrollPhase
+            whole_notches = delta.y() != 0 and delta.y() % 120 == 0
+            if not pixels.isNull():
+                self.cancel()
+                # 触控板已由系统给出方向和惯性。无阶段且带完整刻度的兼容事件仍交原控件。
+                if abs(pixels.y()) <= abs(pixels.x()) or (not phased and whole_notches):
+                    return False
+                before = self._bar.value()
+                self._bar.setValue(before - pixels.y())
+                # 内层滚到尽头时，允许外层视口继续接收同一次手势。
+                event.setAccepted(self._bar.value() != before)
+                return True
+            if delta.x() != 0 or not whole_notches or phased or event.inverted():
                 self.cancel()
                 return False
             if self._scroll_notches(delta.y() // 120):

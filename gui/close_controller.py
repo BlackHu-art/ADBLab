@@ -287,6 +287,8 @@ class CloseController:
         if device_bar is not None:
             # 先结束几何过渡，避免动画完成回调在 SidePanel 清理后恢复布局计时器。
             device_bar.dismiss_popups()
+        if getattr(self._frame, "_mirror_settings_transition_active", False):
+            self._frame.left_panel.remote_panel.settings_reveal.finish()
         device_hub = getattr(self._frame, "_device_hub", None)
         if device_hub is not None:
             device_hub.prepare_shutdown()

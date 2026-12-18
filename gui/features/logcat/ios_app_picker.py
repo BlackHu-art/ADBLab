@@ -9,6 +9,7 @@ from qfluentwidgets import BodyLabel, FlyoutViewBase, ListWidget, SearchLineEdit
 
 from gui.i18n import tr
 from gui.styles import BaseStyles
+from gui.styles.fluent import use_smooth_scroll
 from gui.styles.typography import FontRole
 from services.devices.ios_apps import IOSApp
 
@@ -26,7 +27,7 @@ class IOSAppPicker(FlyoutViewBase):
         self.search = SearchLineEdit(self)
         self.search.setPlaceholderText(tr("搜索应用名称、标识或进程名"))
         self.search.setAccessibleName(tr("搜索应用"))
-        self.list = ListWidget(self)
+        self.list = use_smooth_scroll(ListWidget(self))
         self.list.setAccessibleName(tr("选择应用"))
         self.empty = BodyLabel(tr("没有匹配的应用"), self)
         for control in (self.search, self.list, self.empty):

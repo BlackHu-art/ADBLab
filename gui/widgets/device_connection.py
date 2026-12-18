@@ -211,16 +211,20 @@ class _AddressForm(QWidget):
         self.connect_button.clicked.connect(self._connect)
         self.address.returnPressed.connect(self._connect)
         self.address.textEdited.connect(lambda _text: self.show_feedback(""))
+        self._history = None
         self.set_history(history)
 
-    def set_history(self, history):
-        """刷新展示快照并保留用户输入；历史不会成为另一份持久化状态。"""
+    def set_history(self, history) -> bool:
+        """仅历史变更时重建行，返回是否需要为新控件应用字体。"""
+        snapshot = tuple(history)
+        if snapshot == self._history:
+            return False
         while self.history_layout.count():
             item = self.history_layout.takeAt(0)
             if item.widget() is not None:
                 item.widget().deleteLater()
         self.history_rows = []
-        for name, endpoint in history:
+        for name, endpoint in snapshot:
             # 旧列表名称已拼接端点，仅清理精确后缀，不更改历史数据及连接目标。
             name = name.strip()
             if endpoint and name.endswith(endpoint):
@@ -249,6 +253,8 @@ class _AddressForm(QWidget):
         self.empty_history.setVisible(not self.history_rows)
         self.history_layout.addStretch()
         self._size_history()
+        self._history = snapshot
+        return True
 
     def _size_history(self):
         row_height = max(36, self.address.fontMetrics().height() + 16)
@@ -478,8 +484,9 @@ class DeviceConnectionPanel(QWidget):
         """仅显式展开启动扫码；清理未结束时只显示停止状态，不排队自动重启。"""
         if self._expanded or self._shutting_down:
             return
-        self.address_form.set_history(history)
-        self._apply_fonts()
+        self._scan_size = QSize()
+        if self.address_form.set_history(history):
+            self._apply_fonts()
         self._expanded = True
         self._closed = False
         self._submitted_address = False
@@ -573,8 +580,10 @@ class DeviceConnectionPanel(QWidget):
         self._reveal_animation.start()
 
     def _apply_reveal_frame(self, progress):
-        height = self._reveal_start + (self._reveal_end - self._reveal_start) * progress
-        self.setFixedHeight(round(height))
+        height = round(self._reveal_start + (self._reveal_end - self._reveal_start) * progress)
+        if self.height() == height:
+            return
+        self.setFixedHeight(height)
         self._commit_reveal_geometry()
 
     def _commit_reveal_geometry(self):
@@ -1304,7 +1313,12 @@ class DeviceConnectionPanel(QWidget):
     def _schedule_reflow(self):
         if not self._reflow_pending:
             self._reflow_pending = True
-            QTimer.singleShot(0, self, self._reflow)
+            QTimer.singleShot(0, self, self._flush_reflow)
+
+    def _flush_reflow(self):
+        # 展开前的同步测量可能已处理本轮请求，避免在首帧再次拆装三页布局。
+        if self._reflow_pending:
+            self._reflow()
 
     def _status_text_size(self, text, width, height):
         metrics = self.status_label.fontMetrics()

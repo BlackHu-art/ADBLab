@@ -42,7 +42,7 @@ from qfluentwidgets import (
 from gui.i18n import tr
 from gui.styles import BaseStyles, FontRole
 from gui.styles.fluent import apply_focus_indicator, apply_label_role
-from gui.styles.icon_loader import DEVICE_ICON, ResourceIcon
+from gui.styles.icon_loader import DEVICE_ICON, ResourceIcon, cached_fluent_icon
 from gui.widgets.device_context_bar import DeviceRowOperation
 from gui.widgets.frame_animation import FrameAnimation
 from services.devices.device_capabilities import ios_selectable
@@ -466,7 +466,7 @@ class _DeviceCard(QWidget):
         self.apply_fonts()
 
     def _action_button(self, icon, text: str, section: str, feature: str) -> TransparentPushButton:
-        button = TransparentPushButton(icon, text, self.action_container)
+        button = TransparentPushButton(cached_fluent_icon(icon), text, self.action_container)
         button.clicked.connect(
             lambda: self.action_requested.emit(section, feature, self.device_id)
         )
@@ -1098,6 +1098,7 @@ class DeviceHubPage(QWidget):
         QWidget.setTabOrder(toggle, self.disconnect_button)
         QWidget.setTabOrder(self.disconnect_button, self.refresh_button)
         toggle.installEventFilter(self)
+        toggle.toggled.connect(self._reflow_toolbar)
         self._page_layout.insertWidget(self._page_layout.indexOf(self.ios_hint), controls)
         self._reflow_toolbar()
 
@@ -1484,4 +1485,6 @@ class DeviceHubPage(QWidget):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self._reflow_toolbar()
+        # 连接区和投屏设置只改变页面高度，工具栏按宽度和按钮状态重排。
+        if event.size().width() != event.oldSize().width():
+            self._reflow_toolbar()

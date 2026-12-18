@@ -42,7 +42,7 @@ from gui.styles.fluent import (
     apply_font_role,
     apply_label_role,
     set_fluent_font_rule,
-    use_instant_scroll,
+    use_smooth_scroll,
 )
 from gui.styles.icon_loader import cached_fluent_icon
 from gui.styles.theme import normalise_accent_color
@@ -125,6 +125,7 @@ class SettingsPage(BannerScrollArea):
     """使用参考项目 SettingCardGroup 体系重写的设置页。"""
 
     bannerImageChanged = Signal(QPixmap)
+    _wheel_scroll: SettingsWheelScroll
 
     THEME_LABELS = {
         "System": "跟随系统",
@@ -145,8 +146,7 @@ class SettingsPage(BannerScrollArea):
         self, frame, parent: QWidget | None = None, *, defer_startup_detection: bool = False,
     ) -> None:
         super().__init__(parent)
-        use_instant_scroll(self)
-        self._wheel_scroll = SettingsWheelScroll(self, self.scrollDelagate.vScrollBar)
+        use_smooth_scroll(self)
         self._frame = frame
         self._settings = AppSettings.instance()
         self._startup_detection_scheduled = False

@@ -26,6 +26,7 @@ from gui.run_library import RunLibraryController
 from gui.session_tasks import SessionTaskRegistry
 from gui.startup_stages import WindowStartupStage
 from gui.styles import BaseStyles
+from gui.styles.fluent import use_smooth_scroll
 from gui.styles.icon_loader import DEVICE_ICON
 from gui.styles.tokens import WORKSPACE_INSET
 from gui.task_feedback import TaskFeedbackCoordinator
@@ -139,6 +140,9 @@ def _build_hosts(frame: MainFrame) -> Iterator[int]:
         raise RuntimeError("workspace overview panel was not initialized")
     frame._device_hub.set_mirror_controls(mirror_controls, remote_panel.settings_toggle)
     remote_panel.bind_mirror_shortcuts(frame._device_hub)
+    remote_panel.settings_reveal.animation.stateChanged.connect(
+        frame._on_mirror_settings_transition_changed
+    )
     remote_panel.settings_reveal.geometry_changed.connect(frame._sync_device_reveal_geometry)
     for panel in (apps_panel, system_panel):
         panel.panel_header.hide()
@@ -310,6 +314,9 @@ def _build_hosts(frame: MainFrame) -> Iterator[int]:
     frame._device_hub.ios_selection_requested.connect(frame._select_ios_overview_devices)
     remote_panel.device_operations_changed.connect(frame._sync_mirror_operations)
     frame._device_hub.choose_requested.connect(bar.open_picker)
+    frame._device_hub.connect_button.pressed.connect(
+        frame._prepare_global_connection, Qt.ConnectionType.QueuedConnection,
+    )
     frame._device_hub.connect_requested.connect(frame._show_global_connection)
     frame._device_hub.refresh_requested.connect(frame._request_device_refresh)
     frame._device_hub.selection_requested.connect(frame._select_operation_devices)
@@ -476,7 +483,7 @@ def _install_navigation(frame: MainFrame) -> None:
     })
     frame._sync_navigation_typography()
     panel = frame.navigationInterface.panel
-    frame._navigation_focus_scroll = panel.scrollArea
+    frame._navigation_focus_scroll = use_smooth_scroll(panel.scrollArea)
     frame._navigation_focus_viewport = panel.scrollArea.viewport()
     frame._navigation_keyboard_focus = False
     panel.scrollArea.installEventFilter(frame)

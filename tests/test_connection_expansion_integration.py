@@ -4,7 +4,7 @@ from dataclasses import replace
 from unittest.mock import Mock
 
 import pytest
-from PySide6.QtCore import QAbstractAnimation, QEvent, QObject, QPoint
+from PySide6.QtCore import QAbstractAnimation, QEvent, QObject, QPoint, Qt
 from PySide6.QtTest import QTest
 
 from gui.styles import BaseStyles, FontRole
@@ -175,8 +175,9 @@ def test_connection_text_stays_fixed_in_actual_paints_while_cards_slide(
         assert card_positions == sorted(card_positions, reverse=not opening), card_positions
 
 
-def test_connection_expansion_does_not_follow_the_previous_scroll_bottom(
-    connection_frame, qt_application,
+@pytest.mark.parametrize("surface", ["connection", "mirror"])
+def test_expansion_does_not_follow_the_previous_scroll_bottom(
+    connection_frame, qt_application, surface,
 ):
     window = connection_frame
     window.resize(1120, 640)
@@ -189,16 +190,35 @@ def test_connection_expansion_does_not_follow_the_previous_scroll_bottom(
     scroll.setValue(scroll.maximum())
     initial_value, initial_maximum = scroll.value(), scroll.maximum()
 
-    _panel, animation = _open_paused(window)
+    if surface == "connection":
+        _panel, animation = _open_paused(window)
+    else:
+        remote = window.left_panel.remote_panel
+        remote.settings_toggle.click()
+        animation = remote.settings_reveal.animation
+        animation.pause()
     maxima = []
     for fraction in (.2, .5, .8):
         _advance(animation, fraction)
         maxima.append(scroll.maximum())
-        assert scroll.value() == initial_value, "连接区增高不能逐帧把页面拖到新底部"
+        assert scroll.value() == initial_value, "展开时不能逐帧把页面拖到新底部"
     assert initial_maximum < maxima[0] < maxima[-1], maxima
     _advance(animation, 1)
-    _wait_finished(window, qt_application)
+    wait_until(qt_application, lambda: (
+        animation.state() == QAbstractAnimation.State.Stopped and coordinator.diagnostics.stable
+    ))
+    QTest.qWait(20)
     assert scroll.value() == initial_value
+
+
+def test_cancelled_press_prepares_form_without_starting_pairing(connection_frame, qt_application):
+    button = connection_frame._device_hub.connect_button
+    QTest.mousePress(button, Qt.MouseButton.LeftButton)
+    wait_until(qt_application, lambda: connection_frame._connection_panel is not None)
+    QTest.mouseRelease(button, Qt.MouseButton.LeftButton, pos=QPoint(-10, -10))
+    qt_application.processEvents()
+    assert connection_frame._connection_panel.isHidden()
+    assert connection_frame._adb_pairing.calls == []
 
 
 def test_qr_ack_waits_until_connection_is_fully_revealed(
@@ -274,11 +294,16 @@ def test_shutdown_finishes_connection_before_layout_timers_stop(
     window = connection_frame
     panel, animation = _open_paused(window)
     _advance(animation, .5)
+    remote = window.left_panel.remote_panel
+    remote.settings_toggle.click()
+    mirror = remote.settings_reveal.animation
+    _advance(mirror, .5)
     # 原配对替身只覆盖连接交互；主窗口退出还会通知资源协调器准备停止。
     monkeypatch.setattr(window._adb_pairing, "prepare_shutdown", Mock(), raising=False)
     window._prepare_ui_for_shutdown()
 
     assert animation.state() == QAbstractAnimation.State.Stopped
+    assert mirror.state() == QAbstractAnimation.State.Stopped
     assert not window.left_panel._responsive_coordinator._geometry_transition_active
     assert not window.left_panel._responsive_settle_timer.isActive()
     animation.setCurrentTime(animation.duration())
