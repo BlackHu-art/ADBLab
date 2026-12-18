@@ -153,7 +153,7 @@ class MirrorSettingsDivider(QWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setPen(QColor(BaseStyles.color("BORDER_COLOR")))
-        painter.drawLine(14, 0, self.width() - 14, 0)
+        painter.drawLine(self.rect().bottomLeft(), self.rect().bottomRight())
 
 
 class RemoteSection(QWidget):

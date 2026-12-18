@@ -67,6 +67,7 @@ from gui.i18n import tr
 from gui.styles import BaseStyles, FontRole
 from gui.styles.fluent import apply_focus_indicator, use_smooth_scroll
 from gui.styles.icon_loader import DEVICE_ICON
+from gui.styles.tokens import WORKSPACE_INSET
 from gui.widgets.frame_animation import FrameAnimation
 from services.devices.ios_identity import is_ios_device_key
 from utils.adb_targets import normalize_adb_connect_target
@@ -1140,7 +1141,7 @@ class DeviceContextBar(QWidget):
         self._close_action.setEnabled(False)
         outer = QVBoxLayout(self)
         self._outer_layout = outer
-        outer.setContentsMargins(32, 12, 32, 0)
+        outer.setContentsMargins(WORKSPACE_INSET, 8, WORKSPACE_INSET, 0)
         # 页头与列表的间距由裁剪层承担，避免展开第一帧凭空增加固定间隙。
         outer.setSpacing(0)
         self._surface = QWidget(self)

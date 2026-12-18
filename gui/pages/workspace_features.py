@@ -33,6 +33,7 @@ from gui.i18n import tr
 from gui.styles import BaseStyles, FontRole
 from gui.styles.fluent import apply_font_role, apply_label_role, use_smooth_scroll
 from gui.styles.icon_loader import DEVICE_ICON
+from gui.styles.tokens import WORKSPACE_INSET
 from gui.widgets.adaptive_navigation import AdaptiveNavigation
 from gui.widgets.layout_settle import settle_widget_layout
 from gui.widgets.material_card import MaterialCard as CardWidget
@@ -389,7 +390,7 @@ class WorkspaceFeatureHost(QWidget):
         content_layout.addWidget(self.content_scroll, 1)
 
         self._layout = QVBoxLayout(self)
-        self._layout.setContentsMargins(24, 8, 24, 24)
+        self._layout.setContentsMargins(WORKSPACE_INSET, 8, WORKSPACE_INSET, 24)
         self._layout.setSpacing(10)
         self._layout.addWidget(self.content_column, 1)
 

@@ -290,10 +290,8 @@ def test_expanded_settings_bottom_edge_matches_device_list(remote_layout):
     stripe = view.grab(QRect(0, view.height() - 1, view.width(), 1)).toImage()
     scale = stripe.devicePixelRatio()
     border = QColor(BaseStyles.color("BORDER_COLOR"))
-    for x in (14, view.width() // 2, view.width() - 14):
+    for x in (0, 12, 14, view.width() // 2, view.width() - 14, view.width() - 12, view.width() - 1):
         assert stripe.pixelColor(round(x * scale), 0) == border
-    for x in (12, view.width() - 12):
-        assert stripe.pixelColor(round(x * scale), 0) != border
 
 
 @pytest.mark.parametrize("width,font_size", ((320, 12), (850, 12), (530, 22), (180, 22)))

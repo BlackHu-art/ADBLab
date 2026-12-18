@@ -572,7 +572,9 @@ def test_file_preview_close_restores_full_file_list_and_can_reopen(
     page.resize(width, 700)
     page._on_ls_result(LISTING, False)
     page.show()
-    qt_application.processEvents()
+    # Cocoa 在 show 之后异步激活宿主，先等焦点能进入页面，再验证关闭预览的焦点归还。
+    page.activateWindow()
+    wait_until(qt_application, page.isActiveWindow)
     names = [page._file_name_at(row) for row in range(page.table.rowCount())]
     image = QPixmap(90, 160)
     image.fill(Qt.GlobalColor.blue)
@@ -739,21 +741,21 @@ def test_file_explorer_main_window_toolbar_does_not_force_horizontal_scroll(
         ))
         host = frame._workspace_feature_hosts["devices"]
         page = host.stack.currentWidget()
-        for window_width, page_width in ((1048, 1000), (860, 812), (1048, 1000)):
+        for window_width in (1048, 860, 1048):
             frame.resize(window_width, 900)
             qt_application.processEvents()
             frame.navigationInterface.panel.collapse()
             wait_until(qt_application, lambda: (
                 frame.navigationInterface.panel.expandAni.state()
                 == QAbstractAnimation.State.Stopped
-                and frame.navigationInterface.width() == 48
+                and frame.navigationInterface.width() == 42
             ))
             wait_for_stable_geometry(qt_application, (frame, page, page.command_bar, page.table))
             assert frame.size() == QSize(window_width, 900)
-            assert frame.navigationInterface.width() == 48
-            assert page.width() == page_width
+            assert frame.navigationInterface.width() == 42
+            assert page.width() == window_width - 42
             assert host.content_scroll.horizontalScrollBar().maximum() == 0
-            assert mapped_rect(page.command_bar, frame).left() == 80
+            assert mapped_rect(page.command_bar, frame).left() == 42 + 10
             assert mapped_rect(page.root_cb, page).bottom() < mapped_rect(page.table, page).top()
             for selected in (False, True):
                 frame._global_device_bar.selection_requested.emit(["demo-a"] if selected else [])

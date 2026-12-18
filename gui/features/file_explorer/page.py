@@ -49,6 +49,7 @@ from gui.styles.fluent import (
     use_smooth_scroll,
 )
 from gui.styles.reading_surface import stop_reading_surface
+from gui.styles.tokens import WORKSPACE_INSET
 from gui.styles.typography import FontRole
 from gui.widgets.material_card import MaterialCard as CardWidget
 from gui.workers.file_explorer import ADBWorker, TransferWorker
@@ -104,6 +105,9 @@ class FileExplorerPage(QWidget):
 
     dispose_ready = Signal()
     operation_availability_changed = Signal(bool)
+
+    # 原生路径按钮、预览卡和表格单元格在控件边界内各保留约 10px。
+    _CONTROL_INSET = 10
 
     TYPE_COL = 0
     NAME_COL = 1
@@ -201,13 +205,16 @@ class FileExplorerPage(QWidget):
         self.header_card.setVisible(not embedded)
         layout = self.layout()
         assert layout is not None
-        margins = (32, 8, 0, 8) if embedded else (8, 6, 8, 6)
-        layout.setContentsMargins(*margins)
-        # 列表内容与工具行共用阅读边界，滚条仍贴住宿主右侧。
-        right_inset = 32 if embedded else 0
-        for row in (self._path_layout, self._command_layout, self._status_layout):
+        # 对齐可见图标和文字，完整保留按钮点击区。状态文本本身没有内边距。
+        outer = WORKSPACE_INSET - self._CONTROL_INSET
+        layout.setContentsMargins(*((outer, 8, 0, 8) if embedded else (8, 6, 8, 6)))
+        right_inset = WORKSPACE_INSET if embedded else 0
+        for row in (self._path_layout, self._command_layout):
             row.setContentsMargins(0, 0, right_inset, 0)
-        self.preview_panel.setContentsMargins(0, 0, right_inset, 0)
+        self._status_layout.setContentsMargins(
+            self._CONTROL_INSET if embedded else 0, 0, right_inset, 0,
+        )
+        self.preview_panel.setContentsMargins(0, 0, outer if embedded else 0, 0)
         self._apply_table_style()
         self._reflow_top_controls()
         self._sync_preview_layout()
@@ -331,6 +338,8 @@ class FileExplorerPage(QWidget):
             if name in {"refresh", "touch", "push"}:
                 self.command_bar.addSeparator()
         self.root_cb = CheckBox()
+        # 避免 macOS 样式扩展复选框布局矩形，让右边缘与搜索框、表头对齐。
+        self.root_cb.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
         self.root_cb.setText(tr("Root"))
         self.root_cb.setToolTip(tr("Use root access (su)"))
         self.root_cb.setAccessibleName(tr("Use root access"))
@@ -370,6 +379,7 @@ class FileExplorerPage(QWidget):
         self.table.cellDoubleClicked.connect(self._on_double_click)
         self.table.horizontalHeader().sectionClicked.connect(self._header_clicked)
         type_header = self.table.horizontalHeader()
+        type_header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         type_width = max(
             self.table.iconSize().width() + 24,
             type_header.fontMetrics().horizontalAdvance(tr("Type")) + 24,
@@ -412,7 +422,7 @@ class FileExplorerPage(QWidget):
         panel.setMinimumWidth(0)
         panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         panel_layout = QVBoxLayout(panel)
-        panel_layout.setContentsMargins(10, 8, 10, 10)
+        panel_layout.setContentsMargins(self._CONTROL_INSET, 8, self._CONTROL_INSET, 10)
         panel_layout.setSpacing(6)
 
         header = QHBoxLayout()
@@ -639,8 +649,8 @@ class FileExplorerPage(QWidget):
             return
         width = self.contentsRect().width()
         if bool(self.property("workspace_embedded")):
-            # 原窗口左右各 24 像素留白现位于内容中，预览断点仍按原有效宽度计算。
-            width -= 48
+            # 左右留白分属列表和预览，分栏按扣除两侧留白后的实际宽度计算。
+            width -= 2 * WORKSPACE_INSET
         narrow = width < 880
         self.preview_back_btn.setVisible(narrow)
         self.preview_close_btn.setVisible(not narrow)
@@ -701,16 +711,18 @@ class FileExplorerPage(QWidget):
         )
         for widget in (self._path_navigation, self._path_label, self.path_field, self.search_field):
             self._path_layout.removeWidget(widget)
-        for column in range(4):
-            self._path_layout.setColumnStretch(column, 0)
-        self._path_layout.addWidget(self._path_navigation, 0, 0)
-        self._path_layout.addWidget(self._path_label, 0, 1)
-        self._path_layout.addWidget(self.path_field, 0, 2)
-        self._path_layout.setColumnStretch(2, 1)
-        if available_width < 720:
-            self._path_layout.addWidget(self.search_field, 1, 0, 1, 3)
+        # 搜索框独占下一行时，从标题文字起点开始，而非路径按钮的点击区边缘。
+        inset = self._CONTROL_INSET if self.property("workspace_embedded") else 0
+        gap = self._path_layout.horizontalSpacing()
+        self._path_layout.setColumnMinimumWidth(0, max(0, inset - gap))
+        self._path_layout.addWidget(self._path_navigation, 0, 0, 1, 2)
+        self._path_layout.addWidget(self._path_label, 0, 2)
+        self._path_layout.addWidget(self.path_field, 0, 3)
+        self._path_layout.setColumnStretch(3, 1)
+        if available_width - inset < 720:
+            self._path_layout.addWidget(self.search_field, 1, 1, 1, 3)
         else:
-            self._path_layout.addWidget(self.search_field, 0, 3)
+            self._path_layout.addWidget(self.search_field, 0, 4)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -749,10 +761,12 @@ class FileExplorerPage(QWidget):
 
     def _apply_table_style(self) -> None:
         """保留焦点边框，将嵌入列表的内容右边界与工具行对齐。"""
-        # 透明焦点边框已占 2px；补足到 32px，且选择器不作用于子表头。
+        # 透明焦点边框占 2px。表头和数据共用文案起点，滚动轨道仍贴右侧。
+        right = WORKSPACE_INSET - 2 if self.property("workspace_embedded") else 0
         content_qss = (
-            "QTableView#fileExplorerTable { padding-right: 30px; }"
-            if self.property("workspace_embedded") else ""
+            f"QTableView#fileExplorerTable {{ padding-right: {right}px; }}"
+            "QTableView#fileExplorerTable::item { padding-left: 4px; padding-right: 8px; }"
+            "QTableView#fileExplorerTable QHeaderView::section:horizontal { padding-left: 8px; }"
         )
         apply_focus_indicator(
             self.table, selector="QTableView", keyboard_only=True, content_qss=content_qss,

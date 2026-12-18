@@ -27,6 +27,7 @@ from gui.session_tasks import SessionTaskRegistry
 from gui.startup_stages import WindowStartupStage
 from gui.styles import BaseStyles
 from gui.styles.icon_loader import DEVICE_ICON
+from gui.styles.tokens import WORKSPACE_INSET
 from gui.task_feedback import TaskFeedbackCoordinator
 from gui.widgets.device_context_bar import DeviceContextBar
 from gui.widgets.navigation_theme import NavigationThemeToggle
@@ -350,11 +351,11 @@ def _build_hosts(frame: MainFrame) -> Iterator[int]:
             state_layout = state.layout()
             assert state_layout is not None
             # 等待和关闭状态的卡片也属于正文，不能随滚动外壳贴到窗口边缘。
-            state_layout.setContentsMargins(32, 0, 32, 24)
+            state_layout.setContentsMargins(WORKSPACE_INSET, 0, WORKSPACE_INSET, 24)
         sessions_layout = host.performance_sessions.layout()
         assert sessions_layout is not None
         # 固定会话控件不属于下方滚动内容，单独与正文阅读边界对齐。
-        sessions_layout.setContentsMargins(32, 0, 32, 0)
+        sessions_layout.setContentsMargins(WORKSPACE_INSET, 0, WORKSPACE_INSET, 0)
         host.manage_devices_requested.connect(lambda: frame._on_nav_requested("devices"))
     frame._workspace_pages = {
         "devices": frame._devices_page,

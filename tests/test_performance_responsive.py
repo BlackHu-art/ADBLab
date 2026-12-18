@@ -283,7 +283,7 @@ def test_workspace_performance_uses_one_title_and_keeps_actions_visible(qt_appli
         assert not start.geometry().intersects(stop.geometry())
         assert dialog._config_scroll.isHidden()
         content_margins = dialog._config_group.layout().contentsMargins()
-        assert (content_margins.left(), content_margins.right()) == (32, 32)
+        assert (content_margins.left(), content_margins.right()) == (20, 20)
         for section in (*dialog._configuration_sections, dialog._results_group):
             title_margins = section.headerLayout.contentsMargins()
             body_margins = section.viewLayout.contentsMargins()

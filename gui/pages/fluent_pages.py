@@ -46,6 +46,7 @@ from gui.styles.fluent import (
 )
 from gui.styles.icon_loader import cached_fluent_icon
 from gui.styles.theme import normalise_accent_color
+from gui.styles.tokens import WORKSPACE_INSET
 from gui.widgets.adb_client_card import AdbClientSettingCard, AdbEnvironmentSettingCard
 from gui.widgets.banner_image_setting import BannerImageSettingCard
 from gui.widgets.home_banner import BannerBackground, BannerScrollArea
@@ -184,7 +185,7 @@ class SettingsPage(BannerScrollArea):
         self.expand_layout = _SettingsContentLayout(view)
         self.expand_layout.setSpacing(28)
         # 留白随内容滚动，滚动条保持原生定位及完整视口高度。
-        self.expand_layout.setContentsMargins(32, 8, 32, 44)
+        self.expand_layout.setContentsMargins(WORKSPACE_INSET, 8, WORKSPACE_INSET, 44)
 
         general = SettingCardGroup(tr("常规"), view)
         self.save_card = PushSettingCard(

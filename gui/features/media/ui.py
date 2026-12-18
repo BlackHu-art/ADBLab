@@ -22,6 +22,7 @@ from qfluentwidgets import (
 from gui.i18n import tr
 from gui.styles import BaseStyles
 from gui.styles.fluent import apply_focus_indicator, apply_label_role
+from gui.styles.tokens import WORKSPACE_INSET
 from gui.styles.typography import FontRole
 from gui.widgets.collapsible_tools import ContentReveal
 from gui.widgets.material_card import MaterialCard as CardWidget
@@ -51,7 +52,7 @@ class ScreenshotViewerUI:
         self._frame.header_card.hide()
         layout = self._frame.layout()
         if layout is not None:
-            layout.setContentsMargins(32, 8, 32, 8)
+            layout.setContentsMargins(WORKSPACE_INSET, 8, WORKSPACE_INSET, 8)
 
     def _init_shortcuts(self):
         frame = self._frame

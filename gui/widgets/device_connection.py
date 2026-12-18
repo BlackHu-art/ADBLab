@@ -77,6 +77,8 @@ def _connection_button(icon, text, parent, *, primary=False):
     button.setText(tr(text))
     button.setIcon(icon)
     button.setToolTip(tr(text))
+    # 点击后焦点跟随操作，只有从键盘进入时才绘制焦点框。
+    button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
     apply_focus_indicator(button, keyboard_only=True)
     return button
 
@@ -225,6 +227,8 @@ class _AddressForm(QWidget):
                 name = name[:-len(endpoint)].rstrip(" ·")
             description = f"{name} · {endpoint}" if name else endpoint
             row = TransparentPushButton(self.history_content)
+            # macOS 原生按钮的布局矩形小于可点击区域，按完整行高计算滚动范围。
+            row.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
             row.setMinimumWidth(0)
             row.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             row.setAccessibleName(
@@ -374,8 +378,6 @@ class DeviceConnectionPanel(QWidget):
         self.navigation.current_requested.connect(self.request_page)
         self._layout.addWidget(self.navigation)
         self.stack = _EqualHeightStack(self)
-        # 内容与设备卡内沿对齐；页签自带文字留白，保持现有导航位置。
-        self.stack.setContentsMargins(14, 0, 14, 0)
         self.stack.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._build_qr_page()
         self._build_manual_page()
@@ -636,7 +638,7 @@ class DeviceConnectionPanel(QWidget):
         self.qr_text_layout.setSpacing(8)
         self._label("扫码连接新设备", self.qr_text, self.qr_text_layout, strong=True)
         self._label("手机与电脑连接同一局域网。", self.qr_text, self.qr_text_layout)
-        self._label(
+        self.qr_steps = self._label(
             "1  打开手机的“开发者选项 → 无线调试”\n2  选择“使用二维码配对设备”，扫描二维码",
             self.qr_text,
             self.qr_text_layout,
@@ -769,6 +771,8 @@ class DeviceConnectionPanel(QWidget):
         status.addWidget(self.continuation_box)
 
     def _apply_fonts(self, *_args):
+        # 重新展开或改变字号后，不能复用上一轮扫码表单的换行高度。
+        self._scan_size = QSize()
         for widget in self.findChildren(QWidget):
             if isinstance(widget, _HistoryText):
                 apply_label_role(widget, FontRole.UI)
@@ -1118,7 +1122,10 @@ class DeviceConnectionPanel(QWidget):
         )
         self.code_button.setVisible(True)
         self.code_button.setEnabled(not stopping)
+        # 没有可扫码的图片时，用失败原因和重试操作替换扫码步骤。
+        self.qr_steps.setVisible(not failed)
         self.code_option.setVisible(not failed)
+        self.status_indicator.setVisible(not failed)
         self.recovery_code_button.setVisible(failed)
         self.recovery_code_button.setEnabled(not stopping)
         status_layout = self.status_box.layout()
@@ -1486,7 +1493,8 @@ class DeviceConnectionPanel(QWidget):
         qr_status_width = self._reflow_qr(width)
         normal_status_height = self._normal_qr_status_height(qr_status_width, status_height)
         active_status_width = qr_status_width if self.current_page == "qr" else width
-        compact_status = self.current_page == "qr" and (
+        failed = self._qr_failed()
+        compact_status = self.current_page == "qr" and not failed and (
             not self.status_detail.text() and self.continuation_box.isHidden()
         )
         status_line_width = (
@@ -1501,13 +1509,13 @@ class DeviceConnectionPanel(QWidget):
         indicator_width = max(20, self._countdown_width())
         self.status_indicator.setFixedSize(indicator_width, status_height)
         self.countdown_label.setFixedSize(indicator_width, status_height)
-        text_width = max(
+        text_width = status_line_width if failed else max(
             1, status_line_width - (12 if compact_status else 0) - indicator_width - 10,
         )
         label_size = self._status_text_size(
-            self.status_label.text(), text_width, status_height
+            self.status_label.text(), text_width, 1 if failed else status_height,
         )
-        if self.current_page == "qr":
+        if compact_status:
             label_size.setHeight(max(
                 label_size.height(), self._qr_status_line_height(qr_status_width, status_height),
             ))
@@ -1518,7 +1526,7 @@ class DeviceConnectionPanel(QWidget):
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         )
         self._reflow_actions(active_status_width, status_height)
-        self.qr_status_slot.setMinimumHeight(normal_status_height)
+        self.qr_status_slot.setMinimumHeight(0 if failed else normal_status_height)
         self.qr_status_slot.setMaximumHeight(
             16777215 if self.current_page == "qr" else normal_status_height
         )
@@ -1560,13 +1568,16 @@ class DeviceConnectionPanel(QWidget):
         self._layout.invalidate()
         if self._expanded:
             height = self.stack.heightForWidth(self.width())
+            # 只记录正常扫码的自然尺寸，避免错误提示和续连表单反向抬高下一轮的下限。
+            if compact_status:
+                self._scan_size = QSize(self.width(), height)
+            elif failed:
+                reserve = (self._scan_size.height() if self._scan_size.width() == self.width()
+                           else self.qr_label.height())
+                height = max(height, reserve)
             self.stack.setFixedHeight(height)
-            natural_height = (
-                height
-                + self.navigation.sizeHint().height()
-                + self._layout.spacing()
-                + self._layout.contentsMargins().bottom()
-            )
+            # 首帧页签可能还处于紧凑模式，布局的尺寸提示同时计入导航的最小高度。
+            natural_height = self._layout.sizeHint().height()
             changed = natural_height != self._natural_height
             self._natural_height = natural_height
             self._content.setGeometry(0, 0, self.width(), natural_height)
@@ -1583,7 +1594,7 @@ class DeviceConnectionPanel(QWidget):
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setPen(QColor(BaseStyles.color("BORDER_COLOR")))
-        painter.drawLine(14, self._natural_height - 1, self.width() - 14, self._natural_height - 1)
+        painter.drawLine(0, self._natural_height - 1, self.rect().right(), self._natural_height - 1)
         if self._release_pending:
             self._release_reveal()
 

@@ -39,6 +39,7 @@ from gui.dialogs.fluent_dialog import FluentMessageBox
 from gui.i18n import tr
 from gui.styles.fluent import apply_label_role, configure_button, use_smooth_scroll
 from gui.styles.icon_loader import get_fluent_icon, get_themed_icon
+from gui.styles.tokens import WORKSPACE_INSET
 from gui.styles.typography import FontRole
 from gui.widgets.collapsible_tools import ContentReveal
 from gui.widgets.content_section import ContentSection
@@ -430,7 +431,9 @@ class PerformanceLauncherForm:
         assert content_layout is not None
         margins = content_layout.contentsMargins()
         # 留白归内容所有，宿主滚动条可贴页面边缘；独立页面仍保留原滚动条通道。
-        content_layout.setContentsMargins(32, margins.top(), 32, margins.bottom() + 24)
+        content_layout.setContentsMargins(
+            WORKSPACE_INSET, margins.top(), WORKSPACE_INSET, margins.bottom() + 24,
+        )
         for section in content.findChildren(ContentSection):
             title_margins = section.headerLayout.contentsMargins()
             body_margins = section.viewLayout.contentsMargins()

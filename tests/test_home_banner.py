@@ -7,8 +7,17 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call
 
 import pytest
-from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEvent, QObject, QPoint, QSize, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QRegion
+from PySide6.QtCore import (
+    QAbstractAnimation,
+    QCoreApplication,
+    QEvent,
+    QObject,
+    QPoint,
+    QPointF,
+    QSize,
+    Qt,
+)
+from PySide6.QtGui import QColor, QEnterEvent, QImage, QPainter, QPixmap, QRegion
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QLayout, QWidget
 from shiboken6 import isValid
@@ -247,25 +256,29 @@ def test_banner_cards_match_plain_cards_in_every_interaction_state(
     cards[1].setGeometry(30, 210, 300, 100)
     banner.resize(360, 180)
     host.resize(400, 350)
+    # 只采样卡片像素，隔离宿主系统在真实鼠标位置追加的 Enter 和 Leave。
+    host.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
     host.show()
     qt_application.processEvents()
     alphas = (13, 21, 8) if theme == "Dark" else ((64, 40, 24) if mica else (170, 64, 64))
     surfaces = []
     try:
+        point = QPoint(200, 80)
         for card in cards:
-            # 每张卡先完整经过进入/离开，避免复用前一窗口的全局鼠标位置。
-            QTest.mouseMove(card, QPoint(200, 80))
-            qt_application.processEvents()
-            QTest.mouseMove(host, QPoint(390, 340))
-            qt_application.processEvents()
+            # 按材质测试的方式投递真实进入和离开事件，避免 Cocoa 异步移动指针跨过采样点。
+            QCoreApplication.sendEvent(card, QEvent(QEvent.Type.Leave))
             pixels = []
             for index, state in enumerate(("normal", "hover", "pressed")):
                 if state == "hover":
-                    QTest.mouseMove(card, QPoint(200, 80))
+                    QCoreApplication.sendEvent(card, QEnterEvent(
+                        QPointF(point), QPointF(card.mapTo(host, point)),
+                        QPointF(card.mapToGlobal(point)),
+                    ))
                 elif state == "pressed":
-                    QTest.mousePress(card, Qt.MouseButton.LeftButton, pos=QPoint(200, 80))
+                    QTest.mousePress(card, Qt.MouseButton.LeftButton, pos=point)
                 wait_until(qt_application, lambda: (
-                    card.backgroundColorAni.state() == QAbstractAnimation.State.Stopped
+                    card.isHover == (state != "normal")
+                    and card.backgroundColorAni.state() == QAbstractAnimation.State.Stopped
                 ))
                 assert card.isHover == (state != "normal"), (theme, mica, state)
                 assert card.isPressed == (state == "pressed"), (theme, mica, state)
@@ -444,12 +457,12 @@ def test_home_banner_spans_page_and_keeps_wrapped_cards_inside(
     assert banner.width() == page.viewport().width()
     assert page.horizontalScrollBar().maximum() == 0
     tools = banner.findChild(ActionCardView)
-    assert mapped_rect(tools, banner).topLeft() == QPoint(32, 24)
+    assert mapped_rect(tools, banner).topLeft() == QPoint(20, 16)
     assert not any(label.text() == "ADBLab" for label in page.findChildren(QLabel))
     first_row = [card for card in cards if card.y() == cards[0].y()]
-    assert min(mapped_rect(card, banner).left() for card in cards) == 32
+    assert min(mapped_rect(card, banner).left() for card in cards) == 20
     row_right = max(mapped_rect(card, banner).right() for card in first_row)
-    assert 32 <= banner.width() - row_right - 1 <= 36
+    assert 20 <= banner.width() - row_right - 1 <= 24
     for card in cards:
         assert banner.rect().contains(mapped_rect(card, banner))
         for label in (card.title_label, card.content_label):
@@ -465,7 +478,7 @@ def test_home_banner_spans_page_and_keeps_wrapped_cards_inside(
     assert page.tool_cards["save_path"] in workspace_cards
     assert workspace_cards[-1] is page.tool_cards["save_path"]
     assert not banner.isAncestorOf(page.tool_cards["save_path"])
-    assert min(mapped_rect(card, page.widget()).left() for card in workspace_cards) == 32
+    assert min(mapped_rect(card, page.widget()).left() for card in workspace_cards) == 20
     assert_scroll_target_reachable(page, workspace_cards[-1])
 
 
@@ -534,8 +547,8 @@ def test_home_standalone_device_context_retains_inner_spacing_and_actions(
     page.show()
     wait_for_stable_geometry(qt_application, (page, page.device_context))
     assert page.device_context.isVisibleTo(page)
-    assert mapped_rect(page.device_context, page.widget()).left() == 32
-    assert page.widget().width() - mapped_rect(page.device_context, page.widget()).right() - 1 == 32
+    assert mapped_rect(page.device_context, page.widget()).left() == 20
+    assert page.widget().width() - mapped_rect(page.device_context, page.widget()).right() - 1 == 20
     page.device_context.manage_button.click()
     frame._on_nav_requested.assert_called_once_with("devices")
 

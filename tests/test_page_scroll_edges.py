@@ -143,14 +143,16 @@ def test_feature_scroll_track_reaches_main_window_edge(
         scroll.widget().setMinimumHeight(1400)
     _assert_visible_track_at_window_edge(frame, scroll, qt_application)
     if feature in {"files", "manager"}:
-        assert mapped_rect(scroll, frame._content_surface).left() == 32
+        # 文件工具栏与表头的可见内容在边界内 10px，应用列表从控件左侧开始。
+        expected_start = 10 if feature == "files" else 20
+        assert mapped_rect(scroll, frame._content_surface).left() == expected_start
         footer = page.status_bar if feature == "files" else page._command_bar
         assert frame.rect().bottom() - mapped_rect(footer, frame).bottom() == 8
-        assert frame.rect().right() - mapped_rect(scroll.viewport(), frame).right() == 32
+        assert frame.rect().right() - mapped_rect(scroll.viewport(), frame).right() == 20
         header = scroll.horizontalHeader() if feature == "files" else scroll.header()
-        assert frame.rect().right() - mapped_rect(header, frame).right() == 32
+        assert frame.rect().right() - mapped_rect(header, frame).right() == 20
     if feature == "files":
-        assert mapped_rect(page.status_bar, frame._content_surface).left() == 32
+        assert mapped_rect(page.status_bar, frame._content_surface).left() == 20
 
 
 @pytest.mark.parametrize("route", ["settings", "devices"])
@@ -169,8 +171,8 @@ def test_reading_content_keeps_inset_while_scrollbar_reaches_edge(
     wait_until(qt_application, lambda: content.isVisibleTo(frame))
     wait_until(qt_application, lambda: _animation_finished(frame))
     wait_for_stable_geometry(qt_application, (scroll, content))
-    assert content.mapTo(scroll.viewport(), QPoint()).x() == 32
-    assert mapped_rect(content, scroll.viewport()).right() < scroll.viewport().width() - 24
+    assert content.mapTo(scroll.viewport(), QPoint()).x() == 20
+    assert mapped_rect(content, scroll.viewport()).right() == scroll.viewport().width() - 21
 
 
 @pytest.mark.parametrize("closing", [False, True])
@@ -188,8 +190,8 @@ def test_session_state_card_keeps_reading_insets(edge_frame, qt_application, clo
     wait_for_stable_geometry(qt_application, (host.content_scroll, state))
     assert state.card.isVisibleTo(frame)
     rect = mapped_rect(state.card, host.content_scroll.viewport())
-    assert rect.left() == 32
-    assert host.content_scroll.viewport().width() - rect.right() - 1 == 32
+    assert rect.left() == 20
+    assert host.content_scroll.viewport().width() - rect.right() - 1 == 20
     assert host.content_scroll.viewport().height() - rect.bottom() - 1 == 24
     button = state.back_button if closing else state.choose_button
     assert host.content_scroll.viewport().rect().contains(

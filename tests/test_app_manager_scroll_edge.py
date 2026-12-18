@@ -45,10 +45,10 @@ def test_main_application_scrollbar_reaches_its_right_edge(
     right_gap = 0 if embedded else 8
     assert page.rect().right() - mapped_rect(view, page).right() == right_gap
     assert 0 <= page.rect().right() - mapped_rect(bar, page).right() - right_gap <= 2
-    assert mapped_rect(view, page).left() == (32 if embedded else 8)
+    assert mapped_rect(view, page).left() == (20 if embedded else 8)
     if embedded:
         for content in (view.viewport(), view.header()):
-            assert page.rect().right() - mapped_rect(content, page).right() == 32
+            assert page.rect().right() - mapped_rect(content, page).right() == 20
 
     # 在真实覆盖滚条手柄上拖动，避免只检测隐藏的原生 QScrollBar 几何。
     point = bar.handle.rect().center()
@@ -72,17 +72,17 @@ def test_embedded_application_controls_retain_reading_insets(
     wait_for_stable_geometry(qt_application, (*page._top_controls, page._command_bar))
     for control in page._top_controls:
         rect = mapped_rect(control, page)
-        assert rect.left() >= 32
-        assert rect.right() <= page.rect().right() - 32
-    assert page._action_layout_available_width() == page.width() - 64
-    assert mapped_rect(page._command_bar, page).left() == 32
-    assert page.rect().right() - mapped_rect(page._command_bar, page).right() == 32
-    assert mapped_rect(page.load_error_label, page).left() == 40
-    assert page.rect().right() - mapped_rect(page.retry_btn, page).right() == 40
+        assert rect.left() >= 20
+        assert rect.right() <= page.rect().right() - 20
+    assert page._action_layout_available_width() == page.width() - 40
+    assert mapped_rect(page._command_bar, page).left() == 20
+    assert page.rect().right() - mapped_rect(page._command_bar, page).right() == 20
+    assert mapped_rect(page.load_error_label, page).left() == 28
+    assert page.rect().right() - mapped_rect(page.retry_btn, page).right() == 28
 
 
 @pytest.mark.parametrize("width,expected_mode", [
-    (1300, "split"), (1228, "split"), (1227, "stack"), (1216, "stack"), (900, "stack"),
+    (1300, "split"), (1204, "split"), (1203, "stack"), (1192, "stack"), (900, "stack"),
 ])
 def test_embedded_application_details_keep_pane_scroll_and_breakpoint(
     qt_application, manager_page, width, expected_mode,
@@ -108,7 +108,7 @@ def test_embedded_application_details_keep_pane_scroll_and_breakpoint(
     wait_for_stable_geometry(qt_application, (page._master_panel, page.icon_list))
     assert page._master_panel.isVisible()
     assert not page.details_page.isVisible()
-    assert mapped_rect(page.icon_list, page).left() == 32
+    assert mapped_rect(page.icon_list, page).left() == 20
     assert mapped_rect(page.icon_list, page).right() == page.rect().right()
 
 
@@ -121,7 +121,7 @@ def test_application_detail_width_round_trips_keep_local_reading_edges(
     page.set_device_selected(True)
     page.show()
     assert page.open_details("com.example.app0") is page.details_page
-    for width, expected_mode in ((1227, "stack"), (1228, "split"), (900, "stack"), (1300, "split")):
+    for width, expected_mode in ((1203, "stack"), (1204, "split"), (900, "stack"), (1300, "split")):
         page.resize(width, 800)
         for _ in range(2):
             page._update_master_detail_layout()
@@ -131,16 +131,16 @@ def test_application_detail_width_round_trips_keep_local_reading_edges(
             back_left = mapped_rect(page.details_page.back_btn, page).left()
             assert back_left - detail_left == 8
             if expected_mode == "stack":
-                assert back_left == 32
+                assert back_left == 20
             package_right = mapped_rect(page.details_page.package_label, page).right()
-            assert page.rect().right() - package_right == 32
+            assert page.rect().right() - package_right == 20
             if expected_mode == "split":
                 assert mapped_rect(page.icon_list, page._master_panel).left() == 8
-                assert page._action_layout_available_width() == page._master_panel.width() - 40
+                assert page._action_layout_available_width() == page._master_panel.width() - 28
     page.close_details()
     wait_for_stable_geometry(qt_application, (page._master_panel, page.icon_list))
-    assert mapped_rect(page.icon_list, page).left() == 32
-    assert page._action_layout_available_width() == page.width() - 64
+    assert mapped_rect(page.icon_list, page).left() == 20
+    assert page._action_layout_available_width() == page.width() - 40
 
 
 @pytest.mark.parametrize("icon_mode", [False, True])
@@ -173,8 +173,8 @@ def test_application_bottom_inset_releases_height_to_list(
     assert current_height - view.height() == 22
     assert [mapped_rect(control, page) for control in page._top_controls] == control_rects
     previous_command = mapped_rect(page._command_bar, page)
-    assert previous_command.left() == command_rect.left() == 32
-    assert previous_command.right() == command_rect.right() == page.rect().right() - 32
+    assert previous_command.left() == command_rect.left() == 20
+    assert previous_command.right() == command_rect.right() == page.rect().right() - 20
     page._page_layout.setContentsMargins(margins)
     master_layout.setContentsMargins(master_margins)
     wait_for_stable_geometry(qt_application, (view, page._command_bar))

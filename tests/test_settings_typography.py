@@ -102,7 +102,7 @@ def test_background_keeps_original_settings_card_geometry_and_focus(
     general = page.save_card.parentWidget()
     appearance = page.theme_card.parentWidget()
     assert mapped_rect(page.banner, viewport) == viewport.rect()
-    assert mapped_rect(general, viewport).topLeft() == QPoint(32, 8)
+    assert mapped_rect(general, viewport).topLeft() == QPoint(20, 8)
     group_bottom = mapped_rect(general, viewport).bottom()
     assert mapped_rect(appearance, viewport).top() - group_bottom - 1 == 28
     cards = (
@@ -113,7 +113,7 @@ def test_background_keeps_original_settings_card_geometry_and_focus(
     previous_card = None
     for card, control in cards:
         bounds = mapped_rect(card, viewport)
-        assert bounds.left() == 32 and bounds.right() == viewport.rect().right() - 32
+        assert bounds.left() == 20 and bounds.right() == viewport.rect().right() - 20
         assert card.iconLabel.width() == card.iconLabel.height() == 16
         assert card.iconLabel.x() == 16
         title = mapped_rect(card.titleLabel, card)

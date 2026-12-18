@@ -9,6 +9,7 @@ from qfluentwidgets import ScrollArea
 
 from gui.styles import BaseStyles
 from gui.styles.material import ensure_material_observer, is_mica_active
+from gui.styles.tokens import WORKSPACE_INSET
 from utils.resource_path import resource_path
 
 GALLERY_CARD_SPACING = 12
@@ -148,7 +149,7 @@ class HomeBanner(BannerBackground):
         self.setObjectName("homeBanner")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 24, 32, 32)
+        layout.setContentsMargins(WORKSPACE_INSET, 16, WORKSPACE_INSET, 24)
         layout.setSpacing(24)
         layout.addWidget(content)
 

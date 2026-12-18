@@ -167,6 +167,7 @@ class MainFrame(FluentWindow):
     NAVIGATION_EXPAND_BREAKPOINT = 1120
     NAVIGATION_BASE_WIDTH = 152
     NAVIGATION_COMPACT_WIDTH = 42
+    BRAND_FONT_SIZE = 12
     NAVIGATION_LAYOUT_DEBOUNCE_MS = 60
     _CONTENT_CORNER_RADIUS = 10
 
@@ -1877,13 +1878,12 @@ class MainFrame(FluentWindow):
         self._sync_navigation_typography()
 
     def _sync_title_bar_typography(self) -> None:
-        """标题栏沿用界面字体，大字号时同步预留正文顶部空间。"""
+        """品牌固定使用 12pt，字体家族、主题颜色及系统显示缩放仍跟随界面。"""
         label = cast(FluentTitleBar, self.titleBar).titleLabel
         apply_label_role(label, FontRole.UI)
-        # Fluent 标题栏的父级 QSS 固定 13px，局部声明才能保留用户设置的字号。
-        set_fluent_font_rule(
-            label, f"QLabel#titleLabel {{ {font_qss(BaseStyles.font_for_role(FontRole.UI))} }}",
-        )
+        font = BaseStyles.font_for_role(FontRole.UI, self.BRAND_FONT_SIZE)
+        label.setFont(font)
+        set_fluent_font_rule(label, f"QLabel#titleLabel {{ {font_qss(font)} }}")
         label.adjustSize()
         toggle = self._sidebar_toggle
         height = max(toggle.height(), label.fontMetrics().height() + 4)

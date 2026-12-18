@@ -236,10 +236,10 @@ def populate_device_workbench(frame, count=8):
 
 
 @pytest.mark.parametrize("theme,width,font_size", [("Light", 1120, 12), ("Dark", 720, 22)])
-def test_main_title_bar_shows_brand_with_live_font_and_window_metadata(
+def test_main_title_bar_keeps_brand_size_and_window_metadata(
     qt_application, monkeypatch, theme, width, font_size,
 ):
-    """品牌常驻标题栏并随字体更新，窗口元数据及拖动区仍保留。"""
+    """品牌字号固定，正文随设置变化，保留窗口元数据和拖动区域。"""
     settings = _MainFrameSettings()
     settings.values.update(ui_font_size=font_size, mica_enabled=False, window_width=width)
     monkeypatch.setattr(AppSettings, "instance", classmethod(lambda _cls: settings))
@@ -272,7 +272,8 @@ def test_main_title_bar_shows_brand_with_live_font_and_window_metadata(
             settings.values["ui_font_size"] = size
             BaseStyles.reload_from_settings()
             qt_application.processEvents()
-            assert title.font().pointSizeF() == size
+            assert title.font().pointSizeF() == 12
+            assert frame.font().pointSizeF() == size
             assert title.width() >= title.fontMetrics().horizontalAdvance(title.text())
             assert title.height() >= title.fontMetrics().height()
             assert bar.rect().contains(title.geometry())
@@ -287,7 +288,7 @@ def test_main_title_bar_shows_brand_with_live_font_and_window_metadata(
             for next_theme in ("Dark", "Light"):
                 BaseStyles.switch_theme(next_theme)
                 qt_application.processEvents()
-                assert title.font().pointSizeF() == size
+                assert title.font().pointSizeF() == 12
                 assert bar.rect().contains(title.geometry())
         buttons = (bar.minBtn, bar.maxBtn, bar.closeBtn)
         if sys.platform == "darwin":
@@ -1161,7 +1162,7 @@ def test_workspace_status_stays_visible_above_full_height_overview_content(qt_ap
             page,
             QPoint(wrapper.layout().contentsRect().left(), 0),
         ).x()
-        assert abs(content_left - 32) <= 2
+        assert abs(content_left - 20) <= 2
         assert host.overview.body.geometry() == host.overview.rect()
     finally:
         frame._unbind_window_screen()
@@ -3233,7 +3234,7 @@ def test_navigation_items_follow_font_settings_through_expand_and_collapse(
                 wait_until(qt_application, lambda: panel.expandAni.state()
                            == QAbstractAnimation.State.Stopped)
                 wait_for_stable_geometry(qt_application, (panel, panel.scrollWidget))
-                for key in frame._navigation_labels:
+                for key in (*frame._navigation_labels, "themeToggle"):
                     item = frame._navigation_widget(key)
                     text_item = getattr(item, "itemWidget", item)
                     assert text_item.font().family() == expected_family

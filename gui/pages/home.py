@@ -27,6 +27,7 @@ from gui.i18n import tr
 from gui.styles import BaseStyles, FontRole
 from gui.styles.fluent import apply_font_role, apply_label_role, use_smooth_scroll
 from gui.styles.icon_loader import DEVICE_ICON, cached_fluent_icon
+from gui.styles.tokens import WORKSPACE_INSET
 from gui.widgets.home_banner import (
     GALLERY_CARD_ICON_GAP,
     GALLERY_CARD_ICON_SIZE,
@@ -171,7 +172,7 @@ class ActionCardView(QWidget):
         self.flow_layout.setVerticalSpacing(GALLERY_CARD_SPACING)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 0, 32, 0)
+        layout.setContentsMargins(WORKSPACE_INSET, 0, WORKSPACE_INSET, 0)
         layout.setSpacing(12)
         layout.addWidget(self.title_label)
         layout.addLayout(self.flow_layout)
@@ -409,7 +410,7 @@ class HomePage(BannerScrollArea):
         self.device_context.refreshRequested.connect(frame._request_device_refresh)
         context_host = QWidget(view)
         context_layout = QVBoxLayout(context_host)
-        context_layout.setContentsMargins(32, 0, 32, 0)
+        context_layout.setContentsMargins(WORKSPACE_INSET, 0, WORKSPACE_INSET, 0)
         context_layout.addWidget(self.device_context)
         context_host.setVisible(not hasattr(frame, "_global_device_bar"))
 
@@ -463,7 +464,7 @@ class HomePage(BannerScrollArea):
         workspace = ActionCardView(tr("设备工作流"), view)
         workspace_layout = workspace.layout()
         assert workspace_layout is not None
-        workspace_layout.setContentsMargins(32, 0, 32, 0)
+        workspace_layout.setContentsMargins(WORKSPACE_INSET, 0, WORKSPACE_INSET, 0)
         for key, icon, title, content in (
             (
                 "devices",

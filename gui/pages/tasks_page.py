@@ -43,6 +43,7 @@ from gui.styles.fluent import (
     configure_fluent_control,
     use_smooth_scroll,
 )
+from gui.styles.tokens import WORKSPACE_INSET
 from gui.widgets.action_result_view import STATE_LABELS as ITEM_STATE_LABELS
 from gui.widgets.action_result_view import ActionResultView, result_target_caption
 from gui.widgets.eliding_combo_box import ElidingComboBox
@@ -238,7 +239,7 @@ class TaskCenterPage(QWidget):
         # 任务页不显示设备栏，自有页头沿用设备任务标题的字体与阅读边界。
         self.page_header = QWidget(self)
         header_layout = QVBoxLayout(self.page_header)
-        header_layout.setContentsMargins(32, 12, 32, 0)
+        header_layout.setContentsMargins(WORKSPACE_INSET, 8, WORKSPACE_INSET, 0)
         self.title_label = StrongBodyLabel(tr("任务中心"), self.page_header)
         header_layout.addWidget(self.title_label)
         layout.addWidget(self.page_header)
@@ -251,7 +252,7 @@ class TaskCenterPage(QWidget):
         content.setMinimumWidth(0)
         content.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         content_layout = QVBoxLayout(content)
-        content_layout.setContentsMargins(32, 8, 32, 24)
+        content_layout.setContentsMargins(WORKSPACE_INSET, 8, WORKSPACE_INSET, 24)
         content_layout.setSpacing(6)
         self.filters = QWidget(content)
         self.filters.installEventFilter(self)
@@ -1063,7 +1064,7 @@ class TaskCenterPage(QWidget):
 
     def _reflow_filters(self) -> None:
         """类型按钮按全部选项统一预算，窄窗只把搜索与类型分成两行。"""
-        width = max(0, min(self.width() - 64, self.filters.width()))
+        width = max(0, min(self.width() - 2 * WORKSPACE_INSET, self.filters.width()))
         kind_size = self._filter_preferred_size(self.kind_combo)
         inline = width >= kind_size.width() + 248
         self.kind_combo.setFixedSize(min(kind_size.width(), width), kind_size.height())

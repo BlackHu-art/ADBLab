@@ -127,6 +127,25 @@ def test_cancelled_page_roundtrip_keeps_equal_height_and_first_paint_geometry(
         assert all(height == baseline for _, height, _ in results), results
 
 
+@pytest.mark.parametrize("width,font_size", [(778, 14), (778, 16), (778, 22), (1000, 22)])
+def test_discovery_failure_and_retry_keep_first_reveal_height(qt_application, width, font_size):
+    with _connection(qt_application, width, font_size) as (panel, pairing, body):
+        target = panel._reveal_end
+        _settle(qt_application, panel)
+        initial = panel.height(), body.y()
+        for _ in range(2):
+            pairing.finish("Failed", "mdns_unavailable")
+            _settle(qt_application, panel)
+            assert (panel.height(), body.y()) == initial
+            for widget in (panel.status_detail, panel.refresh_button, panel.recovery_code_button):
+                assert widget.isVisible()
+                assert widget.visibleRegion().boundingRect().contains(widget.rect())
+            panel.refresh_button.click()
+            _settle(qt_application, panel)
+            assert (panel.height(), body.y()) == initial
+        assert panel.height() == target
+
+
 @pytest.mark.parametrize("width,font_size", [(748, 12), (568, 22)])
 def test_failed_qr_to_other_pages_has_stable_entry_and_return_geometry(
     qt_application, width, font_size,

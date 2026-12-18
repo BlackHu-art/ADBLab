@@ -4,7 +4,7 @@ import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, Qt
 from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtTest import QSignalSpy, QTest
-from PySide6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QScrollArea, QStyle, QStyleOptionButton, QVBoxLayout, QWidget
 from qfluentwidgets import PushButton, TransparentPushButton
 from shiboken6 import isValid
 
@@ -151,7 +151,7 @@ def test_device_header_keeps_identity_and_status_on_one_line(
             bounds = [QRect(widget.mapTo(card, QPoint()), widget.size()) for widget in controls]
             assert all(card.rect().contains(rectangle) for rectangle in bounds)
             assert all(left.right() < right.left() for left, right in zip(bounds, bounds[1:]))
-            assert abs(bounds[-1].right() - (card.width() - 15)) <= 1
+            assert abs(bounds[-1].right() - card.rect().right()) <= 1
             for label in controls[2:]:
                 assert not label.wordWrap()
                 assert label.height() <= label.fontMetrics().height() + 1
@@ -227,6 +227,18 @@ def test_summary_and_details_share_columns_and_value_alignment_after_resize(
         summary_columns = {field.mapTo(card, QPoint()).x() for field in summary_fields}
         detail_columns = {field.mapTo(card, QPoint()).x() for field in detail_fields}
         assert summary_columns == detail_columns
+        title_x = page.title_label.mapTo(page, QPoint()).x()
+        assert card.selection.mapTo(page, QPoint()).x() == title_x
+        assert min(summary_columns) + card.mapTo(page, QPoint()).x() == title_x
+        assert card.details_button.mapTo(page, QPoint()).x() == title_x
+        button = card.details_button
+        option = QStyleOptionButton()
+        button.initStyleOption(option)
+        content = button.style().subElementRect(
+            QStyle.SubElement.SE_PushButtonContents, option, button,
+        )
+        assert content.left() > 0
+        assert abs(content.left() - (button.rect().right() - content.right())) <= 1
         for column in summary_columns:
             values = [
                 field.value.mapTo(card, QPoint()).x()
@@ -672,6 +684,9 @@ def test_empty_states_offer_connection_without_placeholder_devices(qt_applicatio
     qt_application.processEvents()
     assert page.device_cards == ()
     assert page.empty_card.isVisible()
+    title_x = page.title_label.mapTo(page, QPoint()).x()
+    assert page.empty_title.mapTo(page, QPoint()).x() == title_x
+    assert page.empty_description.mapTo(page, QPoint()).x() == title_x
     assert not page.cards_container.isVisible()
     assert [button for button in page.findChildren(PushButton) if button.isVisible()] == [
         page.connect_button, page.disconnect_button,
@@ -1222,7 +1237,7 @@ def test_mirror_settings_and_connection_share_toolbar_above_only_list(qt_applica
         page.set_connection_panel(link_panel)
         wait_for_stable_geometry(qt_application, (page.toolbar, page.cards_container, toggle))
         assert page.title_label.text() == "设备列表" and page.title_label.font().bold()
-        assert page.toolbar.mapTo(page, QPoint()).y() == 4
+        assert page.toolbar.mapTo(page, QPoint()).y() == 0
         assert toggle.parentWidget() is page.connect_button.parentWidget()
         assert page.connect_button.nextInFocusChain() is toggle
         assert toggle.y() == page.connect_button.y()

@@ -13,6 +13,7 @@ from qfluentwidgets import SmoothScrollArea
 from gui.i18n import tr
 from gui.pages.workspace_features import WorkspaceFeatureHost, WorkspaceRoute
 from gui.styles.fluent import use_smooth_scroll
+from gui.styles.tokens import WORKSPACE_INSET
 
 
 class GalleryPage(QWidget):
@@ -49,7 +50,7 @@ class GalleryPage(QWidget):
             wrapper = QWidget(body)
             wrapper.setObjectName(f"{route_key}View")
             content_layout = QVBoxLayout(wrapper)
-            content_layout.setContentsMargins(32, 8, 32, 28)
+            content_layout.setContentsMargins(WORKSPACE_INSET, 8, WORKSPACE_INSET, 28)
             content_layout.setSpacing(20)
             content_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
             content.setParent(wrapper)
@@ -105,7 +106,7 @@ class WorkspaceSectionPage(QWidget):
         wrapper.setObjectName(f"{route_key}View")
         wrapper_layout = QVBoxLayout(wrapper)
         # 正文留白随页面滚动，外层滚动容器始终占满内容区。
-        wrapper_layout.setContentsMargins(32, 8, 32, 44)
+        wrapper_layout.setContentsMargins(WORKSPACE_INSET, 8, WORKSPACE_INSET, 44)
         wrapper_layout.setSpacing(18)
         wrapper_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         content.setParent(wrapper)

@@ -63,7 +63,7 @@ def _assert_reading_edge(page, view, header, qt_application):
     wait_for_stable_geometry(qt_application, (page, view, view.viewport(), header, bar))
     assert mapped_rect(view, page).right() == page.rect().right()
     for content in (view.viewport(), header):
-        assert page.rect().right() - mapped_rect(content, page).right() == 32
+        assert page.rect().right() - mapped_rect(content, page).right() == 20
     assert page.rect().right() - mapped_rect(bar, page).right() == 1
 
 

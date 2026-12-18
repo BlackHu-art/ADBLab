@@ -50,8 +50,8 @@ def test_screenshot_commands_stay_below_expanding_canvas_with_balanced_insets(
         assert canvas.y() == tools.geometry().bottom() + 9
         assert bar.y() == canvas.geometry().bottom() + 9
         assert page.rect().bottom() - bar.geometry().bottom() == 8
-        assert bar.geometry().left() == canvas.geometry().left() == 32
-        assert page.rect().right() - bar.geometry().right() == 32
+        assert bar.geometry().left() == canvas.geometry().left() == 20
+        assert page.rect().right() - bar.geometry().right() == 20
         assert page.rect().contains(bar.geometry())
         previous_height = canvas.height()
 
@@ -88,7 +88,7 @@ def test_screenshot_borrowed_card_aligns_first_control_and_restores_its_spacing(
     page.show()
     try:
         wait_for_stable_geometry(qt_application, (page, tools, control, page._canvas_frame))
-        assert control.mapTo(page, QPoint()) == QPoint(32, 8)
+        assert control.mapTo(page, QPoint()) == QPoint(20, 8)
         assert page._canvas_frame.y() == control.mapTo(page, control.rect().bottomLeft()).y() + 9
         close_screenshot_page(page)
         assert tools.parentWidget() is parking

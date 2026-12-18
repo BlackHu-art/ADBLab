@@ -451,7 +451,7 @@ class _DeviceCard(QWidget):
         self._main_layout.addWidget(self.summary_container)
         self._main_layout.addLayout(self._footer_layout)
         self._body_layout = QVBoxLayout(self)
-        self._body_layout.setContentsMargins(14, 12, 14, 12)
+        self._body_layout.setContentsMargins(0, 12, 0, 12)
         self._body_layout.setSpacing(0)
         self._body_layout.addWidget(self._main_content)
         self._body_layout.addWidget(self._details_clip)
@@ -680,7 +680,7 @@ class _DeviceCard(QWidget):
         """逐帧同步卡片和下一张设备卡，真实详情始终位于固定顶部且保持自然尺寸。"""
         self._details_clip.setFixedHeight(height)
         self.details_container.setGeometry(
-            0, 12, max(1, self.width() - 28), self._details_content_height,
+            0, 12, max(1, self.width()), self._details_content_height,
         )
         self.setFixedHeight(self._main_height + height + 24)
         self._body_layout.activate()
@@ -767,7 +767,7 @@ class _DeviceCard(QWidget):
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setPen(QColor(BaseStyles.color("BORDER_COLOR")))
-        painter.drawLine(14, self.height() - 1, self.width() - 14, self.height() - 1)
+        painter.drawLine(self.rect().bottomLeft(), self.rect().bottomRight())
         if self._details_release_pending:
             self._release_details_transition()
 
@@ -809,7 +809,7 @@ class _DeviceCard(QWidget):
         self._reflow()
 
     def _reflow(self) -> None:
-        available = max(1, self.width() - 28)
+        available = max(1, self.width())
         visible_actions = [button for button in self._buttons if not button.isHidden()]
         action_width = (sum(button.sizeHint().width() for button in visible_actions)
                         + (len(visible_actions) - 1) * self._action_layout.horizontalSpacing() + 2)
@@ -1003,8 +1003,8 @@ class DeviceHubPage(QWidget):
         self._connection_panel: QWidget | None = None
         layout = QVBoxLayout(self)
         self._page_layout = layout
-        # 外层阅读区已提供两侧 32 和顶部 8，补齐共享工作区页头的 12 像素上边距。
-        layout.setContentsMargins(0, 4, 0, 0)
+        # 工作区已经提供标题和正文的统一边距，设备行和空态只保留内部纵向留白。
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.toolbar = QWidget(self)
@@ -1057,7 +1057,7 @@ class DeviceHubPage(QWidget):
         layout.addWidget(self.cards_container)
         self.empty_card = QWidget(self)
         empty_layout = QVBoxLayout(self.empty_card)
-        empty_layout.setContentsMargins(24, 24, 24, 24)
+        empty_layout.setContentsMargins(0, 24, 0, 24)
         empty_layout.setSpacing(12)
         self.empty_title = BodyLabel(self.empty_card)
         self.empty_description = BodyLabel(self.empty_card)
