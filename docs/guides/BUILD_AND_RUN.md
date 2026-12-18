@@ -478,7 +478,7 @@ schema；卸载不清除此目录、`~/ADBLab`、自定义导出或设备数据�
 
 真实安装/修复/升级/卸载只能在一次性 Windows 环境验收。仅修改 `LOCALAPPDATA` 不能隔离
 真实 HKCU 和 Windows known folders；本机编译、冻结探针与不安装产品的原生协议 probe
-也不能替代系统集成或实机验收。四平台 CI 构建、Windows 独立 A/B/C 升级 fixture 与正式
+也不能替代系统集成或实机验收。此前四平台 CI 构建、Windows 独立 A/B/C 升级 fixture 与正式
 产品自动安装验收已通过，覆盖稳定入口、安装后 frozen 三探针、维护互斥、修复、卸载/重装
 与数据哨兵。标准账户扩展验收进一步核实真实非管理员身份、HKCU/HKU 与 HKLM 边界、默认
 位置及桌面/菜单快捷方式目标，并实际执行官方旧应用载荷升级、阶段进程中断/共享冲突和
@@ -517,8 +517,8 @@ GitHub 发布响应，提供该信任源下的完整性，当前没有发布者�
 .\.venv\Scripts\python.exe scripts/check_installer_update_handoff.py --helper build/runtime-helpers/adblab-update-handoff/adblab-update-handoff.exe --workspace build/installer-handoff-probe
 ```
 
-本轮真实正式发布源尚无 setup 资产，未完成真实正式安装器版本之间的在线升级；已验证范围
-及后续发布验收项集中在[风险账本](../project-knowledge/RISKS_AND_DEBT.md)。
+独立交接探针与真实安装验收已从 Build 移出。正式版之间的完整在线升级验证范围见
+[风险账本](../project-knowledge/RISKS_AND_DEBT.md)。
 
 ## CI/CD
 
@@ -538,11 +538,9 @@ GitHub 发布响应，提供该信任源下的完整性，当前没有发布者�
    xcb 除光标库外还依赖 shape、randr、xfixes、ICCCM 和 X11 键盘等库，
    依据见 [Qt 6.8 X11 要求](https://doc.qt.io/qt-6.8/linux-requirements.html)。安装后对当前 Python 的
    `libqxcb.so` 执行 `ldd`，列出依赖并在出现 `not found` 时立即失败；仅安装 Python wheel 无法补齐系统库。
-3. Windows 额外安装 `requirements-dev.txt`，顺序运行 `python -m ruff check .`、`python -m pyright`
-   和 `python -m pytest -q -m "not ui"`；pytest 使用 `QT_QPA_PLATFORM=offscreen`，失败会阻止
-   该作业继续打包，发布仍要求全部构建成功。该选择包含 integration，并不等同于纯单元测试，
-   GUI 与完整套件的本地验收条件见 [测试指南](TESTING_GUIDE.md#增量验证策略)。随后准备当前平台
-   工具；macOS/Linux 运行 source packaging self-check。
+3. 准备当前平台工具并构建 scrcpy ADB 桥接程序。macOS 和 Linux 运行源码打包自检。
+   Windows 的更新助手在打包过程中生成，随打包后的程序一并自检。各平台仅安装构建依赖，
+   不在 Build 内执行 Ruff、Pyright 或 pytest。开发验证范围见[测试指南](TESTING_GUIDE.md#增量验证策略)。
 4. PyInstaller 构建 Windows onedir、macOS onedir `.app`、Linux onefile。macOS 使用 `macos-15-intel` 构建 x64、
    `macos-15` 构建 arm64；Python 显式选择架构并核对 machine，helper 与主程序用 file/lipo 核对架构。
 5. 三平台通过 `scripts/check_build_artifacts.py frozen` 显式等待产物退出并校验退出码，避免 Windows
@@ -552,19 +550,11 @@ GitHub 发布响应，提供该信任源下的完整性，当前没有发布者�
    Linux 额外对源码和产物运行有超时保护的 Xvfb/xcb GUI 探针，启用 `QT_DEBUG_PLUGINS` 记录插件加载失败原因；
    macOS 另外运行 `scripts/check_macos_package.py`，验证主程序、helper 和工具的实际架构、
    嵌套签名及工具的系统动态依赖；冻结探针清除 ADB/scrcpy 覆盖变量，并将 PATH 限制为系统目录。
-6. Windows 在冻结探针之后、原 ZIP 压缩删除 onedir 之前准备固定 Inno 编译器、构建 setup，
-   并执行安装验收。验收器的 `--iscc` 指向已准备的固定编译器；先编译独立身份的 A/B/C
-   测试安装包并验证升级、降级拒绝、中断修复和精确卸载，再安装正式 setup，验证稳定入口、
-   frozen 三探针、占用拒绝、同版本修复、卸载和重装。真实 Shell 用户数据目录、默认导出目录
-   及安装内未知文件均放置保留哨兵。验收器要求显式 `--disposable`、GitHub hosted Windows runner 和本产品
-   AppId 尚未安装；本机不能直接运行。随后由 PowerShell 启动器在同一 hosted runner 创建一次性
-   标准账户，核验未提升且非管理员的真实令牌、独立 profile/HKU；用白名单环境运行基础验收、
-   阶段故障、固定官方旧 ZIP 载荷升级、默认位置/桌面快捷方式及真实应用安装中启动拒绝。
-   故障宏只允许测试模板，正式 setup 编译入口拒绝；旧载荷封装不代表历史发布过安装器。
-   子阶段失败均传播，账户按创建时 SID 清理，日志与失败现场留在 runner，成功摘要写入 Actions
-   日志；[补充验收记录](../superpowers/plans/2026-10-24-windows-installer-extended-acceptance.md)
-   区分配置范围与实际通过结果。任一步失败都阻断压缩与上传。Windows 精确上传 ZIP 和
-   setup 两条文件路径；Linux x64、macOS x64 与 arm64 仍各自只上传原归档，不使用目录通配。
+6. Windows 程序自检通过后，使用固定版本的 Inno Setup 编译安装程序并校验 PE 结构，
+   然后压缩免安装目录。构建失败时只收集编译器准备日志和编译日志。Build 不实际安装或卸载应用，
+   不创建测试账户，也不下载旧版进行升级演练。历史验收范围见
+   [Windows 安装版与免安装版](#windows-安装版与免安装版)。
+   Windows 只上传指定 ZIP 和 setup，Linux x64、macOS x64 与 arm64 各上传一个归档。
 7. 仅发布模式进入 Release job，单独使用 `contents: write`。下载失败即停止；
    `scripts/check_build_artifacts.py release` 要求恰好五个预期版本、路径的产物：原四归档和
    Windows setup。四归档继续检查主入口、ZIP 完整 CRC 与完整 TAR/GZIP 流；setup 检查非空
@@ -616,10 +606,8 @@ python3 scripts/check_build_artifacts.py release --directory release_artifacts -
 项目构建环境，并需要其中的 psutil 来清理子进程；它验证启动、打包与标准流，不连接真实设备，
 不能代替 Windows/macOS 原生运行、桌面交互及投屏实机验收。
 
-CI 侧只保留 Build（编译发布）与 Retention Audit（手动只读审计）两个工作流；Build 在推送 main
-或手动触发时配置文本完整性、Windows 静态检查与 `not ui` 测试、三平台构建与产物自检，并在
-依赖安装及源码导入前检查文本完整性。上述为工作流配置，实际远端运行结果需查看对应 Actions
-记录；GUI 与完整套件仍由开发者按 [测试指南](TESTING_GUIDE.md) 在本地选择执行。
+CI 侧只保留 Build（编译发布）与 Retention Audit（手动只读审计）两个工作流。
+Build 在依赖安装前检查源码文本完整性，按平台构建并验证产物。实际结果以对应 Actions 记录为准。
 pip 缓存按系统与架构隔离，同时考虑 requirements 和 constraints 的变化。
 
 ### 提交版本规则

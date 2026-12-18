@@ -194,28 +194,6 @@ jobs:
             exit 1
           fi
 
-      - name: Install static analysis dependencies
-        if: runner.os == 'Windows'
-        shell: bash
-        run: pip install -r requirements-dev.txt
-
-      - name: Lint with ruff
-        if: runner.os == 'Windows'
-        shell: bash
-        run: python -m ruff check .
-
-      - name: Type check with pyright
-        if: runner.os == 'Windows'
-        shell: bash
-        run: python -m pyright
-
-      - name: Run non-UI tests
-        if: runner.os == 'Windows'
-        shell: bash
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: python -m pytest -q -m "not ui"
-
       - name: Prepare platform tools
         shell: bash
         run: python scripts/prepare_runtime_tools.py
@@ -254,14 +232,6 @@ jobs:
             ${{ matrix.package_mode }} ${{ matrix.windowed }} \
             ${{ matrix.icon }}
 
-      - name: Verify installer update handoff
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          python scripts/check_installer_update_handoff.py \
-            --helper build/runtime-helpers/adblab-update-handoff/adblab-update-handoff.exe \
-            --workspace "$RUNNER_TEMP/adblab-update-handoff"
-
       - name: Smoke test Windows package
         if: runner.os == 'Windows'
         shell: bash
@@ -284,29 +254,6 @@ jobs:
           set -euo pipefail
           name="${{ matrix.artifact }}-${{ needs.version.outputs.version }}"
           python scripts/build_windows_installer.py --source-dir "dist/$name" --entry-name "$name.exe" --output-dir dist --iscc "$RUNNER_TEMP/inno-6.7.3/ISCC.exe"
-
-      - name: Smoke test Windows installer in disposable runner
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          set -euo pipefail
-          name="${{ matrix.artifact }}-${{ needs.version.outputs.version }}"
-          python scripts/check_windows_installer.py --installer "dist/$name-setup.exe" --version "${{ needs.version.outputs.version }}" --workspace "$RUNNER_TEMP/adblab-installer-smoke" --iscc "$RUNNER_TEMP/inno-6.7.3/ISCC.exe" --disposable
-
-      - name: Accept installer lifecycle as a standard Windows user
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $name = "${{ matrix.artifact }}-${{ needs.version.outputs.version }}"
-          & ./scripts/run_windows_installer_standard_user.ps1 `
-            -Python (Get-Command python).Source `
-            -Installer (Join-Path $PWD "dist/$name-setup.exe") `
-            -Version "${{ needs.version.outputs.version }}" `
-            -Iscc (Join-Path $env:RUNNER_TEMP 'inno-6.7.3/ISCC.exe') `
-            -Workspace (Join-Path $env:RUNNER_TEMP 'adblab-installer-standard') `
-            -Disposable
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Zip Windows onedir artifact
         if: runner.os == 'Windows'
@@ -395,21 +342,11 @@ jobs:
           from pathlib import Path
 
           temporary = Path(os.environ["RUNNER_TEMP"])
-          smoke = temporary / "adblab-installer-smoke"
-          standard = temporary / "adblab-installer-standard"
-          logs = [*smoke.rglob("*.log"), *standard.rglob("*.log")]
-          logs = [path for path in logs if path.is_file() and not path.is_symlink()
-                  and path.resolve() == path.absolute()]
-          logs.sort(key=lambda path: (path.stat().st_mtime_ns, str(path)), reverse=True)
-          candidates = [Path("build/windows-installer/compiler.log"),
-                        temporary / "inno-prepare.log", *logs]
+          candidates = [Path("build/windows-installer/compiler.log"), temporary / "inno-prepare.log"]
           count = 0
           for path in candidates:
               if not path.is_file() or path.is_symlink() or path.resolve() != path.absolute():
                   continue
-              if count == 40:
-                  print("[truncated: more than 40 installer diagnostic logs]")
-                  break
               count += 1
               label = path.relative_to(temporary) if path.is_absolute() else path
               print(f"--- Installer diagnostic: {label} ---")

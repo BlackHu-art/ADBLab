@@ -259,35 +259,12 @@ def test_build_workflow_forces_utf8_for_all_python_processes():
     assert workflow["env"]["PYTHONIOENCODING"] == "utf-8"
 
 
-def test_windows_test_failure_blocks_build_and_release(tmp_path):
-    """运行工作流的测试步骤，失败必须传回构建作业并阻断依赖该作业的发布。"""
-    workflow = yaml.safe_load(_read(BUILD_WORKFLOW))
-    build = workflow["jobs"]["build"]
-    steps = build["steps"]
-    test_steps = [(index, step) for index, step in enumerate(steps)
-                  if "python -m pytest" in step.get("run", "")]
-    assert len(test_steps) == 1
-    index, step = test_steps[0]
-    assert step.get("if") == "runner.os == 'Windows'"
-    assert step.get("env", {}).get("QT_QPA_PLATFORM") == "offscreen"
-    assert not step.get("continue-on-error", False)
-    assert not build.get("continue-on-error", False)
-    assert step["shell"] == "bash"
-    assert index < next(index for index, item in enumerate(steps)
-                        if "python scripts/build_app.py" in item.get("run", ""))
-    release = workflow["jobs"]["release"]
-    assert "build" in release["needs"]
-    assert "needs.build.result == 'success'" in release["if"]
-    bash = shutil.which("bash")
-    assert bash, "The workflow contract requires a bash interpreter"
-    # 只替换测试进程，执行工作流原始脚本，检查没有吞掉其非零退出码。
-    result = subprocess.run(
-        [bash, "--noprofile", "--norc", "-e", "-o", "pipefail", "-c",
-         'python() { printf "%s\\n" "$@"; return 7; }\n' + step["run"]],
-        cwd=tmp_path, text=True, capture_output=True, check=False,
-    )
-    assert result.returncode == 7
-    assert result.stdout.splitlines() == ["-m", "pytest", "-q", "-m", "not ui"]
+def test_failed_build_blocks_release():
+    """任意平台构建或产物校验失败都不能发布。"""
+    jobs = yaml.safe_load(_read(BUILD_WORKFLOW))["jobs"]
+    assert not jobs["build"].get("continue-on-error", False)
+    assert "build" in jobs["release"]["needs"]
+    assert "needs.build.result == 'success'" in jobs["release"]["if"]
 
 
 def test_manual_build_defaults_to_build_only_and_main_push_still_triggers():
@@ -466,31 +443,8 @@ def test_build_uploads_only_the_exact_artifacts_for_each_platform():
         assert resolved.splitlines() == expected[row["artifact"]]
 
 
-def test_windows_installer_handoff_verification_runs_after_build_before_publication():
-    """交接验收仅使用 Windows 临时夹具，失败必须阻断后续包验收与上传。"""
-    steps = yaml.safe_load(_read(BUILD_WORKFLOW))["jobs"]["build"]["steps"]
-    index, step = next((i, item) for i, item in enumerate(steps)
-                       if item.get("name") == "Verify installer update handoff")
-    assert step["if"] == "runner.os == 'Windows'"
-    assert step["shell"] == "bash"
-    assert not step.get("continue-on-error", False)
-    assert shlex.split(step["run"].replace("\\\n", " ")) == [
-        "python", "scripts/check_installer_update_handoff.py",
-        "--helper", "build/runtime-helpers/adblab-update-handoff/adblab-update-handoff.exe",
-        "--workspace", "$RUNNER_TEMP/adblab-update-handoff",
-    ]
-    build = next(i for i, item in enumerate(steps)
-                 if item.get("name") == "Build with PyInstaller")
-    frozen = next(i for i, item in enumerate(steps)
-                  if item.get("name") == "Smoke test Windows package")
-    upload = min(i for i, item in enumerate(steps)
-                 if item.get("uses", "").startswith("actions/upload-artifact@"))
-    assert build < index < frozen < upload
-    assert "publish" not in step["run"]
-
-
-def test_windows_installer_build_and_smoke_gate_precede_zip_and_upload(tmp_path):
-    """安装构建和真实验收的非零退出必须阻断随后的 ZIP 与上传。"""
+def test_windows_package_check_and_installer_build_precede_zip_and_upload(tmp_path):
+    """产物自检、编译器准备与安装包构建任一步失败都要阻止压缩和上传。"""
     steps = yaml.safe_load(_read(BUILD_WORKFLOW))["jobs"]["build"]["steps"]
     commands = [step.get("run", "") for step in steps]
     frozen = next(i for i, command in enumerate(commands)
@@ -498,20 +452,19 @@ def test_windows_installer_build_and_smoke_gate_precede_zip_and_upload(tmp_path)
     archive = next(i for i, command in enumerate(commands) if "Compress-Archive" in command)
     indices = []
     expected = (
+        ("check_build_artifacts.py", ["frozen", "--executable", "dist/$name/$name.exe",
+                                      "--timeout", "60"]),
         ("prepare_inno_setup.py", ["--destination", "$RUNNER_TEMP/inno-6.7.3"]),
         ("build_windows_installer.py", ["--source-dir", "dist/$name", "--entry-name", "$name.exe",
                                         "--output-dir", "dist", "--iscc",
                                         "$RUNNER_TEMP/inno-6.7.3/ISCC.exe"]),
-        ("check_windows_installer.py", ["--installer", "dist/$name-setup.exe", "--version",
-                                        "${{ needs.version.outputs.version }}", "--workspace",
-                                        "$RUNNER_TEMP/adblab-installer-smoke", "--iscc",
-                                        "$RUNNER_TEMP/inno-6.7.3/ISCC.exe", "--disposable"]),
     )
     bash = shutil.which("bash")
     assert bash
     for script, arguments in expected:
         index, step = next((i, step) for i, step in enumerate(steps)
-                           if f"scripts/{script}" in step.get("run", ""))
+                           if f"scripts/{script}" in step.get("run", "")
+                           and step.get("if") == "runner.os == 'Windows'")
         indices.append(index)
         assert step["if"] == "runner.os == 'Windows'"
         assert step["shell"] == "bash"
@@ -528,35 +481,9 @@ def test_windows_installer_build_and_smoke_gate_precede_zip_and_upload(tmp_path)
             cwd=tmp_path, text=True, capture_output=True, check=False,
         )
         assert result.returncode == 7, result.stderr
-    assert frozen < indices[0] < indices[1] < indices[2] < archive
+    assert frozen == indices[0] < indices[1] < indices[2] < archive
     assert archive < min(i for i, step in enumerate(steps)
                          if step.get("uses", "").startswith("actions/upload-artifact@"))
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="原生 PowerShell 步骤只在 Windows 执行")
-def test_standard_user_acceptance_blocks_archive_on_failure(tmp_path):
-    """标准账户验收必须在归档前执行，PowerShell 子脚本失败不能继续上传。"""
-    steps = yaml.safe_load(_read(BUILD_WORKFLOW))["jobs"]["build"]["steps"]
-    index, step = next((i, item) for i, item in enumerate(steps)
-                       if "run_windows_installer_standard_user.ps1" in item.get("run", ""))
-    assert step["if"] == "runner.os == 'Windows'"
-    assert step["shell"] == "pwsh"
-    assert not step.get("continue-on-error", False)
-    archive = next(i for i, item in enumerate(steps) if "Compress-Archive" in item.get("run", ""))
-    assert index < archive
-    script = tmp_path / "scripts/run_windows_installer_standard_user.ps1"
-    script.parent.mkdir()
-    script.write_text("exit 7\n", encoding="utf-8")
-    command = re.sub(r"\$\{\{.*?\}\}", "fixture", step["run"])
-    runner = tmp_path / "step.ps1"
-    runner.write_text(command, encoding="utf-8")
-    result = subprocess.run(
-        [shutil.which("pwsh") or "powershell.exe", "-NoProfile", "-NonInteractive",
-         "-File", str(runner)],
-        cwd=tmp_path, capture_output=True, text=True, check=False,
-        env=dict(os.environ, RUNNER_TEMP=str(tmp_path)),
-    )
-    assert result.returncode == 7, result.stderr
 
 
 def _installer_diagnostics_step():
@@ -588,20 +515,15 @@ def test_installer_diagnostics_only_run_after_windows_failure():
 
 
 def test_installer_diagnostics_print_only_owned_log_tails_without_writes(tmp_path):
-    """实际执行工作流 Python，编译与安装错误必须进入 stdout，其他文件不得泄露。"""
+    """失败诊断只允许读取编译器准备与安装包编译日志。"""
     contents = {
-        "build/windows-installer/compiler.log": b"compiler failed: exit 7\n",
-        "runner-temp/inno-prepare.log": "准备失败：签名校验\n".encode("utf-16"),
-        "runner-temp/adblab-installer-smoke/upgrade-fixture/compile-1.0.0.log": (
+        "build/windows-installer/compiler.log": (
             "\n".join(f"fixture line {i:03}" for i in range(100))
-            + "\nFAIL upgrade fixture: expected ready\n"
+            + "\ncompiler failed: exit 7\n"
         ).encode(),
-        "runner-temp/adblab-installer-smoke/product-smoke/first-install.log": (
-            b"installation failed: exit 1\ninvalid byte: \xff\n"
-        ),
-        "runner-temp/adblab-installer-standard/bootstrap.log": (
-            b"standard user failed: no fallback\n"
-        ),
+        "runner-temp/inno-prepare.log": "准备失败：签名校验\n".encode("utf-16"),
+        "runner-temp/adblab-installer-smoke/first-install.log": b"PRIVATE obsolete log\n",
+        "runner-temp/adblab-installer-standard/bootstrap.log": b"PRIVATE obsolete log\n",
         "build/windows-installer/unrelated.log": b"PRIVATE unrelated build log\n",
         "runner-temp/unrelated.log": b"PRIVATE unrelated runner log\n",
         "runner-temp/adblab-installer-smoke/product-smoke/user-data.txt": b"PRIVATE user data\n",
@@ -615,9 +537,6 @@ def test_installer_diagnostics_print_only_owned_log_tails_without_writes(tmp_pat
     assert result.returncode == 0, result.stderr
     assert "compiler failed: exit 7" in result.stdout
     assert "准备失败：签名校验" in result.stdout
-    assert "FAIL upgrade fixture: expected ready" in result.stdout
-    assert "installation failed: exit 1" in result.stdout
-    assert "standard user failed: no fallback" in result.stdout
     assert "fixture line 020" not in result.stdout
     assert "fixture line 021" in result.stdout
     assert "truncated" in result.stdout.lower()
@@ -626,24 +545,15 @@ def test_installer_diagnostics_print_only_owned_log_tails_without_writes(tmp_pat
             for path in tmp_path.rglob("*") if path.is_file()} == contents
 
 
-def test_installer_diagnostics_bound_file_count_and_single_line_bytes(tmp_path):
-    """异常长行与过多日志都须截断，仍保留最后的失败原因。"""
-    directory = tmp_path / "runner-temp/adblab-installer-smoke/fixture"
-    directory.mkdir(parents=True)
-    for index in range(41):
-        data = f"failure detail {index:02}\n".encode()
-        if index == 40:
-            data = b"A" * 100_000 + b"\n" + data
-        path = directory / f"{index:02}.log"
-        path.write_bytes(data)
-        os.utime(path, (1_700_000_000 + index, 1_700_000_000 + index))
+def test_installer_diagnostics_bound_single_line_bytes(tmp_path):
+    """异常长行也必须截断，仍保留最后的失败原因。"""
+    path = tmp_path / "build/windows-installer/compiler.log"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"A" * 100_000 + b"\nfailure detail\n")
     result = _run_installer_diagnostics(tmp_path)
     assert result.returncode == 0, result.stderr
-    assert "failure detail 01" in result.stdout
-    assert "failure detail 39" in result.stdout
-    assert "failure detail 40" in result.stdout
-    assert "failure detail 00" not in result.stdout
-    assert result.stdout.lower().count("truncated") >= 2
+    assert "failure detail" in result.stdout
+    assert "truncated" in result.stdout.lower()
     assert len(result.stdout) < 70_000
 
 

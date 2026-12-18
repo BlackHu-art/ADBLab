@@ -95,24 +95,22 @@ def test_restart_refresh_does_not_claim_unverified_reboot_completion(success):
     controller.signals.operation_completed.emit.assert_called_once()
 
 
-def test_cross_platform_builds_do_not_run_full_gui_test_suite():
-    """Windows 只运行非 UI 门禁；其他平台保留源码自检，不运行 pytest。"""
-    import shlex
-
+def test_cross_platform_builds_only_run_packaging_checks():
+    """打包不再安装开发工具、跑业务回归或在运行器上实际装卸程序。"""
     import yaml
 
     workflow = yaml.safe_load(
         Path(".github/workflows/Build-exe.yaml").read_text(encoding="utf-8"),
     )
     steps = workflow["jobs"]["build"]["steps"]
-    dependency_step = next(step for step in steps
-                           if "pip install -r requirements-dev.txt" in step.get("run", ""))
-    assert dependency_step["if"] == "runner.os == 'Windows'"
-    test_steps = [step for job in workflow["jobs"].values() for step in job.get("steps", [])
-                  if "python -m pytest" in step.get("run", "")]
-    assert len(test_steps) == 1
-    assert test_steps[0]["if"] == "runner.os == 'Windows'"
-    assert shlex.split(test_steps[0]["run"]) == ["python", "-m", "pytest", "-q", "-m", "not ui"]
+    commands = "\n".join(step.get("run", "") for step in steps)
+    assert "pip install -r requirements-build.txt" in commands
+    for command in (
+        "requirements-dev.txt", "python -m pytest", "python -m ruff", "python -m pyright",
+        "check_installer_update_handoff.py", "check_windows_installer.py",
+        "run_windows_installer_standard_user.ps1",
+    ):
+        assert command not in commands
     source_check = next(step for step in steps if step.get("name") == "Source self-check")
     assert source_check["if"] == "runner.os != 'Windows'"
 
