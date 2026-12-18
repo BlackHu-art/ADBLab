@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-17
+last_verified: 2026-12-18
 related: [ARCHITECTURE.md, MODULE_MAP.md, BUSINESS_FLOW.md, RISKS_AND_DEBT.md, ../guides/OPERATION_RESULTS.md, ../guides/TESTING_GUIDE.md]
 ---
 
@@ -22,12 +22,15 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, BUSINESS_FLOW.md, RISKS_AND_DEBT.md, .
 左栏使用语义路由，不能由左栏项目数推断物理 QWidget 页数。MainFrame 中宿主内部的功能导航隐藏，
 独立使用宿主时仍保留这些接口。
 
-项目名称由窗口原标题栏标签显示，位于返回按钮右侧；标签随界面字体设置更新，名称区域继续支持
-拖动和双击窗口。首页横幅只承载常用工具，不再重复显示项目大标题，正文顶部保留 24px 留白。
+标题栏左上角的侧栏开关始终可用，右侧 ADBLab 名称区域保留窗口拖动和双击操作。
+顶部开关隐藏或恢复整列，隐藏时正文占满窗口宽度。下方三横线独立切换 42px 图标栏与图文栏。
+图文栏从 152px 起按字体和译文扩展，动画中与正文共享窗口宽度，切页时保持展开。
+未手动切换时，窗口达到 1120px 默认展开，较窄时显示图标栏。手动选择在当前窗口内保留。
+首页横幅只承载常用工具，不再重复显示项目大标题，正文顶部保留 24px 留白。
 
 ```mermaid
 flowchart TD
-    Main[MainFrame] --> Nav[Fluent 左栏与语义返回历史]
+    Main[MainFrame] --> Nav[Fluent 左栏与当前路由]
     Main --> Surface[workspaceSurface 共用材质面]
     Surface --> Bar[DeviceContextBar 页面标题和设备入口]
     Surface --> Stack[stackedWidget]
@@ -128,8 +131,8 @@ enabled 状态，也不拦截后台记录、选择或正文更新；独立使用
   [\_NoDevicePage](../../gui/pages/workspace_features.py)，以透明容器直接承接共享内容面，不再叠加
   卡片底色和边框。居中的操作按钮按在线候选显示“选择设备”或“前往设备列表”，与提示文字一起保留在功能页内。
   会话关闭后的设备选择见[统一操作设备入口](../guides/OPERATION_RESULTS.md#统一操作设备入口)。
-- 主导航保持关闭额外 Acrylic 截图模糊，MENU 使用当前主题的可读实色底板；云母不可用时
-  按宿主实际材质状态回退。`test_navigation_rendering.py` 覆盖深浅主题往返、菜单文字与背景
+- 主导航显示时在窗口布局中占位，沿用外框的材质与圆角，不再叠加窄窗浮层。
+  关闭额外 Acrylic 截图模糊，云母不可用时按宿主实际材质回退。`test_navigation_rendering.py` 覆盖深浅主题往返、菜单文字与背景
   实际绘制、Mica 回退及禁止重复模糊，离屏像素检查不能代替原生 DWM 验收。
 - 投屏侧栏和更多面板通过
   [RemoteToolbarMaterial](../../gui/widgets/remote_toolbar_material.py) 独立申请 DWM 背景，

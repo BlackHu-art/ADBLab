@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-17
+last_verified: 2026-12-18
 related: [MODULE_MAP.md, DATA_FLOW.md, ARCHITECTURE.md, UI_IMPLEMENTATION.md]
 ---
 
@@ -23,15 +23,15 @@ related: [MODULE_MAP.md, DATA_FLOW.md, ARCHITECTURE.md, UI_IMPLEMENTATION.md]
   主窗首帧完成便关闭图标，不额外等待设备连接。调度与中止清理见
   [启动与组合根](ARCHITECTURE.md#启动与组合根)。构建
   Home、三个业务宿主页、Tasks、Settings 六个物理页面。主左栏直接登记下表中的八个业务功能，
-  加上首页、任务和设置共十一个一级入口。宽屏显示完整菜单，窄屏显示图标栏并可打开覆盖菜单。
+  加上首页、任务和设置共十一个一级入口。宽窗默认展开，窄窗默认显示图标栏。
+  三横线切换图标与图文，展开时正文同步收窄。顶部按钮隐藏或恢复整列，当前页面与会话保持不变。
   MainFrame 中宿主和面板的 Pivot/ComboBox 均保持隐藏；独立宿主仍保留原导航接口。复杂功能按路由、
   设备和代次懒创建；ADB 在后台检测执行环境，服务可用即按设置开始设备发现，测速继续异步完成。
   设置页的 ADB 维护区展示适用范围、支持重新检测并固定本地 ADB 客户端，执行方式用三选一模式
   选择（只影响本次运行），详见
-  [ADB 自动适配](../guides/ADB_FAST.md)。返回按钮使用 MainFrame 的语义历史，
-  因而同一物理宿主页内的功能入口也逐级返回。缺少设备时保留目标功能空态，通过全局栏选择；
-  展开页内设备列表不切换页面，也不添加导航历史。
-- **外观设置**：侧栏主题入口与设置页同步并持久化，不改变当前页面、设备会话或导航历史；
+  [ADB 自动适配](../guides/ADB_FAST.md)。缺少设备时保留目标功能空态，通过全局栏选择。
+  展开页内设备列表不切换页面。
+- **外观设置**：侧栏主题入口与设置页同步并持久化，不改变当前页面或设备会话。
   “跟随系统”在设置页选择。
   语言和显示缩放保存后重启生效；翻译器随本次应用存活，不通过重建正在持有设备任务的页面即时切换。
   设置选项、资源生成方式和平台限制见 [构建与运行](../guides/BUILD_AND_RUN.md#启动)。
@@ -77,7 +77,7 @@ Settings 中的 About 随 SettingsPage 创建，不属于 Workspace 路由。
 旧入口作为兼容别名保留，不新增可见页签或复制功能会话：`devices/remote`、`devices/remote-control → devices/overview`；
 `apps/packages → apps/manager`；`apps/diagnostics`、`apps/monkey → apps/overview`；
 `system/settings`、`system/device`、`system/connectivity → system/overview`。
-排队激活和返回历史使用解析后的正式路由。
+排队激活和当前导航位置使用解析后的正式路由。
 
 ### 系统工具中的 Intent 调试
 

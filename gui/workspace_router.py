@@ -1,4 +1,4 @@
-"""工作区导航目录、兼容入口、返回历史及一次性路由提交。"""
+"""工作区导航目录、兼容入口与一次性路由提交。"""
 
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ def single_selection(host: WorkspaceFeatureHost | None) -> bool:
 
 
 def stable_workspace_route(route: WorkspaceRoute) -> WorkspaceRoute:
-    """返回可进入历史的稳定位置，排除一次性激活参数。"""
+    """返回当前页面的稳定位置，排除一次性激活参数。"""
 
     return WorkspaceRoute(route.section, route.feature, route.device_id)
 
@@ -75,88 +75,18 @@ def navigation_location_for_page(
     return str(route_key) or None
 
 
-def commit_navigation_location(
-    frame: MainFrame,
-    location: str | WorkspaceRoute | None,
-    *,
-    record_history: bool,
-) -> None:
-    """原子提交当前语义位置，并维护去重的应用级返回栈。"""
-
-    if isinstance(location, WorkspaceRoute):
-        location = stable_workspace_route(location)
-    current = getattr(frame, "_current_navigation_location", None)
-    if location is None or location == current:
-        update_navigation_back_button(frame)
-        return
-    history = getattr(frame, "_navigation_history", None)
-    if history is None:
-        history = []
-        frame._navigation_history = history
-    if record_history and current is not None:
-        if not history or history[-1] != current:
-            history.append(current)
-            del history[:-100]
-    frame._current_navigation_location = location
-    update_navigation_back_button(frame)
-
-
-def update_navigation_back_button(frame: MainFrame) -> None:
-    navigation = getattr(frame, "navigationInterface", None)
-    if navigation is None:
-        return
-    can_go_back = bool(getattr(frame, "_navigation_history", ()))
-    navigation.panel.returnButton.setEnabled(can_go_back)
-
-
-def navigate_to_location(frame: MainFrame, location: str | WorkspaceRoute) -> bool:
-    """在不产生新历史项的前提下恢复一个语义位置。"""
-
-    if isinstance(location, WorkspaceRoute):
-        return frame._open_workspace_feature(
-            location.section,
-            location.feature,
-            device_id=location.device_id,
-            _record_history=False,
-        )
-    for index in range(frame.stackedWidget.count()):
-        page = frame.stackedWidget.widget(index)
-        if page is not None and page.objectName() == location:
-            frame.switchTo(page, _record_history=False, _target_location=location)
-            return True
-    return False
-
-
-def navigate_back(frame: MainFrame, *_args) -> None:
-    """返回上一个功能入口；设备弹层不改变页面或返回历史。"""
-
-    frame._navigation_reopen_after_collapse = False
-    frame._navigation_reopen_requires_wide = False
-    frame._collapse_navigation_menu_after_switch()
-    history = getattr(frame, "_navigation_history", [])
-    if not history:
-        frame._update_navigation_back_button()
-        return
-    target = history.pop()
-    if not frame._navigate_to_location(target):
-        history.append(target)
-    frame._update_navigation_back_button()
-
-
 def on_workspace_route_changed(frame: MainFrame, route: WorkspaceRoute) -> None:
     page = getattr(frame, "_workspace_pages", {}).get(route.section)
     if page is frame.stackedWidget.currentWidget():
-        if frame._stable_workspace_route(route) != frame._current_navigation_location:
+        stable_route = stable_workspace_route(route)
+        if stable_route != frame._current_navigation_location:
             frame._task_feedback.dismiss()
         location = (route.section, route.feature)
         if location != getattr(frame, "_device_popup_location", None):
             frame._global_device_bar.dismiss_popups()
             frame._device_popup_location = location
         if not getattr(frame, "_workspace_navigation_in_progress", False):
-            frame._commit_navigation_location(
-                route,
-                record_history=False,
-            )
+            frame._current_navigation_location = stable_route
         frame._sync_workspace_navigation_selection(route)
     frame._request_side_panel_reflow(frame, ReflowReason.EXPLICIT)
 
@@ -199,7 +129,6 @@ def on_nav_requested(frame: MainFrame, key: str | WorkspaceRoute) -> None:
 
 def open_workspace_feature_now(
     frame: MainFrame, section: str, feature: str, *, device_id: str, payload,
-    _record_history: bool,
 ) -> bool:
     """在现有准入和代次规则下打开路由，不把业务执行推迟到动画结束。"""
 
@@ -233,15 +162,5 @@ def open_workspace_feature_now(
             f"Unknown workspace route: {section}/{feature}",
         )
         return False
-    stable_route = stable_workspace_route(page.current_route)
-    commit_navigation_location(
-        frame,
-        stable_route,
-        record_history=_record_history,
-    )
-    frame.switchTo(
-        page,
-        _record_history=False,
-        _target_location=stable_route,
-    )
+    frame.switchTo(page, _target_location=stable_workspace_route(page.current_route))
     return opened

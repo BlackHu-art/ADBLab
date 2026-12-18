@@ -158,7 +158,7 @@ def test_x11_sidebar_preserves_main_navigation_window_hierarchy(
         assert main_frame.stackedWidget.currentWidget() is main_frame._workspace_pages["apps"]
         assert panel.currentItem().property("routeKey") == "appsPage"
         QTest.mouseClick(panel.menuButton, Qt.MouseButton.LeftButton)
-        _wait(qt_application, lambda: panel.displayMode == NavigationDisplayMode.MENU)
+        _wait(qt_application, lambda: panel.displayMode == NavigationDisplayMode.EXPAND)
         assert entry.toolbar.isVisible()
     finally:
         dock.close()

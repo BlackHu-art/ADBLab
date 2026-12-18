@@ -108,7 +108,7 @@ def test_no_device_payload_survives_until_first_real_session_activation(
     assert host.registry.keys() == ()
 
     page.deactivate()
-    # 模拟 MainFrame 从历史恢复同一稳定位置；该路由不携带一次性参数。
+    # 模拟 MainFrame 重新打开同一稳定位置；该路由不携带一次性参数。
     assert page.open_route(WorkspaceRoute("apps", "manager")) is True
     assert host.pending_route == WorkspaceRoute("apps", "manager", payload=payload)
     host.set_device_context(["device-1"], ["device-1"])

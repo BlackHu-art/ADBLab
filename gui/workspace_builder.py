@@ -467,7 +467,7 @@ def _install_navigation(frame: MainFrame) -> None:
         panel.history.emptyChanged.disconnect(panel.returnButton.setDisabled)
     except (RuntimeError, TypeError):
         pass
-    panel.returnButton.clicked.connect(frame._navigate_back)
+    panel.returnButton.clicked.connect(frame._toggle_sidebar_visibility)
     panel.expandAni.stateChanged.connect(frame._on_navigation_transition_state_changed)
     panel.expandAni.finished.connect(frame._on_navigation_animation_finished)
     frame.navigationInterface.setUpdateIndicatorPosOnCollapseFinished(True)
@@ -490,7 +490,6 @@ def _bind_workspace(frame: MainFrame) -> None:
         frame._current_navigation_location = frame._navigation_location_for_page(
             current
         )
-    frame._update_navigation_back_button()
     frame.left_panel.device_discovery_state_changed.connect(frame._sync_device_context)
     frame.left_panel.responsive_layout_settled.connect(
         frame._on_side_panel_responsive_layout_settled

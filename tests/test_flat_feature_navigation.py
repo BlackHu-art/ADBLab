@@ -175,12 +175,12 @@ def test_device_workbench_selection_commits_once_through_device_manager(frame):
     assert changes.count() == 1
 
 
-def test_package_alias_and_semantic_back_restore_manager(frame, qt_application):
+def test_package_alias_and_explicit_navigation_restore_manager(frame, qt_application):
     assert frame._open_workspace_feature("apps", "packages")
     assert frame._apps_page.current_route.feature == "manager"
     frame.navigationInterface.widget("appsPage").click()
     assert frame._apps_page.current_route.feature == "overview"
-    frame.navigationInterface.panel.returnButton.click()
+    frame.navigationInterface.widget("appManagerPage").click()
     qt_application.processEvents()
     assert frame._apps_page.current_route.feature == "manager"
     assert frame.navigationInterface.panel.currentItem() is (

@@ -357,7 +357,7 @@ def test_main_window_theme_switch_preserves_route_session_and_persists_choice(
             and panel.expandAni.state() == QAbstractAnimation.State.Stopped,
         )
         location = frame._current_navigation_location
-        history = list(frame._navigation_history)
+        toggle = panel.returnButton
         selected = panel.currentItem()
         host = frame._workspace_feature_hosts["apps"]
         session = host.stack.currentWidget()
@@ -385,7 +385,7 @@ def test_main_window_theme_switch_preserves_route_session_and_persists_choice(
                 frame._settings_page.THEME_LABELS[theme]
             )
             assert frame._current_navigation_location == location
-            assert frame._navigation_history == history
+            assert toggle.isVisible() and toggle.accessibleName() == tr("收起侧栏")
             assert panel.currentItem() is selected
             assert host.stack.currentWidget() is session
     finally:

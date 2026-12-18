@@ -4,6 +4,7 @@ import gc
 import os
 import sys
 import warnings
+from contextlib import contextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -276,6 +277,12 @@ def test_main_title_bar_shows_brand_with_live_font_and_window_metadata(
             assert title.height() >= title.fontMetrics().height()
             assert bar.rect().contains(title.geometry())
             assert bar.canDrag(title.geometry().center())
+            toggle = frame.navigationInterface.panel.returnButton
+            assert bar.height() == max(toggle.height(), title.fontMetrics().height() + 4)
+            if bar.height() == toggle.height():
+                title_y = title.mapTo(frame, title.rect().center()).y()
+                toggle_y = toggle.mapTo(frame, toggle.rect().center()).y()
+                assert abs(title_y - toggle_y) <= 2
             assert title.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             for next_theme in ("Dark", "Light"):
                 BaseStyles.switch_theme(next_theme)
@@ -1022,63 +1029,8 @@ def test_programmatic_workspace_route_selects_native_navigation_item(qt_applicat
         frame.close()
 
 
-def test_navigation_history_restores_workspace_child_and_lifecycle(qt_application):
-    """返回业务宿主页时须恢复功能入口选中态并重新激活当前会话。"""
-
-    frame = build_main_frame()
-    try:
-        frame.show()
-        assert frame._open_workspace_feature("apps", "packages") is True
-        assert frame._apps_page._active is True
-
-        frame._on_nav_requested("tasks")
-        assert frame._apps_page._active is False
-
-        frame.navigationInterface.panel.returnButton.click()
-        wait_until(
-            qt_application,
-            lambda: frame.stackedWidget.currentWidget() is frame._apps_page,
-        )
-
-        assert frame.stackedWidget.currentWidget() is frame._apps_page
-        assert frame._apps_page._active is True
-        assert frame._apps_page.current_route.feature == "manager"
-        assert frame.navigationInterface.panel.currentItem().property(
-            "routeKey"
-        ) == frame._workspace_navigation_keys[("apps", "manager")]
-        assert frame._workspace_feature_hosts["apps"].feature_selector.isHidden()
-    finally:
-        frame._unbind_window_screen()
-        frame._close_ready = True
-        frame.close()
-
-
-def test_navigation_history_tracks_workspace_leaves_on_same_physical_page(
-    qt_application,
-):
-    """同一业务宿主页内切换功能后，返回应逐个恢复逻辑入口。"""
-
-    frame = build_main_frame()
-    try:
-        frame.show()
-        assert frame._open_workspace_feature("apps", "packages")
-        assert frame._open_workspace_feature("apps", "monkey")
-
-        frame.navigationInterface.panel.returnButton.click()
-        assert frame._apps_page.current_route.feature == "manager"
-        assert frame.stackedWidget.currentWidget() is frame._apps_page
-
-        frame.navigationInterface.panel.returnButton.click()
-        assert frame.stackedWidget.currentWidget() is frame._home_page
-        assert frame.navigationInterface.panel.returnButton.isEnabled() is False
-    finally:
-        frame._unbind_window_screen()
-        frame._close_ready = True
-        frame.close()
-
-
-def test_inline_device_selector_preserves_history_and_ignores_ambiguous_resume(qt_application):
-    """页内设备选择不改变历史，多选和隐藏宿主信号不能夺走待打开意图。"""
+def test_inline_device_selector_preserves_route_and_ignores_ambiguous_resume(qt_application):
+    """页内设备选择不改变当前路由，多选和隐藏宿主信号不能夺走待打开意图。"""
 
     frame = build_main_frame()
     try:
@@ -1087,13 +1039,13 @@ def test_inline_device_selector_preserves_history_and_ignores_ambiguous_resume(q
         host = frame._workspace_feature_hosts["apps"]
         pending = host.pending_route
         assert pending is not None
-        history = tuple(frame._navigation_history)
+        location = frame._current_navigation_location
         frame._global_device_bar.open_picker()
         assert frame._global_device_bar._picker is not None
         assert frame._global_device_bar.is_selector_expanded
         assert not frame._global_device_bar._picker.isWindow()
         assert frame.stackedWidget.currentWidget() is frame._apps_page
-        assert tuple(frame._navigation_history) == history
+        assert frame._current_navigation_location == location
 
         frame._on_devices_updated(["device-1", "device-2"])
         # 多选快照从设备列表广播；当前 manager 的展开列表本身只允许单选。
@@ -1102,12 +1054,12 @@ def test_inline_device_selector_preserves_history_and_ignores_ambiguous_resume(q
         assert host.pending_route == pending
         assert host.stack.currentWidget() is host.no_device_page
         assert frame.stackedWidget.currentWidget() is frame._apps_page
-        assert tuple(frame._navigation_history) == history
+        assert frame._current_navigation_location == location
 
         frame._on_nav_requested("tasks")
         assert not frame._global_device_bar.is_selector_expanded
         assert host.pending_route == pending
-        frame.navigationInterface.panel.returnButton.click()
+        frame.navigationInterface.widget("appManagerPage").click()
         assert frame.stackedWidget.currentWidget() is frame._apps_page
         assert frame._apps_page.current_route.feature == "manager"
         assert host.pending_route == pending
@@ -1124,7 +1076,7 @@ def test_inline_device_selector_preserves_history_and_ignores_ambiguous_resume(q
             "device-1",
         )
 
-        frame.navigationInterface.panel.returnButton.click()
+        frame.navigationInterface.widget("homePage").click()
         assert frame.stackedWidget.currentWidget() is frame._home_page
     finally:
         frame._unbind_window_screen()
@@ -1662,7 +1614,7 @@ def test_screenshot_batch_preserves_pending_device_route(qt_application, tmp_pat
         frame._global_device_bar.open_picker()
         assert frame._global_device_bar._picker is not None
         current_route = frame._system_page.current_route
-        history = tuple(frame._navigation_history)
+        location = frame._current_navigation_location
 
         frame._on_screenshot_batch_ready([str(image_path)])
 
@@ -1670,7 +1622,7 @@ def test_screenshot_batch_preserves_pending_device_route(qt_application, tmp_pat
         assert host.stack.currentWidget() is host.no_device_page
         assert frame.stackedWidget.currentWidget() is frame._system_page
         assert frame._system_page.current_route == current_route
-        assert tuple(frame._navigation_history) == history
+        assert frame._current_navigation_location == location
         assert current_route.section == "system"
         assert current_route.feature == "logcat"
     finally:
@@ -1693,323 +1645,210 @@ def test_settings_contains_inline_about_panel(qt_application):
         frame.close()
 
 
-def test_navigation_route_click_collapses_menu_during_expand_animation(qt_application):
-    """窄窗菜单尚在展开时切页，也必须收起覆盖层并保留目标页面。"""
-
-    frame = build_main_frame(
-        screen_adapter=_FakeScreenAdapter(_FakeScreen("large", QSize(1600, 1000)))
-    )
-    try:
-        frame.show()
-        qt_application.processEvents()
-        frame.resize(860, 640)
-        wait_until(
-            qt_application,
-            lambda: frame.navigationInterface.panel.displayMode
-            == NavigationDisplayMode.COMPACT,
-        )
-        assert frame.width() == 860
-        panel = frame.navigationInterface.panel
-        assert panel.displayMode == NavigationDisplayMode.COMPACT
-
-        panel.menuButton.click()
-        assert panel.displayMode == NavigationDisplayMode.MENU
-        assert panel.expandAni.state() == QAbstractAnimation.State.Running
-
-        frame.navigationInterface.widget(frame._tasks_page.objectName()).click()
-
-        assert frame.stackedWidget.currentWidget() is frame._tasks_page
-        assert panel.currentItem().property("routeKey") == frame._tasks_page.objectName()
-        wait_until(
-            qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.COMPACT and panel.width() == 48,
-        )
-        assert panel.parentWidget() is frame.navigationInterface
-    finally:
-        frame._unbind_window_screen()
-        frame._close_ready = True
-        frame.close()
-
-
-def test_navigation_back_closes_narrow_overlay_menu(qt_application):
-    """覆盖菜单打开时返回，菜单与页面必须在同一交互内一起恢复。"""
-
+@contextmanager
+def _sidebar_window(width=900):
+    """每个场景使用独立主窗，退出时解除屏幕监听并关闭窗口。"""
     settings = _MainFrameSettings()
-    settings.values.update(window_width=900, window_height=600)
+    settings.values.update(window_width=width, window_height=600)
     frame = build_main_frame(
         screen_adapter=_FakeScreenAdapter(_FakeScreen("large", QSize(1920, 1080))),
         settings=settings,
     )
     try:
         frame.show()
-        assert frame._open_workspace_feature("apps", "packages")
-        frame._on_nav_requested("tasks")
-        panel = frame.navigationInterface.panel
-        panel.menuButton.click()
-        assert panel.displayMode == NavigationDisplayMode.MENU
+        yield frame
+    finally:
+        frame._unbind_window_screen()
+        frame._close_ready = True
+        frame.close()
 
-        panel.returnButton.click()
-        wait_until(
-            qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.COMPACT,
-        )
+
+def _check_sidebar_visibility(frame, qt_application):
+    """隐藏和恢复整列时，当前页、选中项和原有占宽都应保留。"""
+    navigation = frame.navigationInterface
+    panel = navigation.panel
+    toggle = panel.returnButton
+    page = frame.stackedWidget.currentWidget()
+    item = panel.currentItem()
+    mode, width = panel.displayMode, navigation.width()
+    center = toggle.mapTo(frame, toggle.rect().center())
+    assert frame.childAt(center) is toggle
+    assert toggle.accessibleName() == toggle.toolTip() == "收起侧栏"
+    icon = toggle.icon().pixmap(32, 32).toImage()
+
+    QTest.mouseClick(toggle, Qt.MouseButton.LeftButton)
+    wait_until(qt_application, lambda: frame._content_surface.x() == 0)
+    assert frame._content_surface.width() == frame.width()
+    assert not navigation.isVisible() and not panel.isVisible() and not panel.menuButton.isVisible()
+    assert frame.childAt(center) is toggle
+    assert toggle.accessibleName() == toggle.toolTip() == "展开侧栏"
+    assert toggle.icon().pixmap(32, 32).toImage() != icon
+    assert frame.stackedWidget.currentWidget() is page and panel.currentItem() is item
+
+    QTest.keyClick(toggle, Qt.Key.Key_Space)
+    wait_until(qt_application, lambda: (
+        panel.isVisible() and panel.displayMode == mode and frame._content_surface.x() == width
+        and panel.expandAni.state() == QAbstractAnimation.State.Stopped
+    ))
+    assert panel.menuButton.isVisible() and frame.childAt(center) is toggle
+    assert toggle.accessibleName() == toggle.toolTip() == "收起侧栏"
+    assert frame.stackedWidget.currentWidget() is page and panel.currentItem() is item
+
+
+def test_title_button_hides_whole_sidebar_without_changing_page(qt_application):
+    """顶部开关与三横线分开，切换显隐不能回退到上一功能。"""
+    with _sidebar_window() as frame:
+        nav = frame.navigationInterface
+        panel = nav.panel
+        toggle = panel.returnButton
+        assert toggle.mapTo(frame, toggle.rect().center()).y() < frame.titleBar.height()
+        assert panel.menuButton.mapTo(frame, QPoint()).y() >= frame.titleBar.height()
+        assert frame._open_workspace_feature("apps", "packages")
+        assert frame._open_workspace_feature("apps", "monkey")
+        QTest.mouseClick(toggle, Qt.MouseButton.RightButton)
+        assert nav.isVisible() and panel.displayMode == NavigationDisplayMode.COMPACT
+        _check_sidebar_visibility(frame, qt_application)
         assert frame.stackedWidget.currentWidget() is frame._apps_page
+        assert frame._apps_page.current_route.feature == "overview"
+        assert panel.currentItem() is nav.widget("appsPage")
+        nav.widget("appManagerPage").click()
         assert frame._apps_page.current_route.feature == "manager"
-    finally:
-        frame._unbind_window_screen()
-        frame._close_ready = True
-        frame.close()
+        nav.widget("homePage").click()
+        assert frame.stackedWidget.currentWidget() is frame._home_page and toggle.isEnabled()
 
 
-def test_navigation_menu_resize_to_wide_settles_as_persistent_sidebar(
-    qt_application,
-):
-    """覆盖菜单跨越宽屏断点后必须重新归位为常驻左栏。"""
-
-    settings = _MainFrameSettings()
-    settings.values.update(window_width=900, window_height=600)
-    frame = build_main_frame(
-        screen_adapter=_FakeScreenAdapter(_FakeScreen("large", QSize(1920, 1080))),
-        settings=settings,
-    )
-    try:
-        frame.show()
-        panel = frame.navigationInterface.panel
-        panel.menuButton.click()
-        assert panel.displayMode == NavigationDisplayMode.MENU
-
-        frame.resize(1120, 640)
-        wait_until(
-            qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.EXPAND,
-        )
-        assert panel.parentWidget() is frame.navigationInterface
-        assert panel.width() == panel.expandWidth == 220
-        assert frame._navigation_wide_state is True
-    finally:
-        frame._unbind_window_screen()
-        frame._close_ready = True
-        frame.close()
-
-
-def test_compact_navigation_exposes_flat_routes_without_tree_flyouts(
-    qt_application,
-):
-    """窄栏只保留一级入口，点击功能时不再创建树形 Flyout。"""
-
-    settings = _MainFrameSettings()
-    settings.values.update(window_width=900, window_height=600)
-    frame = build_main_frame(
-        screen_adapter=_FakeScreenAdapter(_FakeScreen("large", QSize(1920, 1080))),
-        settings=settings,
-    )
-    try:
-        frame.show()
-        panel = frame.navigationInterface.panel
-        wait_until(
-            qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.COMPACT,
-        )
-        assert panel.width() == 48
-        visible_items = 0
-        for route_key in frame._workspace_navigation_keys.values():
-            item = frame.navigationInterface.widget(route_key)
-            visible = item.visibleRegion().boundingRect()
-            if visible.isEmpty():
-                continue
-            visible_items += 1
-            left = item.mapTo(panel, visible.topLeft()).x()
-            right = item.mapTo(panel, visible.bottomRight()).x()
-            assert 0 <= left <= right < panel.width()
-        assert visible_items > 0
-
-        route = frame.navigationInterface.widget(frame._apps_page.objectName())
-        assert route.treeParent is None
-        assert not route.property("parentRouteKey")
-        route.click()
-        frame.navigationInterface.widget(
-            frame._workspace_navigation_keys[("apps", "media")]
-        ).click()
-        assert frame._apps_page.current_route.feature == "media"
-
-        panel.menuButton.click()
-        assert panel.displayMode == NavigationDisplayMode.MENU
-        frame.navigationInterface.widget(frame._system_page.objectName()).click()
-        wait_until(
-            qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.COMPACT,
-        )
-        frame.navigationInterface.widget(
-            frame._workspace_navigation_keys[("system", "performance")]
-        ).click()
-        assert frame._system_page.current_route.feature == "performance"
-    finally:
-        frame._unbind_window_screen()
-        frame._close_ready = True
-        frame.close()
-
-
-def test_workspace_navigation_animation_keeps_flat_item_geometry_inside_panel(
-    qt_application,
-):
-    """菜单动画期间切换一级入口后，控件不得溢出导航面板。"""
-
-    settings = _MainFrameSettings()
-    settings.values.update(window_width=900, window_height=600)
-    frame = build_main_frame(
-        screen_adapter=_FakeScreenAdapter(_FakeScreen("large", QSize(1920, 1080))),
-        settings=settings,
-    )
-    try:
-        frame.show()
+def test_navigation_route_click_keeps_sidebar_during_expand_animation(qt_application):
+    """展开中切到任务页，显隐侧栏不能重启已离开的业务页。"""
+    with _sidebar_window() as frame:
+        nav = frame.navigationInterface
+        panel = nav.panel
         assert frame._open_workspace_feature("apps", "packages")
-        panel = frame.navigationInterface.panel
-        panel.menuButton.click()
-        media_key = frame._workspace_navigation_keys[("apps", "media")]
-        frame.navigationInterface.widget(media_key).click()
+        assert frame._apps_page._active
+        QTest.mouseClick(panel.menuButton, Qt.MouseButton.LeftButton)
+        assert panel.expandAni.state() == QAbstractAnimation.State.Running
+        nav.widget("tasksPage").click()
+        assert frame.stackedWidget.currentWidget() is frame._tasks_page
+        assert panel.currentItem() is nav.widget("tasksPage")
         wait_until(
-            qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.COMPACT,
+            qt_application, lambda: panel.expandAni.state() == QAbstractAnimation.State.Stopped,
         )
-        current = frame.navigationInterface.widget(media_key)
-        assert panel.currentItem() is current
-        assert current.treeParent is None
-        assert current.width() <= panel.expandWidth
+        assert panel.displayMode == NavigationDisplayMode.EXPAND
+        assert frame._content_surface.x() == panel.width() == panel.expandWidth
+        assert not frame._apps_page._active
+        _check_sidebar_visibility(frame, qt_application)
+        assert not frame._apps_page._active
+        assert frame._apps_page.current_route.feature == "manager"
+        nav.widget("appManagerPage").click()
+        wait_until(qt_application, lambda: frame.stackedWidget.currentWidget() is frame._apps_page)
+        assert frame._apps_page._active and frame._apps_page.current_route.feature == "manager"
+        assert panel.currentItem() is nav.widget("appManagerPage")
+        assert frame._workspace_feature_hosts["apps"].feature_selector.isHidden()
+
+
+def test_narrow_navigation_pushes_content_and_reveals_the_active_flat_route(qt_application):
+    """正文右缘不动，跨过宽窗断点后仍保留手动展开的侧栏。"""
+    with _sidebar_window() as frame:
+        nav = frame.navigationInterface
+        panel = nav.panel
+        assert frame._open_workspace_feature("apps", "packages")
+        wait_for_stable_geometry(qt_application, frame._apps_page)
+        page_width = frame._apps_page.width()
+        assert panel.displayMode == NavigationDisplayMode.COMPACT
+        compact_width = panel.width()
         panel.menuButton.click()
-        wait_until(
-            qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.MENU,
-        )
-        assert current.isVisibleTo(panel)
-        assert current.rect().right() < panel.expandWidth
-    finally:
-        frame._unbind_window_screen()
-        frame._close_ready = True
-        frame.close()
+        assert frame.width() == 900
+        for index, width in enumerate((900, 1120, 900)):
+            if index:
+                frame.resize(width, 640)
+            wait_until(qt_application, lambda: (
+                panel.expandAni.state() == QAbstractAnimation.State.Stopped
+                and frame._content_surface.x() == panel.expandWidth
+            ))
+            assert panel.displayMode == NavigationDisplayMode.EXPAND and panel.parentWidget() is nav
+            assert panel.width() == panel.expandWidth == 152
+            assert frame.width() == width
+            assert frame._content_surface.width() == width - panel.width()
+            assert nav.widget("appManagerPage").isVisibleTo(panel)
+            if width == 900:
+                assert frame._apps_page.width() == page_width - (panel.width() - compact_width)
+
+
+def test_compact_navigation_exposes_flat_routes_without_tree_flyouts(qt_application):
+    """图标栏入口不溢出，收窄和展开时均可切换功能。"""
+    with _sidebar_window() as frame:
+        nav = frame.navigationInterface
+        panel = nav.panel
+        wait_until(qt_application, lambda: panel.displayMode == NavigationDisplayMode.COMPACT)
+        assert nav.width() == panel.width() == 42
+        assert panel.returnButton.width() == panel.menuButton.width() == 40
+        assert panel.returnButton.mapTo(frame, QPoint()).x() == 1
+        items = [nav.widget(key) for key in frame._workspace_navigation_keys.values()]
+        visible = [item for item in items if not item.visibleRegion().isEmpty()]
+        assert visible
+        for item in visible:
+            rect = item.visibleRegion().boundingRect()
+            assert 0 <= item.mapTo(panel, rect.topLeft()).x()
+            assert item.mapTo(panel, rect.bottomRight()).x() < panel.width()
+        assert not nav.widget("appsPage").property("parentRouteKey")
+        nav.widget("appsPage").click()
+        nav.widget("screenshotsPage").click()
+        assert frame._apps_page.current_route.feature == "media"
+        panel.menuButton.click()
+        nav.widget("systemPage").click()
+        wait_until(qt_application, lambda: panel.width() == panel.expandWidth)
+        nav.widget("performancePage").click()
+        assert frame._system_page.current_route.feature == "performance"
 
 
 def test_navigation_hamburger_replays_click_received_during_collapse(qt_application):
-    """收起动画中的第二次点击不能被 NavigationPanel 静默丢弃。"""
+    """展开时切页再快速收放，保留最后一次点击和选中项的位置。"""
+    with _sidebar_window() as frame:
+        nav = frame.navigationInterface
+        panel = nav.panel
+        assert frame._open_workspace_feature("apps", "packages")
+        current = nav.widget("screenshotsPage")
+        panel.menuButton.click()
+        current.click()
+        assert panel.displayMode == NavigationDisplayMode.EXPAND
+        panel.menuButton.click()
+        wait_until(qt_application, lambda: panel.displayMode == NavigationDisplayMode.COMPACT)
+        assert panel.currentItem() is current and current.width() <= panel.expandWidth
 
-    settings = _MainFrameSettings()
-    settings.values.update(window_width=900, window_height=600)
-    frame = build_main_frame(
-        screen_adapter=_FakeScreenAdapter(_FakeScreen("large", QSize(1920, 1080))),
-        settings=settings,
-    )
-    try:
-        frame.show()
-        panel = frame.navigationInterface.panel
         panel.menuButton.click()
         panel.menuButton.click()
         assert panel.expandAni.state() == QAbstractAnimation.State.Running
         panel.menuButton.click()
-
-        wait_until(
-            qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.MENU
-            and panel.expandAni.state() != QAbstractAnimation.State.Running,
-        )
-    finally:
-        frame._unbind_window_screen()
-        frame._close_ready = True
-        frame.close()
+        wait_until(qt_application, lambda: (
+            panel.displayMode == NavigationDisplayMode.EXPAND
+            and panel.expandAni.state() == QAbstractAnimation.State.Stopped
+        ))
+        assert panel.currentItem() is current and current.isVisibleTo(panel)
+        assert current.rect().right() < panel.expandWidth
 
 
-def test_wide_workspace_opens_native_navigation_and_reveals_active_route(
-    qt_application,
-):
-    """桌面宽度直接展示左栏；切入业务页后当前入口必须可见。"""
-
-    settings = _MainFrameSettings()
-    settings.values.update(window_width=1120, window_height=640)
-    frame = build_main_frame(
-        screen_adapter=_FakeScreenAdapter(_FakeScreen("large", QSize(1920, 1080))),
-        settings=settings,
-    )
-    try:
-        frame.show()
-        panel = frame.navigationInterface.panel
-        wait_until(
-            qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.EXPAND,
-        )
-
-        assert frame._open_workspace_feature("apps", "packages") is True
-        current = frame.navigationInterface.widget(
-            frame._workspace_navigation_keys[("apps", "manager")]
-        )
-        assert current.isVisibleTo(panel.scrollArea.viewport())
-        assert current.treeParent is None
-        assert panel.currentItem() is current
-    finally:
-        frame._unbind_window_screen()
-        frame._close_ready = True
-        frame.close()
-
-
-def test_narrow_navigation_overlay_reveals_the_active_flat_route(qt_application):
-    """窄窗菜单不得挤压内容，打开后应直接露出当前一级入口。"""
-
-    settings = _MainFrameSettings()
-    settings.values.update(window_width=900, window_height=600)
-    frame = build_main_frame(
-        screen_adapter=_FakeScreenAdapter(_FakeScreen("large", QSize(1920, 1080))),
-        settings=settings,
-    )
-    try:
-        frame.show()
-        assert frame._open_workspace_feature("apps", "packages") is True
-        panel = frame.navigationInterface.panel
-        assert panel.displayMode == NavigationDisplayMode.COMPACT
-        page_width = frame._apps_page.width()
-
-        panel.menuButton.click()
-        assert panel.displayMode == NavigationDisplayMode.MENU
-        assert frame.navigationInterface.widget(
-            frame._workspace_navigation_keys[("apps", "manager")]
-        ).isVisibleTo(panel)
-        assert frame._apps_page.width() == page_width
-    finally:
-        frame._unbind_window_screen()
-        frame._close_ready = True
-        frame.close()
-
-
-def test_workspace_navigation_has_nine_flat_features_and_three_persistent_pages(qt_application):
-    """业务功能与三个常驻页均为一级入口，六个物理页面继续复用。"""
-
-    settings = _MainFrameSettings()
-    settings.values.update(window_width=1120, window_height=640)
-    frame = build_main_frame(
-        screen_adapter=_FakeScreenAdapter(_FakeScreen("large", QSize(1920, 1080))),
-        settings=settings,
-    )
-    try:
-        frame.show()
-        panel = frame.navigationInterface.panel
-        wait_until(
-            qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.EXPAND,
-        )
+def test_wide_workspace_opens_native_navigation_and_reveals_active_route(qt_application):
+    """宽窗初始展开，投屏归入设备列表，所有入口仍为一级路由。"""
+    with _sidebar_window(1120) as frame:
+        nav = frame.navigationInterface
+        panel = nav.panel
+        assert panel.displayMode == NavigationDisplayMode.EXPAND
         assert len(frame._workspace_navigation_page_keys) == 3
-        assert len(frame._workspace_navigation_keys) == 9
-        route_keys = tuple(frame._workspace_navigation_keys.values()) + tuple(
-            page.objectName() for page in (
-                frame._home_page, frame._tasks_page, frame._settings_page
-            )
-        )
-        assert len(set(route_keys)) == 12
+        assert set(frame._workspace_navigation_keys) == {
+            ("devices", "overview"), ("devices", "files"), ("apps", "manager"),
+            ("apps", "overview"), ("apps", "media"), ("system", "overview"),
+            ("system", "logcat"), ("system", "performance"),
+        }
+        keys = [*frame._workspace_navigation_keys.values(), "homePage", "tasksPage", "settingsPage"]
+        assert len(set(keys)) == len(keys) == 11
         assert frame.stackedWidget.count() == 6
-        for route_key in route_keys:
-            item = frame.navigationInterface.widget(route_key)
-            assert item is not None
-            assert item.isSelectable is True
-            assert item.treeParent is None
-    finally:
-        frame._unbind_window_screen()
-        frame._close_ready = True
-        frame.close()
+        for key in keys:
+            item = nav.widget(key)
+            assert item is not None and item.isSelectable and item.treeParent is None
+        assert frame._open_workspace_feature("apps", "packages")
+        current = nav.widget("appManagerPage")
+        assert current.isVisibleTo(panel.scrollArea.viewport())
+        assert panel.currentItem() is current
+        _check_sidebar_visibility(frame, qt_application)
 
 
 def test_navigation_animation_keeps_device_transition_gate_closed_until_both_finish(

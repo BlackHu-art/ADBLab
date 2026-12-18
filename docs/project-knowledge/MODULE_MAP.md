@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-17
+last_verified: 2026-12-18
 related: [ARCHITECTURE.md, BUSINESS_FLOW.md, DEPENDENCY_MAP.md, UI_IMPLEMENTATION.md]
 ---
 
@@ -34,7 +34,7 @@ Qt worker 旧/新导入身份、依赖重绑定及新入口导入边界由
 | 入口与元数据 | CLI 分派、GUI 比例预加载、版本，以及不创建主窗口的自检；packaging 自检验证资源、翻译解码和外部工具边界 | `main.py`、`utils/app_metadata.py` | `test_gui_bootstrap.py`、`test_model_meta.py`、`test_runtime_tools.py` |
 | GUI 启动与早期诊断 | 启动图标首帧门禁、设置回写与历史加载、分阶段主窗构建、首帧交接和中止清理；独立显示进程失败时回退本地图标，诊断覆盖日志服务尚未就绪的失败 | `main.py`、`gui/startup.py`、`gui/startup_task.py`、`gui/startup_stages.py`、`gui/startup_process.py`、`gui/startup_worker.py`、`gui/widgets/startup_splash.py`、`core/startup_diagnostics.py` | `test_gui_startup.py`、`test_mainframe_startup.py`、`test_startup_process.py`、`test_startup_splash.py`、`test_startup_diagnostics.py` |
 | 界面语言 | 创建页面前安装 Qt、Fluent 与应用翻译；设置页保存语言偏好，显示文案和稳定业务值分离；静态资源模块注册 `.qm`，加载失败保留源文案并记录诊断 | `gui/i18n.py`、`gui/generated/translations_rc.py`、`resources/i18n/`、`gui/pages/fluent_pages.py` | `test_i18n.py`、`test_application_languages.py`、`test_dialog_languages.py`、`test_gui_bootstrap.py` |
-| 工作区装配与导航 | 按启动阶段创建页面、挂载路由，维护语义历史与别名 | `gui/workspace_builder.py`、`gui/workspace_router.py` | `test_mainframe_startup.py`、`test_flat_feature_navigation.py` |
+| 工作区装配与导航 | 按启动阶段创建页面、挂载路由，同步当前导航位置与路由别名 | `gui/workspace_builder.py`、`gui/workspace_router.py` | `test_mainframe_startup.py`、`test_flat_feature_navigation.py` |
 | 主窗口与顶层页面 | FluentWindow 组合根；负责页面注册、主题与屏幕适配、设备扫描、信号接线和异步关闭 | `gui/main_frame.py`、`gui/main_frame_actions.py`、`gui/pages/fluent_pages.py`、`gui/close_controller.py` | `test_main_window_layout.py`、`test_phase2_mainframe_shutdown_gate.py` |
 | 首页与工作区容器 | 首页快捷卡与设备摘要、Gallery/分类/工作区容器；完整类分别归位，旧fluent入口静态导出同一对象，设置类与其依赖替换点仍原位 | `gui/pages/home.py`、`gui/pages/workspace_containers.py`、`gui/pages/fluent_pages.py` | `test_home_workspace_module_compatibility.py`、`test_home_banner.py`、`test_page_layout.py`、`test_workspace_route_payload.py` |
 | 内嵌功能路由与会话 | WorkspaceRoute 映射、会话设备、内容宿主，以及页面的懒创建、激活、停用与释放；可选回调在会话发布前校验，异步释放要求完成信号 | `gui/pages/workspace_features.py`、`gui/features/base.py`、`gui/features/contracts.py` | `test_workspace_feature_host.py`、`test_workspace_route_payload.py`、`test_workspace_device_recovery.py`、`test_feature_contracts.py` |

@@ -38,6 +38,11 @@ def navigation_frame(qt_application, monkeypatch):
     frame.activateWindow()
     qt_application.setActiveWindow(frame)
     frame.resize(860, 640)
+    # 等待初次缩窗的自动布局完成，此后手动展开会跨页面保留。
+    wait_until(qt_application, lambda: (
+        frame.navigationInterface.panel.displayMode == NavigationDisplayMode.COMPACT
+        and frame.navigationInterface.panel.expandAni.state() == QAbstractAnimation.State.Stopped
+    ))
     yield frame
     frame._unbind_window_screen()
     frame._close_ready = True
@@ -47,10 +52,10 @@ def navigation_frame(qt_application, monkeypatch):
 
 def _open_navigation(frame, qt_application):
     panel = frame.navigationInterface.panel
-    wait_until(qt_application, lambda: panel.displayMode == NavigationDisplayMode.COMPACT)
-    QTest.mouseClick(panel.menuButton, Qt.MouseButton.LeftButton)
+    if panel.displayMode == NavigationDisplayMode.COMPACT:
+        QTest.mouseClick(panel.menuButton, Qt.MouseButton.LeftButton)
     wait_until(qt_application, lambda: (
-        panel.displayMode == NavigationDisplayMode.MENU
+        panel.displayMode == NavigationDisplayMode.EXPAND
         and panel.expandAni.state() == QAbstractAnimation.State.Stopped
     ))
     # Cocoa 工具窗的异步激活可留在上一用例；明确本次交互从已展开菜单移交焦点。
@@ -81,7 +86,7 @@ def test_mouse_navigation_does_not_paint_device_focus_frame(
         # Fluent 的树容器不消费鼠标释放，实际可点击区域是其可见 itemWidget。
         QTest.mouseClick(item.itemWidget, Qt.MouseButton.LeftButton)
         wait_until(qt_application, lambda: (
-            panel.displayMode == NavigationDisplayMode.COMPACT and panel.width() == 48
+            panel.displayMode == NavigationDisplayMode.EXPAND and panel.width() == panel.expandWidth
         ))
         QTest.mouseMove(frame, QPoint(frame.width() - 1, frame.height() - 1))
         button = frame._global_device_bar.targets_button
@@ -120,7 +125,7 @@ def test_keyboard_navigation_retains_device_focus_frame(
     assert panel.scrollArea.hasFocus()
     frame.navigationInterface.widget("appsPage").click()
     wait_until(qt_application, lambda: (
-        panel.displayMode == NavigationDisplayMode.COMPACT and panel.width() == 48
+        panel.displayMode == NavigationDisplayMode.EXPAND and panel.width() == panel.expandWidth
     ))
     button = frame._global_device_bar.targets_button
     assert button.hasFocus()

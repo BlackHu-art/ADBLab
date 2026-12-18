@@ -684,7 +684,6 @@ def test_main_frame_workspace_route_is_forwarded_without_top_level_window():
     )
     switch_to.assert_called_once_with(
         page,
-        _record_history=False,
         _target_location=WorkspaceRoute("system", "performance", "device-1"),
     )
     page.open_route.assert_called_once_with(route)

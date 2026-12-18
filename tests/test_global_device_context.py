@@ -1573,7 +1573,7 @@ def test_single_list_changes_target_without_losing_cached_page(frame, qt_applica
     frame._open_workspace_feature("apps", "probe", device_id="demo-a")
     qt_application.processEvents()
     page = host.stack.currentWidget()
-    history = tuple(frame._navigation_history)
+    location = frame._current_navigation_location
     bar.open_picker()
     picker = bar._picker
     item = picker.device_list.item(0)
@@ -1589,7 +1589,7 @@ def test_single_list_changes_target_without_losing_cached_page(frame, qt_applica
     assert host.stack.currentWidget() is page
     assert not picker.close_button.isVisible()
     assert bar.session_combo.currentData() == "demo-a"
-    assert tuple(frame._navigation_history) == history
+    assert frame._current_navigation_location == location
     frame._on_devices_updated(["demo-b"])
     assert picker.device_list.count() == 2
     assert [picker.device_list.item(index).data(Qt.ItemDataRole.UserRole)
@@ -1650,7 +1650,7 @@ def test_workspace_selection_keeps_visible_page_and_bar_geometry(
     wait_for_stable_geometry(qt_application, (frame, bar, host, page))
     assert frame.size() == QSize(window_width, 900)
     initial = (bar.height(), mapped_rect(host, frame).top(), host.current_device_id)
-    history = tuple(frame._navigation_history)
+    location = frame._current_navigation_location
     for selected in ([], ["demo-b"], ["demo-device-01"]):
         # 其他页面更新共享目标时不重定向已有会话；本页下拉切换另有回归覆盖。
         frame.left_panel._devices_tab.set_selected_devices(selected)
@@ -1658,7 +1658,7 @@ def test_workspace_selection_keeps_visible_page_and_bar_geometry(
         assert bar.isVisibleTo(frame)
         assert host.stack.currentWidget() is page
         assert (bar.height(), mapped_rect(host, frame).top(), host.current_device_id) == initial
-        assert tuple(frame._navigation_history) == history
+        assert frame._current_navigation_location == location
         if host.feature_requires_device(feature):
             assert mapped_rect(bar.session_combo, bar).top() == (
                 mapped_rect(bar.session_target, bar).top()

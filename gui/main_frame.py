@@ -91,6 +91,7 @@ from .styles.fluent import (
     refresh_fluent_widget_style,
     set_fluent_font_rule,
 )
+from .styles.icon_loader import ResourceIcon
 from .styles.theme import apply_dark_title_bar
 
 if TYPE_CHECKING:
@@ -164,8 +165,9 @@ class MainFrame(FluentWindow):
     WINDOW_SIZE_SAVE_DEBOUNCE_MS = 350
     WINDOW_SIZE_SAVE_POLL_MS = 50
     NAVIGATION_EXPAND_BREAKPOINT = 1120
+    NAVIGATION_BASE_WIDTH = 152
+    NAVIGATION_COMPACT_WIDTH = 42
     NAVIGATION_LAYOUT_DEBOUNCE_MS = 60
-    _QFLUENT_DEFAULT_EXPAND_WIDTH = 322
     _CONTENT_CORNER_RADIUS = 10
 
     def _initFrameless(self) -> None:
@@ -230,13 +232,10 @@ class MainFrame(FluentWindow):
         self._workspace_constraint_refresh_timer.timeout.connect(
             self._refresh_workspace_after_responsive_layout
         )
-        self._navigation_wide_state: bool | None = None
-        self._navigation_user_collapsed_wide = False
-        self._navigation_history: list[str | WorkspaceRoute] = []
+        # 未手动切换时由窗口宽度决定初始布局，此后以三横线的选择为准。
+        self._navigation_expanded_by_user: bool | None = None
         self._current_navigation_location: str | WorkspaceRoute | None = None
         self._workspace_navigation_in_progress = False
-        self._navigation_reopen_after_collapse = False
-        self._navigation_reopen_requires_wide = False
         self._pending_navigation_scroll_key = ""
         self._navigation_layout_timer = QTimer(self)
         self._navigation_layout_timer.setSingleShot(True)
@@ -389,6 +388,7 @@ class MainFrame(FluentWindow):
         self._request_side_panel_reflow(self, ReflowReason.EXPLICIT)
         self._startup_complete = True
         self.navigationInterface.setEnabled(True)
+        self._sidebar_toggle.setEnabled(True)
         if not self._deferred_startup:
             self._start_startup_services()
         yield WindowStartupStage.NAVIGATION
@@ -649,13 +649,29 @@ class MainFrame(FluentWindow):
         label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         label.show()
         getattr(self.titleBar, "iconLabel").hide()
+        panel = self.navigationInterface.panel
+        # 整列隐藏时开关仍需留在标题栏左侧，三横线继续由导航面板自己布局。
+        toggle = panel.returnButton
+        self._sidebar_toggle = toggle
+        panel.topLayout.removeWidget(toggle)
+        toggle.setParent(self)
+        toggle.setObjectName("sidebarVisibilityButton")
+        toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        toggle.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        toggle.installEventFilter(self)
+        toggle.show()
+        # 三段入口在动画首尾保持同一图标中线，不因展开而横跳。
+        for layout in (panel.topLayout, panel.scrollLayout, panel.bottomLayout):
+            layout.setContentsMargins(0, 0, 0, 0)
+        # 保留原生 40px 按钮及两侧各 1px 边界，外层容器和面板必须同步占宽。
+        self.navigationInterface.setFixedWidth(self.NAVIGATION_COMPACT_WIDTH)
+        panel.resize(self.NAVIGATION_COMPACT_WIDTH, panel.height())
         self._sync_title_bar_typography()
         BaseStyles.set_accent_color(accent)
         self.setMicaEffectEnabled(bool(s.get("mica_enabled", True)))
-        self.navigationInterface.setExpandWidth(220)
-        self.navigationInterface.setMinimumExpandWidth(
-            self.NAVIGATION_EXPAND_BREAKPOINT
-        )
+        self.navigationInterface.setExpandWidth(self.NAVIGATION_BASE_WIDTH)
+        # 所有宽度都在主布局内展开。禁用 Fluent 的窄窗覆盖菜单和自动折叠。
+        self.navigationInterface.setMinimumExpandWidth(0)
         self._always_on_top = bool(s.get("always_on_top", False))
         if self._always_on_top:
             self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
@@ -982,13 +998,26 @@ class MainFrame(FluentWindow):
         self._sync_viewport_transition_gate()
 
     def _on_navigation_transition_state_changed(
-        self, state: QAbstractAnimation.State, _previous_state: QAbstractAnimation.State,
+        self, state: QAbstractAnimation.State, previous_state: QAbstractAnimation.State,
     ) -> None:
         """导航宽度稳定后再规划网格，避免动画中间宽度触发多轮布局。"""
         self._navigation_transition_active = state == QAbstractAnimation.State.Running
         if getattr(self, "_closing", False):
             # 关闭屏障仍可处理动画信号，不得重新启动已清理的布局计时器。
             return
+        if (
+            self._navigation_transition_active
+            and previous_state == QAbstractAnimation.State.Stopped
+        ):
+            # Fluent 每次启动都会写回 48px，需同时覆盖展开起点和收起终点。
+            animation = self.navigationInterface.panel.expandAni
+            expanding = animation.property("expand")
+            rect = animation.startValue() if expanding else animation.endValue()
+            rect.setWidth(self.NAVIGATION_COMPACT_WIDTH)
+            if expanding:
+                animation.setStartValue(rect)
+            else:
+                animation.setEndValue(rect)
         self._sync_viewport_transition_gate()
 
     def _sync_viewport_transition_gate(self) -> None:
@@ -1053,7 +1082,7 @@ class MainFrame(FluentWindow):
             self.adb_controller.cancel_screenshot(operation_id)
 
     def _onCurrentInterfaceChanged(self, index: int) -> None:
-        """同步物理页面，但把返回历史统一交给应用级逻辑路由。"""
+        """根据当前物理页面及业务路由同步左栏选中项。"""
 
         widget = self.stackedWidget.widget(index)
         if widget is None:
@@ -1075,25 +1104,6 @@ class MainFrame(FluentWindow):
     ) -> str | WorkspaceRoute | None:
         return workspace_router.navigation_location_for_page(self, page)
 
-    def _commit_navigation_location(
-        self,
-        location: str | WorkspaceRoute | None,
-        *,
-        record_history: bool,
-    ) -> None:
-        workspace_router.commit_navigation_location(
-            self, location, record_history=record_history,
-        )
-
-    def _update_navigation_back_button(self) -> None:
-        workspace_router.update_navigation_back_button(self)
-
-    def _navigate_to_location(self, location: str | WorkspaceRoute) -> bool:
-        return workspace_router.navigate_to_location(self, location)
-
-    def _navigate_back(self, *_args) -> None:
-        workspace_router.navigate_back(self, *_args)
-
     def _responsive_coordinator(self):
         """返回左侧栏与各功能面板共享的响应式协调器，尚未创建时返回 None。"""
 
@@ -1103,14 +1113,13 @@ class MainFrame(FluentWindow):
         self,
         interface,
         *,
-        _record_history: bool = True,
         _target_location: str | WorkspaceRoute | None = None,
     ) -> None:
         """切换独立主页面，并同步功能会话的前后台生命周期。"""
 
         with MainFrame._page_change_batch(self):
             MainFrame._switch_to_prepared_page(
-                self, interface, _record_history=_record_history, _target_location=_target_location,
+                self, interface, _target_location=_target_location,
             )
 
     def _page_change_batch(self):
@@ -1124,7 +1133,7 @@ class MainFrame(FluentWindow):
         )
 
     def _switch_to_prepared_page(
-        self, interface, *, _record_history: bool,
+        self, interface, *,
         _target_location: str | WorkspaceRoute | None,
     ) -> None:
         """同步提交导航身份与会话；调用方在完整布局确定后一次恢复绘制。"""
@@ -1134,10 +1143,8 @@ class MainFrame(FluentWindow):
             (key for key, page in workspace_pages.items() if page is interface),
             None,
         )
-        target_location = _target_location or self._navigation_location_for_page(interface)
-        self._commit_navigation_location(
-            target_location,
-            record_history=_record_history,
+        self._current_navigation_location = (
+            _target_location or self._navigation_location_for_page(interface)
         )
         super().switchTo(interface)
         self._refresh_page_accent(interface)
@@ -1155,20 +1162,15 @@ class MainFrame(FluentWindow):
             # FluentWindow 默认等页面过渡结束才更新 NavigationPanel。业务页面已经
             # 切换时选中态若仍停在旧项，会让快速连续点击看起来没有响应。
             self.navigationInterface.setCurrentItem(route_key)
-        self._navigation_reopen_after_collapse = False
-        self._navigation_reopen_requires_wide = False
-        self._collapse_navigation_menu_after_switch()
+        self._focus_device_entry_after_navigation()
 
     def _on_stacked_page_changed(self, index: int) -> None:
-        """统一处理点击导航和历史返回造成的业务宿主页可见性变化。"""
+        """统一处理点击导航和程序切页造成的业务宿主页可见性变化。"""
 
         self._global_device_bar.dismiss_popups()
         workspace_pages = getattr(self, "_workspace_pages", {})
         current = self.stackedWidget.widget(index)
-        self._commit_navigation_location(
-            self._navigation_location_for_page(current),
-            record_history=True,
-        )
+        self._current_navigation_location = self._navigation_location_for_page(current)
         next_section = next(
             (key for key, page in workspace_pages.items() if page is current),
             None,
@@ -1187,11 +1189,10 @@ class MainFrame(FluentWindow):
         self._sync_workspace_navigation_selection(page.current_route)
         self._sync_global_session_controls()
 
-    def _collapse_navigation_menu_after_switch(self) -> None:
-        """切页后收起窄窗覆盖菜单，包括尚在执行的展开动画。"""
-
+    def _focus_device_entry_after_navigation(self) -> None:
+        """从展开的导航进入工作区后，把焦点交给当前页的设备入口。"""
         panel = self.navigationInterface.panel
-        if panel.displayMode != NavigationDisplayMode.MENU:
+        if panel.displayMode != NavigationDisplayMode.EXPAND:
             return
         focus = QApplication.focusWidget()
         target: QWidget = self._global_device_bar.targets_button
@@ -1200,110 +1201,82 @@ class MainFrame(FluentWindow):
             target = self._device_hub.selection_focus_target()
         if (focus is not None and (focus is panel or panel.isAncestorOf(focus))
                 and target.isVisible() and target.isEnabled()):
-            # Fluent 收起后重挂导航面板会把鼠标焦点自动标成 Tab；先按真实输入
-            # 来源交回当前页的设备入口，保留键盘提示，避免点击切页时出现焦点框。
+            # 只有键盘入口需要显示焦点框，鼠标切页仍保留后续 Tab 导航能力。
             target.setFocus(
                 Qt.FocusReason.TabFocusReason
                 if self._navigation_keyboard_focus
                 else Qt.FocusReason.OtherFocusReason,
             )
-        animation = panel.expandAni
-        if animation.state() == QAbstractAnimation.State.Running:
-            # NavigationPanel.collapse() 会忽略运行中的动画；若当前已在收起，
-            # 保留原动画，否则先停止展开再从当前宽度开始收起。
-            if not bool(animation.property("expand")):
-                return
-            animation.stop()
-        panel.collapse()
+
+    def _sync_sidebar_toggle(self) -> None:
+        """开关表示整列的可见性，菜单在图标和文字间切换时不改变其含义。"""
+        navigation = self.navigationInterface
+        button = self._sidebar_toggle
+        hidden = navigation.isHidden()
+        action = tr("展开侧栏") if hidden else tr("收起侧栏")
+        icon = ResourceIcon("sidebar-show.svg" if hidden else "sidebar-hide.svg")
+        button.setIcon(icon.icon())
+        button.setToolTip(action)
+        button.setAccessibleName(action)
+        # 侧栏重新显示时仍要让左上角开关接收点击。
+        button.raise_()
+
+    def _toggle_sidebar_visibility(self, *_args) -> None:
+        """隐藏整列并释放布局占宽，打开时按当前窗口宽度恢复先前的导航形态。"""
+        if not self._startup_complete or self._closing:
+            return
+        navigation = self.navigationInterface
+        self._navigation_layout_timer.stop()
+        if navigation.isHidden():
+            navigation.show()
+            self._sync_navigation_width_mode()
+        else:
+            animation = navigation.panel.expandAni
+            if animation.state() != QAbstractAnimation.State.Stopped:
+                animation.setCurrentTime(animation.duration())
+            navigation.hide()
+        self._sync_sidebar_toggle()
+        self._navigation_reflow_timer.start(0)
 
     def _toggle_navigation_panel(self, *_args) -> None:
-        """按内容可用宽度切换常驻左栏或覆盖菜单。"""
-
+        """三横线只改变左栏占宽，展开时正文随动画同步让出空间。"""
         panel = self.navigationInterface.panel
-        # 首帧原生缩放会留下宽度协调，用户的手动选择优先于这次旧请求。
         self._navigation_layout_timer.stop()
-        wide = self.width() >= self.NAVIGATION_EXPAND_BREAKPOINT
         animation = panel.expandAni
         if animation.state() == QAbstractAnimation.State.Running:
-            if bool(animation.property("expand")):
-                self._navigation_user_collapsed_wide = wide
-                animation.stop()
-                panel.collapse()
-            else:
-                # NavigationPanel 会忽略动画期间的 collapse/expand。记住第二次
-                # 点击，在收起尾沿重新展开，确保快速双击不会丢失用户意图。
-                self._navigation_reopen_after_collapse = True
-                self._navigation_reopen_requires_wide = False
-                self._navigation_user_collapsed_wide = False
-            return
-        if panel.displayMode in {
-            NavigationDisplayMode.COMPACT,
-            NavigationDisplayMode.MINIMAL,
-        }:
-            self._navigation_user_collapsed_wide = False
+            if not animation.property("expand"):
+                # Fluent 在收起期间不会再次展开，尾沿按最后一次点击选择处理。
+                self._navigation_expanded_by_user = not self._navigation_expanded_by_user
+                return
+            animation.stop()
+        self._navigation_expanded_by_user = panel.displayMode != NavigationDisplayMode.EXPAND
+        if self._navigation_expanded_by_user:
             self._expand_navigation_panel(use_animation=True)
-            return
-        self._navigation_user_collapsed_wide = wide
-        panel.collapse()
+        else:
+            panel.collapse()
 
     def _expand_navigation_panel(self, *, use_animation: bool) -> None:
-        """消除自定义左栏宽度造成的展开断点偏移。"""
-
+        """无动画展开时 Fluent 不发送模式通知，需同步一次入口和正文。"""
         panel = self.navigationInterface.panel
-        configured_minimum = panel.minimumExpandWidth
-        # qfluentwidgets 以默认 322px 左栏修正展开阈值。项目把左栏收窄到
-        # 220px 后，直接调用会在 898px 就错误进入常驻模式；只在判定阶段
-        # 补回差值，动画宽度和后续自动折叠仍使用项目声明的 1120px 断点。
-        panel.minimumExpandWidth = (
-            self.NAVIGATION_EXPAND_BREAKPOINT
-            + self._QFLUENT_DEFAULT_EXPAND_WIDTH
-            - panel.expandWidth
-        )
-        try:
-            panel.expand(use_animation)
-        finally:
-            panel.minimumExpandWidth = configured_minimum
+        panel.expand(use_animation)
         if not use_animation:
             self._on_navigation_display_mode_changed(panel.displayMode)
 
     def _sync_navigation_width_mode(self) -> None:
-        """首次显示及跨断点缩放时同步桌面常驻左栏。"""
-
-        if not getattr(self, "_layout_ready", False):
+        """按用户选择或默认断点同步图标栏与常驻展开栏。"""
+        if not getattr(self, "_layout_ready", False) or self.navigationInterface.isHidden():
             return
         panel = self.navigationInterface.panel
-        wide = self.width() >= self.NAVIGATION_EXPAND_BREAKPOINT
-        if not wide:
-            self._navigation_wide_state = False
-            self._navigation_user_collapsed_wide = False
-            return
-        if self._navigation_user_collapsed_wide:
-            return
-        if (
-            self._navigation_wide_state is True
-            and panel.displayMode == NavigationDisplayMode.EXPAND
-            and panel.expandAni.state() != QAbstractAnimation.State.Running
-        ):
-            return
-        self._navigation_wide_state = False
-        if panel.displayMode == NavigationDisplayMode.MENU:
-            self._navigation_reopen_after_collapse = True
-            self._navigation_reopen_requires_wide = True
-            self._collapse_navigation_menu_after_switch()
-            return
+        expanded = self._navigation_expanded_by_user
+        if expanded is None:
+            expanded = self.width() >= self.NAVIGATION_EXPAND_BREAKPOINT
         if panel.expandAni.state() == QAbstractAnimation.State.Running:
-            self._navigation_layout_timer.start(
-                panel.expandAni.duration() + 20
-            )
+            self._navigation_layout_timer.start()
             return
-        if panel.displayMode in {
-            NavigationDisplayMode.COMPACT,
-            NavigationDisplayMode.MINIMAL,
-        }:
+        if expanded and panel.displayMode != NavigationDisplayMode.EXPAND:
             self._expand_navigation_panel(use_animation=False)
-        self._navigation_wide_state = (
-            panel.displayMode == NavigationDisplayMode.EXPAND
-        )
+        elif not expanded and panel.displayMode == NavigationDisplayMode.EXPAND:
+            panel.collapse()
 
     def _on_navigation_display_mode_changed(
         self,
@@ -1313,10 +1286,6 @@ class MainFrame(FluentWindow):
 
         self._sync_navigation_accessibility()
         self._sync_navigation_typography()
-        self._navigation_wide_state = (
-            mode == NavigationDisplayMode.EXPAND
-            and self.width() >= self.NAVIGATION_EXPAND_BREAKPOINT
-        )
         current = self.stackedWidget.currentWidget()
         for section, page in getattr(self, "_workspace_pages", {}).items():
             if page is current:
@@ -1326,11 +1295,7 @@ class MainFrame(FluentWindow):
                 break
         delay = (
             self.navigationInterface.panel.expandAni.duration() + 20
-            if mode
-            in {
-                NavigationDisplayMode.EXPAND,
-                NavigationDisplayMode.MENU,
-            }
+            if mode == NavigationDisplayMode.EXPAND
             else 0
         )
         self._navigation_reflow_timer.start(delay)
@@ -1347,20 +1312,8 @@ class MainFrame(FluentWindow):
             # 恢复当前材质策略，避免关闭云母后透明或开启后重新被实色遮挡。
             panel.setPalette(self.navigationInterface.palette())
             panel.setAutoFillBackground(not self._has_translucent_chrome())
-        if self._navigation_reopen_after_collapse and panel.displayMode in {
-            NavigationDisplayMode.COMPACT,
-            NavigationDisplayMode.MINIMAL,
-        }:
-            should_reopen = (
-                not self._navigation_reopen_requires_wide
-                or self.width() >= self.NAVIGATION_EXPAND_BREAKPOINT
-            )
-            self._navigation_reopen_after_collapse = False
-            self._navigation_reopen_requires_wide = False
-            if should_reopen:
-                self._expand_navigation_panel(
-                    use_animation=self.width() < self.NAVIGATION_EXPAND_BREAKPOINT
-                )
+            if self._navigation_expanded_by_user and not self.navigationInterface.isHidden():
+                self._expand_navigation_panel(use_animation=True)
                 return
         current = self.navigationInterface.panel.currentItem()
         if current is not None:
@@ -1396,8 +1349,7 @@ class MainFrame(FluentWindow):
         panel = navigation.panel
         panel.menuButton.setAccessibleName(tr("展开或收起主导航"))
         panel.menuButton.setToolTip(tr("展开或收起主导航"))
-        panel.returnButton.setAccessibleName(tr("返回上一页"))
-        panel.returnButton.setToolTip(tr("返回上一页"))
+        self._sync_sidebar_toggle()
         for route_key, label in getattr(self, "_navigation_labels", {}).items():
             item = self._navigation_widget(route_key)
             if item is None:
@@ -1598,23 +1550,19 @@ class MainFrame(FluentWindow):
         *,
         device_id: str = "",
         payload=None,
-        _record_history: bool = True,
     ) -> bool:
         """在所属主页面打开内嵌功能，不创建独立业务窗口。"""
 
         with MainFrame._page_change_batch(self):
             return MainFrame._open_workspace_feature_now(
                 self, section, feature, device_id=device_id, payload=payload,
-                _record_history=_record_history,
             )
 
     def _open_workspace_feature_now(
         self, section: str, feature: str, *, device_id: str, payload,
-        _record_history: bool,
     ) -> bool:
         return workspace_router.open_workspace_feature_now(
             self, section, feature, device_id=device_id, payload=payload,
-            _record_history=_record_history,
         )
 
     def _setup_shortcuts(self) -> None:
@@ -1651,6 +1599,7 @@ class MainFrame(FluentWindow):
         self._sync_mac_material()
         self._refresh_window_chrome_theme()
         self._sync_title_bar_typography()
+        self._sync_sidebar_toggle()
         self._theme_navigation_widget.sync_theme()
         self.left_panel.apply_device_theme()
         task_page = getattr(self, "_task_page", None)
@@ -1792,7 +1741,7 @@ class MainFrame(FluentWindow):
                 "NavigationPanel[menu=false]",
                 "transparent" if self._has_translucent_chrome() else light,
                 "transparent" if self._has_translucent_chrome() else dark,
-                # 与 MENU 保持相同边框占位，避免展开时顶部下移、底部上移。
+                # 保留两侧各 1px 的导航内距，展开时图标中线保持不动。
                 "1px solid transparent",
             ),
         ):
@@ -1936,8 +1885,15 @@ class MainFrame(FluentWindow):
             label, f"QLabel#titleLabel {{ {font_qss(BaseStyles.font_for_role(FontRole.UI))} }}",
         )
         label.adjustSize()
-        height = max(40, label.fontMetrics().height() + 4)
+        toggle = self._sidebar_toggle
+        height = max(toggle.height(), label.fontMetrics().height() + 4)
         self.titleBar.setFixedHeight(height)
+        panel = self.navigationInterface.panel
+        toggle.move(
+            (self.NAVIGATION_COMPACT_WIDTH - toggle.width()) // 2,
+            (height - toggle.height()) // 2,
+        )
+        panel.vBoxLayout.setContentsMargins(0, height + panel.topLayout.spacing(), 0, 5)
         self.widgetLayout.setContentsMargins(0, height, 0, 0)
 
     def _sync_navigation_typography(self) -> None:
@@ -1957,8 +1913,11 @@ class MainFrame(FluentWindow):
         font = BaseStyles.font_for_role(FontRole.UI)
         for item in items:
             item.setFont(font)
-        width = max(220, max(item.fontMetrics().horizontalAdvance(item.text()) + 67
-                             for item in items))
+        # Fluent 为图标和文字两端保留 57px，面板边框另占 2px。
+        width = max(
+            self.NAVIGATION_BASE_WIDTH,
+            max(item.fontMetrics().horizontalAdvance(item.text()) + 59 for item in items),
+        )
         panel = navigation.panel
         width_changed = panel.expandWidth != width
         if width_changed:
@@ -1966,14 +1925,12 @@ class MainFrame(FluentWindow):
         for item in items:
             text_item = getattr(item, "itemWidget", item)
             text_item.setFixedSize(
-                40 if text_item.isCompacted else width - 10,
+                (self.NAVIGATION_COMPACT_WIDTH if text_item.isCompacted else width) - 2,
                 max(36, text_item.fontMetrics().height() + 2),
             )
             if text_item is not item:
                 item.setFixedSize(item.sizeHint())
-        if width_changed and panel.displayMode in (
-            NavigationDisplayMode.EXPAND, NavigationDisplayMode.MENU,
-        ):
+        if width_changed and panel.displayMode == NavigationDisplayMode.EXPAND:
             if panel.expandAni.state() != QAbstractAnimation.State.Stopped:
                 # 动画继续使用原几何终点会覆盖新字号需要的宽度；收起仍保留原终点。
                 if panel.expandAni.property("expand"):
@@ -2499,6 +2456,9 @@ class MainFrame(FluentWindow):
 
     def resizeEvent(self, event: QResizeEvent):
         super().resizeEvent(event)
+        # 顶部开关独立于导航占宽，整列隐藏时仍保留相同的标题拖动区域。
+        offset = self.NAVIGATION_COMPACT_WIDTH
+        self.titleBar.setGeometry(offset, 0, self.width() - offset, self.titleBar.height())
         forced_size = getattr(self, "_workspace_forced_size", None)
         if (
             not getattr(self, "_applying_workspace_constraints", False)
@@ -2543,6 +2503,17 @@ class MainFrame(FluentWindow):
 
     def eventFilter(self, watched, event):
         """同步内容边界裁剪，并在原生调色板事件后恢复云母明暗。"""
+        if watched is getattr(self, "_sidebar_toggle", None):
+            # Fluent 导航按钮对任意鼠标释放都会发出点击，避免标题区右键误切换。
+            if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
+                if event.button() != Qt.MouseButton.LeftButton:
+                    return True
+            if event.type() == QEvent.Type.KeyPress and event.key() in (
+                Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter,
+            ):
+                if not event.isAutoRepeat():
+                    watched.click()
+                return True
         if watched in (
             getattr(self, "_navigation_focus_scroll", None),
             getattr(self, "_navigation_focus_viewport", None),

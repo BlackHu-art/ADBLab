@@ -43,7 +43,7 @@ def _navigation_background_pixel(frame, panel_point=None):
 def test_navigation_menu_keeps_readable_theme_surface_without_duplicate_acrylic(
     qt_application, monkeypatch, theme_probe_frame, without_cocoa_glass, theme_name, mica,
 ):
-    """覆盖菜单沿用主题实色面；云母和主题切换都不能重开截图模糊。"""
+    """常驻侧栏沿用外框材质，云母和主题切换都不能重开截图模糊。"""
     # 仅替换原生 DWM 边界，让离屏及不支持 Mica 的平台也能检查两种 Qt 材质状态。
     def set_native_mica(window, enabled):
         window._isMicaEnabled = enabled
@@ -68,7 +68,7 @@ def test_navigation_menu_keeps_readable_theme_surface_without_duplicate_acrylic(
         qt_application.processEvents()
 
         assert frame.isMicaEffectEnabled() is mica
-        assert panel.displayMode == NavigationDisplayMode.MENU
+        assert panel.displayMode == NavigationDisplayMode.EXPAND
         assert not panel.isAcrylicEnabled()
         _assert_navigation_menu_readable(frame, current_theme)
         assert acrylic_calls == []
@@ -94,9 +94,13 @@ def test_navigation_menu_keeps_readable_theme_surface_without_duplicate_acrylic(
 
 def _assert_navigation_menu_readable(frame, theme_name):
     """验证实际合成底色和真实文字像素，避免只检查 Acrylic 开关却漏掉空白菜单。"""
-    expected = QColor("#f3f3f3" if theme_name == "Light" else "#202020")
-    assert _navigation_background_pixel(frame, QPoint(2, 20)) == expected
     panel = frame.navigationInterface.panel
+    assert panel.parentWidget() is frame.navigationInterface
+    assert frame._content_surface.x() == panel.width() == panel.expandWidth
+    shell = QColor(BaseStyles.color_for(theme_name, "WINDOW_BG"))
+    expected = frame.backgroundColor if frame._has_translucent_chrome() else shell
+    assert _navigation_background_pixel(frame, QPoint(2, 20)) == expected
+    assert _navigation_background_pixel(frame, QPoint(panel.width() - 24, 15)) == expected
     item = panel.items["settingsPage"].widget
     visual = getattr(item, "itemWidget", item)
     assert visual.isVisibleTo(frame)
@@ -106,7 +110,7 @@ def _assert_navigation_menu_readable(frame, theme_name):
     # 排除左侧图标、外缘和滚动条，只计算文字区域的高对比像素。
     text_pixels = sum(
         image.pixelColor(x, y).alpha() == 255
-        and abs(image.pixelColor(x, y).lightness() - expected.lightness()) >= 128
+        and abs(image.pixelColor(x, y).lightness() - shell.lightness()) >= 128
         for y in range(round(5 * scale), image.height() - round(5 * scale))
         for x in range(round(44 * scale), image.width() - round(12 * scale))
     )
@@ -119,7 +123,7 @@ def _assert_navigation_menu_readable(frame, theme_name):
 def test_navigation_collapse_preserves_theme_surface(
     qt_application, monkeypatch, theme_name, transition, mica
 ):
-    """缩窗和覆盖菜单关闭后，紧凑导航必须保留当前主题与材质。"""
+    """缩窗和侧栏收窄后，紧凑导航必须保留当前主题与材质。"""
     settings = _MainFrameSettings()
     settings.values.update(
         window_width=1440 if transition == "resize" else 900,
@@ -158,7 +162,7 @@ def test_navigation_collapse_preserves_theme_surface(
             frame._toggle_navigation_panel()
             wait_until(
                 qt_application,
-                lambda: panel.displayMode == NavigationDisplayMode.MENU
+                lambda: panel.displayMode == NavigationDisplayMode.EXPAND
                 and panel.expandAni.state() == QAbstractAnimation.State.Stopped,
             )
             frame._toggle_navigation_panel()
@@ -168,7 +172,7 @@ def test_navigation_collapse_preserves_theme_surface(
             and panel.expandAni.state() == QAbstractAnimation.State.Stopped,
         )
 
-        assert panel.width() == 48
+        assert panel.width() == 42
         assert panel.parentWidget() is frame.navigationInterface
         assert panel.menuButton.isVisibleTo(frame)
         assert _navigation_background_pixel(frame) == background
@@ -232,7 +236,7 @@ def test_navigation_animation_keeps_top_scroll_and_bottom_icon_columns_aligned(
                 wait_for_stable_geometry(qt_application, (panel, panel.scrollWidget))
                 assert_columns((cycle, direction, "finished"))
         assert panel.displayMode == NavigationDisplayMode.COMPACT
-        assert panel.width() == 48
+        assert panel.width() == 42
     finally:
         panel.expandAni.stop()
         frame._unbind_window_screen()
@@ -245,7 +249,7 @@ def test_navigation_animation_keeps_top_scroll_and_bottom_icon_columns_aligned(
 def test_navigation_animation_keeps_entry_positions_stable(
     qt_application, monkeypatch, theme_probe_frame, theme_name, mica,
 ):
-    """固定生效材质验证 Qt 布局，顶部、中部和底部入口不能随 MENU 边框跳动。"""
+    """固定生效材质验证 Qt 布局，顶部、中部和底部入口不能随侧栏宽度跳动。"""
     frame = theme_probe_frame(theme_name, mica, width=900)
     monkeypatch.setattr(frame, "isMicaEffectEnabled", lambda: mica)
     frame._sync_material_surface_styles()
@@ -301,7 +305,7 @@ def test_navigation_collapse_keeps_reference_button_width_until_animation_finish
         panel.menuButton.click()
         wait_until(
             qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.MENU
+            lambda: panel.displayMode == NavigationDisplayMode.EXPAND
             and panel.expandAni.state() == QAbstractAnimation.State.Stopped,
         )
         expanded_width = item.width()
@@ -353,7 +357,7 @@ def test_wide_navigation_manual_collapse_waits_for_user_to_reopen(qt_application
         # 消费动画结束后排队的布局事件，确认收起不是一帧过渡状态。
         QTest.qWait(panel.expandAni.duration() + 100)
         assert panel.displayMode == NavigationDisplayMode.COMPACT
-        assert panel.width() == 48
+        assert panel.width() == 42
         assert frame.size() == stable_size
 
         panel.menuButton.click()
@@ -725,7 +729,11 @@ def test_all_navigation_pages_share_material_without_covering_reading_controls(
                 key, surface.objectName(), surface.childAt(point),
             )
         checked.append(key)
-    assert len(checked) == 12
+    assert len(checked) == 11
+    assert set(checked) == {
+        "homePage", "devicesPage", "filesPage", "appManagerPage", "appsPage", "screenshotsPage",
+        "systemPage", "logcatPage", "performancePage", "tasksPage", "settingsPage",
+    }
 
 
 @pytest.mark.parametrize("theme_name", ["Light", "Dark"])
@@ -1018,7 +1026,7 @@ def test_menu_collapse_style_reset_frame_preserves_current_material(
     frame._toggle_navigation_panel()
     wait_until(
         qt_application,
-        lambda: panel.displayMode == NavigationDisplayMode.MENU
+        lambda: panel.displayMode == NavigationDisplayMode.EXPAND
         and panel.expandAni.state() == QAbstractAnimation.State.Stopped,
     )
     menu_point = QPoint(2, 20)
@@ -1035,7 +1043,7 @@ def test_menu_collapse_style_reset_frame_preserves_current_material(
     assert panel.expandAni.state() == QAbstractAnimation.State.Running
     for time in (0, panel.expandAni.duration() // 2):
         panel.expandAni.setCurrentTime(time)
-        assert panel.displayMode == NavigationDisplayMode.MENU
+        assert panel.displayMode == NavigationDisplayMode.EXPAND
         assert panel.expandAni.state() == QAbstractAnimation.State.Running
         assert _navigation_background_pixel(frame, menu_point) == menu_background
     wait_until(
@@ -1049,6 +1057,10 @@ def test_menu_collapse_style_reset_frame_preserves_current_material(
         if frame._has_translucent_chrome()
         else QColor(BaseStyles.color("WINDOW_BG"))
     )
+    # Cocoa 磨砂的 65% 透明度经过预乘和 8 位量化，先按抓图格式还原目标像素。
+    pixel = QImage(1, 1, QImage.Format.Format_ARGB32_Premultiplied)
+    pixel.fill(expected)
+    expected = pixel.pixelColor(0, 0)
     assert all(color == expected for color in captured), [
         (color.name(), color.alpha()) for color in captured
     ]

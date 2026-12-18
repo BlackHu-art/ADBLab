@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-17
+last_verified: 2026-12-18
 related: [MODULE_MAP.md, BUSINESS_FLOW.md, DATA_FLOW.md, DEPENDENCY_MAP.md, UI_IMPLEMENTATION.md]
 ---
 
@@ -104,7 +104,7 @@ flowchart LR
 - `MainFrame` 组合 SidePanel、ADBController、QtTaskSupervisor、RunLibraryController 和页面树。
   六个物理页面为 Home、Devices/Apps/System 三个业务宿主、Tasks、Settings；可见左栏功能通过
   `WorkspaceRoute` 映射到宿主，具体目录只在 [路由表](BUSINESS_FLOW.md#workspace-路由目录)维护。
-  页面、信号入口和关闭顺序归主窗口所有。分段装配在 `gui/workspace_builder.py`，路由与返回在
+  页面、信号入口和关闭顺序归主窗口所有。分段装配在 `gui/workspace_builder.py`，路由与别名在
   `gui/workspace_router.py`，发现结果与选择同步在 `gui/device_context_coordinator.py`，
   当前会话、设备栏与任务来源协调在 `gui/session_coordinator.py`。各模块使用窗口实例，不共享窗口状态。
 - `SidePanel` 是隐藏的兼容协调器，拥有 Android 的纯 Python `DeviceContext` 和业务面板控制器；可见内容
@@ -162,7 +162,7 @@ flowchart LR
     Dispose -->|"归零"| Removed["移除旧代次"]
 ```
 
-- 导航历史保存 section/feature/device 的稳定位置；一次性 `payload` 不进入返回历史。
+- 主窗只记录当前 section/feature/device 的稳定位置，侧栏显隐不触发路由或重放 `payload`。
   等待设备时保留完整 pending route，后台宿主不能提前消费；前台激活后才交给页面。
 - 切页调用 `deactivate()`，返回调用 `activate()`；切页不等于停止后台任务。设备离线或取消选择
   时保留缓存，新的设备操作由页面准入边界拒绝，停止仍绑定原任务。自动候选和准入条件见
@@ -396,7 +396,7 @@ QObject 树释放，不把 Qt 网络对象交给后台等待线程操作。
   不能通过重建任务页面切换外观。控件工厂、QSS 合成、图标例外、滚动/动画与响应式接入细则集中在
   [UI 实现](UI_IMPLEMENTATION.md)，未统一项集中在 [UI 优化账本](RISKS_AND_DEBT.md#ui-一致性与体验优化)。
 - 页面标题由全局设备栏消费可访问名称，会话状态从当前 WorkspaceFeatureHost 投影；
-  侧栏主题入口只更新外观与设置，不参与导航选中或历史。
+  侧栏主题入口只更新外观与设置，不改变当前导航位置。
 - UI 的绘制状态不替代任务状态。切页停用各页面约定的瞬态工作，保留仍在运行的任务与资源；
   局部动画只负责视觉过渡，业务取消、晚到结果拦截与资源释放仍走原生命周期。
 - 通用操作由 `ActionResults` 管理请求身份与不可变结果，`ActionEnvelope` 穿过原异步模型边界；

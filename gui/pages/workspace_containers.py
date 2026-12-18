@@ -223,8 +223,7 @@ class WorkspaceAreaPage(QWidget):
                     and pending_route is not None
                     and self._stable_route(pending_route) == self._stable_route(route)
                 ):
-                    # 历史返回只携带稳定位置；同一路由仍在等待设备时，不能用
-                    # 这个无 payload 的恢复请求覆盖尚未实际消费的一次性参数。
+                    # 重新打开等待设备的同一路由时，保留尚未实际消费的一次性参数。
                     queued_route = pending_route
                 self._queued_route = queued_route
                 self._set_route_presentation(route)
