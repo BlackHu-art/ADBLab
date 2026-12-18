@@ -155,6 +155,8 @@ _FLUENT_ICONS = {
         # 远程动作使用独立别名，避免修正按键语义时改变其他页面的兼容图标。
         (ResourceIcon("speaker-low.svg"), ("remote-volume-down.svg",)),
         (ResourceIcon("speaker-high.svg"), ("remote-volume-up.svg",)),
+        (ResourceIcon("speaker-plus.svg"), ("speaker-plus.svg",)),
+        (ResourceIcon("speaker-minus.svg"), ("speaker-minus.svg",)),
         (ResourceIcon("skip-back.svg"), ("remote-media-prev.svg",)),
         (ResourceIcon("skip-forward.svg"), ("remote-media-next.svg",)),
         (ResourceIcon("play-pause.svg"), ("remote-play-pause.svg",)),

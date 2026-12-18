@@ -30,23 +30,38 @@ def navigation_frame(qt_application, monkeypatch):
         settings=settings,
         screen_adapter=_FakeScreenAdapter(_FakeScreen("focus", QSize(1920, 1080))),
     )
+    # macOS 默认仅允许 Tab 停在文本输入框；本用例验证开启完整键盘导航的控件焦点链。
+    hints = qt_application.styleHints()
+    previous_focus = hints.tabFocusBehavior()
+    hints.setTabFocusBehavior(Qt.TabFocusBehavior.TabFocusAllControls)
     frame.show()
     frame.activateWindow()
+    qt_application.setActiveWindow(frame)
     frame.resize(860, 640)
+    # 等待初次缩窗的自动布局完成，此后手动展开会跨页面保留。
+    wait_until(qt_application, lambda: (
+        frame.navigationInterface.panel.displayMode == NavigationDisplayMode.COMPACT
+        and frame.navigationInterface.panel.expandAni.state() == QAbstractAnimation.State.Stopped
+    ))
     yield frame
     frame._unbind_window_screen()
     frame._close_ready = True
     frame.close()
+    hints.setTabFocusBehavior(previous_focus)
 
 
 def _open_navigation(frame, qt_application):
     panel = frame.navigationInterface.panel
-    wait_until(qt_application, lambda: panel.displayMode == NavigationDisplayMode.COMPACT)
-    QTest.mouseClick(panel.menuButton, Qt.MouseButton.LeftButton)
+    if panel.displayMode == NavigationDisplayMode.COMPACT:
+        QTest.mouseClick(panel.menuButton, Qt.MouseButton.LeftButton)
     wait_until(qt_application, lambda: (
-        panel.displayMode == NavigationDisplayMode.MENU
+        panel.displayMode == NavigationDisplayMode.EXPAND
         and panel.expandAni.state() == QAbstractAnimation.State.Stopped
     ))
+    # Cocoa 工具窗的异步激活可留在上一用例；明确本次交互从已展开菜单移交焦点。
+    qt_application.setActiveWindow(frame)
+    panel.menuButton.setFocus(Qt.FocusReason.MouseFocusReason)
+    assert panel.menuButton.hasFocus()
     return panel
 
 
@@ -61,7 +76,7 @@ def test_mouse_navigation_does_not_paint_device_focus_frame(
 ):
     frame = navigation_frame
     BaseStyles.switch_theme(theme)
-    for route in ("remotePage", "screenshotsPage", "appsPage"):
+    for route in ("devicesPage", "screenshotsPage", "appsPage"):
         panel = _open_navigation(frame, qt_application)
         item = frame.navigationInterface.widget(route)
         if route == "appsPage":
@@ -71,11 +86,19 @@ def test_mouse_navigation_does_not_paint_device_focus_frame(
         # Fluent 的树容器不消费鼠标释放，实际可点击区域是其可见 itemWidget。
         QTest.mouseClick(item.itemWidget, Qt.MouseButton.LeftButton)
         wait_until(qt_application, lambda: (
-            panel.displayMode == NavigationDisplayMode.COMPACT and panel.width() == 48
+            panel.displayMode == NavigationDisplayMode.EXPAND and panel.width() == panel.expandWidth
         ))
         QTest.mouseMove(frame, QPoint(frame.width() - 1, frame.height() - 1))
         button = frame._global_device_bar.targets_button
         assert panel.currentItem().property("routeKey") == route
+        if route == "devicesPage":
+            # 空设备时可从概览的操作区继续键盘导航。
+            target = frame.focusWidget()
+            assert not button.isVisibleTo(frame)
+            assert target is not None and frame._device_hub.isAncestorOf(target)
+            QTest.keyClick(target, Qt.Key.Key_Tab)
+            assert frame.focusWidget() is not None and frame.focusWidget() is not target
+            continue
         assert button.hasFocus()
         assert _focus_border(button) != QColor(BaseStyles.color("BORDER_FOCUS")), (
             route, button.property("adblabKeyboardFocus"),
@@ -102,7 +125,7 @@ def test_keyboard_navigation_retains_device_focus_frame(
     assert panel.scrollArea.hasFocus()
     frame.navigationInterface.widget("appsPage").click()
     wait_until(qt_application, lambda: (
-        panel.displayMode == NavigationDisplayMode.COMPACT and panel.width() == 48
+        panel.displayMode == NavigationDisplayMode.EXPAND and panel.width() == panel.expandWidth
     ))
     button = frame._global_device_bar.targets_button
     assert button.hasFocus()

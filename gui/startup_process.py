@@ -13,6 +13,7 @@ from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signa
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 from gui.widgets.startup_splash import StartupSplash
+from utils.app_icon import icon_preset
 
 _START_TIMEOUT_MS = 5000
 _MAX_MESSAGE_BYTES = 4096
@@ -34,8 +35,9 @@ class StartupSplashProcess(QObject):
     cancelled = Signal()
     diagnostic = Signal(str)
 
-    def __init__(self, parent: QObject | None = None) -> None:
+    def __init__(self, parent: QObject | None = None, *, accent: str = "") -> None:
         super().__init__(parent)
+        self._accent = icon_preset(accent).accent
         self._server = QLocalServer(self)
         self._server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
         self._server.setMaxPendingConnections(1)
@@ -66,48 +68,48 @@ class StartupSplashProcess(QObject):
         self._cancelled = False
         self._draining = False
         self._progress = 0.0
-        self._animate = True
 
     def show(self) -> None:
         """只启动一次显示进程；真正首帧到达前不放行主窗口初始化。"""
         if self._shown or self._closed:
             return
         self._shown = True
-        name = "adblab-startup-" + uuid4().hex
+        # macOS 临时目录较长，Qt 用户权限监听还需附加路径空间；缩短前缀并保留完整 UUID。
+        name = "adblab-" + uuid4().hex
         if not self._server.listen(name):
-            self._fallback("listen-failed")
+            self._fallback(f"listen-failed error={self._server.serverError().name}")
             return
         command = _worker_command(name)
         self._startup_timer.start(_START_TIMEOUT_MS)
-        # 继承冻结环境；首帧动画偏好随进程启动，不能等父 GUI 读取 ready 后才生效。
+        # 只给显示进程传递已匹配的预设色，首帧不必等待本地连接或再读用户配置。
         environment = QProcessEnvironment.systemEnvironment()
-        environment.insert("ADBLAB_STARTUP_ANIMATE", "1" if self._animate else "0")
+        environment.insert("ADBLAB_STARTUP_ACCENT", self._accent)
         self._process.setProcessEnvironment(environment)
         self.diagnostic.emit("launch")
         self._process.start(command[0], command[1:])
 
-    def set_progress(self, value: float, *, animate: bool = True) -> None:
+    def set_progress(self, value: float, *, animate: bool = False) -> None:
         """保留单调真实进度；连接前合并消息，关闭后的晚到进度无效。"""
         if self._closed or not math.isfinite(value):
             return
         value = max(0.0, min(100.0, float(value)))
         if value < self._progress:
             return
-        self._progress, self._animate = value, animate
+        self._progress = value
         if self._local is not None:
-            self._local.set_progress(value, animate=animate)
+            self._local.set_progress(value)
         else:
             self._send_progress()
 
     def _send_progress(self) -> None:
-        self._send({"type": "progress", "value": self._progress, "animate": self._animate})
+        self._send({"type": "progress", "value": self._progress})
 
     def _send(self, message: dict[str, object]) -> None:
         if (self._socket is None
                 or self._socket.state() != QLocalSocket.LocalSocketState.ConnectedState):
             return
         self._socket.write(json.dumps(message).encode("utf-8") + b"\n")
-        # 下一启动阶段可能立即占用 GUI；现在提交到内核，让子进程独立推进动画。
+        # 下一启动阶段可能立即占用 GUI；现在提交到内核，让子进程及时收到通知。
         self._socket.flush()
 
     def _connected(self) -> None:
@@ -209,12 +211,10 @@ class StartupSplashProcess(QObject):
         logging.getLogger(__name__).warning("启动显示进程不可用，使用本地启动图标")
         self.diagnostic.emit(f"fallback {reason}")
         self._startup_timer.stop()
-        self._local = StartupSplash()
+        self._local = StartupSplash(accent=self._accent)
         self._local.first_painted.connect(self._publish_ready)
         self._local.cancelled.connect(self._publish_cancelled)
-        self._local.set_progress(self._progress, animate=False)
-        if self._animate:
-            self._local.set_progress(self._progress)
+        self._local.set_progress(self._progress)
         self._local.show()
         self._disconnect()
         self._schedule_reap()
@@ -240,7 +240,7 @@ class StartupSplashProcess(QObject):
             self._process.kill()
 
     def finish(self) -> None:
-        """立即请求关闭且不等待动画；取消信号与正常交接互斥，重复调用安全。"""
+        """立即请求关闭；取消信号与正常交接互斥，重复调用安全。"""
         if self._closed:
             return
         self._closed = True

@@ -16,6 +16,7 @@ from qfluentwidgets import ListWidget, PlainTextEdit, ScrollArea, SmoothScrollAr
 from gui.styles import fluent
 from gui.widgets.settings_scroll import SettingsWheelScroll
 from tests.test_settings_scroll import _wheel
+from tests.ui_geometry_helpers import wait_until
 
 pytestmark = pytest.mark.ui
 
@@ -81,6 +82,54 @@ def test_page_wheel_keeps_first_frame_then_moves_in_small_steps(make_area, qt_ap
     assert values[-1] == before + step
     if kind == "table":
         assert area.currentRow() == selected
+
+
+@pytest.mark.parametrize("kind", ["smooth", "fluent", "table"])
+def test_touchpad_follows_pixels_from_visible_position(make_area, qt_application, kind):
+    area = make_area(kind)
+    bar = area.verticalScrollBar()
+    bar.setValue(100)
+    _wheel(qt_application, area.viewport())
+    for pixels, angle in [(-4, 0), (-9, -2), (3, 1)]:
+        before = bar.value()
+        _wheel(qt_application, area.viewport(), delta=angle, pixel=QPoint(0, pixels),
+               phase=Qt.ScrollPhase.ScrollUpdate, inverted=True)
+        assert bar.value() == before - pixels
+    assert area._wheel_scroll._animation.state() == QAbstractAnimation.State.Stopped
+
+
+def test_scroll_handle_stays_visible_and_fades_back_after_scrolling(make_area, qt_application):
+    area = make_area("smooth")
+    assert QTest.qWaitForWindowExposed(area)
+    QTest.mouseMove(area.windowHandle(), area.rect().center())
+    handle = area.delegate.vScrollBar.handle
+    idle = handle.opacity
+    assert 0 < idle < 1
+    _wheel(qt_application, area.viewport(), delta=0, pixel=QPoint(0, -40),
+           phase=Qt.ScrollPhase.ScrollUpdate)
+    wait_until(qt_application, lambda: handle.opacity > idle)
+    wait_until(qt_application, lambda: handle.opacity == pytest.approx(idle))
+    assert area.verticalScrollBar().value() == 40
+    area.verticalScrollBar().setValue(60)
+    wait_until(qt_application, lambda: handle.opacity > idle)
+    area.hide()
+    assert handle.opacity == idle
+
+
+def test_scroll_handle_drag_keeps_subpixel_distance_between_events(make_area):
+    area = make_area("smooth")
+    bar = area.delegate.vScrollBar
+
+    def drag(step):
+        area.verticalScrollBar().setValue(100)
+        start = bar.handle.geometry().center()
+        QTest.mousePress(bar, Qt.MouseButton.LeftButton, pos=start)
+        for y in range(step, 61, step):
+            QTest.mouseMove(bar, start + QPoint(0, y))
+        QTest.mouseRelease(bar, Qt.MouseButton.LeftButton, pos=start + QPoint(0, 60))
+        return area.verticalScrollBar().value()
+
+    assert drag(1) == drag(60) > 100
 
 
 def test_installing_twice_keeps_one_clock_and_one_wheel_target(make_area, qt_application):

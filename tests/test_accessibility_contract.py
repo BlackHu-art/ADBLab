@@ -199,6 +199,7 @@ def test_adb_server_action_is_keyboard_triggerable(qt_application):
 def visible_remote_shortcuts(qt_application, monkeypatch):
     from core.settings_manager import AppSettings
     from gui.panels.remote_panel import RemotePanel
+    from tests.mirror_hub_helpers import mount_mirror_hub, select_targets
     from tests.test_main_window_layout import _MainFrameSettings
 
     settings = _MainFrameSettings()
@@ -206,10 +207,11 @@ def visible_remote_shortcuts(qt_application, monkeypatch):
     monkeypatch.setattr("models.device_store.DeviceStore.get_basic_devices_info", lambda: [])
     start, stop = Mock(), Mock()
     monkeypatch.setattr(RemotePanel, "_start_scrcpy", start)
-    monkeypatch.setattr(RemotePanel, "_stop_scrcpy", stop)
+    monkeypatch.setattr(RemotePanel, "_stop_all_mirrors", stop)
     panel = SidePanel()
     remote = panel._ensure_tab_loaded(2)
-    remote.set_target_devices(["demo-remote"])
+    mount_mirror_hub(remote)
+    select_targets(remote, ["demo-first", "demo-second"])
     view = panel._tab_scroll_areas[2].takeWidget()
     window = QWidget()
     stack = QStackedWidget(window)
@@ -220,8 +222,9 @@ def visible_remote_shortcuts(qt_application, monkeypatch):
     window.resize(1000, 800)
     window.show()
     window.activateWindow()
-    remote.btn_start.setFocus()
-    wait_until(qt_application, lambda: remote.btn_start.hasFocus())
+    row_action = view.device_cards[0].remote_button
+    row_action.setFocus()
+    wait_until(qt_application, row_action.hasFocus)
     try:
         yield remote, view, stack, other, start, stop
     finally:
@@ -245,13 +248,17 @@ def test_remote_shortcuts_are_unique_and_do_not_claim_application_quit(visible_r
 def test_remote_stop_shortcut_remains_available_when_start_is_disabled(
     qt_application, visible_remote_shortcuts,
 ):
-    remote, _view, _stack, _other, start, stop = visible_remote_shortcuts
-    remote.btn_start.setEnabled(False)
-    remote.btn_stop.setEnabled(True)
-    remote.btn_stop.setFocus()
-    wait_until(qt_application, remote.btn_stop.hasFocus)
+    remote, view, _stack, _other, start, stop = visible_remote_shortcuts
+    connected = ["demo-first", "demo-second"]
+    view.set_device_context([], connected, "ready")
+    remote.set_connected_devices(connected)
+    remote.set_target_devices([])
+    assert all(not card.remote_button.isEnabled() for card in view.device_cards)
+    target = remote.settings_toggle
+    target.setFocus()
+    wait_until(qt_application, target.hasFocus)
     QTest.keyClick(
-        remote.btn_stop, Qt.Key.Key_Return,
+        target, Qt.Key.Key_Return,
         Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier,
     )
     stop.assert_called_once_with()
@@ -272,7 +279,8 @@ def test_remote_shortcuts_dispatch_only_while_the_real_page_is_visible(
         )
         qt_application.processEvents()
 
-    press_both(remote.btn_start)
+    row_action = view.device_cards[0].remote_button
+    press_both(row_action)
     start.assert_called_once_with()
     stop.assert_called_once_with()
     stack.setCurrentWidget(other)
@@ -281,9 +289,9 @@ def test_remote_shortcuts_dispatch_only_while_the_real_page_is_visible(
     press_both(other)
     assert start.call_count == stop.call_count == 1
     stack.setCurrentWidget(view)
-    remote.btn_start.setFocus()
-    wait_until(qt_application, remote.btn_start.hasFocus)
-    press_both(remote.btn_start)
+    row_action.setFocus()
+    wait_until(qt_application, row_action.hasFocus)
+    press_both(row_action)
     assert start.call_count == stop.call_count == 2
 
     shortcuts = view.findChildren(QShortcut)

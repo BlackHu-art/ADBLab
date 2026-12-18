@@ -19,13 +19,16 @@
 | 项目专有术语 | [glossary](project-knowledge/glossary.md) |
 | 环境、运行、翻译资源、打包与版本 | [BUILD_AND_RUN](guides/BUILD_AND_RUN.md) |
 | ADB 执行环境自动适配与独立快速命令 | [ADB_FAST](guides/ADB_FAST.md) |
+| 实时日志、保存筛选结果和提取设备报告 | [实时日志的保存与设备操作](guides/LOG_EXPORT.md) |
+| iPhone、iPad 的 USB 识别、逐台镜像与实时日志 | [iOS 设备使用指南](guides/IOS_USB_MIRROR.md) |
 | 操作结果归属、全文与附件交互、应用诊断 | [OPERATION_RESULTS](guides/OPERATION_RESULTS.md) |
 | 测试选择、隔离、质量工具与注释规范 | [TESTING_GUIDE](guides/TESTING_GUIDE.md) |
 | 协作、授权与修改范围 | [AGENTS.md](../AGENTS.md) |
 | 文档组织、事实核实与清理 | [CONTRIBUTING_DOCS](CONTRIBUTING_DOCS.md) |
+| 新会话接续、开发记忆与验证快照 | [项目记忆索引](memory/README.md)；读取与更新约定以根 AGENTS.md 为准 |
 
 快速入门先读概览和模块地图；修改具体行为时再读对应流程、架构或数据章节，沿代码调用链
-核对失败、取消和清理路径。仅阅读知识库或修改文档不触发全量测试，验证按测试指南选择。
+核对失败、取消和清理路径。分层、CLI 入口和页面路由的自动检查见[测试指南](guides/TESTING_GUIDE.md#基础约定)。仅阅读知识库或修改文档不触发全量测试，验证按测试指南选择。
 
 ## 分区
 
@@ -35,6 +38,7 @@
 | `guides/` | 运行和维护方法；命令及规则变化时更新 |
 | `architecture/adr/` | 决策缘由；保留历史，不维护当前进度 |
 | `archive/` | 有追溯价值的阶段材料；不回改正文 |
+| `memory/` | 按日期追加的开发记忆与接续索引；记录当时证据，不代替当前代码或知识库 |
 
 每项事实只在一处展开，其他页面链接引用；界面局部排版和已修复问题不逐条堆入架构页。
 未闭环事项集中在风险账本，临时分支、测试数量和验收结果不进入现状文档。

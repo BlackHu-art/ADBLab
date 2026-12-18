@@ -45,7 +45,7 @@ def test_side_panel_refreshes_loaded_and_detached_device_widgets(monkeypatch, qt
         assert _effective_size(panel._apps_tab.record_duration.font()) == 18
         assert _effective_size(panel._apps_tab.monkey_chk_crashes.font()) == 18
         assert _effective_size(system_panel.btn_shell_run.font()) == 18
-        assert _effective_size(remote_panel.btn_start.font()) == 18
+        assert _effective_size(remote_panel.btn_stop.font()) == 18
         assert _effective_size(panel._devices_tab.btn_refresh.font()) == 18
         assert _effective_size(panel._devices_tab.ip_entry.font()) == 14
         assert _effective_size(panel._devices_tab.listbox_devices.font()) == 14

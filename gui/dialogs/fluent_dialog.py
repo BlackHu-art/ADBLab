@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from enum import Enum
 
 from PySide6.QtCore import Qt
@@ -37,6 +38,13 @@ class FluentDialog(FramelessDialog):
     """
 
     TITLE_BAR_HEIGHT = 48
+
+    if sys.platform == "darwin":
+        def setSystemTitleBarButtonVisible(self, isVisible: bool) -> None:
+            """Cocoa 的无边框对话框没有原生红绿灯按钮，只使用 Fluent 标题栏。"""
+            if self.windowFlags() & Qt.WindowType.FramelessWindowHint:
+                return
+            super().setSystemTitleBarButtonVisible(isVisible)
 
     def __init__(self, parent: QWidget | None = None, *, standalone: bool = False):
         super().__init__(parent)

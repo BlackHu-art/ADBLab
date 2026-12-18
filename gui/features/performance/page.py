@@ -6,6 +6,7 @@ import os
 import re
 import threading
 import time
+from uuid import uuid4
 
 from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QFontMetrics
@@ -29,6 +30,7 @@ from qfluentwidgets import (
 
 from core.settings_manager import AppSettings
 from core.tasks.supervision import ThreadedShutdownTask
+from gui.adapters.thread_lifecycle import thread_active
 from gui.dialogs.fluent_dialog import FluentMessageBox
 from gui.dialogs.lifecycle import (
     QThreadGroupShutdownTask,
@@ -37,17 +39,19 @@ from gui.dialogs.lifecycle import (
     safe_disconnect,
 )
 from gui.i18n import tr
+from gui.session_tasks import SessionTaskSnapshot
 from gui.styles import BaseStyles
 from gui.styles.icon_loader import get_fluent_icon, get_themed_icon
 from gui.styles.reading_surface import stop_reading_surface
 from gui.styles.typography import FontRole
+from gui.widgets.collapsible_tools import ContentReveal
 from gui.widgets.content_section import ContentSection
 from gui.widgets.performance_progress import PerformanceProgress
 from gui.widgets.performance_sessions import PerformanceSnapshot
 from gui.widgets.preset_spin_box import StrictIntComboBox, StrictIntLineEdit
 from gui.widgets.run_preset_bar import RunPresetBar
 from models.base.focus_detector import detect_current_package
-from services.mobileperf_runner import MobilePerfRunner
+from services.mobileperf_runner import MobilePerfResourceSnapshot, MobilePerfRunner
 from services.performance.config import MobilePerfRunConfig
 
 from .form import (
@@ -103,6 +107,8 @@ class PerformancePage(QWidget):
     runner_finished = Signal()
     session_state_changed = Signal()
     dispose_ready = Signal(object)
+    # 可见高度动画在 GUI 线程同步通知工作区；宿主在同一帧更新滚动范围。
+    workspace_geometry_changed = Signal()
 
     # 表单与动作区控件在控制器中创建，此处提供类级类型声明供跨控制器解析。
     log_view: QPlainTextEdit
@@ -139,6 +145,7 @@ class PerformancePage(QWidget):
     monkey_ignore_timeouts: QCheckBox
     monkey_ignore_security: QCheckBox
     monkey_kill_after_error: QCheckBox
+    _monkey_reveal: ContentReveal
 
     def __init__(self, device_ip: str = "", package_name: str = "", parent=None):
         super().__init__(parent)
@@ -151,6 +158,10 @@ class PerformancePage(QWidget):
         self._device_selected = True
         self._device_admission_revision = 0
         self._runner = MobilePerfRunner()
+        self._session_task_key = f"session:performance:{uuid4().hex}"
+        self._session_task_run_id: str | None = None
+        self._session_task_terminal: tuple[int, str] | None = None
+        self._session_task_resources: tuple[int, MobilePerfResourceSnapshot] | None = None
         self._package_worker: CurrentPackageWorker | None = None
         self._package_query_succeeded = False
         self._stop_thread: threading.Thread | None = None
@@ -167,8 +178,9 @@ class PerformancePage(QWidget):
         self._max_log_lines = self._configured_log_max_lines()
         self._pending_log_rows: list[str] = []
         self._pending_log_scroll_to_bottom = False
-        self._applied_theme_signature: tuple[str, str, int, int] | None = None
+        self._applied_theme_signature: tuple[str, str, float, int] | None = None
         self._configuration_locked = False
+        self._committing_workspace_geometry = False
         self._view_active = False
         self._dispose_ready_state = False
         self._dispose_emitted = False
@@ -196,6 +208,7 @@ class PerformancePage(QWidget):
         self.runner_finished.connect(self._on_runner_finished)
 
         self._build_ui(package_name)
+        self._monkey_reveal.geometry_changed.connect(self._commit_workspace_geometry)
         self.package_edit.textEdited.connect(self._on_package_edited)
         from .result_tasks import PerformanceResultLoader
         self._result_loader = PerformanceResultLoader(self)
@@ -219,6 +232,26 @@ class PerformancePage(QWidget):
 
         self._form_controller.use_workspace_scroll_container()
         self.set_device_selected(False)
+
+    def _commit_workspace_geometry(self) -> None:
+        """逐层落实当前参数帧，再让宿主同步尺寸；不进入嵌套事件循环。"""
+        if self._closing or self._committing_workspace_geometry:
+            return
+        self._committing_workspace_geometry = True
+        try:
+            parent = self._monkey_reveal.parentWidget()
+            while parent is not None:
+                layout = parent.layout()
+                if layout is not None:
+                    layout.invalidate()
+                    layout.activate()
+                parent.updateGeometry()
+                if parent is self:
+                    break
+                parent = parent.parentWidget()
+            self.workspace_geometry_changed.emit()
+        finally:
+            self._committing_workspace_geometry = False
 
     def activate(self, payload=None) -> None:
         """恢复页面外观刷新；已运行采集不会因返回页面而重启。"""
@@ -247,6 +280,7 @@ class PerformancePage(QWidget):
         self._pending_log_scroll_to_bottom = scrollbar.value() >= scrollbar.maximum() - 20
         self._view_active = False
         self.progress_display.set_animation_enabled(False)
+        self._monkey_reveal.finish()
         self._theme_sync_timer.stop()
         self._log_flush_timer.stop()
 
@@ -596,10 +630,7 @@ class PerformancePage(QWidget):
     @staticmethod
     def _package_worker_active(worker: CurrentPackageWorker) -> bool:
         """finished 可能早于线程尾部清理，非阻塞 join 才能解除释放屏障。"""
-        try:
-            return worker.isRunning() or not worker.wait(0)
-        except RuntimeError:
-            return False
+        return thread_active(worker)
 
     def build_config(self) -> MobilePerfRunConfig:
         """从表单冻结一次运行配置；保存路径会追加当前设备标记。
@@ -641,6 +672,9 @@ class PerformancePage(QWidget):
         QDesktopServices.openUrl(QUrl("https://ui.perfetto.dev/"))
 
     def _set_progress(self, percent: int):
+        active = self._library_controller._active
+        if active is not None:
+            self._session_task_run_id = active.run_id
         value = max(0, min(100, int(percent)))
         self.progress_bar.setValue(value)
         self.progress_bar.setFormat(f"{value}%")
@@ -656,6 +690,102 @@ class PerformancePage(QWidget):
             percent=self.progress_bar.value(), elapsed=self._run_elapsed_seconds,
             duration=self._run_duration_seconds, detail=self.progress_display.detail_label.text(),
         )
+
+    def task_snapshot(self) -> SessionTaskSnapshot | None:
+        """投影全部资源代次与本次归档屏障，最新报告完成不能解除旧残留义务。"""
+        generation = self._run_controller._generation
+        active = self._library_controller._active
+        if active is not None:
+            self._session_task_run_id = active.run_id
+        starting = self._run_controller.starting
+        provider = getattr(self._runner, "resource_snapshot", None)
+        candidate = provider() if callable(provider) else None
+        resources = candidate if isinstance(candidate, MobilePerfResourceSnapshot) else None
+        if (resources is None and not starting and self._session_task_resources is not None
+                and self._session_task_resources[0] == generation):
+            resources = self._session_task_resources[1]
+        terminal = (
+            self._session_task_terminal[1]
+            if self._session_task_terminal is not None
+            and self._session_task_terminal[0] == generation else None
+        )
+        # 兼容注入 runner 尚无纯内存接口时，不执行可能阻塞或访问文件的旧查询。
+        runner_owned = bool(resources.resource_owned) if resources is not None else (
+            generation > 0 and terminal is None
+        )
+        runner_running = bool(resources.running) if resources is not None else False
+        stop_thread = self._stop_thread
+        stopping = stop_thread is not None and stop_thread.is_alive()
+        # 页面承担所有代次的归档直到交付且实际 join；图表和资源探测没有归档身份。
+        archives = {worker.active.run_id for worker in self._result_loader._workers
+                    if worker.active is not None}
+        finalizing = self._session_task_run_id in archives or (
+            generation > 0 and not self._runner_finished_handled
+        )
+        owned = starting or runner_owned or stopping or finalizing or bool(archives)
+        if generation == 0 and not owned:
+            return None
+        if owned and self._status_state == "warning":
+            state = "failed"
+        elif starting:
+            state = "stopping" if self._run_cancel_requested else "starting"
+        elif owned and (self._stopping or stopping):
+            state = "stopping"
+        elif runner_owned:
+            state = "running" if runner_running else "stopping"
+        elif finalizing:
+            state = "finalizing"
+        elif terminal == "succeeded" and self._run_cancel_requested:
+            state = "cancelled"
+        elif terminal is not None:
+            state = terminal
+        else:
+            state = "cancelled"
+        stop_enabled = not self._closing and not self._stopping and not stopping and (
+            starting and not self._run_cancel_requested or runner_owned
+        )
+        detail = {
+            "starting": tr("正在启动性能采集"),
+            "running": tr("性能采集运行中"),
+            "stopping": tr("正在停止采集或等待资源清理"),
+            "finalizing": tr("采集已停止，正在整理结果"),
+            "failed": tr("采集或资源清理未完成，请返回来源查看原因"),
+            "succeeded": tr("性能采集已完成"),
+            "cancelled": tr("性能采集已停止"),
+        }[state]
+        return SessionTaskSnapshot(
+            self._session_task_key, str(generation), "performance", state, owned,
+            bool(stop_enabled), (tr("设备"),), detail, self._session_task_run_id,
+        )
+
+    def _record_session_task_terminal(self, state: str) -> None:
+        """只接受采集结果控制器交付的运行终态，设备在线状态不能改写历史。"""
+        self._session_task_terminal = (self._run_controller._generation, state)
+
+    def refresh_task_snapshot(self) -> None:
+        """请求现有队列后台取证；GUI 不读取目录，不等待启动或资源清理。"""
+        if not self._closing and not self._run_controller.starting:
+            snapshot = self.task_snapshot()
+            cached = self._session_task_resources
+            if (snapshot is not None and snapshot.resource_owned and snapshot.state != "running"
+                    and (cached is None or cached[0] != self._run_controller._generation)):
+                self._result_loader.request_resource_probe()
+
+    def _accept_session_resource_snapshot(
+        self, snapshot: MobilePerfResourceSnapshot, generation: int,
+    ) -> None:
+        """仅在 GUI 线程接收同代后台证据，旧查询不能把新运行覆盖为空闲。"""
+        if not self._closing and generation == self._run_controller._generation:
+            self._session_task_resources = (generation, snapshot)
+
+    def request_task_stop(self, expected_revision: str) -> bool:
+        """仅对原页面当前代次调用既有停止入口；受理不等同于释放完成。"""
+        snapshot = self.task_snapshot()
+        if (snapshot is None or snapshot.revision != expected_revision
+                or not snapshot.resource_owned or not snapshot.stop_enabled):
+            return False
+        self.stop_mobileperf()
+        return True
 
     def _reset_progress(self):
         self._run_started_at = None
@@ -764,11 +894,11 @@ class PerformancePage(QWidget):
         self.progress_display.refresh_geometry()
 
     @staticmethod
-    def _theme_signature() -> tuple[str, str, int, int]:
+    def _theme_signature() -> tuple[str, str, float, int]:
         return (
             BaseStyles.resolved_theme(),
             BaseStyles.DEFAULT_FONT_FAMILY,
-            int(BaseStyles.DEFAULT_FONT_SIZE),
+            float(BaseStyles.DEFAULT_FONT_SIZE),
             int(BaseStyles.LOG_FONT_SIZE_VAR),
         )
 
@@ -828,7 +958,7 @@ class PerformancePage(QWidget):
             self._shutdown_registered = True
             return tuple(task_ids)
         stop_thread = self._stop_thread
-        runner_active = self._runner.is_running()
+        runner_active = self._runner.has_active_resources()
         if runner_active or (stop_thread is not None and stop_thread.is_alive()):
             self._library_controller.request_cancel()
             runner_task_id = f"{task_prefix}-mobileperf"
@@ -838,11 +968,14 @@ class PerformancePage(QWidget):
                     self._runner.request_stop()
 
                 def wait_runner(timeout: float) -> bool:
-                    stop_thread.join(max(0.0, float(timeout)))
-                    return not stop_thread.is_alive() and not self._runner.is_running()
+                    deadline = time.monotonic() + max(0.0, float(timeout))
+                    stop_thread.join(max(0.0, deadline - time.monotonic()))
+                    return (not stop_thread.is_alive() and self._runner.wait(
+                        max(0.0, deadline - time.monotonic()),
+                    ))
 
                 def runner_running() -> bool:
-                    return stop_thread.is_alive() or self._runner.is_running()
+                    return stop_thread.is_alive() or self._runner.has_active_resources()
 
                 supervisor.register(
                     runner_task_id,
@@ -858,17 +991,20 @@ class PerformancePage(QWidget):
                     self._runner.stop,
                     name="adblab-mobileperf-stop",
                 )
+                def wait_stopped_runner(timeout: float) -> bool:
+                    deadline = time.monotonic() + max(0.0, float(timeout))
+                    return (runner_handle.wait(max(0.0, deadline - time.monotonic()))
+                            and self._runner.wait(max(0.0, deadline - time.monotonic())))
+
                 supervisor.register(
                     runner_task_id,
                     owner_id=owner_id,
                     kind="mobileperf_runner",
                     request_stop=runner_handle.request_stop,
-                    # stop 返回仍可能未能终止进程，线程结束不能代替资源归零。
-                    wait=lambda timeout: (
-                        runner_handle.wait(timeout) and not self._runner.is_running()
-                    ),
+                    # stop 返回仍可能有旧代管道，真实 join 后才允许资源归零。
+                    wait=wait_stopped_runner,
                     is_running=lambda: (
-                        runner_handle.is_running() or self._runner.is_running()
+                        runner_handle.is_running() or self._runner.has_active_resources()
                     ),
                     force_stop=self._runner.force_stop,
                     error_type=runner_handle.get_error_type,
@@ -882,6 +1018,8 @@ class PerformancePage(QWidget):
         """隔离界面回调并发起停止，页面对象保留到所有资源退出。"""
 
         self._closing = True
+        self._run_controller.cancel_stop_delivery()
+        self._monkey_reveal.finish()
         self._result_loader.invalidate()
         self._view_active = False
         self.progress_display.set_animation_enabled(False)
@@ -890,7 +1028,7 @@ class PerformancePage(QWidget):
         self._pending_log_rows = []
         if self._run_controller.starting:
             self._run_controller.cancel_start()
-        elif self._runner.is_running() and not self._stopping:
+        elif self._runner.has_active_resources() and not self._stopping:
             self._library_controller.request_cancel()
             if self._shutdown_registered:
                 # 应用关闭时 runner 已交给全局监督器；这里只发出轻量停止意图，
@@ -914,7 +1052,8 @@ class PerformancePage(QWidget):
         """等待 runner、停止线程和包名查询线程全部真实退出。"""
 
         starting = self._run_controller.starting
-        if not starting and not self._runner.is_running() and not self._runner_finished_handled:
+        if (not starting and self._runner.is_current_run_complete()
+                and not self._runner_finished_handled):
             self._mark_runner_finished()
         for worker in tuple(self._disposing_package_workers):
             if not self._package_worker_active(worker):
@@ -924,7 +1063,7 @@ class PerformancePage(QWidget):
             starting
             or self._disposing_package_workers
             or self._result_loader.is_running()
-            or self._runner.is_running()
+            or self._runner.has_active_resources()
             or (stop_thread is not None and stop_thread.is_alive())
         )
         if resources_running:

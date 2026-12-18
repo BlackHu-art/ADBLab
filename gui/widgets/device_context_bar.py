@@ -67,7 +67,9 @@ from gui.i18n import tr
 from gui.styles import BaseStyles, FontRole
 from gui.styles.fluent import apply_focus_indicator, use_smooth_scroll
 from gui.styles.icon_loader import DEVICE_ICON
+from gui.styles.tokens import WORKSPACE_INSET
 from gui.widgets.frame_animation import FrameAnimation
+from services.devices.ios_identity import is_ios_device_key
 from utils.adb_targets import normalize_adb_connect_target
 
 
@@ -334,6 +336,7 @@ class DevicePicker(QWidget):
         super().__init__(parent)
         self._rendered_devices: tuple[str, ...] | None = None
         self._connected: tuple[str, ...] = ()
+        self._unconfirmed: tuple[str, ...] = ()
         self._labels: dict[str, str] = {}
         self._details: dict[str, dict[str, str]] = {}
         self._rows: dict[str, _DeviceRow] = {}
@@ -590,8 +593,10 @@ class DevicePicker(QWidget):
         names: dict[str, str] | None = None,
         *, labels: dict[str, str] | None = None,
         details: dict[str, dict[str, str]] | None = None,
+        unconfirmed: tuple[str, ...] = (),
     ) -> None:
         """只呈现共享候选及必要的离线当前会话，不采集额外设备信息。"""
+        self._unconfirmed = unconfirmed
         self._selected = tuple(selected)
         if self._single_selection:
             self._selected = self._selected[:1]
@@ -609,8 +614,7 @@ class DevicePicker(QWidget):
             self._rows_pending = True
             return
         current = str(self.session_combo.currentData() or "")
-        offline = bool(self._close_visible and self._close_scope == "session"
-                       and current and current not in self._connected)
+        offline = bool(self._operations is None and current and current not in self._connected)
         retained = tuple(
             device for device, operation in (self._operations or {}).items()
             if operation.retain and device not in self._connected
@@ -640,7 +644,7 @@ class DevicePicker(QWidget):
             self._rendered_devices = devices
             _apply_popup_fonts(self)
         for device, row in self._rows.items():
-            connected = device in self._connected
+            connected = device in self._connected and device not in self._unconfirmed
             selectable = (connected and not self._selection_locked
                           and not self._operation_selection_locked)
             item = row.item
@@ -653,7 +657,9 @@ class DevicePicker(QWidget):
             details = self._details.get(device, {})
             brand = details.get("brand", "")
             version = details.get("android_version", "")
-            version_text = f"Android {version}" if version else tr("Android 版本未知")
+            version_text = details.get("system") or (
+                f"Android {version}" if version else tr("Android 版本未知")
+            )
             connection = details.get("connection", "") or "—"
             information = " | ".join(filter(None, (brand, label, version_text, connection)))
             item.setText(label)
@@ -673,6 +679,7 @@ class DevicePicker(QWidget):
             row.version_label.set_full_text(version_text)
             row.connection_label.set_full_text(connection)
             row.status_label.setText(
+                tr("连接待确认") if device in self._unconfirmed else
                 tr("离线") if not connected else tr("当前")
                 if self._single_selection and device == current else ""
             )
@@ -761,7 +768,10 @@ class DevicePicker(QWidget):
     def _place_close_action(self) -> None:
         current = str(self.session_combo.currentData() or "")
         row = self._rows.get(current)
-        parent = self.toolbar if self._close_scope == "page" else row
+        # 会话候选可能仍指向离线或已取消勾选的设备，行内操作只属于实际勾选的当前行。
+        parent = self.toolbar if self._close_scope == "page" else (
+            row if row is not None and row.check_box.isChecked() else None
+        )
         if self._operations is not None or not self._close_visible or parent is None:
             self.close_section.hide()
             return
@@ -802,7 +812,8 @@ class DevicePicker(QWidget):
                 button.setFixedWidth(max(36, button.minimumHeight()))
         current = str(self.session_combo.currentData() or "")
         row = self._rows.get(current)
-        if self._close_visible and self._close_scope == "session" and row is not None:
+        if (row is not None and not self.close_section.isHidden()
+                and self.close_section.parentWidget() is row):
             self.close_button.setMinimumWidth(0)
             self.close_button.setMaximumWidth(16777215)
             self.close_button.setText(self._close_text)
@@ -856,17 +867,15 @@ class DevicePicker(QWidget):
         if not self._rows:
             return
         metrics = self.fontMetrics()
-        current = str(self.session_combo.currentData() or "")
         show_brand = any(row.brand_label._full_text for row in self._rows.values())
         columns: list[list[_DeviceNameLabel]] = []
         available = self.device_list.viewport().width()
-        for device, row in self._rows.items():
+        for row in self._rows.values():
             # 部分设备缺品牌时保留同列空位；整列无数据才收起，避免后续字段左右跳动。
             row.brand_label.setVisible(show_brand)
             row.brand_separator.setVisible(show_brand)
-            has_close = (self._operations is None and self._close_visible
-                         and self._close_scope == "session"
-                         and device == current)
+            has_close = (not self.close_section.isHidden()
+                         and self.close_section.parentWidget() is row)
             has_status = not row.status_label.isHidden()
             has_operation = not row.operation_section.isHidden()
             row.action_separator.setVisible(has_close or has_status or has_operation)
@@ -1104,6 +1113,7 @@ class DeviceContextBar(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._selected: tuple[str, ...] = ()
         self._connected: tuple[str, ...] = ()
+        self._unconfirmed: tuple[str, ...] = ()
         self._picker: DevicePicker | None = None
         self._selector_reveal: _DevicePickerReveal | None = None
         self._selector_open = False
@@ -1126,12 +1136,12 @@ class DeviceContextBar(QWidget):
         self._target_text = ""
         self._close_action = QAction(self)
         self._close_scope: Literal["session", "page"] = "session"
-        self._discovery_state = "empty"
+        self._discovery_state = ""
         self._close_action.setVisible(False)
         self._close_action.setEnabled(False)
         outer = QVBoxLayout(self)
         self._outer_layout = outer
-        outer.setContentsMargins(32, 12, 32, 6)
+        outer.setContentsMargins(WORKSPACE_INSET, 8, WORKSPACE_INSET, 0)
         # 页头与列表的间距由裁剪层承担，避免展开第一帧凭空增加固定间隙。
         outer.setSpacing(0)
         self._surface = QWidget(self)
@@ -1233,19 +1243,32 @@ class DeviceContextBar(QWidget):
                 # 原生窗口延迟重设旧色板时仍保持内容区使用当前应用主题。
                 self.setPalette(application.palette())
 
-    def set_context(self, selected: Iterable[str], connected: Iterable[str], state: str) -> None:
+    def set_context(
+        self, selected: Iterable[str], connected: Iterable[str], state: str, *,
+        unconfirmed: tuple[str, ...] = (),
+    ) -> None:
+        """保持缓存行位置，独立刷新各平台的操作资格。"""
+        chosen, online = tuple(dict.fromkeys(selected)), tuple(dict.fromkeys(connected))
+        if (chosen, online, state, unconfirmed) == (
+            self._selected, self._connected, self._discovery_state, self._unconfirmed,
+        ):
+            return
+        self._unconfirmed = unconfirmed
         self._discovery_state = state
-        self._selected = tuple(dict.fromkeys(selected))
-        self._connected = tuple(dict.fromkeys(connected))
+        self._selected = chosen
+        self._connected = online
         for device in self._connected:
             self.device_label(device)
+        confirmed = len(set(online).difference(unconfirmed))
+        summary = tr("连接待确认") if online else tr("未发现设备")
+        if confirmed:
+            summary = tr("在线 {count} 台").format(count=confirmed)
         text = {"scanning": tr("正在扫描"), "unavailable": tr("ADB 暂不可用")}.get(
-            state, tr("在线 {count} 台").format(count=len(self._connected))
-            if self._connected else tr("未发现设备")
+            state, summary,
         )
         self.status_label.setText(text)
         status_color = {"scanning": "LOG_INFO", "unavailable": "LOG_WARNING"}.get(
-            state, "LOG_SUCCESS" if self._connected else "TEXT_SECONDARY"
+            state, "LOG_SUCCESS" if confirmed else "TEXT_SECONDARY"
         )
         self.status_label.setTextColor(
             QColor(BaseStyles.color_for("Light", status_color)),
@@ -1276,12 +1299,16 @@ class DeviceContextBar(QWidget):
         """选择入口使用安全名称，任务记录的稳定编号仍由 device_label 提供。"""
         name = (self._device_details.get(device, {}).get("model", "")
                 or self._device_labels.get(device, ""))
-        return name if name and name != device else tr("Android {value}设备").format(value="")
+        if name and name != device:
+            return name
+        if is_ios_device_key(device):
+            return "iPhone / iPad"
+        return tr("Android {value}设备").format(value="")
 
     def _display_device_text(self, text: str) -> str:
         """宿主保留真实身份用于选路，展示说明统一替换为当前会话名称。"""
         for device in sorted(self._device_numbers, key=len, reverse=True):
-            text = text.replace(device, self.device_label(device))
+            text = text.replace(device, self.device_display_name(device))
         return text
 
     def _sync_target_presentation(self) -> None:
@@ -1378,7 +1405,7 @@ class DeviceContextBar(QWidget):
                     self._picker_selection(), self._connected,
                     names={device: self.device_display_name(device)
                            for device in self._device_numbers},
-                    details=self._device_details,
+                    details=self._device_details, unconfirmed=self._unconfirmed,
                 )
                 self._picker.set_close_context(self._close_action, scope=self._close_scope)
                 self._picker.set_discovery_state(self._discovery_state)
@@ -1398,6 +1425,7 @@ class DeviceContextBar(QWidget):
         status: InfoBadge | None = None,
         *, single: bool | None = None, selection_locked: bool = False,
         close_scope: Literal["session", "page"] = "session",
+        show_selector: bool = True,
     ) -> None:
         """投影宿主的候选、锁、状态和关闭动作，不接管会话生命周期。
 
@@ -1411,7 +1439,7 @@ class DeviceContextBar(QWidget):
         self._selection_locked = selection_locked
         self._close_scope = close_scope
         signature = (
-            self._single_selection, selection_locked, close_scope,
+            self._single_selection, selection_locked, close_scope, show_selector,
             tuple((source.itemText(i), source.itemData(i)) for i in range(source.count()))
             if source is not None
             else None,
@@ -1440,7 +1468,9 @@ class DeviceContextBar(QWidget):
                 self.session_combo.addItem(tr("请先连接设备"), userData="")
             self.session_combo.setEnabled(source.isEnabled())
         del blocker
-        self.target_row.show()
+        self.target_row.setVisible(show_selector)
+        if not show_selector and self.is_selector_expanded:
+            self.collapse_selector(animated=False)
         self.session_target.hide()
         self.session_combo.hide()
         self.session_hint.hide()
@@ -1454,7 +1484,6 @@ class DeviceContextBar(QWidget):
             self.session_hint.clear()
             self.session_hint.setToolTip("")
             self.session_hint.setAccessibleDescription("")
-        had_close_action = self._close_action.isVisible()
         self._close_action.setVisible(close is not None)
         state_description = self._display_device_text("\n".join(dict.fromkeys(filter(None, (
             self.session_hint.text(), self.session_hint.toolTip(),
@@ -1482,21 +1511,22 @@ class DeviceContextBar(QWidget):
         self._sync_session_target()
         self._sync_picker_session()
         self._sync_target_presentation()
-        if had_close_action and close is None:
-            self.dismiss_popups()
 
     def _sync_session_target(self) -> None:
         """操作授权只来自共享复选集，投影会话和候选不反向提交选择。"""
         target = str(self.session_combo.currentData() or "")
         blocker = QSignalBlocker(self.session_target)
         self.session_target.setChecked(bool(target and target in self._selected))
-        self.session_target.setEnabled(bool(target and target in self._connected))
+        self.session_target.setEnabled(bool(
+            target and target in self._connected and target not in self._unconfirmed
+        ))
         del blocker
 
     def _toggle_session_target(self, checked: bool) -> None:
         """明确勾选仅更新当前设备归属，保留其他操作目标和已有会话。"""
         target = str(self.session_combo.currentData() or "")
-        if not target or target not in self._connected or self._operation_selection_locked:
+        if (not target or target not in self._connected or target in self._unconfirmed
+                or self._operation_selection_locked):
             return
         selected = [device for device in self._selected if device != target]
         if checked:
@@ -1511,7 +1541,7 @@ class DeviceContextBar(QWidget):
     def open_picker(self) -> None:
         """幂等展开唯一页内选择区；程序准入入口不会把已展开列表误收起。"""
 
-        if self.is_selector_expanded:
+        if self.target_row.isHidden() or self.is_selector_expanded:
             return
         if self._connection_flyout is not None:
             self._connection_flyout.close()
@@ -1549,6 +1579,21 @@ class DeviceContextBar(QWidget):
     def is_selector_expanded(self) -> bool:
         """立即反映用户展开意图，收起过渡中的残留画面不接受设备操作。"""
         return self._selector_open
+
+    def locate_device(self, device: str) -> bool:
+        """只展开并聚焦已有设备行；不提交勾选、会话切换或设备操作。"""
+        if self.target_row.isHidden():
+            return False
+        self.open_picker()
+        assert self._picker is not None
+        row = self._picker._rows.get(device)
+        if row is None:
+            return False
+        self._picker.device_list.setCurrentItem(row.item)
+        self._picker.device_list.scrollToItem(row.item)
+        self._picker._ensure_current_visible()
+        self._picker.device_list.setFocus(Qt.FocusReason.OtherFocusReason)
+        return True
 
     def toggle_selector(self) -> None:
         """用户点击页头切换列表，保留程序调用 open_picker 的幂等契约。"""
@@ -1705,10 +1750,11 @@ class DeviceContextBar(QWidget):
     def _request_close_session(self) -> None:
         """只接受当前展开区的有效关闭动作，先禁用再交回宿主释放原会话。"""
         if (
-            self.sender() is not self._picker
+            self._picker is None or self.sender() is not self._picker
             or not self.is_selector_expanded
             or not self._close_action.isVisible()
             or not self._close_action.isEnabled()
+            or not self._picker.close_button.isVisibleTo(self._picker)
         ):
             return
         self._close_action.setEnabled(False)
@@ -1810,7 +1856,7 @@ class DeviceContextBar(QWidget):
         )) + text_padding
         height = max(32, self.session_combo.fontMetrics().height() + 14)
         title_width = self.page_title.sizeHint().width() + 24
-        self.page_title.setVisible(width >= natural + title_width)
+        self.page_title.setVisible(self.target_row.isHidden() or width >= natural + title_width)
         available = max(72, width - (title_width if self.page_title.isVisible() else 0))
         self.targets_button.setFixedWidth(min(natural, available))
         self.targets_button.setFixedHeight(height)

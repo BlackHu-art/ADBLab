@@ -20,13 +20,6 @@ ImageKey = tuple[str, int, int]
 class ScreenshotIOShutdownTask(QThreadGroupShutdownTask):
     """截图线程的监督完成条件与页面一致，必须确认原生 join 已结束。"""
 
-    @staticmethod
-    def _running(thread: QThread) -> bool:
-        try:
-            return thread.isRunning() or not thread.wait(0)
-        except RuntimeError:
-            return False
-
 
 class ScreenshotImageCache:
     """页面独占的像素缓存按字节驱逐；超大单图仅保留在当前预览中。"""

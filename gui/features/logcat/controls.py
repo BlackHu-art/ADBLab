@@ -1,12 +1,10 @@
 """日志阅读开关的局部绘制，动作与溢出菜单仍由 Fluent 命令栏管理。"""
 
-from PySide6.QtCore import QRect, QRectF, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon, QPainter
 from PySide6.QtWidgets import QStyle, QStyleOptionToolButton, QStylePainter
 from qfluentwidgets import CommandBar
 from qfluentwidgets.components.widgets.command_bar import CommandButton
-
-from gui.styles import BaseStyles
 
 
 class _ReadingButtonStyleOption(QStyleOptionToolButton):
@@ -18,7 +16,7 @@ class _ReadingButtonStyleOption(QStyleOptionToolButton):
 
 
 class LogcatReadingButton(CommandButton):
-    """阅读状态由动作图标颜色表示，文字和交互底色沿用普通工具按钮。"""
+    """阅读状态由动作图标颜色表示，交互底色沿用普通工具按钮。"""
 
     def paintEvent(self, event) -> None:
         option = _ReadingButtonStyleOption()
@@ -30,8 +28,6 @@ class LogcatReadingButton(CommandButton):
         painter = QStylePainter(self)
         painter.drawComplexControl(QStyle.ComplexControl.CC_ToolButton, option)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setFont(self.font())
-        foreground = BaseStyles.get_color("TEXT_PRIMARY")
         painter.setPen(Qt.PenStyle.NoPen)
         if not self.isEnabled():
             painter.setOpacity(.43)
@@ -42,13 +38,10 @@ class LogcatReadingButton(CommandButton):
         action = self.action()
         if action is not None:
             action.icon().paint(
-                painter, QRect(11, (self.height() - icon_size.height()) // 2,
-                               icon_size.width(), icon_size.height()),
+                painter, QStyle.alignedRect(self.layoutDirection(), Qt.AlignmentFlag.AlignCenter,
+                                            icon_size, self.rect()),
                 Qt.AlignmentFlag.AlignCenter, QIcon.Mode.Normal, QIcon.State.Off,
             )
-        painter.setPen(foreground)
-        painter.drawText(QRectF(26, 0, self.width() - 26, self.height()),
-                         Qt.AlignmentFlag.AlignCenter, self.text())
         painter.end()
 
 

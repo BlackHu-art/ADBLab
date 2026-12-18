@@ -19,7 +19,7 @@ from tests.ui_geometry_helpers import wait_for_stable_geometry
 from tests.ui_text_helpers import visible_ui_texts
 
 ROUTES = (
-    "homePage", "devicesPage", "filesPage", "remotePage", "appManagerPage", "appsPage",
+    "homePage", "devicesPage", "filesPage", "appManagerPage", "appsPage",
     "screenshotsPage", "systemPage", "logcatPage", "performancePage", "tasksPage", "settingsPage",
 )
 

@@ -1535,6 +1535,14 @@ Type: {value1} | Status: {value2}</translation>
             <translation>Event percentages do not total 100%</translation>
         </message>
         <message>
+            <source>窗口磨砂</source>
+            <translation>Frosted window</translation>
+        </message>
+        <message>
+            <source>模糊显示标题栏和侧栏后方的内容，遵循系统的减少透明度设置</source>
+            <translation>Blur the background behind the title bar and sidebar. Respects Reduce Transparency in macOS.</translation>
+        </message>
+        <message>
             <source>云母效果</source>
             <translation>Mica effect</translation>
         </message>
@@ -2769,6 +2777,38 @@ Type: {value1} | Status: {value2}</translation>
         <message>
             <source>强行停止应用</source>
             <translation>Force stop app</translation>
+        </message>
+        <message>
+            <source>主题色系</source>
+            <translation>Theme palette</translation>
+        </message>
+        <message>
+            <source>原色</source>
+            <translation>Original</translation>
+        </message>
+        <message>
+            <source>冰川蓝</source>
+            <translation>Glacier blue</translation>
+        </message>
+        <message>
+            <source>薄荷青</source>
+            <translation>Mint</translation>
+        </message>
+        <message>
+            <source>鸢尾紫</source>
+            <translation>Iris violet</translation>
+        </message>
+        <message>
+            <source>钛灰蓝</source>
+            <translation>Titanium blue</translation>
+        </message>
+        <message>
+            <source>日落橙</source>
+            <translation>Sunset orange</translation>
+        </message>
+        <message>
+            <source>旧版自定义色</source>
+            <translation>Legacy custom color</translation>
         </message>
         <message>
             <source>强调色</source>
@@ -7196,7 +7236,6 @@ Android device management, apps and diagnostics</translation>
             <source>MIME不能包含控制字符</source>
             <translation>MIME cannot contain control characters</translation>
         </message>
-
         <message>
             <source>当前用户未安装此应用</source>
             <translation>This app is not installed for the current user</translation>
@@ -7510,6 +7549,10 @@ Android device management, apps and diagnostics</translation>
             <translation>Frame rate</translation>
         </message>
         <message>
+            <source>帧率上限</source>
+            <translation>Frame rate limit</translation>
+        </message>
+        <message>
             <source>视频缓冲</source>
             <translation>Video buffer</translation>
         </message>
@@ -7709,7 +7752,6 @@ Android device management, apps and diagnostics</translation>
             <source>操作主窗口当前已选的在线设备，无需启动镜像</source>
             <translation>Control the online devices selected in the main window; mirroring is not required</translation>
         </message>
-
         <message>
             <source>此项不能为空，请输入内容</source>
             <translation>This field is required. Enter a value.</translation>
@@ -7935,6 +7977,926 @@ If shutdown or saving fails, the installer will not run. The downloaded installe
         <message>
             <source>继续使用</source>
             <translation>Keep using the app</translation>
+        </message>
+        <message>
+            <source>Monkey</source>
+            <translation>Monkey</translation>
+        </message>
+        <message>
+            <source>Shell</source>
+            <translation>Shell</translation>
+        </message>
+        <message>
+            <source>{count} 项{state}</source>
+            <translation>{count} {state}</translation>
+        </message>
+        <message>
+            <source>{visible} / {total} 条记录 · {active} 项进行中 · {unread} 项异常待查看</source>
+            <translation>{visible} / {total} records · {active} in progress · {unread} issues to review</translation>
+        </message>
+        <message>
+            <source>任务</source>
+            <translation>Task</translation>
+        </message>
+        <message>
+            <source>任务名称</source>
+            <translation>Task name</translation>
+        </message>
+        <message>
+            <source>任务提交时的目标</source>
+            <translation>Targets selected when the task was submitted</translation>
+        </message>
+        <message>
+            <source>任务状态</source>
+            <translation>Task status</translation>
+        </message>
+        <message>
+            <source>任务类型</source>
+            <translation>Task type</translation>
+        </message>
+        <message>
+            <source>取消 {task}</source>
+            <translation>Cancel {task}</translation>
+        </message>
+        <message>
+            <source>取消任务</source>
+            <translation>Cancel task</translation>
+        </message>
+        <message>
+            <source>展开 · 完整输出</source>
+            <translation>Expand · Full output</translation>
+        </message>
+        <message>
+            <source>展开任务详情</source>
+            <translation>Expand task details</translation>
+        </message>
+        <message>
+            <source>已归档</source>
+            <translation>Archived</translation>
+        </message>
+        <message>
+            <source>已归档 · 关闭应用后仍可查看</source>
+            <translation>Archived · Available after closing the app</translation>
+        </message>
+        <message>
+            <source>搜索任务</source>
+            <translation>Search tasks</translation>
+        </message>
+        <message>
+            <source>搜索任务、设备、应用或日期</source>
+            <translation>Search tasks, devices, apps or dates</translation>
+        </message>
+        <message>
+            <source>收起 · 完整输出</source>
+            <translation>Collapse · Full output</translation>
+        </message>
+        <message>
+            <source>收起任务详情</source>
+            <translation>Collapse task details</translation>
+        </message>
+        <message>
+            <source>时间</source>
+            <translation>Time</translation>
+        </message>
+        <message>
+            <source>暂无任务，执行操作或完成测试后会显示在这里。</source>
+            <translation>No tasks yet. Run an action or finish a test to see it here.</translation>
+        </message>
+        <message>
+            <source>有未查看的异常</source>
+            <translation>Issue awaiting review</translation>
+        </message>
+        <message>
+            <source>未记录设备名称</source>
+            <translation>Device name not recorded</translation>
+        </message>
+        <message>
+            <source>本次</source>
+            <translation>This session</translation>
+        </message>
+        <message>
+            <source>本次会话 · 需要保留的正文请导出</source>
+            <translation>This session · Export any output you want to keep</translation>
+        </message>
+        <message>
+            <source>查看本次操作生成的文件</source>
+            <translation>View files generated by this action</translation>
+        </message>
+        <message>
+            <source>查看本次测试保存的附件</source>
+            <translation>View attachments saved by this test</translation>
+        </message>
+        <message>
+            <source>正在取消</source>
+            <translation>Cancelling</translation>
+        </message>
+        <message>
+            <source>没有匹配的任务，请调整筛选条件。</source>
+            <translation>No matching tasks. Adjust the filters.</translation>
+        </message>
+        <message>
+            <source>生成文件</source>
+            <translation>Generated files</translation>
+        </message>
+        <message>
+            <source>目标</source>
+            <translation>Target</translation>
+        </message>
+        <message>
+            <source>进行中</source>
+            <translation>In progress</translation>
+        </message>
+        <message>
+            <source>部分成功 / 结果不完整</source>
+            <translation>Partially successful / Incomplete</translation>
+        </message>
+        <message>
+            <source>部分完成</source>
+            <translation>Partial</translation>
+        </message>
+        <message>
+            <source>暂无任务</source>
+            <translation>No tasks yet</translation>
+        </message>
+        <message>
+            <source>执行操作或完成测试后，任务进度与结果会显示在这里。</source>
+            <translation>Run an action or finish a test to see its progress and results here.</translation>
+        </message>
+        <message>
+            <source>没有匹配的任务</source>
+            <translation>No matching tasks</translation>
+        </message>
+        <message>
+            <source>请调整搜索或筛选条件。</source>
+            <translation>Adjust your search or filters.</translation>
+        </message>
+        <message>
+            <source>清除筛选</source>
+            <translation>Clear filters</translation>
+        </message>
+        <message>
+            <source>支付宝扫码支持</source>
+            <translation>Support with Alipay</translation>
+        </message>
+        <message>
+            <source>打开支付宝「扫一扫」扫描二维码</source>
+            <translation>Open Alipay and use Scan to scan this code.</translation>
+        </message>
+        <message>
+            <source>感谢你支持 ADBLab 的开发与维护。</source>
+            <translation>Thank you for supporting ADBLab's development and maintenance.</translation>
+        </message>
+        <message>
+            <source>默认跟随系统字号，也可手动选择；已有字号保持不变</source>
+            <translation>Default to the system text size or choose a size; existing settings are preserved.</translation>
+        </message>
+        <message>
+            <source>任务详情</source>
+            <translation>Task details</translation>
+        </message>
+        <message>
+            <source>在任务中心查看</source>
+            <translation>View in Task Center</translation>
+        </message>
+        <message>
+            <source>收起</source>
+            <translation>Collapse</translation>
+        </message>
+        <message>
+            <source>收起任务详情，任务继续执行</source>
+            <translation>Close task details; keep the task running</translation>
+        </message>
+        <message>
+            <source>未读异常 {count} 项</source>
+            <translation>Unread issues: {count}</translation>
+        </message>
+        <message>
+            <source>返回来源页面</source>
+            <translation>Back to source page</translation>
+        </message>
+        <message>
+            <source>进行中 {count} 项</source>
+            <translation>Running: {count}</translation>
+        </message>
+        <message>
+            <source>全部</source>
+            <translation>All</translation>
+        </message>
+        <message>
+            <source>异常</source>
+            <translation>Issues</translation>
+        </message>
+        <message>
+            <source>已结束</source>
+            <translation>Ended</translation>
+        </message>
+        <message>
+            <source>查看任务详情</source>
+            <translation>View task details</translation>
+        </message>
+        <message>
+            <source>停止 {task}</source>
+            <translation>Stop {task}</translation>
+        </message>
+        <message>
+            <source>停止会话</source>
+            <translation>Stop session</translation>
+        </message>
+        <message>
+            <source>完整会话内容请返回来源页面查看。</source>
+            <translation>Return to the source page for the full session content.</translation>
+        </message>
+        <message>
+            <source>性能采集已停止</source>
+            <translation>Performance capture stopped</translation>
+        </message>
+        <message>
+            <source>性能采集已完成</source>
+            <translation>Performance capture completed</translation>
+        </message>
+        <message>
+            <source>性能采集运行中</source>
+            <translation>Performance capture running</translation>
+        </message>
+        <message>
+            <source>持续会话</source>
+            <translation>Live session</translation>
+        </message>
+        <message>
+            <source>日志采集或清理失败，请返回来源查看原因</source>
+            <translation>Log capture or cleanup failed. Return to the source for details.</translation>
+        </message>
+        <message>
+            <source>日志采集运行中</source>
+            <translation>Log capture running</translation>
+        </message>
+        <message>
+            <source>正在停止</source>
+            <translation>Stopping</translation>
+        </message>
+        <message>
+            <source>正在停止日志采集并等待资源释放</source>
+            <translation>Stopping log capture and waiting for resources to be released</translation>
+        </message>
+        <message>
+            <source>正在停止采集或等待资源清理</source>
+            <translation>Stopping capture or waiting for cleanup</translation>
+        </message>
+        <message>
+            <source>正在停止镜像并等待批次资源释放</source>
+            <translation>Stopping mirroring and waiting for batch resources to be released</translation>
+        </message>
+        <message>
+            <source>正在准备镜像批次</source>
+            <translation>Preparing mirroring sessions</translation>
+        </message>
+        <message>
+            <source>正在启动性能采集</source>
+            <translation>Starting performance capture</translation>
+        </message>
+        <message>
+            <source>设备 {count}</source>
+            <translation>Device {count}</translation>
+        </message>
+        <message>
+            <source>采集已停止，正在整理结果</source>
+            <translation>Capture stopped; preparing results</translation>
+        </message>
+        <message>
+            <source>采集或资源清理未完成，请返回来源查看原因</source>
+            <translation>Capture or resource cleanup is incomplete. Return to the source for details.</translation>
+        </message>
+        <message>
+            <source>镜像或资源清理失败，请返回来源查看原因</source>
+            <translation>Mirroring or resource cleanup failed. Return to the source for details.</translation>
+        </message>
+        <message>
+            <source>镜像批次已停止</source>
+            <translation>Mirroring sessions stopped</translation>
+        </message>
+        <message>
+            <source>镜像批次运行中</source>
+            <translation>Mirroring sessions running</translation>
+        </message>
+        <message>
+            <source>{total} 台设备 · 已选 {selected} 台</source>
+            <translation>{total} devices · {selected} selected</translation>
+        </message>
+        <message>
+            <source>{value} 可用</source>
+            <translation>{value} free</translation>
+        </message>
+        <message>
+            <source>{value} 总量</source>
+            <translation>{value} total</translation>
+        </message>
+        <message>
+            <source>停止全部投屏后可修改</source>
+            <translation>Stop all mirroring sessions to edit</translation>
+        </message>
+        <message>
+            <source>停止投屏</source>
+            <translation>Stop mirroring</translation>
+        </message>
+        <message>
+            <source>内存 {value}</source>
+            <translation>{value} RAM</translation>
+        </message>
+        <message>
+            <source>启动所选 {count} 台</source>
+            <translation>Start {count} selected</translation>
+        </message>
+        <message>
+            <source>启动投屏</source>
+            <translation>Start mirroring</translation>
+        </message>
+        <message>
+            <source>声音与录制</source>
+            <translation>Audio and recording</translation>
+        </message>
+        <message>
+            <source>屏幕分辨率</source>
+            <translation>Screen resolution</translation>
+        </message>
+        <message>
+            <source>展开</source>
+            <translation>Expand</translation>
+        </message>
+        <message>
+            <source>录屏文件</source>
+            <translation>Recording file</translation>
+        </message>
+        <message>
+            <source>总内存</source>
+            <translation>Total RAM</translation>
+        </message>
+        <message>
+            <source>投屏设置</source>
+            <translation>Mirroring settings</translation>
+        </message>
+        <message>
+            <source>投屏设置分类</source>
+            <translation>Mirroring settings categories</translation>
+        </message>
+        <message>
+            <source>机身存储</source>
+            <translation>Internal storage</translation>
+        </message>
+        <message>
+            <source>正在扫描设备…</source>
+            <translation>Scanning for devices…</translation>
+        </message>
+        <message>
+            <source>画质预设</source>
+            <translation>Quality preset</translation>
+        </message>
+        <message>
+            <source>画面</source>
+            <translation>Video</translation>
+        </message>
+        <message>
+            <source>窗口与设备</source>
+            <translation>Window and device</translation>
+        </message>
+        <message>
+            <source>系统版本</source>
+            <translation>System version</translation>
+        </message>
+        <message>
+            <source>设备声音</source>
+            <translation>Device audio</translation>
+        </message>
+        <message>
+            <source>设备详情</source>
+            <translation>Device details</translation>
+        </message>
+        <message>
+            <source>请先勾选这台设备</source>
+            <translation>Select this device first</translation>
+        </message>
+        <message>
+            <source>请连接设备后刷新</source>
+            <translation>Connect a device, then refresh</translation>
+        </message>
+        <message>
+            <source>选择 {device}</source>
+            <translation>Select {device}</translation>
+        </message>
+        <message>
+            <source>选择或取消选择全部在线设备</source>
+            <translation>Select or deselect all online devices</translation>
+        </message>
+        <message>
+            <source>镜像窗口</source>
+            <translation>Mirroring window</translation>
+        </message>
+        <message>
+            <source>停止全部 {count} 台</source>
+            <translation>Stop all {count}</translation>
+        </message>
+        <message>
+            <source>手动</source>
+            <translation>Manual</translation>
+        </message>
+        <message>
+            <source>API 级别</source>
+            <translation>API level</translation>
+        </message>
+        <message>
+            <source>设备标识无效，请刷新设备列表。</source>
+            <translation>Invalid device identifier. Refresh the device list.</translation>
+        </message>
+        <message>
+            <source>当前平台不支持 iOS USB 镜像。</source>
+            <translation>iOS USB mirroring is unavailable on this platform.</translation>
+        </message>
+        <message>
+            <source>缺少 iOS 镜像组件，请检查平台安装说明。</source>
+            <translation>The iOS mirroring component is missing. Check the setup guide for your platform.</translation>
+        </message>
+        <message>
+            <source>iOS 镜像组件版本或架构不匹配。</source>
+            <translation>The iOS mirroring component has an incompatible version or architecture.</translation>
+        </message>
+        <message>
+            <source>请允许当前启动程序使用相机，然后重试镜像。</source>
+            <translation>Allow camera access for the app you launched, then retry mirroring.</translation>
+        </message>
+        <message>
+            <source>未找到这台设备的屏幕，请解锁设备、信任电脑后重试。</source>
+            <translation>Screen unavailable. Unlock the device, trust this computer, and try again.</translation>
+        </message>
+        <message>
+            <source>请检查 Apple USB 支持和镜像采集驱动。</source>
+            <translation>Check Apple USB support and the mirroring capture driver.</translation>
+        </message>
+        <message>
+            <source>此设备正在被其他采集程序使用。</source>
+            <translation>Another capture app is using this device.</translation>
+        </message>
+        <message>
+            <source>等待画面</source>
+            <translation>Waiting for video</translation>
+        </message>
+        <message>
+            <source>请点亮设备屏幕，画面会自动出现。</source>
+            <translation>Wake the device screen. The video will appear automatically.</translation>
+        </message>
+        <message>
+            <source>正在处理键盘输入…</source>
+            <translation>Processing keyboard input…</translation>
+        </message>
+        <message>
+            <source>键盘输入通道已就绪，请重新点选手机输入框后输入。</source>
+            <translation>Keyboard input is ready. Tap the text field on your phone again, then type.</translation>
+        </message>
+        <message>
+            <source>键盘输入未完成，请检查手机输入框和连接后重试。</source>
+            <translation>Keyboard input was incomplete. Check the text field on your phone and the connection, then try again.</translation>
+        </message>
+        <message>
+            <source>此设备的键盘输入暂不可用，请检查专用 WDA 是否就绪。</source>
+            <translation>Keyboard input is unavailable on this device. Check that its dedicated WebDriverAgent (WDA) is ready.</translation>
+        </message>
+        <message>
+            <source>待输入内容过多，请分段输入。</source>
+            <translation>Too much text is waiting to be sent. Enter it in smaller parts.</translation>
+        </message>
+        <message>
+            <source>等待设备首帧超时，请检查连接和采集权限。</source>
+            <translation>Timed out waiting for video. Check the connection and capture permission.</translation>
+        </message>
+        <message>
+            <source>镜像采集失败，请检查设备连接后重试。</source>
+            <translation>Mirroring failed. Check the device connection and try again.</translation>
+        </message>
+        <message>
+            <source>镜像资源释放失败，请检查设备连接后重试。</source>
+            <translation>Could not release the mirroring session. Check the connection and try again.</translation>
+        </message>
+        <message>
+            <source>Android {android} 台 · iPhone / iPad {ios} 台</source>
+            <translation>Android: {android} · iPhone / iPad: {ios}</translation>
+        </message>
+        <message>
+            <source>Android 设备请允许 USB 调试，iPhone 或 iPad 请解锁并信任此电脑。</source>
+            <translation>Allow USB debugging on Android, or unlock your iPhone or iPad and trust this computer.</translation>
+        </message>
+        <message>
+            <source>iOS 识别需要 libimobiledevice 工具。</source>
+            <translation>Install libimobiledevice tools to discover iOS devices.</translation>
+        </message>
+        <message>
+            <source>信任状态待确认</source>
+            <translation>Trust status unknown</translation>
+        </message>
+        <message>
+            <source>在屏幕镜像中查看设备</source>
+            <translation>Show device in Screen Mirroring</translation>
+        </message>
+        <message>
+            <source>已信任</source>
+            <translation>Trusted</translation>
+        </message>
+        <message>
+            <source>暂时无法发现 iOS 设备。请检查 USB 连接和 Apple 移动设备服务，然后刷新。</source>
+            <translation>iOS discovery is unavailable. Check the USB connection and Apple Mobile Device Service, then refresh.</translation>
+        </message>
+        <message>
+            <source>请解锁设备</source>
+            <translation>Unlock the device</translation>
+        </message>
+        <message>
+            <source>请解锁设备并信任此电脑</source>
+            <translation>Unlock the device and trust this computer</translation>
+        </message>
+        <message>
+            <source>连接第一台设备</source>
+            <translation>Connect your first device</translation>
+        </message>
+        <message>
+            <source>Apple 设备</source>
+            <translation>Apple device</translation>
+        </message>
+        <message>
+            <source>查看窗口</source>
+            <translation>Show window</translation>
+        </message>
+        <message>
+            <source>暂不可用</source>
+            <translation>Unavailable</translation>
+        </message>
+        <message>
+            <source>等待授权</source>
+            <translation>Waiting for authorization</translation>
+        </message>
+        <message>
+            <source>请检查 Apple USB 设备连接后刷新</source>
+            <translation>Check the Apple USB connection, then refresh</translation>
+        </message>
+        <message>
+            <source>此设备的系统按键暂不可用，仍可继续使用屏幕手势。</source>
+            <translation>System buttons are unavailable on this device. You can still use screen gestures.</translation>
+        </message>
+        <message>
+            <source>Android 设备仅录制，iOS 设备将在独立窗口打开镜像</source>
+            <translation>Android devices will only record. iOS devices will open in separate mirror windows.</translation>
+        </message>
+        <message>
+            <source>复制截图</source>
+            <translation>Copy screenshot</translation>
+        </message>
+        <message>
+            <source>未能复制截图，请在画面更新后重试。</source>
+            <translation>Couldn’t copy the screenshot. Try again after the picture updates.</translation>
+        </message>
+        <message>
+            <source>部分机型在 USB 投屏时会将媒体音量固定为 100%。</source>
+            <translation>Some devices lock media volume at 100% during USB mirroring.</translation>
+        </message>
+        <message>
+            <source>未能请求手机播放媒体，请检查 iPhoneMirror 的版本和驱动。</source>
+            <translation>Could not request media playback on the phone. Check the iPhoneMirror version and driver.</translation>
+        </message>
+        <message>
+            <source>Android 投屏设置</source>
+            <translation>Android mirroring settings</translation>
+        </message>
+        <message>
+            <source>请只连接这台设备并启动一次镜像，然后再接回其他设备。</source>
+            <translation>Connect only this device and start mirroring once, then reconnect the other devices.</translation>
+        </message>
+        <message>
+            <source>缺少匹配的 iPhoneMirror USB 切换组件，请检查完整安装。</source>
+            <translation>The matching iPhoneMirror USB configuration helper is missing. Check your installation.</translation>
+        </message>
+        <message>
+            <source>型号标识</source>
+            <translation>Model identifier</translation>
+        </message>
+        <message>
+            <source>系统构建号</source>
+            <translation>OS build</translation>
+        </message>
+        <message>
+            <source>正在连接触控…</source>
+            <translation>Connecting touch control…</translation>
+        </message>
+        <message>
+            <source>触控服务启动失败。请解锁设备，并检查开发者信任和 WDA 签名后重试。</source>
+            <translation>Touch control could not start. Unlock the device, check developer trust and WDA signing, then try again.</translation>
+        </message>
+        <message>
+            <source>要点击手机屏幕，请在这台设备上启动专用 WebDriverAgent（端口 18100）。</source>
+            <translation>To tap the screen, start the dedicated WebDriverAgent on this device (port 18100).</translation>
+        </message>
+        <message>
+            <source>此设备的触控服务正在使用中。请结束占用后再点按。</source>
+            <translation>Touch control is in use on this device. End the other session before tapping again.</translation>
+        </message>
+        <message>
+            <source>画面尺寸与设备方向尚未同步，请稍后再点按。</source>
+            <translation>The preview and device orientation are still syncing. Tap again once they match.</translation>
+        </message>
+        <message>
+            <source>未能确认这次点按。请检查手机画面和 USB 连接。</source>
+            <translation>The tap could not be confirmed. Check the device screen and USB connection.</translation>
+        </message>
+        <message>
+            <source>触控连接不可用。请确认 Apple 移动设备服务仍能通过 USB 识别这台设备。</source>
+            <translation>Touch control is unavailable. Check that Apple Mobile Device Service can still see this device over USB.</translation>
+        </message>
+        <message>
+            <source>设备列表</source>
+            <translation>Device list</translation>
+        </message>
+        <message>
+            <source>前往设备列表</source>
+            <translation>Open device list</translation>
+        </message>
+        <message>
+            <source>请在上方设备选项中明确选择当前查看的一台，或在设备列表中选择操作设备。</source>
+            <translation>Choose a device to view above, or select a target in the device list.</translation>
+        </message>
+        <message>
+            <source>当前没有可用设备。请前往设备列表连接或刷新设备，再打开此功能。</source>
+            <translation>No devices are available. Open the device list to connect or refresh devices, then open this feature.</translation>
+        </message>
+        <message>
+            <source>页面背景图</source>
+            <translation>Page background image</translation>
+        </message>
+        <message>
+            <source>首页和设置页共用同一张背景图</source>
+            <translation>Use the same image on Home and Settings.</translation>
+        </message>
+        <message>
+            <source>选择图片</source>
+            <translation>Choose image</translation>
+        </message>
+        <message>
+            <source>恢复默认</source>
+            <translation>Restore default</translation>
+        </message>
+        <message>
+            <source>选择页面背景图</source>
+            <translation>Choose a page background image</translation>
+        </message>
+        <message>
+            <source>图片文件</source>
+            <translation>Image files</translation>
+        </message>
+        <message>
+            <source>无法更换背景图</source>
+            <translation>Couldn’t change the background image</translation>
+        </message>
+        <message>
+            <source>无法恢复默认背景图</source>
+            <translation>Couldn’t restore the default background</translation>
+        </message>
+        <message>
+            <source>请使用 32 MiB 以内、最多 2400 万像素的 PNG、JPEG、BMP 或 WebP 图片，并确认应用配置目录可写。</source>
+            <translation>Choose a PNG, JPEG, BMP or WebP image up to 32 MiB and 24 megapixels. Check that ADBLab can write to its configuration folder.</translation>
+        </message>
+        <message>
+            <source>请检查 ADBLab 配置目录是否可写后重试。</source>
+            <translation>Check that ADBLab can write to its configuration folder, then try again.</translation>
+        </message>
+        <message>
+            <source>实时日志</source>
+            <translation>Live logs</translation>
+        </message>
+        <message>
+            <source>实时日志 - {value0}</source>
+            <translation>Live logs - {value0}</translation>
+        </message>
+        <message>
+            <source>查看 Android 和 iOS 设备的实时日志</source>
+            <translation>View live logs from Android and iOS devices</translation>
+        </message>
+        <message>
+            <source>按进程、关键词和等级筛选设备日志</source>
+            <translation>Filter device logs by process, keyword, and level.</translation>
+        </message>
+        <message>
+            <source>进程</source>
+            <translation>Process</translation>
+        </message>
+        <message>
+            <source>进程名；留空显示全部日志</source>
+            <translation>Process name (blank for all)</translation>
+        </message>
+        <message>
+            <source>进程名过滤</source>
+            <translation>Filter by process name</translation>
+        </message>
+        <message>
+            <source>输入完整进程名后按 Enter；清空后按 Enter 查看全部进程</source>
+            <translation>Enter the full process name and press Enter. Clear the field and press Enter to see all processes.</translation>
+        </message>
+        <message>
+            <source>筛选关键词</source>
+            <translation>Filter by keyword</translation>
+        </message>
+        <message>
+            <source>可调整进程名、关键词或日志等级。</source>
+            <translation>Try changing the process name, keyword, or log level.</translation>
+        </message>
+        <message>
+            <source>请输入有效的进程名</source>
+            <translation>Enter a valid process name</translation>
+        </message>
+        <message>
+            <source>进程名无效</source>
+            <translation>Invalid process name</translation>
+        </message>
+        <message>
+            <source>进程名无效，请输入进程名称后按 Enter</source>
+            <translation>Enter a valid process name and press Enter</translation>
+        </message>
+        <message>
+            <source>请先勾选并连接当前设备</source>
+            <translation>Connect and select this device first</translation>
+        </message>
+        <message>
+            <source>正在筛选进程：{value0}</source>
+            <translation>Filtering by process: {value0}</translation>
+        </message>
+        <message>
+            <source>请安装 idevicesyslog，并确认 ADBLab 能找到该工具。</source>
+            <translation>Install idevicesyslog and make sure ADBLab can find it.</translation>
+        </message>
+        <message>
+            <source>请检查 USB 连接，在 iPhone 上解锁并信任此电脑后重试。</source>
+            <translation>Check the USB connection, unlock your iPhone, and trust this computer. Then try again.</translation>
+        </message>
+        <message>
+            <source>正在采集</source>
+            <translation>Capturing logs</translation>
+        </message>
+        <message>
+            <source>日志采集无法继续，请检查设备连接后重试</source>
+            <translation>Log capture stopped. Check the device connection and try again.</translation>
+        </message>
+        <message>
+            <source>前台查询不可用，请检查 iOS 开发工具或从列表选择应用。</source>
+            <translation>The foreground app is unavailable. Check the iOS developer tools or choose an app from the list.</translation>
+        </message>
+        <message>
+            <source>搜索应用名称、标识或进程名</source>
+            <translation>Search by app name, bundle ID, or process</translation>
+        </message>
+        <message>
+            <source>未找到可筛选的应用</source>
+            <translation>No apps available to filter</translation>
+        </message>
+        <message>
+            <source>未能读取设备应用，请检查 USB 连接及设备信任状态。</source>
+            <translation>Couldn’t read apps from the device. Check its USB connection and make sure it trusts this computer.</translation>
+        </message>
+        <message>
+            <source>正在读取已安装应用…</source>
+            <translation>Reading installed apps…</translation>
+        </message>
+        <message>
+            <source>没有匹配的应用</source>
+            <translation>No matching apps</translation>
+        </message>
+        <message>
+            <source>缺少 ideviceinstaller，请安装后重试。</source>
+            <translation>Install ideviceinstaller and try again.</translation>
+        </message>
+        <message>
+            <source>获取 iOS 前台应用的进程名并筛选日志</source>
+            <translation>Filter logs by the app currently in the foreground on this device</translation>
+        </message>
+        <message>
+            <source>请先在设备上打开目标应用，再获取当前应用。</source>
+            <translation>Open the app on the device, then select Current app again.</translation>
+        </message>
+        <message>
+            <source>选择应用</source>
+            <translation>Choose an app</translation>
+        </message>
+        <message>
+            <source>选择应用后按其进程名筛选日志</source>
+            <translation>Choose an installed app to filter logs by its process name</translation>
+        </message>
+        <message>
+            <source>选择应用或输入进程名</source>
+            <translation>Choose an app or enter a process name</translation>
+        </message>
+        <message>
+            <source>保存失败</source>
+            <translation>Save failed</translation>
+        </message>
+        <message>
+            <source>压缩包 (*.zip)</source>
+            <translation>ZIP archive (*.zip)</translation>
+        </message>
+        <message>
+            <source>取消导出</source>
+            <translation>Cancel export</translation>
+        </message>
+        <message>
+            <source>导出中</source>
+            <translation>Exporting</translation>
+        </message>
+        <message>
+            <source>已取消导出</source>
+            <translation>Export cancelled</translation>
+        </message>
+        <message>
+            <source>持续保存</source>
+            <translation>Continuous save</translation>
+        </message>
+        <message>
+            <source>文本文件 (*.txt)</source>
+            <translation>Text files (*.txt)</translation>
+        </message>
+        <message>
+            <source>时间范围</source>
+            <translation>Time range</translation>
+        </message>
+        <message>
+            <source>未保存</source>
+            <translation>Unsaved</translation>
+        </message>
+        <message>
+            <source>行</source>
+            <translation>lines</translation>
+        </message>
+        <message>
+            <source>请重新选择</source>
+            <translation>Reselect</translation>
+        </message>
+        <message>
+            <source>部分导出完成</source>
+            <translation>Export partially completed</translation>
+        </message>
+        <message>
+            <source>系统日志</source>
+            <translation>System logs</translation>
+        </message>
+        <message>
+            <source>崩溃报告</source>
+            <translation>Crash reports</translation>
+        </message>
+        <message>
+            <source>所选范围没有日志，请调整时间或数据来源</source>
+            <translation>No entries in this range. Change the time or source.</translation>
+        </message>
+        <message>
+            <source>请检查工具、保存位置和日志文件</source>
+            <translation>Check the tools, save location and log files.</translation>
+        </message>
+        <message>
+            <source>未获取到报告，请检查设备记录及访问权限</source>
+            <translation>No reports found. Check the device logs and permissions.</translation>
+        </message>
+        <message>
+            <source>脱敏</source>
+            <translation>Redact</translation>
+        </message>
+        <message>
+            <source>页面缓存</source>
+            <translation>Page buffer</translation>
+        </message>
+        <message>
+            <source>系统日志归档</source>
+            <translation>System log archive</translation>
+        </message>
+        <message>
+            <source>全部缓存</source>
+            <translation>Full buffer</translation>
+        </message>
+        <message>
+            <source>从当前设备提取日志到保存目录</source>
+            <translation>Save logs from this device to the output folder</translation>
+        </message>
+        <message>
+            <source>清除当前设备日志，保留页面内容</source>
+            <translation>Clear device logs and keep the displayed entries</translation>
+        </message>
+        <message>
+            <source>提取最近 10 分钟的系统日志原件</source>
+            <translation>Save the last 10 minutes of raw system logs</translation>
+        </message>
+        <message>
+            <source>复制崩溃报告，保留设备原件</source>
+            <translation>Copy crash reports and keep the originals on the device</translation>
+        </message>
+        <message>
+            <source>确认清理</source>
+            <translation>Confirm</translation>
+        </message>
+        <message>
+            <source>再次点击清理当前设备日志，此操作不可撤销</source>
+            <translation>Click again to clear device logs. This cannot be undone.</translation>
+        </message>
+        <message>
+            <source>请确认清理</source>
+            <translation>Confirm clear</translation>
         </message>
     </context>
 </TS>

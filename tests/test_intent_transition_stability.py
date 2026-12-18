@@ -42,7 +42,7 @@ def test_intent_advanced_keeps_leading_fields_fixed_in_mainframe_paints(
     assert window._open_workspace_feature("system", "overview")
     coordinator = window.left_panel._responsive_coordinator
     wait_until(qt_application, lambda: (
-        window.stackedWidget.view._ani.state() == QAbstractAnimation.State.Stopped
+        window._page_transition.animation.state() == QAbstractAnimation.State.Stopped
         and coordinator.diagnostics.stable
     ))
     window.resize(width, 900)
@@ -72,7 +72,10 @@ def test_intent_advanced_keeps_leading_fields_fixed_in_mainframe_paints(
             positions.clear()
         QTest.mouseClick(form.advanced_toggle, Qt.MouseButton.LeftButton)
         QTest.qWait(60)
-        wait_until(qt_application, lambda: coordinator.diagnostics.stable)
+        wait_until(qt_application, lambda: (
+            coordinator.diagnostics.stable
+            and form.advanced_reveal.animation.state() == QAbstractAnimation.State.Stopped
+        ))
         assert form.advanced.isVisibleTo(card) is expanded
         assert form.data_uri.text() == "demo://stable/draft"
         assert form.flags.text() == "0x10000000"

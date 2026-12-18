@@ -7,7 +7,7 @@ import weakref
 from collections.abc import Iterable
 from functools import partial
 
-from PySide6.QtCore import QCoreApplication, QEvent, Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QTimer
 from PySide6.QtWidgets import QWidget
 from shiboken6 import isValid
 
@@ -245,8 +245,7 @@ class ResponsiveCoordinator:
             if coordinator is not None:
                 coordinator._detach_top_level_key(key, remove_filter=False)
 
-        attachment.destroyed_slot = detach_destroyed
-        top_level.destroyed.connect(detach_destroyed)
+        attachment.destroyed_connection = top_level.destroyed.connect(detach_destroyed)
         self._ensure_screen_signal(key, top_level)
 
     def detach_top_level(self, top_level: QWidget) -> None:
@@ -564,7 +563,7 @@ class ResponsiveCoordinator:
         current_handle = (
             attachment.screen_handle_ref() if attachment.screen_handle_ref is not None else None
         )
-        if current_handle is handle and attachment.screen_slot is not None:
+        if current_handle is handle and attachment.screen_connection:
             return
         self._disconnect_screen_signal(attachment)
         if handle is None:
@@ -576,22 +575,16 @@ class ResponsiveCoordinator:
             if coordinator is not None and key in coordinator._attachments:
                 coordinator.request_reflow(ReflowReason.SCREEN)
 
-        handle.screenChanged.connect(screen_changed)
+        attachment.screen_connection = handle.screenChanged.connect(screen_changed)
         attachment.screen_handle_ref = weakref.ref(handle)
-        attachment.screen_slot = screen_changed
 
     @staticmethod
     def _disconnect_screen_signal(attachment: _TopLevelAttachment) -> None:
-        handle = (
-            attachment.screen_handle_ref() if attachment.screen_handle_ref is not None else None
-        )
-        if handle is not None and isValid(handle) and attachment.screen_slot is not None:
-            try:
-                handle.screenChanged.disconnect(attachment.screen_slot)
-            except (RuntimeError, TypeError):
-                pass
+        # 窗口关闭或原生句柄更换时，Qt 可能已撤销连接；按连接凭据解绑无需访问旧发送方。
+        if attachment.screen_connection:
+            QObject.disconnect(attachment.screen_connection)
         attachment.screen_handle_ref = None
-        attachment.screen_slot = None
+        attachment.screen_connection = None
 
     def _detach_top_level_key(self, key: int, *, remove_filter: bool) -> None:
         attachment = self._attachments.pop(key, None)
@@ -601,9 +594,6 @@ class ResponsiveCoordinator:
         top_level = attachment.top_level_ref()
         if remove_filter and top_level is not None and isValid(top_level):
             top_level.removeEventFilter(attachment.event_filter)
-            if attachment.destroyed_slot is not None:
-                try:
-                    top_level.destroyed.disconnect(attachment.destroyed_slot)
-                except (RuntimeError, TypeError):
-                    pass
+        if remove_filter and attachment.destroyed_connection:
+            QObject.disconnect(attachment.destroyed_connection)
         self._disconnect_screen_signal(attachment)

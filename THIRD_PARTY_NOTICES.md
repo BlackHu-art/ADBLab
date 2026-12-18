@@ -68,14 +68,16 @@ License；该版本许可文本见
 
 ## scrcpy 与 Android 平台工具
 
-Windows x64 与 Linux x86_64 的准备脚本使用 Genymobile 官方
+Windows x64、Linux x86_64 与 macOS x86_64/arm64 的准备脚本使用 Genymobile 官方
 [scrcpy 4.1 发行包](https://github.com/Genymobile/scrcpy/releases/tag/v4.1)，下载地址和 SHA256
-固定于 `utils/tool_manifest.py`。生成目录分别为 `runtime-tools/windows-x86_64/` 与
-`runtime-tools/linux-x86_64/`，均不纳入 Git；打包时收集当前平台的完整工具，包括 ADB、
-配套 server 和上游许可文件。Linux 包内 ADB 为 37.0.0。
+固定于 `utils/tool_manifest.py`。生成目录分别为 `runtime-tools/windows-x86_64/`、
+`runtime-tools/linux-x86_64/`、`runtime-tools/macos-x86_64/` 与 `runtime-tools/macos-arm64/`，
+均不纳入 Git；打包时收集当前平台的完整工具，包括 ADB、配套 server 和上游许可文件。
+Linux 包内 ADB 为 37.0.0；macOS 两个官方归档的 ADB 均包含 x86_64 与 arm64 架构，
+scrcpy 为对应的原生架构；macOS 包的图标、手册与 `LICENSE` 一并保留。
 
 scrcpy 的 [Apache License 2.0 文本](https://github.com/Genymobile/scrcpy/blob/v4.1/LICENSE)
-随 Windows 包保存在 `LICENSE.txt`，随 Linux 包保存在 `LICENSE`。正式分发前仍需按实际
+随 Windows 包保存在 `LICENSE.txt`，随 Linux/macOS 包保存在 `LICENSE`。正式分发前仍需按实际
 制品清单核对其中 Android 平台二进制及动态库的各自许可和 notice 文件。
 
 ## Android AAPT2
@@ -95,3 +97,40 @@ AAPT2 源码，也不要求终端用户安装 Android SDK 或 Java。
 [ChkBugReport](https://github.com/sonyxperiadev/ChkBugReport) 项目。当前仓库尚未保存能与该
 预编译 JAR 精确对应的官方许可文本和源码版本，因此不能把它标记为已完成分发合规；该缺口记录在
 [`RISKS_AND_DEBT.md`](docs/project-knowledge/RISKS_AND_DEBT.md)，发布前必须闭环。
+
+## iOS USB 设备工具与可选 Windows 镜像后端
+
+iOS 发现调用运行环境中已安装的 [libimobiledevice](https://github.com/libimobiledevice/libimobiledevice)
+命令行工具。Windows x64 镜像适配器通过
+[iPhoneMirror v1.8.5-pre7 的公开原生接口](https://github.com/RayrenSX/iPhoneMirror/blob/v1.8.5-pre7/src/Core/include/iPhoneMirror/CoreApi.h)
+使用用户提供的核心库。该项目采用 [GPL-3.0-only](https://github.com/RayrenSX/iPhoneMirror/blob/v1.8.5-pre7/LICENSE)。
+现行构建未收集第三方采集 DLL、Apple 软件或 USB 驱动。打算一并分发时须按选定版本核验源码、许可证、
+随附依赖及驱动的分发条件。配置方法见 [iOS USB 镜像](docs/guides/IOS_USB_MIRROR.md)。
+
+## AppleDB 机型名称
+
+iPhone 与 iPad 的离线机型对照表提取自 [AppleDB 的设备记录](https://github.com/littlebyteorg/appledb/tree/35118e4e010a0fa53170b0b378a0272553e681d8/deviceFiles)，保留已发售机型的产品标识与名称，并合并同一机型的地区、网络和存储版本名称。原始数据采用 [MIT 许可](https://github.com/littlebyteorg/appledb/blob/35118e4e010a0fa53170b0b378a0272553e681d8/LICENSE)。
+
+```text
+MIT License
+
+Copyright (c) 2022 emiyl
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

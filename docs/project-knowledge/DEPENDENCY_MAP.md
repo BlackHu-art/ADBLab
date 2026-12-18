@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-10-24
+last_verified: 2026-12-18
 related: [ARCHITECTURE.md, MODULE_MAP.md, RISKS_AND_DEBT.md]
 ---
 
@@ -23,7 +23,7 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, RISKS_AND_DEBT.md]
 文件四种读写事务在`services/file_operations.py`，复用原命令/字节协议与注入执行器；Qt worker
 只适配信号和取消，TransferWorker继续拥有原长进程生命周期。新事务服务不反向导入worker或GUI。
 应用与文件页面直接导入 `gui/workers/` 的两个实现；旧 models worker 路径
-通过同模块别名兼容。worker 不导入 models/controllers/qfluentwidgets 或其它 GUI 模块，仍依赖
+通过同模块别名兼容。应用和文件 worker 不导入 models/controllers/qfluentwidgets 或其它 GUI 模块，仍依赖
 PySide6、执行基础设施及业务服务；gui/workers 和 gui/adapters 包根不聚合叶子。
 连续发现的 `_ScanThread` 与载荷位于 `gui/workers/device_discovery.py`，依赖执行基础设施，
 不导入其它 GUI 模块；MainFrame 保留实例生命周期与同对象旧导出。媒体 Controller 按截图、录屏和诊断
@@ -47,7 +47,9 @@ PySide6、执行基础设施及业务服务；gui/workers 和 gui/adapters 包�
 | PySide6 / Addons / Essentials / shiboken6 | GUI、线程、信号槽、Qt 对象有效性检查及 QtNetwork 异步 HTTPS | `requirements.txt`、`gui/`、`models/adb_model.py`、`core/log_service.py`、`gui/adapters/app_update.py` |
 | PyYAML | DeviceStore YAML | `models/device_store.py` |
 | Segno | 内存生成无线 ADB 配对 PNG；固定整数模块尺寸与白色静区，不读写二维码文件 | `services/adb_pairing.py`；版本见运行依赖与约束，BSD-3-Clause 原文随包收集 |
-| PyInstaller | 本地/CI 打包 | `requirements-build.txt`、`ADBLab.spec`、workflow |
+| Pillow | Fluent 的 full 选项引入，参与下拉材质图像处理 | 运行清单引入约束，升级后复核材质、背景图与文件预览 |
+| virtualenv、python-discovery、filelock | pre-commit 的开发环境依赖 | 三者需配套解析，运行清单不会因约束而自动安装它们 |
+| PyInstaller、setuptools | 本地/CI 打包 | `requirements-build.txt`、`ADBLab.spec`、workflow |
 | psutil | TCP 端口占用查找、进程终止，以及 PID/创建时间组成的进程身份核验 | `core/process_utils.py`、`core/native_process.py`、`core/owned_process.py` |
 | PySide6-Fluent-Widgets (qfluentwidgets) | 窗口、导航、控件、主题和消息 | `requirements.txt`、`gui/`；许可记录见 [THIRD_PARTY_NOTICES](../../THIRD_PARTY_NOTICES.md) |
 | PySideSix-Frameless-Window (qframelesswindow) | 项目直接使用的无边框对话框 | `requirements.txt`、`gui/dialogs/fluent_dialog.py`；显式声明，避免依赖 Fluent 的传递安装行为 |
@@ -69,12 +71,23 @@ PySide6、执行基础设施及业务服务；gui/workers 和 gui/adapters 包�
 - 上游仓库默认分支是 PyQt5 变体，不能作为本项目 API 依据。历史 Gallery 页面改写及许可归属记录
   在根目录 `THIRD_PARTY_NOTICES.md`；该记录不构成运行时依赖。
 
+`services` 不导入 GUI、Qt、controllers 或 models。设备服务不依赖 `services.remote`。
+iOS 应用查询与镜像共用 `services/devices/ios_usbmux.py` 和 `ios_developer.py`，旧
+`services.remote.ios_native.usbmux` 保留同一模块的兼容入口。镜像专用的 HID、WDA 启动和触控仍在
+`services/remote/ios_native/`。分层与直接调用 subprocess 的静态检查见
+[架构约束测试](../../tests/test_architecture_contracts.py)。
+
 ## 外部系统与工具依赖
 
 | 外部依赖 | 用途 | 解析/调用位置 | 缺失行为 |
 | --- | --- | --- | --- |
-| ADB | 几乎所有设备操作 | `utils/adb_resolver.py` 解析或固定客户端，`services/adb_clients.py` 识别版本，CommandRunner/MobilePerf 执行；平台顺序、缓存与模式见 [ADB_FAST](../guides/ADB_FAST.md#客户端选择与执行模式) | 操作失败，由设置页提示未找到客户端，不阻止窗口启动；支持内置包的平台自检文件、权限和版本命令 |
-| scrcpy | 投屏和视频流 | `services/remote/scrcpy_service.py`、`utils/tool_manifest.py` | Remote 启动失败；工具准备和平台范围见 [构建指南](../guides/BUILD_AND_RUN.md#linux-本地开发) |
+| ADB | Android 设备操作 | `utils/adb_resolver.py` 解析或固定客户端，`services/adb_clients.py` 识别版本，CommandRunner/MobilePerf 执行；平台顺序、缓存与模式见 [ADB_FAST](../guides/ADB_FAST.md#客户端选择与执行模式) | 操作失败，由设置页提示未找到客户端，不阻止窗口启动；支持内置包的平台自检文件、权限和版本命令 |
+| scrcpy | Android 投屏和视频流 | `services/remote/scrcpy_service.py`、`utils/tool_manifest.py` | Remote 启动失败；工具准备和平台范围见 [构建指南](../guides/BUILD_AND_RUN.md#linux-本地开发) |
+| idevice_id、idevicepair、ideviceinfo | Apple USB 发现、信任与属性 | `services/devices/ios_discovery.py` | 区分无法枚举、未信任和属性缺失，Android 发现独立运行 |
+| idevicesyslog、ideviceinstaller | iOS 日志与应用列表 | `gui/features/logcat/ios_worker.py`、`services/devices/ios_apps.py` | 缺少应用列表工具时仍可手动输入进程名 |
+| idevicesyslog archive、idevicecrashreport | 最近 10 分钟系统日志归档、保留原件的崩溃报告 | `services/logs/devices.py` | [工具条件与失败处理](../guides/IOS_USB_MIRROR.md#导出设备报告) |
+| Apple 开发服务、USBMux / WDA | 可选的输入和前台应用查询 | `services/devices/ios_developer.py`、`ios_usbmux.py` | 触控方式视设备与主机可用能力而定 |
+| macOS CoreMediaIO / AVFoundation，Windows 镜像驱动及 iPhoneMirror.Core.dll | 有线画面 | [iOS 使用指南](../guides/IOS_USB_MIRROR.md) | 缺少采集条件会影响镜像，日志不依赖采集驱动 |
 | Android device | 命令执行和数据源 | 各 ADB model | 返回 device not found/offline 等错误 |
 | AAPT2 / aapt | 本地 APK 元数据解析 | `utils/apk_tools.py`、`models/adb_app.py`；内置平台与兼容选择见 [APK 解析工具](../guides/BUILD_AND_RUN.md#apk-解析工具) | 返回工具缺失或解析失败，不影响其他设备功能 |
 | Java + `resources/chkbugreport-0.5-215.jar` | bugreport 转换 | `models/adb_testing.py` | 转换失败，但原始 bugreport 可能仍存在 |
@@ -85,9 +98,15 @@ PySide6、执行基础设施及业务服务；gui/workers 和 gui/adapters 包�
 
 ## 外部边界与命令接口
 
-ADBLab 不提供 HTTP/REST/WebSocket/RPC 服务。`main.py` 提供桌面 GUI、
-`--mobileperf-worker --config <path>`、`--self-check packaging`，以及隔离原生工具环境的
-内部 `--adblab-native-launch` 入口；后者由 `core/native_process.py` 调用，不是用户设备操作接口。
+ADBLab 不提供 HTTP/REST/WebSocket/RPC 服务。桌面 GUI 由 `main.py` 启动。
+`main.py --self-check packaging` 检查依赖、资源及运行时工具，
+`main.py --self-check gui` 启动最小窗口检查 Qt 显示后端和事件循环。
+`--mobileperf-worker --config <path>` 运行性能采集子进程，`--startup-splash <server_name>`
+运行启动画面子进程，通过 `QLocalServer`/`QLocalSocket` 与主进程通信。
+`--ios-mirror-worker` 进入 `gui.workers.ios_mirror_preview.run_worker()`，与主窗口通过标准流交换控制和状态。
+打包自检不验证手机信任、驱动、采集授权或 WDA 是否可用。
+Windows 冻结程序需要隔离原生工具环境时，由 `core/native_process.py` 调用 `--adblab-native-launch`。
+这些进程入口的归属见[启动与组合根](ARCHITECTURE.md#启动与组合根)。
 
 主应用有两条出站 HTTPS 流，均复用 QtNetwork 与平台 TLS 后端且不携带令牌：应用更新检查匿名
 读取 `utils/app_metadata.py` 中的 GitHub 公共 Releases API；Windows 安装版用户显式下载安装包时，
@@ -121,12 +140,15 @@ service/model 构造。
 ### scrcpy 进程接口
 
 `services/remote/scrcpy_args.py` 将 `ScrcpyConfig` 转为参数数组，`ScrcpyService.build_launch_plan()`
-先检查版本、ADB 预检和可选编码器，再由 `ProcessRunner.start()` 启动。stdout/stderr 均排空，
-INFO 中的纹理/录制就绪与 FPS 更新页面状态，错误与开发诊断统一脱敏。
+检查版本、执行 ADB 预检，并在预检成功时探测编码器。`start_plan()` 再通过 `ProcessRunner.start()`
+启动镜像进程。POSIX stdout 通过
+私有 PTY 避免子进程缓冲就绪行；Windows stdout 及各平台 stderr 保留 PIPE，均由原 reader
+排空，进程归属不变。页面依据当前进程的 Texture 或无窗口录制的 Recording started 识别就绪，
+不能用进程存活代替画面就绪；FPS 更新状态，错误与开发诊断统一脱敏。
 输出 reader 使用启动计划冻结的设备与工具路径进行脱敏，保留已知路径后的上传统计和错误说明；
 scrcpy 的警告、错误和 `Aborted` 进入应用诊断，普通输出保持 DEBUG，不逐行触发 Remote 操作提示。
 启动诊断只记录后端和版本，便于区分能力探测通过与本次实际选择的执行路径。
-非空 `SCRCPY_PATH` 显式覆盖路径；默认 Windows/Linux x86_64 使用内置可执行文件，
+非空 `SCRCPY_PATH` 显式覆盖路径；默认 Windows/Linux x86_64 与 macOS x86_64/arm64 使用内置可执行文件，
 环境工具按 PATH/macOS Homebrew 策略发现，详见 [构建与运行](../guides/BUILD_AND_RUN.md#配置)；没有网络服务端暴露。
 满足 scrcpy 4.1、已验证快速设备、专用入口与服务端文件可用等条件的 direct 计划，才由
 `start_plan()` 通过子进程 `ADB` 指向随包独立 CLI；其他计划保留选定的原生 ADB。专用协议、

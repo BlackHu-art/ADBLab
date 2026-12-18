@@ -8,12 +8,12 @@ from unittest.mock import Mock, patch
 import pytest
 from PySide6.QtCore import SIGNAL, Qt, QThread
 from PySide6.QtTest import QTest
-from qfluentwidgets import InfoLevel
 
 from core.adb_bridge import ADBBridge, ADBInputSession
 from core.exec import CommandResult, ProcessRunner
 from core.tasks.supervision import StopDisposition, TaskSupervisor
 from gui.panels.remote_panel import RemotePanel
+from gui.panels.remote_panel_ios import IOSMirrors
 from gui.panels.side_panel import SidePanel
 from services.remote import (
     RemoteControlService,
@@ -26,6 +26,50 @@ from services.remote import (
 from services.remote.control_mapping import directional_swipe, notification_swipe
 
 _TEST_ADB = ""
+
+
+def _android_only_panel():
+    """轻量面板保留空的 iOS 会话集合，走真实的跨平台准入判断。"""
+    panel = RemotePanel.__new__(RemotePanel)
+    panel._ios_mirrors = IOSMirrors(None)
+    return panel
+
+
+def test_encoder_probe_device_ownership_is_memory_only_and_released_independently(monkeypatch):
+    import time
+    from dataclasses import replace
+
+    scopes = []
+
+    class Scope:
+        def __init__(self, *_args):
+            self.token = str(len(scopes))
+            self.running = True
+            scopes.append(self)
+
+        def is_running(self):
+            return self.running
+
+        def _stop_requested(self):
+            return False
+
+    monkeypatch.setattr("services.remote.scrcpy_service.ScrcpyEncoderScope", Scope)
+    service = ScrcpyService()
+    config = ScrcpyConfig("scrcpy", "adb", "first", "1024", "30", "4M", "auto", "0", "")
+    monkeypatch.setattr(service, "run_command", lambda *_args, **_kwargs: CommandResult(True, ""))
+    for device in ("first", "second"):
+        with pytest.raises(OSError, match="清理"):
+            service._encoder_listing(replace(config, device=device), deadline=time.monotonic() + 1)
+    assert service.encoder_probe_devices_owned() == frozenset({"first", "second"})
+    assert service.encoder_probes_owned()
+    scopes[0].running = False
+    assert service.encoder_probes_running()
+    scopes[1].is_running = Mock(side_effect=AssertionError("展示不可核对原生进程"))
+    assert service.encoder_probe_devices_owned() == frozenset({"second"})
+    assert service.encoder_probes_owned()
+    scopes[1].is_running = lambda: False
+    assert not service.encoder_probes_running()
+    assert service.encoder_probe_devices_owned() == frozenset()
 
 
 def _idle_input_bridge(**kwargs):
@@ -58,25 +102,22 @@ class _TestSignal:
             callback()
 
 
-@pytest.mark.parametrize(
-    ("devices", "text", "level"),
-    (
-        ([], "未选择", InfoLevel.INFOAMTION),
-        (["device-1"], "可启动", InfoLevel.SUCCESS),
-        (["device-1", "device-2"], "可启动", InfoLevel.SUCCESS),
-    ),
-)
-def test_remote_status_badge_matches_selected_device_requirement(devices, text, level):
-    panel = RemotePanel.__new__(RemotePanel)
-    panel.panel = Mock(selected_devices=devices)
-    panel.remote_status_badge = Mock()
+@pytest.mark.parametrize("selected", [[], ["a"], ["a", "b"]])
+def test_idle_selection_only_enables_start_on_selected_device_cards(qt_application, selected):
+    from tests.mirror_hub_helpers import mount_mirror_hub, select_targets
 
-    RemotePanel._refresh_remote_status_badge(panel)
-
-    panel.remote_status_badge.setText.assert_called_once_with(text)
-    panel.remote_status_badge.setLevel.assert_called_once_with(level)
-    panel.remote_status_badge.setToolTip.assert_called_once()
-    panel.remote_status_badge.setAccessibleDescription.assert_called_once()
+    side = SidePanel()
+    try:
+        remote = side._ensure_tab_loaded(2)
+        hub = mount_mirror_hub(remote)
+        select_targets(remote, selected, ["a", "b"])
+        assert not remote._mirror_session_controls.isVisibleTo(hub)
+        for card in hub.device_cards:
+            assert card.remote_button.isVisibleTo(hub)
+            assert card.remote_button.isEnabled() == (card.device_id in selected)
+    finally:
+        side.shutdown()
+        side.close()
 
 
 def test_remote_target_selection_broadcasts_keys_and_actions_without_changing_mirrors():
@@ -136,7 +177,8 @@ def test_remote_selection_change_cancels_queued_input_even_after_reselection():
 
 
 def test_remote_batch_start_snapshots_configs_for_every_selected_device():
-    panel = RemotePanel.__new__(RemotePanel)
+    panel = _android_only_panel()
+    panel.task_snapshot = Mock(return_value=None)
     panel.panel = Mock(selected_devices=["device-1", "device-2"])
     panel._process = None
     panel._launch_worker = None
@@ -161,7 +203,8 @@ def test_remote_batch_start_snapshots_configs_for_every_selected_device():
 
 
 def _remote_batch_panel():
-    panel = RemotePanel.__new__(RemotePanel)
+    panel = _android_only_panel()
+    panel.task_snapshot = Mock(return_value=None)
     panel.panel = Mock(selected_devices=["device-1", "device-2"])
     panel._target_devices = ("device-1", "device-2")
     panel._session_devices = panel._target_devices
@@ -876,7 +919,9 @@ def test_scrcpy_macos_keeps_path_priority_and_skips_non_executable_fallback(monk
     monkeypatch.setattr("services.remote.scrcpy_service.platform.system", lambda: "Darwin")
     monkeypatch.setattr("utils.tool_manifest.host_platform.machine", lambda: "arm64")
     monkeypatch.setattr("services.remote.scrcpy_service.shutil.which", lambda _name: "/path/scrcpy")
-    monkeypatch.setattr(os.path, "isfile", lambda _path: True)
+    monkeypatch.setattr(os.path, "isfile", lambda path: path in {
+        "/path/scrcpy", "/opt/homebrew/bin/scrcpy", "/usr/local/bin/scrcpy",
+    })
     monkeypatch.setattr(os, "access", lambda path, _mode: path.startswith("/usr/"))
     service = ScrcpyService()
     assert service.resolve_executable() == "/path/scrcpy"
@@ -1287,7 +1332,8 @@ def test_remote_panel_launch_failure_returns_controls_to_idle():
 
 
 def test_remote_panel_worker_start_failure_returns_to_idle():
-    panel = RemotePanel.__new__(RemotePanel)
+    panel = _android_only_panel()
+    panel.task_snapshot = Mock(return_value=None)
     panel._process = None
     panel._launch_worker = None
     panel._scrcpy_service = Mock()
@@ -2573,15 +2619,16 @@ def test_remote_panel_ignores_repeated_stop_while_stopping():
 
 def test_remote_panel_controls_follow_full_session_state(qt_application):
     from gui.panels.remote_panel_scrcpy import RemoteDeviceSession
+    from tests.mirror_hub_helpers import device_cards, mount_mirror_hub, select_targets
 
     side_panel = SidePanel()
     try:
         remote = side_panel._ensure_tab_loaded(2)
 
-        assert remote.btn_start.isEnabled() is True
-        assert remote.btn_start.text() == "选择设备"
+        hub = mount_mirror_hub(remote)
+        assert hub.selection_focus_target() is hub.connect_button
         assert remote.btn_stop.isEnabled() is False
-        assert all(not button.isEnabled() for button in remote._remote_control_buttons)
+        assert not device_cards(remote)
 
         with patch(
             "gui.panels.device_manager_view.DeviceStore.get_full_devices_info", return_value=[],
@@ -2590,8 +2637,9 @@ def test_remote_panel_controls_follow_full_session_state(qt_application):
         side_panel.set_selected_devices(["device-1"])
         remote.update_action_states()
 
-        assert remote.btn_start.isEnabled() is True
-        assert all(button.isEnabled() for button in remote._remote_control_buttons)
+        select_targets(remote, ["device-1"])
+        row = device_cards(remote)["device-1"]
+        assert row.remote_button.isEnabled() and row._mirror_action == "start"
 
         session = RemoteDeviceSession(ScrcpyConfig(
             exe="scrcpy", adb="adb", device="device-1", maxsize="1024", fps="30",
@@ -2599,28 +2647,24 @@ def test_remote_panel_controls_follow_full_session_state(qt_application):
         ))
         remote._device_sessions = {"device-1": session}
         remote._set_session_state(RemotePanel._SESSION_STARTING)
-        assert remote.btn_start.isEnabled() is False
         assert remote.btn_stop.isEnabled() is True
-        assert all(button.isEnabled() for button in remote._remote_control_buttons)
+        assert row.remote_button.isEnabled() and row._mirror_action == "stop"
 
         session.state = "ready"
         session.resource_owned = True
         remote._set_session_state(RemotePanel._SESSION_RUNNING)
-        assert remote.btn_start.isEnabled() is False
         assert remote.btn_stop.isEnabled() is True
-        assert all(button.isEnabled() for button in remote._remote_control_buttons)
+        assert row.remote_button.isEnabled() and row._mirror_action == "stop"
 
         remote._set_session_state(RemotePanel._SESSION_STOPPING)
-        assert remote.btn_start.isEnabled() is False
         assert remote.btn_stop.isEnabled() is False
-        assert all(button.isEnabled() for button in remote._remote_control_buttons)
+        assert not row.remote_button.isEnabled()
 
         session.state = "stopped"
         session.resource_owned = False
         remote._set_session_state(RemotePanel._SESSION_IDLE)
-        assert remote.btn_start.isEnabled() is True
         assert remote.btn_stop.isEnabled() is False
-        assert all(button.isEnabled() for button in remote._remote_control_buttons)
+        assert row.remote_button.isEnabled() and row._mirror_action == "start"
     finally:
         side_panel.close()
 
@@ -2741,7 +2785,8 @@ def test_remote_background_preflight_reports_missing_executable():
 
 
 def test_remote_panel_start_ignores_shortcut_while_stopping_after_worker_exits():
-    panel = RemotePanel.__new__(RemotePanel)
+    panel = _android_only_panel()
+    panel._target_devices = ["device-under-stop"]
     panel._session_state = RemotePanel._SESSION_STOPPING
     panel._process = None
     old_worker = Mock()

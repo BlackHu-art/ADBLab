@@ -1,9 +1,10 @@
-"""提供设备 Logcat 实时读取、筛选、高亮和导出功能页。"""
+"""提供 Android 和 iOS 设备的实时日志读取、筛选和导出。"""
 
 import uuid
 from collections import deque
 
 from PySide6.QtCore import QTimer, Signal, Slot
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QGridLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
@@ -17,11 +18,14 @@ from qfluentwidgets import (
 )
 
 from core.tasks.qt_supervisor import QtTaskSupervisor
-from core.tasks.supervision import TaskStopResult
+from core.tasks.supervision import StopDisposition, TaskStopResult
 from gui.dialogs.lifecycle import safe_disconnect
 from gui.i18n import tr
+from gui.session_tasks import SessionTaskSnapshot
 from gui.styles import BaseStyles
+from gui.styles.tokens import WORKSPACE_INSET
 
+from .export import LogReports
 from .form import LiveLogcatForm, _LogcatStatusLabel
 from .lifecycle import LiveLogcatLifecycle
 from .stream import LiveLogcatStream
@@ -29,6 +33,7 @@ from .worker import (
     CurrentPackageWorker,
     LogcatBatch,
     LogcatTermination,
+    LogcatTerminationKind,
     LogcatWorker,
 )
 
@@ -46,10 +51,13 @@ class LiveLogcatPage(QWidget):
     _package_label: BodyLabel
     level_combo: ComboBox
     pkg_input: LineEdit
+    keyword_input: LineEdit
     btn_get_pkg: TransparentPushButton
     _filters_layout: QGridLayout
     _controls: QWidget
     output: PlainTextEdit
+    start_action: QAction
+    stop_action: QAction
 
     def __init__(
         self,
@@ -57,20 +65,30 @@ class LiveLogcatPage(QWidget):
         device_ip: str = "",
         task_supervisor: QtTaskSupervisor | None = None,
         log_service=None,
+        *,
+        ios_udid: str | None = None,
+        report_dispatch=None,
+        report_available=None,
     ):
         super().__init__(parent)
         self._form_controller = LiveLogcatForm(self)
         self._stream_controller = LiveLogcatStream(self)
         self._lifecycle_controller = LiveLogcatLifecycle(self)
         self.device_ip = device_ip
+        # 工作区使用稳定目标键；真实 USB 标识只传递给该会话的 iOS 采集器。
+        self.ios_udid = ios_udid
         self._task_supervisor = task_supervisor or QtTaskSupervisor.shared()
         self._log_service = log_service
         self._device_connected = bool(device_ip)
         self._device_selected = True
         self._supervisor_owner_id = f"live-logcat-page-{uuid.uuid4()}"
         self._supervisor_task_id = None
+        self._session_task_key = f"session:logcat:{uuid.uuid4().hex}"
+        self._session_task_revision = ""
+        self._session_task_failed = False
         self.worker = None
         self._pkg_worker = None
+        self._app_picker = None
         self.entries = deque(maxlen=self.MAX_BUFFER)
         self._pending_visible_lines = deque(maxlen=self.MAX_BUFFER)
         # 原始记录引用用于区分已显示、待显示和已取消的批次，淘汰不依赖消息内容唯一。
@@ -104,9 +122,13 @@ class LiveLogcatPage(QWidget):
         self._worker_release_timer.setSingleShot(True)
         self._worker_release_timer.timeout.connect(self._poll_worker_release)
 
-        self.setWindowTitle(tr('实时 Logcat - {value0}').format(value0=device_ip))
+        self.setWindowTitle(
+            tr("实时日志") if ios_udid is not None
+            else tr("实时日志 - {value0}").format(value0=device_ip)
+        )
         self.setWindowIcon(FluentIcon.SCROLL.icon())
         self.setMinimumSize(0, 0)
+        self.reports = LogReports(self, report_dispatch, report_available)
         self._init_ui()
         self._apply_theme()
         BaseStyles.theme_changed.connect(self._apply_theme)
@@ -132,11 +154,12 @@ class LiveLogcatPage(QWidget):
         # 工具栏独立保留宿主留白；正文两侧对称，仅预留边缘滚动条所需空间。
         margins = (0, 8, 0, 0) if embedded else (8, 8, 8, 8)
         layout.setContentsMargins(*margins)
-        inset = 32 if embedded else 0
+        inset = WORKSPACE_INSET if embedded else 0
         controls_layout = self._controls.layout()
         assert controls_layout is not None
         controls_layout.setContentsMargins(inset, 0, inset, 0)
-        self.output.setViewportMargins(14, 0, 14, 14)
+        text_inset = WORKSPACE_INSET if embedded else 14
+        self.output.setViewportMargins(text_inset, 0, text_inset, 14)
         self._reflow_filters()
 
     def minimumSizeHint(self):
@@ -165,7 +188,8 @@ class LiveLogcatPage(QWidget):
         self._view_active = True
         self._stream_controller._render_paused = False
         if isinstance(payload, dict):
-            package = str(payload.get("package_name", "") or "").strip()
+            key = "process_name" if self.ios_udid is not None else "package_name"
+            package = str(payload.get(key, "") or "").strip()
             if package:
                 package_input = getattr(self, "pkg_input", None)
                 if package_input is not None:
@@ -179,6 +203,9 @@ class LiveLogcatPage(QWidget):
         """暂停批量绘制但继续消费日志，防止切页隐式停止设备进程。"""
 
         self._view_active = False
+        self.reports.reset_cleanup()
+        if self.ios_udid is not None:
+            self._invalidate_package_query()
         self._stream_controller._render_paused = True
         self._line_flush_timer.stop()
 
@@ -206,6 +233,29 @@ class LiveLogcatPage(QWidget):
         worker = self._pkg_worker
         if worker is not None:
             worker.requestInterruption()
+        if self._app_picker is not None:
+            self._app_picker.close()
+
+    @Slot(object)
+    def _on_ios_apps(self, apps) -> None:
+        self._stream_controller._show_ios_apps(apps)
+
+    @Slot(str)
+    def _on_ios_app_chosen(self, process: str) -> None:
+        popup = self._app_picker
+        if popup is not None and self.sender() is popup.view and self._can_operate_device():
+            self.pkg_input.setText(process)
+            self._apply_package_filter(process)
+            popup.close()
+
+    @Slot(str)
+    def _on_app_query_status(self, message: str) -> None:
+        self._stream_controller._on_app_query_status(message)
+
+    @Slot()
+    def _on_app_picker_closed(self) -> None:
+        if self.sender() is self._app_picker:
+            self._app_picker = None
 
     def set_device_selected(self, selected: bool) -> None:
         """接收固定设备的全局勾选状态，既有采集保持其原设备。"""
@@ -297,9 +347,54 @@ class LiveLogcatPage(QWidget):
         (getattr(self, "_form_controller", None) or LiveLogcatForm(self))._reflow_filters()
 
     def _set_running_actions(self, running: bool, *, stopping: bool = False) -> None:
+        if self._supervisor_task_id and self._supervisor_task_id != self._session_task_revision:
+            self._session_task_revision = self._supervisor_task_id
+            self._session_task_failed = False
         return (
             getattr(self, "_form_controller", None) or LiveLogcatForm(self)
         )._set_running_actions(running, stopping=stopping)
+
+    def task_snapshot(self) -> SessionTaskSnapshot | None:
+        """capture worker 只有实际释放后才解除活动，不把查询或导出计为采集。"""
+        if self._supervisor_task_id and self._supervisor_task_id != self._session_task_revision:
+            self._session_task_revision = self._supervisor_task_id
+            self._session_task_failed = False
+        if not self._session_task_revision:
+            return None
+        owned = self.worker is not None
+        capture_state = self._stream_controller._empty_capture_state
+        if self._session_task_failed or owned and capture_state in {
+            "failed", "start_failed", "cleanup_pending",
+        }:
+            state = "failed"
+        elif not owned:
+            state = "cancelled"
+        elif self._logcat_stopping or self._closing:
+            state = "stopping"
+        elif capture_state == "starting":
+            state = "starting"
+        else:
+            state = "running"
+        detail = {
+            "starting": tr("正在启动日志采集"),
+            "running": tr("日志采集运行中"),
+            "stopping": tr("正在停止日志采集并等待资源释放"),
+            "failed": tr("日志采集或清理失败，请返回来源查看原因"),
+            "cancelled": tr("日志采集已停止"),
+        }[state]
+        return SessionTaskSnapshot(
+            self._session_task_key, self._session_task_revision, "logcat", state, owned,
+            owned and not self._closing and self.stop_action.isEnabled(), (tr("设备"),), detail,
+        )
+
+    def request_task_stop(self, expected_revision: str) -> bool:
+        """校验原 capture 版本后只调用原异步停止入口，不改变设备选择。"""
+        snapshot = self.task_snapshot()
+        if (snapshot is None or snapshot.revision != expected_revision
+                or not snapshot.resource_owned or not snapshot.stop_enabled):
+            return False
+        self._stop()
+        return True
 
     # ── 流式控制器委托 wrapper ─────────────────────────────────────────
 
@@ -334,6 +429,16 @@ class LiveLogcatPage(QWidget):
             getattr(self, "_stream_controller", None) or LiveLogcatStream(self)
         )._fetch_current_pkg()
 
+    @Slot()
+    def toggle_capture(self):
+        """停止期间不接受第二次操作，未勾选设备仍可停止已开启的采集。"""
+        if self._closing or self._logcat_stopping:
+            return
+        if self.stop_action.isEnabled():
+            self.stop_action.trigger()
+        elif self.start_action.isEnabled():
+            self.start_action.trigger()
+
     def _start(self):
         return (getattr(self, "_stream_controller", None) or LiveLogcatStream(self))._start()
 
@@ -348,6 +453,22 @@ class LiveLogcatPage(QWidget):
 
     def _export(self):
         return (getattr(self, "_stream_controller", None) or LiveLogcatStream(self))._export()
+
+    def register_shutdown_tasks(self, supervisor, *, owner_id: str, task_prefix: str):
+        """向应用现有关闭屏障登记尚未完成的本地日志导出。"""
+        return self._stream_controller.register_shutdown_tasks(
+            supervisor, owner_id=owner_id, task_prefix=task_prefix,
+        )
+
+    @Slot(bool, str)  # type: ignore  # PySide6 stub 将 Slot 装饰器限定为单参函数
+    def _on_export_completed(self, success: bool, message: str) -> None:
+        """在页面所属 GUI 线程消费导出结果。"""
+        self._stream_controller._on_export_completed(success, message)
+
+    @Slot()
+    def _on_export_finished(self) -> None:
+        """在页面所属 GUI 线程复核导出 join 并释放其归属。"""
+        self._stream_controller._on_export_finished()
 
     @Slot(object)  # type: ignore  # PySide6 stub 将 Slot 装饰器限定为单参函数
     def _on_lines_signal(self, batch: LogcatBatch):
@@ -419,6 +540,10 @@ class LiveLogcatPage(QWidget):
         )._on_worker_status(worker, msg)
 
     def _on_worker_terminated(self, worker: LogcatWorker, result: LogcatTermination):
+        if (self.worker is worker and not self._closing
+                and not self._logcat_stop_result_received
+                and result.kind is not LogcatTerminationKind.CANCELLED):
+            self._session_task_failed = True
         return (
             getattr(self, "_stream_controller", None) or LiveLogcatStream(self)
         )._on_worker_terminated(worker, result)
@@ -426,6 +551,10 @@ class LiveLogcatPage(QWidget):
     # ── 生命周期控制器委托 wrapper ─────────────────────────────────────
 
     def _on_task_stopped(self, result: TaskStopResult):
+        if (result.owner_id == self._supervisor_owner_id
+                and result.task_id == self._supervisor_task_id
+                and result.disposition in {StopDisposition.TIMED_OUT, StopDisposition.FAILED}):
+            self._session_task_failed = True
         return (
             getattr(self, "_lifecycle_controller", None) or LiveLogcatLifecycle(self)
         )._on_task_stopped(result)
@@ -513,7 +642,7 @@ class LiveLogcatPage(QWidget):
     def closeEvent(self, event):
         """先隐藏并清理后台资源，完成后再释放页面会话。"""
         export_worker = getattr(self._stream_controller, "_export_worker", None)
-        export_pending = export_worker is not None and export_worker.isRunning()
+        export_pending = export_worker is not None
         if self._close_ready:
             if export_pending:
                 event.ignore()
@@ -539,6 +668,9 @@ class LiveLogcatPage(QWidget):
         )
         self._close_pending = True
         self._closing = True
+        self.reports.reset_cleanup()
+        if self._app_picker is not None:
+            self._app_picker.close()
         if export_pending:
             # 页面先隐藏，但仍要走下方停止 worker/supervisor 的完整状态机；
             # 仅等待导出线程结束而不停日志流会留下隐藏的泄漏页面。

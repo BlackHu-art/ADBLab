@@ -27,6 +27,18 @@ def isolated_local_emulator_discovery(monkeypatch):
 
 
 @pytest.fixture
+def isolated_ios_usb_discovery(monkeypatch):
+    """常规窗口测试不接触真实 USB 设备；协议和线程专项使用各自的合成输入。"""
+    from gui.workers import ios_discovery
+    from services.devices.ios_discovery import IOSDiscoverySnapshot
+
+    monkeypatch.setattr(
+        ios_discovery, "discover_ios_devices",
+        lambda _cancelled, **_options: IOSDiscoverySnapshot("ready"),
+    )
+
+
+@pytest.fixture
 def isolated_app_settings(tmp_path, monkeypatch):
     """保留真实设置行为，隔离配置、迁移来源、单例和延迟写入生命周期。"""
     from core import settings_manager
@@ -86,6 +98,20 @@ def qt_application():
 
 
 @pytest.fixture
+def all_controls_tab_focus(qt_application):
+    """在 Qt 进程内启用完整控件链，结束后恢复原生 Tab 偏好，不修改系统设置。"""
+    from PySide6.QtCore import Qt
+
+    hints = qt_application.styleHints()
+    previous = hints.tabFocusBehavior()
+    hints.setTabFocusBehavior(Qt.TabFocusBehavior.TabFocusAllControls)
+    try:
+        yield
+    finally:
+        hints.setTabFocusBehavior(previous)
+
+
+@pytest.fixture
 def isolated_qt_run_library_storage(
     qt_application, isolated_run_library_storage, tmp_path, monkeypatch,
 ):
@@ -95,11 +121,14 @@ def isolated_qt_run_library_storage(
     monkeypatch.setattr(run_library, "user_data_root", lambda: tmp_path)
 
 
+_QT_FIXTURES = frozenset({"qt_application", "isolated_ui_state", "isolated_ui_state_probe"})
+
+
 @pytest.fixture(autouse=True)
 def ui_test_context(request):
     """按 ui 标记或显式夹具依赖隔离 Qt，不从模块导入推断测试分类。"""
-    qt_fixtures = {"qt_application", "isolated_ui_state", "isolated_ui_state_probe"}
-    if request.node.get_closest_marker("ui") or qt_fixtures.intersection(request.fixturenames):
+    if request.node.get_closest_marker("ui") or _QT_FIXTURES.intersection(request.fixturenames):
+        request.getfixturevalue("isolated_ios_usb_discovery")
         request.getfixturevalue("isolated_qt_run_library_storage")
         request.getfixturevalue("isolated_ui_state")
 
@@ -115,7 +144,9 @@ def isolated_ui_state_probe():
 
 
 @pytest.fixture
-def isolated_ui_state(qt_application, isolated_ui_state_probe, isolated_app_settings):
+def isolated_ui_state(
+    qt_application, isolated_ui_state_probe, isolated_app_settings, tmp_path, monkeypatch,
+):
     """在设置隔离仍有效时销毁窗口、恢复 UI，最后由设置夹具停止持久化计时器。"""
     from PySide6.QtCore import QCoreApplication, QEvent
     from PySide6.QtGui import QFont
@@ -124,7 +155,9 @@ def isolated_ui_state(qt_application, isolated_ui_state_probe, isolated_app_sett
     from gui.styles.fonts import _font
     from gui.styles.typography import typography_manager
     from tests.ui_lifecycle_helpers import cleanup_ui_windows
+    from utils import banner_image
 
+    monkeypatch.setattr(banner_image, "user_config_path", lambda name: str(tmp_path / name))
     initial_theme = BaseStyles.current_theme()
     initial_font = QFont(qt_application.font())
     initial_font_config = BaseStyles.current_font_config()
@@ -185,6 +218,9 @@ _UI_TEST_FILES = frozenset(
         "test_flat_feature_navigation.py",
         "test_device_hub_page.py",
         "test_global_device_context.py",
+        "test_ios_mirror_clipboard.py",
+        "test_ios_mirror_keyboard.py",
+        "test_ios_preview_geometry.py",
         "test_device_context_bar_presentation.py",
         "test_inline_device_selector.py",
         "test_session_status_bar.py",
@@ -231,6 +267,7 @@ _UI_TEST_FILES = frozenset(
         "test_model_performance_launcher.py",
         "test_navbar.py",
         "test_navigation_rendering.py",
+        "test_page_transition.py",
         "test_panel_typography.py",
         "test_page_layout.py",
         "test_perf_chart_data.py",
@@ -243,6 +280,22 @@ _UI_TEST_FILES = frozenset(
         "test_screenshot_io.py",
         "test_system_panel_categories.py",
         "test_task_center.py",
+        "test_task_center_external_details.py",
+        "test_task_center_empty_state.py",
+        "test_task_center_module_effects.py",
+        "test_task_center_spacing.py",
+        "test_task_center_unified.py",
+        "test_task_filter_sizing.py",
+        "test_task_inline_readers.py",
+        "test_task_table.py",
+        "test_task_detail_drawer.py",
+        "test_task_feedback.py",
+        "test_task_feedback_review.py",
+        "test_session_task_projection.py",
+        "test_session_task_center.py",
+        "test_task_navigation.py",
+        "test_combo_menu_motion.py",
+        "test_system_font_display.py",
         "test_run_results.py",
         "test_reading_surface.py",
         "test_run_results_host.py",
@@ -315,9 +368,38 @@ def pytest_collection_modifyitems(config, items):
     """为本地选择标记 ui / integration；unit 尚未系统分配，其余保持默认。"""
     for item in items:
         function_name = getattr(item, "originalname", item.name)
-        if item.path.name in _UI_TEST_FILES or function_name in _UI_TEST_FUNCTIONS.get(
-            item.path.name, ()
-        ):
-            item.add_marker(pytest.mark.ui)
-        elif item.path.name in _INTEGRATION_TEST_FILES:
+        requires_qt = _QT_FIXTURES.intersection(getattr(item, "fixturenames", ()))
+        if (requires_qt or item.path.name in _UI_TEST_FILES
+                or function_name in _UI_TEST_FUNCTIONS.get(item.path.name, ())):
+            if item.get_closest_marker("ui") is None:
+                item.add_marker(pytest.mark.ui)
+        if item.path.name in _INTEGRATION_TEST_FILES:
             item.add_marker(pytest.mark.integration)
+
+
+@pytest.fixture
+def without_cocoa_glass(monkeypatch):
+    """模拟 DWM 或无原生材质时，隔离宿主机可能启用的 macOS 磨砂。"""
+    monkeypatch.setattr("gui.main_frame.is_macos_glass_supported", lambda: False)
+
+
+@pytest.fixture
+def isolated_settings_client_detection(monkeypatch, qt_application):
+    """仅显式选用的 UI 测试封闭探测，补丁持续到延迟事件与后台任务收口。"""
+    from PySide6.QtCore import QThreadPool
+    from PySide6.QtWidgets import QApplication
+
+    from gui.widgets.adb_client_card import AdbClientSettingCard
+
+    original = AdbClientSettingCard.start_detection
+    monkeypatch.setattr(AdbClientSettingCard, "start_detection", lambda _self: None)
+    yield original
+    # 检测专项可显式恢复真实入口，但必须在恢复补丁和临时路径前停止其任务。
+    for widget in QApplication.allWidgets():
+        if isinstance(widget, AdbClientSettingCard):
+            widget.prepare_shutdown()
+    assert QThreadPool.globalInstance().waitForDone(2000), "客户端探测线程未结束"
+    qt_application.processEvents()
+    for widget in QApplication.allWidgets():
+        if isinstance(widget, AdbClientSettingCard):
+            assert not widget._tasks, "客户端探测仍有未投递完成通知"

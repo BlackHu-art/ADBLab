@@ -8,6 +8,7 @@ from pathlib import Path
 from utils.tool_manifest import get_aapt2_bundle, get_tool_bundle
 
 COMMON_DATA = (
+    ("services/remote/ios_native/hid_worker.py", "services/remote/ios_native"),
     ("resources/icons", "resources/icons"),
     ("resources/images/gallery_header.png", "resources/images"),
     ("resources/images/LICENSE.gallery.txt", "licenses/gallery"),
@@ -17,6 +18,7 @@ COMMON_DATA = (
     ("resources/chkbugreport-0.5-215.jar", "resources"),
     ("resources/app-icon-helper.jar", "resources"),
     ("resources/app-icon.png", "resources"),
+    ("resources/app-icons", "resources/app-icons"),
     ("resources/ZFB.jpg", "resources"),
     ("THIRD_PARTY_NOTICES.md", "licenses"),
     ("mobileperf/LICENSE", "licenses/mobileperf"),

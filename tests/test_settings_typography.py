@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QAbstractAnimation, QEvent, QObject, QPoint, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel, QWidget
@@ -15,11 +15,17 @@ from qfluentwidgets import FluentIcon, FluentWindow
 from core.diagnostics import DiagnosticJournal
 from core.settings_manager import DEFAULTS, AppSettings
 from gui.action_feedback import ActionFeedbackPresenter
-from gui.i18n import install_translators
+from gui.i18n import install_translators, tr
 from gui.pages.fluent_pages import SettingsPage
 from gui.styles import BaseStyles, FontRole
 from services.app_update import ReleaseInfo, UpdateSnapshot
-from tests.ui_geometry_helpers import assert_contained, wait_for_stable_geometry
+from tests.test_settings_expand_animation import make_page as make_page
+from tests.ui_geometry_helpers import (
+    assert_contained,
+    mapped_rect,
+    wait_for_stable_geometry,
+    wait_until,
+)
 
 
 def _setting_card_controls(page):
@@ -48,6 +54,9 @@ def _setting_card_controls(page):
 
 
 def _settle_settings(qt_application, page):
+    wait_until(qt_application, lambda: (
+        page.about_panel.support_reveal.animation.state() == QAbstractAnimation.State.Stopped
+    ))
     cards = [card for card, _control in _setting_card_controls(page)]
     cards.append(page.about_panel.support_card)
     wait_for_stable_geometry(qt_application, (page, *cards))
@@ -84,6 +93,57 @@ def settings_page(monkeypatch, qt_application):
     page.close()
 
 
+@pytest.mark.parametrize("width,font_size", [(420, 22), (980, 12)])
+def test_background_keeps_original_settings_card_geometry_and_focus(
+    qt_application, make_page, width, font_size,
+):
+    page = make_page(width=width, font_size=font_size)
+    viewport = page.viewport()
+    general = page.save_card.parentWidget()
+    appearance = page.theme_card.parentWidget()
+    assert mapped_rect(page.banner, viewport) == viewport.rect()
+    assert mapped_rect(general, viewport).topLeft() == QPoint(20, 8)
+    group_bottom = mapped_rect(general, viewport).bottom()
+    assert mapped_rect(appearance, viewport).top() - group_bottom - 1 == 28
+    cards = (
+        (page.save_card, page.save_card.button),
+        (page.scan_card, page.scan_card.switchButton),
+        (page.log_lines_card, page.log_lines_card.combo_box),
+    )
+    previous_card = None
+    for card, control in cards:
+        bounds = mapped_rect(card, viewport)
+        assert bounds.left() == 20 and bounds.right() == viewport.rect().right() - 20
+        assert card.iconLabel.width() == card.iconLabel.height() == 16
+        assert card.iconLabel.x() == 16
+        title = mapped_rect(card.titleLabel, card)
+        content = mapped_rect(card.contentLabel, card)
+        assert title.left() == content.left() == 48
+        assert title.bottom() + 7 == content.top()
+        assert card.titleLabel.font().weight() == card.contentLabel.font().weight()
+        assert card.titleLabel.font().pointSizeF() > card.contentLabel.font().pointSizeF()
+        # 高度随字体和尾部控件换行，最外层沿用上下各 16px 的原生留白。
+        text_and_action = title.united(content).united(mapped_rect(control, card))
+        assert text_and_action.top() == 16
+        assert card.height() - text_and_action.bottom() - 1 == 16
+        if previous_card is not None:
+            assert card.y() - previous_card.geometry().bottom() - 1 == 2
+        previous_card = card
+    button = page.save_card.button
+    target = viewport.childAt(button.mapTo(viewport, button.rect().center()))
+    assert target is not None and (target is button or button.isAncestorOf(target))
+    button.setFocus(Qt.FocusReason.TabFocusReason)
+    assert page.focusWidget() is button
+    QTest.keyClick(button, Qt.Key.Key_Space)
+    page._frame._on_save_path_clicked.assert_called_once()
+    assert page.horizontalScrollBar().maximum() == 0
+    before = mapped_rect(general, viewport)
+    page.verticalScrollBar().setValue(120)
+    qt_application.processEvents()
+    assert mapped_rect(general, viewport) == before.translated(0, -120)
+    assert mapped_rect(page.banner, viewport) == viewport.rect()
+
+
 def test_visible_resize_defers_and_coalesces_settings_reflow(
     qt_application, settings_page, monkeypatch,
 ):
@@ -104,6 +164,58 @@ def test_visible_resize_defers_and_coalesces_settings_reflow(
     assert calls == [True]
     QTest.qWait(90)
     assert calls == [True, False]
+
+
+def test_theme_presets_select_once_and_restore_without_writing(settings_page):
+    from PySide6.QtWidgets import QToolButton
+
+    from utils.app_icon import ICON_PRESETS
+
+    page, values, writes, frame = settings_page
+    card = page.accent_card
+    buttons = card.color_button.findChildren(QToolButton)
+    assert len(buttons) == 6
+    assert [button.accessibleName() for button in buttons] == [tr(p.name) for p in ICON_PRESETS]
+    assert all(button.toolTip() and not button.icon().isNull() for button in buttons)
+    assert [button for button in buttons if button.isChecked()] == [buttons[0]]
+    changed = []
+    card.colorChanged.connect(changed.append)
+    for index, button in enumerate(buttons):
+        button.click()
+        button.click()
+        assert [b for b in buttons if b.isChecked()] == [button]
+        assert card.contentLabel.text() == button.accessibleName()
+        assert card.color_button.color == QColor(ICON_PRESETS[index].accent)
+    assert changed == [QColor(p.accent) for p in ICON_PRESETS[1:]]
+    page.prepare_shutdown()
+    assert writes == [{"accent_color": ICON_PRESETS[-1].accent}]
+    restored = SettingsPage(frame)
+    try:
+        assert restored.accent_card.contentLabel.text() == buttons[-1].accessibleName()
+        assert restored.accent_card.color_button.color == QColor(values["accent_color"])
+        assert len(writes) == 1
+    finally:
+        restored.close()
+
+
+def test_legacy_color_remains_until_user_chooses_a_preset(settings_page):
+    from PySide6.QtWidgets import QToolButton
+
+    page, values, writes, frame = settings_page
+    values["accent_color"] = "#112233"
+    restored = SettingsPage(frame)
+    try:
+        card = restored.accent_card
+        buttons = card.color_button.findChildren(QToolButton)
+        assert not any(b.isChecked() for b in buttons)
+        assert card.color_button.color == QColor("#112233")
+        assert not writes
+        QTest.keyClick(buttons[0], Qt.Key.Key_Space)
+        assert buttons[0].isChecked()
+        restored.prepare_shutdown()
+        assert writes == [{"accent_color": DEFAULTS["accent_color"]}]
+    finally:
+        restored.close()
 
 
 def test_accent_color_changes_are_coalesced_and_flushed_on_shutdown(
@@ -296,9 +408,77 @@ def test_setting_cards_keep_full_text_and_actions_inside_viewport(
         assert visible.y() + control.height() <= page.viewport().height()
 
 
-def test_settings_font_change_and_restore_preserve_values_and_signal_contract(
+@pytest.mark.parametrize("language,auto_label", [
+    ("zh_CN", "跟随系统"), ("zh_HK", "跟隨系統"), ("en_US", "Use system setting"),
+])
+@pytest.mark.parametrize("stored_size", ["Auto", 8, 12, 22])
+def test_settings_size_choices_show_raw_auto_or_saved_numeric_value_without_writing(
+    qt_application, settings_page, language, auto_label, stored_size,
+):
+    _original, values, writes, frame = settings_page
+    values["ui_font_size"] = stored_size
+    translators = install_translators(qt_application, language)
+    page = SettingsPage(frame)
+    try:
+        page.resize(420, 640)
+        page.show()
+        _settle_settings(qt_application, page)
+        combo = page.ui_size_card.combo_box
+        assert [combo.itemText(index) for index in range(combo.count())] == [
+            auto_label, *map(str, range(8, 23)),
+        ]
+        assert page.ui_size_card.value() == (
+            auto_label if stored_size == "Auto" else str(stored_size)
+        )
+        assert values["ui_font_size"] == stored_size
+        assert not writes
+    finally:
+        page.close()
+        for translator in reversed(translators):
+            qt_application.removeTranslator(translator)
+            translator.deleteLater()
+
+
+def test_settings_auto_size_round_trip_preserves_raw_choice_when_other_fonts_change(
     qt_application, settings_page,
 ):
+    page, values, writes, _frame = settings_page
+    page.resize(420, 640)
+    page.show()
+    _settle_settings(qt_application, page)
+    original_path = values["save_directory"]
+    page.ui_size_card.combo_box.setCurrentText("22")
+    _settle_settings(qt_application, page)
+    assert values["ui_font_size"] == 22
+    assert page.mica_card.titleLabel.font().pointSizeF() == 22
+
+    page.ui_size_card.combo_box.setCurrentText(tr("跟随系统"))
+    _settle_settings(qt_application, page)
+    assert values["ui_font_size"] == "Auto"
+    assert writes[-1] == {
+        "font_family": "Microsoft YaHei", "ui_font_size": "Auto", "log_font_size": 9,
+    }
+    page.font_family_card.combo_box.setCurrentText(tr("系统默认"))
+    page.log_size_card.combo_box.setCurrentText("10")
+    _settle_settings(qt_application, page)
+    assert writes[-1] == {
+        "font_family": "", "ui_font_size": "Auto", "log_font_size": 10,
+    }
+    assert all(change["ui_font_size"] == "Auto" for change in writes[1:])
+    assert values["save_directory"] == original_path
+
+    page.ui_size_card.combo_box.setCurrentText("8")
+    _settle_settings(qt_application, page)
+    assert values["ui_font_size"] == 8
+    assert values["font_family"] == ""
+    assert values["log_font_size"] == 10
+    assert page.mica_card.titleLabel.font().pointSizeF() == 8
+
+
+def test_settings_font_change_and_restore_preserve_values_and_signal_contract(
+    qt_application, settings_page, monkeypatch,
+):
+    monkeypatch.setitem(DEFAULTS, "ui_font_size", "Auto")
     page, values, writes, frame = settings_page
     page.resize(420, 640)
     page.show()
@@ -320,10 +500,14 @@ def test_settings_font_change_and_restore_preserve_values_and_signal_contract(
 
     page._reset_settings()
     _settle_settings(qt_application, page)
-    assert page.ui_size_card.value() == "12"
+    assert values["ui_font_size"] == "Auto"
+    assert page.ui_size_card.value() == tr("跟随系统")
     assert page.log_size_card.value() == "9"
     assert page.scan_card.isChecked() is True
-    assert page.mica_card.titleLabel.font().pointSizeF() == 12
+    assert (
+        page.mica_card.titleLabel.font().pointSizeF()
+        == BaseStyles.font_for_role(FontRole.UI).pointSizeF()
+    )
     for card in (page.scan_card, page.mica_card, page.pin_card):
         assert card.switchButton.label.text() == ("开" if card.isChecked() else "关")
     # 恢复默认也会更换字体族；与同配置的新页比较，避免把原字体度量当成默认字体。
@@ -421,6 +605,7 @@ def test_mica_setting_gates_unsupported_systems_without_overwriting_preference(
     settings_page, monkeypatch, supported,
 ):
     _original, values, writes, frame = settings_page
+    monkeypatch.setattr("gui.pages.fluent_pages.is_macos_glass_supported", lambda: False)
     monkeypatch.setattr("gui.pages.fluent_pages.is_mica_supported", lambda: supported)
     page = SettingsPage(frame)
     try:
@@ -487,16 +672,25 @@ def test_settings_scroll_margins_share_fluent_window_background(
     window.show()
     window.switchTo(page)
     _settle_settings(qt_application, page)
-    for bottom in (False, True):
-        scroll = page.verticalScrollBar()
-        scroll.setValue(scroll.maximum() if bottom else 0)
-        qt_application.processEvents()
+
+    # 取左侧阅读留白处的整窗像素，滑动中该处只露出背景图。
+    def margin_colors():
         pixels = window.grab().toImage()
-        surface = page.viewport().mapTo(window, QPoint(8, 20))
-        background = pixels.pixelColor(surface)
-        for point in (QPoint(8, 20), QPoint(8, page.height() - 10)):
-            pixel = page.mapTo(window, point)
-            assert pixels.pixelColor(pixel).rgb() == background.rgb()
+        locations = (
+            page.viewport().mapTo(window, QPoint(16, y)) * pixels.devicePixelRatio()
+            for y in range(16, page.viewport().height() - 16, 8)
+        )
+        return [pixels.pixelColor(point).rgba() for point in locations]
+
+    scroll = page.verticalScrollBar()
+    start = mapped_rect(page.save_card, page.viewport())
+    original = margin_colors()
+    assert len(set(original)) > 1
+    for position in (scroll.maximum() // 2, scroll.maximum(), 0):
+        scroll.setValue(position)
+        qt_application.processEvents()
+        assert mapped_rect(page.save_card, page.viewport()) == start.translated(0, -position)
+        assert margin_colors() == original
     window.close()
 
 
@@ -527,7 +721,7 @@ def test_about_cards_keep_metadata_and_actions_reachable_at_bottom_of_short_wind
             assert position.x() >= 0
             assert position.x() + control.width() <= page.viewport().width()
         assert page.horizontalScrollBar().maximum() == 0
-        assert about.support_qr.width() == about.support_qr.height() == 132
+        assert about.support_qr.width() == about.support_qr.height() == 196
         assert about.title_label.text() == "ADBLab"
         assert about.project_button.font().pointSizeF() == font_size
         for label in (about.support_card.titleLabel, about.support_card.contentLabel):
@@ -555,6 +749,7 @@ def test_about_support_qr_expands_on_click_and_collapses_with_keyboard(
     button = about.support_button
     assert button.isVisibleTo(page)
     assert button.text() == "显示二维码"
+    assert button.accessibleName() == button.text()
     collapsed_height = about.support_card.height()
     collapsed_scroll_maximum = page.verticalScrollBar().maximum()
 
@@ -689,18 +884,12 @@ def test_update_card_keeps_existing_height_and_button_positions_across_checks(
     release = ReleaseInfo(
         "3.2.14", "https://github.com/BlackHu-art/ADBLab/releases/tag/v3.2.14", checked_at,
     )
-    # 由 Qt 度量修改前的四行文案；分数缩放下标签测高与整数字体高度可差 1px。
-    original_content = QLabel(
-        "版本 3.2.11 · 开源项目\nAndroid 设备管理、应用操作与诊断工作台\n"
-        "发现新版本 3.2.14 · 发布于 2026-09-11\n检查时间：2026-09-11 15:15", page,
-    )
-    original_content.setFont(about.project_card.contentLabel.font())
-    original_content.setWordWrap(True)
-    original_content.hide()
-    original_height = (
-        about.project_card.titleLabel.heightForWidth(1000) + 6
-        + original_content.heightForWidth(1000) + 32
-    )
+    _settle_settings(qt_application, page)
+    # 以真实初始显示为基线；历史文案的字体回退不代表当前卡片的行高。
+    original_height = about.project_card.height()
+    buttons = (about.project_button, about.check_update_button, about.release_button)
+    original_positions = tuple((button.mapTo(about.project_card, QPoint()), button.size())
+                               for button in buttons)
     snapshots = [
         UpdateSnapshot(status="available", release=release, checked_at=checked_at),
         UpdateSnapshot(),
@@ -718,19 +907,19 @@ def test_update_card_keeps_existing_height_and_button_positions_across_checks(
             )
         ],
     ]
-    original_positions = None
     for snapshot in snapshots:
         about.set_update_snapshot(snapshot)
         _settle_settings(qt_application, page)
         card = about.project_card
-        # 保留原四行版本说明的高度，检查过程不能撑高或收缩卡片。
+        # 四行状态的回退字体可能使用不同字形高度；状态通知不能推移操作按钮。
         assert card.height() == original_height
+        assert card.contentLabel.height() >= card.contentLabel.heightForWidth(
+            card.contentLabel.width(),
+        )
+        assert card.rect().contains(mapped_rect(card.contentLabel, card))
         if snapshot.status == "idle":
             assert "更新状态：尚未检查" in card.contentLabel.text()
-        buttons = (about.project_button, about.check_update_button, about.release_button)
         positions = tuple((button.mapTo(card, QPoint()), button.size()) for button in buttons)
-        if original_positions is None:
-            original_positions = positions
         assert positions == original_positions
         assert len({button.height() for button in buttons}) == 1
         assert about.release_button.text() == "前往下载"
@@ -829,3 +1018,213 @@ def test_about_support_icon_stays_aligned_with_text_beside_tall_qr(
     title_top = card.titleLabel.mapTo(card, QPoint()).y()
     description_bottom = card.contentLabel.mapTo(card, card.contentLabel.rect().bottomLeft()).y()
     assert title_top <= center <= description_bottom
+
+
+@pytest.mark.parametrize("width,font_size", [(1000, 12), (420, 22)])
+@pytest.mark.parametrize("language", ["zh_CN", "en_US", "zh_HK"])
+def test_support_toggle_keeps_header_in_place_without_reflowing_other_cards(
+    qt_application, make_page, monkeypatch, width, font_size, language,
+):
+    page = make_page(width, font_size, language)
+    _settle_settings(qt_application, page)
+    about = page.about_panel
+    page.ensureWidgetVisible(about.support_button, 0, 0)
+    qt_application.processEvents()
+    header = (about.support_card.titleLabel, about.support_card.contentLabel, about.support_button)
+    positions = [widget.mapTo(about.support_card, QPoint()) for widget in header]
+    calls = []
+    for presentation in page._card_presentations:
+        original = presentation.reflow
+
+        def record(width, original=original):
+            calls.append(width)
+            original(width)
+
+        monkeypatch.setattr(presentation, "reflow", record)
+
+    heights = []
+    for expanded in (True, False, True, False):
+        about.support_button.setChecked(expanded)
+        _settle_settings(qt_application, page)
+        heights.append(about.support_card.height())
+        assert [widget.mapTo(about.support_card, QPoint()) for widget in header] == positions
+    _settle_settings(qt_application, page)
+    assert heights[0] == heights[2] > heights[1] == heights[3]
+    assert not calls, "二维码显隐只应同步局部高度，不能重排其他设置卡"
+
+
+def test_support_toggle_animates_both_directions_and_finishes_when_hidden(
+    qt_application, make_page,
+):
+    page = make_page(1000, 15)
+    _settle_settings(qt_application, page)
+    about = page.about_panel
+    button = about.support_button
+    collapsed_height = about.support_card.height()
+    for expanded in (True, False, True, False, True):
+        start_height = about.support_reveal.height()
+        button.setChecked(expanded)
+        animation = about.support_reveal.animation
+        assert animation.state() == QAbstractAnimation.State.Running
+        animation.pause()
+        animation.setCurrentTime(animation.duration() // 2)
+        target = about.support_actions.height() if expanded else 0
+        assert min(start_height, target) < about.support_reveal.height() < max(start_height, target)
+        assert about.support_card.height() == collapsed_height + about.support_reveal.height()
+        animation.setCurrentTime(animation.duration())
+        assert about.support_reveal.animation.state() == QAbstractAnimation.State.Stopped
+        assert about.support_reveal.height() == (about.support_actions.height() if expanded else 0)
+        assert about.support_qr.isVisibleTo(page) is expanded
+        assert about.support_card.height() == collapsed_height + about.support_reveal.height()
+    page.hide()
+    qt_application.processEvents()
+    assert about.support_reveal.animation.state() == QAbstractAnimation.State.Stopped
+    assert about.support_reveal.height() == about.support_actions.height()
+    page.show()
+    _settle_settings(qt_application, page)
+    button.setChecked(False)
+    _settle_settings(qt_application, page)
+    assert about.support_card.height() == collapsed_height
+    assert not about.support_qr.isVisibleTo(page)
+
+
+def test_support_toggle_reverses_from_current_height_without_jumping(qt_application, make_page):
+    page = make_page(1000, 15)
+    _settle_settings(qt_application, page)
+    about = page.about_panel
+    reveal = about.support_reveal
+    about.support_button.setChecked(True)
+    assert reveal.animation.state() == QAbstractAnimation.State.Running
+    for expanded in (False, True, False, True):
+        reveal.animation.pause()
+        reveal.animation.setCurrentTime(reveal.animation.duration() // 2)
+        before = reveal.height()
+        assert 0 < before < about.support_actions.height()
+        about.support_button.setChecked(expanded)
+        assert reveal.height() == before
+        assert reveal.animation.state() == QAbstractAnimation.State.Running
+    page.hide()
+    assert reveal.animation.state() == QAbstractAnimation.State.Stopped
+    assert reveal.height() == about.support_actions.height()
+    assert not reveal.animation._timer.isActive()
+
+
+def test_support_animation_remeasures_after_width_and_font_changes(qt_application, make_page):
+    from dataclasses import replace
+
+    from gui.styles.typography import typography_manager
+
+    page = make_page(1000, 12)
+    about = page.about_panel
+    about.support_button.setChecked(True)
+    animation = about.support_reveal.animation
+    assert animation.state() == QAbstractAnimation.State.Running
+    animation.setCurrentTime(animation.duration() // 3)
+    page.resize(420, 640)
+    config = replace(BaseStyles.current_font_config(), ui_size=22)
+    BaseStyles._sync_legacy_values(config)
+    typography_manager.apply(config)
+    _settle_settings(qt_application, page)
+    assert about.support_reveal.height() == about.support_actions.height()
+    assert about.support_qr.size().width() == about.support_qr.size().height() == 196
+    for widget in (
+        about.support_qr, about.support_heading, about.support_hint, about.support_thanks,
+    ):
+        assert_contained(widget, about.support_card)
+    for label in (about.support_heading, about.support_hint, about.support_thanks):
+        assert label.height() >= label.heightForWidth(label.width())
+    about.support_button.setChecked(False)
+    page.close()
+    assert animation.state() == QAbstractAnimation.State.Stopped
+    assert not animation._timer.isActive()
+    assert about.support_reveal.height() == 0
+
+
+@pytest.mark.parametrize("width,font_size", [(1000, 12), (420, 22)])
+def test_support_toggle_never_moves_header_or_clip_through_intermediate_positions(
+    qt_application, make_page, width, font_size,
+):
+    page = make_page(width, font_size)
+    about = page.about_panel
+    about.support_button.setChecked(True)
+    _settle_settings(qt_application, page)
+    moved = []
+
+    class PositionProbe(QObject):
+        def eventFilter(self, watched, event):
+            if (event.type() == QEvent.Type.Move and watched.isVisibleTo(page)
+                    and event.pos() != event.oldPos()):
+                moved.append((type(watched).__name__, event.oldPos(), event.pos()))
+            return False
+
+    probe = PositionProbe(page)
+    presentation = about._support_presentation
+    for widget in (presentation.column, presentation.header, about.support_reveal):
+        widget.installEventFilter(probe)
+    for expanded in (False, True, False, True, False):
+        about.support_button.setChecked(expanded)
+        animation = about.support_reveal.animation
+        assert animation.state() == QAbstractAnimation.State.Running
+        animation.pause()
+        animation.setCurrentTime(animation.duration() // 2)
+        assert presentation.column.height() == (
+            presentation.header.height() + about.support_reveal.height()
+        )
+        animation.setCurrentTime(animation.duration())
+        target = about.support_qr if expanded else about.support_button
+        page.ensureWidgetVisible(target, 0, 0)
+        qt_application.processEvents()
+        assert not target.visibleRegion().isEmpty()
+    assert not moved, "单帧内往返位移也会造成闪烁，不能只检查事件循环结束后的坐标"
+
+
+def test_support_qr_shows_only_code_with_white_scan_margin(settings_page):
+    page, _values, _writes, _frame = settings_page
+    image = page.about_panel.support_qr.image
+    assert not image.isNull()
+    side = image.width()
+    assert image.height() == side
+    for y in range(side):
+        for x in range(side):
+            color = image.pixelColor(x, y)
+            assert not (color.blue() > 180 and color.red() < 80), "不应保留收款页蓝色外框"
+    for x, y in ((0, 0), (side // 2, 0), (0, side // 2), (side // 2, side - 1)):
+        assert image.pixelColor(x, y).lightness() >= 250
+
+
+@pytest.mark.parametrize("width,font_size", [(1000, 12), (420, 12), (1000, 22), (420, 22)])
+@pytest.mark.parametrize("language,heading,hint,thanks", [
+    ("zh_CN", "支付宝扫码支持", "打开支付宝「扫一扫」扫描二维码",
+     "感谢你支持 ADBLab 的开发与维护。"),
+    ("zh_HK", "支付寶掃碼支持", "開啟支付寶「掃一掃」掃描二維碼",
+     "感謝你支持 ADBLab 的開發與維護。"),
+    ("en_US", "Support with Alipay", "Open Alipay and use Scan to scan this code.",
+     "Thank you for supporting ADBLab's development and maintenance."),
+])
+def test_support_details_explain_alipay_and_fit_responsive_layout(
+    qt_application, make_page, width, font_size, language, heading, hint, thanks,
+):
+    page = make_page(width, font_size, language)
+    about = page.about_panel
+    labels = {label.text(): label for label in about.support_actions.findChildren(QLabel)
+              if label.text()}
+    assert {heading, hint, thanks} <= labels.keys()
+    assert all(not labels[text].isVisibleTo(page) for text in (heading, hint, thanks))
+    about.support_button.click()
+    _settle_settings(qt_application, page)
+    for theme in ("Light", "Dark"):
+        BaseStyles.switch_theme(theme)
+        _settle_settings(qt_application, page)
+        for control in (labels[heading], labels[hint], labels[thanks], about.support_qr):
+            assert control.isVisibleTo(page)
+            assert_contained(control, about.support_card)
+            page.ensureWidgetVisible(control, 0, 0)
+            qt_application.processEvents()
+            point = control.mapTo(page.viewport(), QPoint())
+            assert point.x() >= 0 and point.x() + control.width() <= page.viewport().width()
+        for label in labels.values():
+            assert label.height() >= label.heightForWidth(label.width())
+        qr = about.support_qr.mapTo(about.support_card, QPoint())
+        instructions = labels[hint].mapTo(about.support_card, QPoint())
+        assert instructions.x() < qr.x() if width == 1000 else instructions.y() < qr.y()
+        assert page.horizontalScrollBar().maximum() == 0

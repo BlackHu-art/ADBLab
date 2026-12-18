@@ -87,13 +87,16 @@ def test_device_metadata_updates_only_changed_card(qt_application, monkeypatch):
     try:
         frame._on_devices_updated(["device-a", "device-b"])
         first, second = frame._device_hub.device_cards
+        previous_title = second.name_label.text()
         first_calls, second_calls, contexts = [], [], []
         first_setter, second_setter = first.set_snapshot, second.set_snapshot
         monkeypatch.setattr(
-            first, "set_snapshot", lambda *args: (first_calls.append(args), first_setter(*args)),
+            first, "set_snapshot",
+            lambda *args, **kw: (first_calls.append(args), first_setter(*args, **kw)),
         )
         monkeypatch.setattr(
-            second, "set_snapshot", lambda *args: (second_calls.append(args), second_setter(*args)),
+            second, "set_snapshot",
+            lambda *args, **kw: (second_calls.append(args), second_setter(*args, **kw)),
         )
         monkeypatch.setattr(
             frame._home_page, "set_device_context", lambda *args: contexts.append(args),
@@ -103,6 +106,8 @@ def test_device_metadata_updates_only_changed_card(qt_application, monkeypatch):
         assert first_calls[0][0]["Battery Level"] == "71"
         assert second_calls == []
         assert contexts == []
+        assert previous_title != second.name_label.text()
+        assert second.remote_button.accessibleName().endswith(second.name_label.text())
         assert "New model" in frame._global_device_bar.device_label("device-a")
         frame._on_device_info_updated("device-a", {"Model": "New model"})
         assert "Battery Level" not in first_calls[-1][0]
@@ -142,10 +147,11 @@ def test_metric_only_update_does_not_republish_device_names():
     bar.set_device_labels.side_effect = lambda names: DeviceContextBar.set_device_labels(bar, names)
     bar.device_labels.return_value = {"device-a": "Device 1 Model"}
     frame = SimpleNamespace(
-        left_panel=SimpleNamespace(app_panel=Mock()),
+        left_panel=SimpleNamespace(app_panel=Mock(), remote_panel=None),
         _global_device_bar=bar, _device_hub=Mock(), _workspace_feature_hosts={"apps": Mock()},
         _device_metadata={"device-a": {"Model": "Model"}}, adb_controller=Mock(),
     )
+    frame._sync_device_labels = lambda: MainFrame._sync_device_labels(frame)
     with patch("gui.main_frame.DeviceStore.get_full_devices_info", return_value=[]):
         MainFrame._sync_device_metadata(frame, ["device-a"], incremental=True)
         frame._device_metadata["device-a"]["Battery Level"] = "62"
@@ -154,6 +160,7 @@ def test_metric_only_update_does_not_republish_device_names():
     assert bar._sync_picker_session.call_count == 1
     assert frame.adb_controller.action_results.set_target_labels.call_count == 1
     assert frame.left_panel.app_panel.set_device_labels.call_count == 1
+    frame._device_hub.set_device_labels.assert_called_once_with(bar.device_labels.return_value)
     sessions = frame._workspace_feature_hosts["apps"].performance_sessions
     assert sessions.set_device_labels.call_count == 1
 

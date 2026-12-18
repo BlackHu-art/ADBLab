@@ -13,6 +13,7 @@ __pycache__/
 .codex/
 .vscode/
 .idea/
+.DS_Store
 .mypy_cache/
 .playwright-cli/
 .pytest_cache/
@@ -20,8 +21,16 @@ __pycache__/
 .superpowers/
 /pyright_output.json
 .coverage
+.coverage.*
 htmlcov/
+/coverage.xml
+/test-results/
+/pytest-results*.xml
+/demo_*.png
 logs/
+!/services/logs/
+/services/logs/*
+!/services/logs/*.py
 resources/app.log
 Excalidraw/
 *.tmp.py

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import signal
 import threading
 
 import pytest
@@ -50,6 +51,28 @@ def _drain_until(predicate):
             return
         QTest.qWait(5)
     assert predicate(), "启动事件没有完成"
+
+
+@pytest.mark.parametrize("host_handler", [signal.SIG_IGN, lambda _signum, _frame: None])
+def test_gui_respects_host_interrupt_policy(qt_application, host_handler):
+    from gui.startup import StartupController
+
+    splash = _Splash([])
+    startup = StartupController(splash)
+    previous = signal.signal(signal.SIGINT, host_handler)
+    try:
+        with startup.handle_session_interrupts():
+            assert signal.getsignal(signal.SIGINT) is host_handler
+        assert signal.getsignal(signal.SIGINT) is host_handler
+
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        with startup.handle_session_interrupts():
+            # 调试宿主可在窗口运行时接管信号，退出时也应保留最新的处理器。
+            signal.signal(signal.SIGINT, host_handler)
+        assert signal.getsignal(signal.SIGINT) is host_handler
+    finally:
+        signal.signal(signal.SIGINT, previous)
+        startup.deleteLater()
 
 
 @pytest.mark.parametrize("cancel", [False, True])
@@ -300,22 +323,45 @@ def test_generator_close_failure_still_aborts_window_and_reports_failure(qt_appl
     startup.deleteLater()
 
 
-def test_close_after_first_paint_before_handoff_never_reports_ready(qt_application):
+def test_close_after_first_paint_before_handoff_never_reports_ready(qt_application, monkeypatch):
     from gui.startup import StartupController
 
-    class ClosingWindow(_Window):
+    class PaintObservedWindow(_Window):
+        painting = False
+
         def paintEvent(self, event):
-            super().paintEvent(event)
-            self.close()
+            self.painting = True
+            try:
+                super().paintEvent(event)
+            finally:
+                self.painting = False
+                self.events.append("paint-returned")
 
     events = []
     splash = _Splash(events)
-    window = ClosingWindow(events)
+    window = PaintObservedWindow(events)
     startup = StartupController(splash)
     ready = []
     cancelled = []
+    settled = []
     startup.ready.connect(ready.append)
     startup.cancelled.connect(lambda: cancelled.append(True))
+    startup.settled.connect(lambda: settled.append(True))
+    handoff = startup._handoff
+
+    def close_before_handoff():
+        assert "window-painted" in events
+        assert "paint-returned" in events
+        assert not window.painting
+        assert not startup.is_settled
+        events.append("window-close")
+        window.close()
+        handoff()
+        events.append("handoff-returned")
+
+    # 排队交接时才关闭原生窗，避免在 Cocoa 绘制栈内销毁平台对象；
+    # 仍调用真实交接，验证已受理的关闭能阻止排队回调发布完成态。
+    monkeypatch.setattr(startup, "_handoff", close_before_handoff)
 
     def stages():
         startup.set_window(window)
@@ -327,9 +373,19 @@ def test_close_after_first_paint_before_handoff_never_reports_ready(qt_applicati
     assert ready == []
     assert window.abort_count == 1
     assert cancelled == []
+    assert settled == []
+    assert not startup.is_settled
+    assert 100 not in splash.progress
+    assert events.count("window-close") == 1
+    assert (
+        events.index("window-painted") < events.index("paint-returned")
+        < events.index("window-close") < events.index("handoff-returned")
+    )
     window.startup_aborted.emit()
     _drain_until(lambda: bool(cancelled))
     assert cancelled == [True]
+    assert settled == [True]
+    assert startup.is_settled
     assert ready == []
     assert 100 not in splash.progress
     assert not window.isVisible()

@@ -2,22 +2,26 @@
 
 import os
 import re
-import tempfile
 import uuid
 import weakref
 from collections import deque
 from datetime import datetime
 from math import ceil
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Slot
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QFileDialog, QPlainTextEdit
+from qfluentwidgets import Flyout, FlyoutAnimationType
 
 from gui.dialogs.fluent_dialog import FluentMessageBox
-from gui.dialogs.lifecycle import safe_disconnect
+from gui.dialogs.lifecycle import is_qobject_alive, safe_disconnect
 from gui.i18n import tr
+from gui.workers.log_export import DeviceLogExportWorker
+from services.logs.export import ExportRequest
 from utils.adb_values import normalize_android_package
 
+from .ios_app_picker import IOSAppPicker
+from .ios_worker import IOSAppQueryWorker, IOSLogWorker, ios_log_process
 from .worker import (
     LEVEL_ORDER,
     CurrentPackageWorker,
@@ -28,56 +32,38 @@ from .worker import (
 )
 
 
-class LogcatExportWorker(QThread):
-    """在后台把已冻结的可见日志写入目标文件，GUI 线程只收完成结果。"""
-
-    completed = Signal(bool, str)
+class LogcatExportWorker(DeviceLogExportWorker):
+    """筛选文本与设备报告共用取消及原子写入协议。"""
 
     def __init__(self, text: str, path: str, parent=None):
-        super().__init__(parent)
-        self._text = text
-        self._path = path
-
-    def run(self):
-        directory = os.path.dirname(os.path.abspath(self._path))
-        tmp_path = ""
-        try:
-            fd, tmp_path = tempfile.mkstemp(prefix=".logcat_", suffix=".tmp", dir=directory)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(self._text)
-            os.replace(tmp_path, self._path)
-        except Exception as exc:
-            if tmp_path:
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
-            message = str(exc) if isinstance(exc, OSError) else type(exc).__name__
-            self.completed.emit(False, message)
-            return
-        self.completed.emit(True, "")
+        super().__init__(ExportRequest("visible", visible=(text,)), path, parent)
 
 
-class LiveLogcatStream:
+class LiveLogcatStream(QObject):
     """组合进 LiveLogcatPage 的流式控制器，通过 ``self._frame`` 访问页面。"""
 
     RENDER_BATCH_LINES = 256
     RENDER_BATCH_CHARS = 256 * 1024
 
     def __init__(self, frame):
-        # 控制器由页面持有，反向使用弱引用，避免 Qt 包装对象进入 Python 引用环。
+        # 将筛选和阅读控件的信号绑定到页面拥有的 Qt 接收者，销毁时由 Qt 断开。
+        super().__init__(frame)
         self._frame_ref = weakref.ref(frame)
         # 空态独立于会被清空、换行及应用查询覆盖的状态栏，仅消费本会话的采集事件。
         self._empty_capture_state = "idle"
+        self._startup_hint = ""
+        self._ios_process = ""
+        self._keyword = ""
         self._empty_filter_wait = ""
         self._empty_cleared = False
         self._render_generation = 0
         self._render_paused = False
         self._rebuild_reading = None
         self._rebuild_remaining = 0
-        self._export_worker: LogcatExportWorker | None = None
+        self._export_worker: DeviceLogExportWorker | None = None
         self._export_in_progress = False
         self._export_path = ""
+        self._export_registrations = []
 
     @property
     def _frame(self):
@@ -92,11 +78,23 @@ class LiveLogcatStream:
         code = self._frame.level_combo.currentData()
         return LEVEL_ORDER.get(code, -1) if code else None
 
-    def _passes(self, level: str) -> bool:
+    def _passes(self, level: str, text: str = "") -> bool:
         minimum = self._min_level()
         if minimum is not None and LEVEL_ORDER.get(level, -1) < minimum:
             return False
+        if self._keyword and self._keyword not in text.casefold():
+            return False
+        if self._ios_process:
+            return ios_log_process(text) == self._ios_process
         return True
+
+    @Slot(str)
+    def _set_keyword(self, text: str) -> None:
+        """已有缓存和随后收到的日志使用同一关键词，导出复用当前筛选结果。"""
+        keyword = text.strip().casefold()
+        if keyword != self._keyword:
+            self._keyword = keyword
+            self._rebuild()
 
     def _rebuild(self):
         if self._frame._closing:
@@ -104,7 +102,9 @@ class LiveLogcatStream:
         reading = self._rebuild_reading or self._capture_rebuild_reading()
         self._cancel_render()
         self._frame._pending_evicted_visible = 0
-        visible_entries = [entry for entry in self._frame.entries if self._passes(entry[1])]
+        visible_entries = [
+            entry for entry in self._frame.entries if self._passes(entry[1], entry[0])
+        ]
         self._frame._rendered_visible_entries.clear()
         self._frame._pending_visible_entries.extend(visible_entries)
         self._frame._pending_visible_lines.extend(entry[0] for entry in visible_entries)
@@ -118,6 +118,25 @@ class LiveLogcatStream:
             self._frame._updating_output = False
         self._frame._unseen_lines = 0
         self._flush_pending_lines()
+
+    def _discard_pending_capture(self) -> None:
+        """切换应用时丢弃旧采集批次的未显示记录，保留队首正在重绘的历史。"""
+        frame = self._frame
+        discarded = set()
+        while len(frame._pending_visible_entries) > self._rebuild_remaining:
+            discarded.add(id(frame._pending_visible_entries.pop()))
+            frame._pending_visible_lines.pop()
+        if discarded:
+            # 同一行文本可以多次出现，按记录身份同步清理原始缓存，防止筛选时复现。
+            frame.entries = deque(
+                (entry for entry in frame.entries if id(entry) not in discarded),
+                maxlen=frame.MAX_BUFFER,
+            )
+        if not self._rebuild_remaining:
+            self._cancel_render()
+            if frame._pending_evicted_visible and frame._view_active:
+                self._schedule_line_flush()
+        self._update_content_actions()
 
     def _cancel_render(self) -> None:
         """取消旧代次的待绘制内容；采集原始缓存由调用方按操作语义处理。"""
@@ -187,6 +206,7 @@ class LiveLogcatStream:
                 vertical.setValue(cursor.block().firstLineNumber() + reading["line_offset"])
         output.horizontalScrollBar().setValue(reading["horizontal"])
 
+    @Slot()
     def _on_output_selection(self) -> None:
         """分片间的用户选择优先于筛选开始时保存的旧选区。"""
         if not self._frame._updating_output:
@@ -225,6 +245,8 @@ class LiveLogcatStream:
             return tr("正在停止采集"), tr("完成后可以重新开始采集。")
         if state in ("start_failed", "failed"):
             title = tr("日志采集启动失败") if state == "start_failed" else tr("日志采集意外结束")
+            if self._startup_hint:
+                return title, self._startup_hint
             detail = (
                 tr("正在清理本次采集，请稍候。") if self._frame.worker is not None
                 else tr("请检查设备连接，再点击上方「开始」重试。")
@@ -251,6 +273,12 @@ class LiveLogcatStream:
                 )
             if self._empty_filter_wait == "switching":
                 return tr("正在切换应用过滤"), tr("正在等待当前过滤条件下的新日志。")
+        if (self._ios_process or self._keyword) and (self._frame.entries or state == "running"):
+            detail = (
+                tr("可调整进程名、关键词或日志等级。")
+                if self._frame.ios_udid is not None else tr("请调整搜索或筛选条件。")
+            )
+            return tr("当前条件下暂无日志"), detail
         if self._frame.entries:
             detail = (
                 tr("可调整日志等级，或等待符合条件的新日志。") if state == "running"
@@ -267,6 +295,8 @@ class LiveLogcatStream:
             return tr("尚未选择操作设备"), tr("请在顶部设备列表中勾选当前设备。")
         if state == "stopped":
             return tr("采集已停止"), tr("点击上方「开始」启动新的采集。")
+        if self._frame.ios_udid is not None:
+            return tr("准备采集设备日志"), tr("点击开始采集，读取当前设备日志")
         return tr("准备采集设备日志"), tr("点击上方「开始」，应用可留空以查看全部日志。")
 
     def _refresh_empty_hint(self) -> None:
@@ -303,6 +333,7 @@ class LiveLogcatStream:
         ring.setToolTip(f"{message}\n{hint}")
         ring.setAccessibleDescription(ring.toolTip())
 
+    @Slot(int)
     def _on_output_scroll(self, _value):
         """手动上翻暂停跟随；程序追加和重排不改变用户的阅读选择。"""
         if self._frame._updating_output or self._frame._closing:
@@ -315,6 +346,7 @@ class LiveLogcatStream:
             self._frame._unseen_lines = 0
         self._refresh_reading_status()
 
+    @Slot()
     def _toggle_follow(self):
         """跟随只控制阅读位置，不停止设备采集或日志缓冲。"""
         if self._frame.follow_btn.isChecked():
@@ -339,6 +371,9 @@ class LiveLogcatStream:
         """把已提交的包名应用到当前 worker，或记录为下次启动配置。"""
 
         if self._frame._closing:
+            return
+        if self._frame.ios_udid is not None:
+            self._apply_ios_process_filter(package)
             return
         requested = package.strip()
         if requested:
@@ -366,11 +401,7 @@ class LiveLogcatStream:
                 return
             if worker.update_package(requested):
                 self._empty_filter_wait = "switching"
-                self._refresh_empty_hint()
-                # 旧代次尚未落屏的内容不能越过 Enter 提交形成的过滤边界。
-                self._cancel_render()
-                if self._frame._pending_evicted_visible and self._frame._view_active:
-                    self._schedule_line_flush()
+                self._discard_pending_capture()
                 message = (
                     tr('正在切换应用过滤：{value0}').format(value0=requested)
                     if requested
@@ -387,9 +418,42 @@ class LiveLogcatStream:
         )
         self._frame.status_bar.setText(message, tr("过滤已就绪"))
 
+    def _valid_ios_process(self, text: str) -> str | None:
+        try:
+            return IOSLogWorker.normalize_filter(text)
+        except ValueError:
+            self._frame.status_bar.setText(tr("请输入有效的进程名"), tr("进程名无效"))
+            return None
+
+    def _apply_ios_process_filter(self, text: str) -> None:
+        """同步实时流和历史显示的进程条件；已停止时仍可筛选和导出缓存。"""
+        process = self._valid_ios_process(text)
+        if process is None:
+            return
+        worker = self._frame.worker
+        if worker is not None and worker.is_active() and not self._frame._logcat_stopping:
+            if not self._frame._can_operate_device():
+                self._frame.status_bar.setText(tr("请先勾选并连接当前设备"), tr("请连接设备"))
+                return
+            worker.update_package(process)
+        self._ios_process = process
+        self._rebuild()
+        self._frame.status_bar.setText(
+            tr("正在筛选进程：{value0}").format(value0=process)
+            if process else tr("正在显示全部设备日志"),
+            tr("过滤生效") if process else tr("全部日志"),
+        )
+
     # ── 操作 ────────────────────────────────────────────────────────────
 
     def _fetch_current_pkg(self):
+        self._query_apps(list_apps=False)
+
+    @Slot()
+    def _fetch_ios_apps(self):
+        self._query_apps(list_apps=True)
+
+    def _query_apps(self, *, list_apps: bool):
         if self._frame._closing or self._frame._logcat_stopping:
             return
         if not self._frame._can_operate_device():
@@ -398,14 +462,22 @@ class LiveLogcatStream:
             )
             self._frame._sync_device_actions()
             return
-        if self._frame._pkg_worker and self._frame._pkg_worker.isRunning():
+        if self._frame._pkg_worker is not None or self._frame._app_picker is not None:
             return
-        self._frame.status_bar.setText(tr("正在获取设备前台应用…"), tr("查询应用"))
+        self._frame.status_bar.setText(
+            tr("正在读取已安装应用…") if list_apps else tr("正在获取设备前台应用…"),
+            tr("查询应用"),
+        )
         self._frame.btn_get_pkg.setEnabled(False)
-        worker = CurrentPackageWorker(self._frame.device_ip)
+        if self._frame.ios_udid is not None:
+            worker = IOSAppQueryWorker(self._frame.ios_udid, list_apps=list_apps)
+            worker.apps_ready.connect(self._frame._on_ios_apps)
+            self._frame.choose_app_action.setEnabled(False)
+        else:
+            worker = CurrentPackageWorker(self._frame.device_ip)
         worker._package_filter_revision = self._frame._package_filter_revision
         worker.package_ready.connect(self._frame._on_current_pkg)
-        worker.status_changed.connect(self._frame._on_status)
+        worker.status_changed.connect(self._frame._on_app_query_status)
         finished_handler = self._frame._on_pkg_worker_finished_signal
         worker._dialog_finished_handler = finished_handler
         worker.finished.connect(finished_handler, Qt.ConnectionType.QueuedConnection)
@@ -429,6 +501,45 @@ class LiveLogcatStream:
         self._frame._pkg_worker = worker
         worker.start()
 
+    def _app_query_is_current(self) -> bool:
+        frame = self._frame
+        source = frame.sender()
+        return bool(frame._can_operate_device() and source is not None
+                    and source is frame._pkg_worker
+                    and source._package_filter_revision == frame._package_filter_revision)
+
+    def _on_app_query_status(self, message: str) -> None:
+        if not self._app_query_is_current():
+            return
+        if self._frame.ios_udid is None:
+            self._on_status(message)
+            return
+        detail = {
+            "tools_missing": tr("缺少 ideviceinstaller，请安装后重试。"),
+            "no_foreground": tr("请先在设备上打开目标应用，再获取当前应用。"),
+            "frontmost_unavailable": tr("前台查询不可用，请检查 iOS 开发工具或从列表选择应用。"),
+        }.get(message, tr("未能读取设备应用，请检查 USB 连接及设备信任状态。"))
+        self._frame.status_bar.setText(detail, tr("查询失败"))
+
+    def _show_ios_apps(self, apps) -> None:
+        frame = self._frame
+        if not self._app_query_is_current() or not frame.isVisible():
+            return
+        if not apps:
+            frame.status_bar.setText(tr("未找到可筛选的应用"), tr("未找到应用"))
+            return
+        field = frame.pkg_input
+        width = min(max(300, field.width()), max(220, frame.window().width() - 40), 530)
+        picker = IOSAppPicker(apps, width=width, height=min(360, max(200, frame.height() - 80)))
+        popup = Flyout.make(picker, field, frame, FlyoutAnimationType.DROP_DOWN,
+                            isMacInputMethodEnabled=True)
+        frame._app_picker = popup
+        picker.chosen.connect(frame._on_ios_app_chosen)
+        picker.dismissed.connect(popup.close)
+        popup.closed.connect(frame._on_app_picker_closed)
+        picker.search.setFocus()
+        frame.status_bar.setText(tr("选择应用后按其进程名筛选日志"), tr("选择应用"))
+
     def _start(self):
         from . import page as _live_logcat
 
@@ -441,6 +552,15 @@ class LiveLogcatStream:
             self._frame._set_running_actions(False)
             self._refresh_empty_hint()
             return
+        pkg = self._frame.pkg_input.text().strip()
+        if self._frame.ios_udid is not None:
+            process = self._valid_ios_process(pkg)
+            if process is None:
+                return
+            self._ios_process = process
+            worker = IOSLogWorker(self._frame.ios_udid, package=process)
+        else:
+            worker = _live_logcat.LogcatWorker(self._frame.device_ip, package=pkg)
         self._frame._worker_release_timer.stop()
         self._cancel_render()
         self._frame.entries.clear()
@@ -450,11 +570,10 @@ class LiveLogcatStream:
         self._frame.follow_action.setChecked(True)
         self._frame._unseen_lines = 0
         self._empty_capture_state = "starting"
+        self._startup_hint = ""
         self._empty_filter_wait = ""
         self._empty_cleared = False
         self._update_content_actions(False)
-        pkg = self._frame.pkg_input.text().strip()
-        worker = _live_logcat.LogcatWorker(self._frame.device_ip, package=pkg)
         task_id = f"live-logcat-{uuid.uuid4()}"
         lines_handler = self._frame._on_lines_signal
         dropped_handler = self._frame._on_dropped_signal
@@ -547,47 +666,121 @@ class LiveLogcatStream:
                 tr("已关闭自动换行，可横向滚动查看完整日志"), tr("换行已关"),
             )
 
+    def visible_lines(self) -> tuple[str, ...]:
+        """冻结逻辑可见队列，包含尚未绘制的行，排除已淘汰记录。"""
+        return tuple(entry[0] for entries in (
+            self._frame._rendered_visible_entries, self._frame._pending_visible_entries,
+        ) for entry in entries)
+
     def _export(self):
         from core.settings_manager import AppSettings
 
+        if not self._can_export():
+            return
         save_dir = AppSettings.instance().save_directory
-        name = f"logcat_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+        source = "ios_syslog" if self._frame.ios_udid is not None else "logcat"
+        name = f"{source}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
         fp, _ = QFileDialog.getSaveFileName(
             self._frame,
             tr("导出日志"),
             os.path.join(save_dir, name),
             tr("文本文件 (*.txt);;所有文件 (*)"),
         )
-        if not fp or self._export_in_progress:
+        if not fp or not self._can_export():
             return
-        # 文档可能只完成部分绘制；逻辑可见队列包含完整筛选结果，且排除已淘汰记录。
-        text = "\n".join(
-            entry[0] for entries in (
-                self._frame._rendered_visible_entries, self._frame._pending_visible_entries,
-            ) for entry in entries
-        )
-        worker = LogcatExportWorker(text, fp, self._frame)
-        worker.completed.connect(self._on_export_completed)
-        worker.finished.connect(self._on_export_finished)
+        text = "\n".join(self.visible_lines())
+        self.launch_export(LogcatExportWorker(text, fp, self._frame), fp)
+
+    def launch_export(self, worker, fp: str) -> None:
+        """所有文件写入共用单任务准入、线程回收和应用关闭屏障。"""
+        if not self._can_export():
+            worker.deleteLater()
+            return
+        worker.completed.connect(self._frame._on_export_completed)
+        worker.finished.connect(self._frame._on_export_finished)
         self._export_worker = worker
         self._export_path = fp
         self._export_in_progress = True
+        self._frame.reports.export_state_changed(True)
         self._update_content_actions()
         try:
+            self.register_shutdown_tasks(
+                self._frame._task_supervisor.supervisor,
+                owner_id=self._frame._supervisor_owner_id,
+                task_prefix=f"{self._frame._supervisor_owner_id}-{uuid.uuid4()}",
+            )
             worker.start()
         except RuntimeError as exc:
-            self._export_in_progress = False
-            self._export_worker = None
-            worker.deleteLater()
+            self._release_export_worker()
             self._update_content_actions()
-            FluentMessageBox.critical(self._frame, tr("日志导出失败"), str(exc))
+            self._on_export_completed(False, str(exc))
+
+    def _can_export(self) -> bool:
+        """模态文件框前后均复核页面生命期，关闭后禁止新增本地任务。"""
+        frame = self._frame_ref()
+        return bool(
+            frame is not None and is_qobject_alive(frame)
+            and not frame._closing and not frame._close_pending and not frame._close_ready
+            and not self._export_in_progress
+        )
+
+    @staticmethod
+    def _export_joined(worker, timeout: float = 0.0) -> bool:
+        """仅以原生线程 join 成功作为导出资源完成条件。"""
+        if not is_qobject_alive(worker):
+            return True
+        return bool(worker.wait(max(0, ceil(timeout * 1000))))
+
+    def register_shutdown_tasks(self, supervisor, *, owner_id: str, task_prefix: str):
+        """将当前导出纳入现有关闭监督；同一监督器只登记一次。"""
+        worker = self._export_worker
+        if worker is None:
+            return ()
+        for registered, task_id in self._export_registrations:
+            if registered is supervisor:
+                return (task_id,)
+        task_id = f"{task_prefix}-logcat-export"
+        supervisor.register(
+            task_id, owner_id=owner_id, kind="logcat_export",
+            request_stop=worker.requestInterruption,
+            wait=lambda timeout: LiveLogcatStream._export_joined(worker, timeout),
+            is_running=lambda: not LiveLogcatStream._export_joined(worker),
+        )
+        self._export_registrations.append((supervisor, task_id))
+        return (task_id,)
+
+    def _release_export_worker(self) -> bool:
+        """保留线程和监督归属直到 join 成功，不能以 finished 信号提前销毁。"""
+        worker = self._export_worker
+        if worker is None:
+            return True
+        if not self._export_joined(worker):
+            return False
+        for supervisor, task_id in self._export_registrations:
+            supervisor.unregister(task_id)
+        self._export_registrations.clear()
+        self._export_worker = None
+        self._export_in_progress = False
+        self._frame.reports.export_state_changed(False)
+        if hasattr(worker, "completed"):
+            safe_disconnect(worker.completed, self._frame._on_export_completed)
+        safe_disconnect(worker.finished, self._frame._on_export_finished)
+        worker.deleteLater()
+        return True
 
     def _on_export_completed(self, success: bool, message: str) -> None:
         try:
             frame = self._frame
         except RuntimeError:
             return
+        if not is_qobject_alive(frame) or frame._closing:
+            return
         if success:
+            if message:
+                title = tr("部分导出完成")
+                frame.status_bar.setText(title)
+                FluentMessageBox.warning(frame, title, message)
+                return
             frame.status_bar.setText(
                 tr('日志已导出：{value0}').format(
                     value0=os.path.basename(self._export_path),
@@ -595,13 +788,20 @@ class LiveLogcatStream:
                 tr("已导出"),
             )
             return
-        FluentMessageBox.critical(frame, tr("日志导出失败"), message)
+        if message == "已取消导出":
+            frame.status_bar.setText(tr("已取消导出"), tr("已取消"))
+            return
+        title = tr("日志导出失败")
+        frame.status_bar.setText(title)
+        FluentMessageBox.critical(frame, title, message)
 
     def _on_export_finished(self) -> None:
-        worker, self._export_worker = self._export_worker, None
-        self._export_in_progress = False
-        if worker is not None:
-            worker.deleteLater()
+        frame = self._frame_ref()
+        if frame is None or not is_qobject_alive(frame):
+            return
+        if not self._release_export_worker():
+            QTimer.singleShot(frame.CLEANUP_RECHECK_MS, frame, frame._on_export_finished)
+            return
         try:
             self._update_content_actions()
         except RuntimeError:
@@ -670,9 +870,12 @@ class LiveLogcatStream:
         entry = (text, level, pid)
         self._empty_cleared = False
         self._frame.entries.append(entry)
-        if self._passes(level):
+        if self._passes(level, text):
             self._frame._pending_visible_entries.append(entry)
             self._frame._pending_visible_lines.append(text)
+            # 首行匹配后就能导出，用户无需等到下一批绘制才能保存。
+            if len(self._frame._pending_visible_entries) == 1 and not self._export_in_progress:
+                self._frame.export_action.setEnabled(True)
         if getattr(self._frame, "_view_active", True):
             self._schedule_line_flush()
         self._frame.clear_action.setEnabled(True)
@@ -812,7 +1015,7 @@ class LiveLogcatStream:
             compact = tr("过滤生效")
         elif msg.startswith("查询前台应用失败："):
             compact = tr("查询失败")
-        self._frame.status_bar.setText(msg, compact)
+        self._frame.status_bar.setText(tr(msg), compact)
 
     def _on_worker_status(self, worker: LogcatWorker, msg: str):
         if (not self._frame._closing and self._frame.worker is worker
@@ -843,9 +1046,15 @@ class LiveLogcatStream:
             self._set_empty_capture_state("stopping")
             self._frame.status_bar.setText(tr("已请求停止采集"), tr("停止中"))
         elif result.kind is LogcatTerminationKind.START_FAILED:
+            if self._frame.ios_udid is not None:
+                self._startup_hint = (
+                    tr("请安装 idevicesyslog，并确认 ADBLab 能找到该工具。")
+                    if result.error_type == "FileNotFoundError"
+                    else tr("请检查 USB 连接，在 iPhone 上解锁并信任此电脑后重试。")
+                )
             self._set_empty_capture_state("start_failed")
             self._frame.status_bar.setText(
-                tr("日志采集启动失败，请检查设备连接后重试"), tr("启动失败"),
+                self._startup_hint or tr("日志采集启动失败，请检查设备连接后重试"), tr("启动失败"),
             )
         else:
             self._set_empty_capture_state("failed")

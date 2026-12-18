@@ -52,6 +52,7 @@ def _run_entry(argv: list[str]) -> int:
     except InstallationUnavailable as error:
         cli = bool(argv and argv[0] in {
             "--adblab-native-launch", "--mobileperf-worker", "--startup-splash", "--self-check",
+            "--ios-mirror-worker",
         })
         _report_installation_unavailable(error, cli=cli)
         return 73
@@ -97,6 +98,13 @@ def _dispatch_cli(argv: list[str]) -> int | None:
         from core.native_launcher import launch
 
         return launch(argv[1:])
+    if argv[0] == "--ios-mirror-worker":
+        from core.worker_stdio import prepare_worker_stdio
+
+        prepare_worker_stdio(with_input=True)
+        from gui.workers.ios_mirror_preview import run_worker
+
+        return run_worker()
     if argv[0] == "--mobileperf-worker":
         return _run_mobileperf_worker(argv[1:])
     if argv[0] == "--startup-splash":
@@ -194,6 +202,8 @@ def _self_check_packaging() -> int:
     from PySide6.QtCore import QCoreApplication, QFile, QTranslator
     from PySide6.QtGui import QImage
 
+    from utils.app_icon import ICON_PRESETS
+
     # TLS 插件发现需要 Qt 应用对象；自检只加载后端，不访问更新服务。
     _tls_application = QCoreApplication.instance() or QCoreApplication([])
     try:
@@ -215,6 +225,7 @@ def _self_check_packaging() -> int:
     check("resource:icon.ico", Path(resource_path("icon.ico")).is_file())
     check("resource:resources", Path(resource_path("resources")).is_dir())
     for relative_path in (
+        "services/remote/ios_native/hid_worker.py",
         "resources/icons",
         "resources/icons/LICENSE.txt",
         "resources/images/gallery_header.png",
@@ -234,7 +245,9 @@ def _self_check_packaging() -> int:
                 else resolved.is_file()
             ),
         )
-    check("image:startup-icon", not QImage(resource_path("resources/app-icon.png")).isNull())
+    for preset in ICON_PRESETS:
+        label = "startup-icon" if preset is ICON_PRESETS[0] else preset.image
+        check(f"image:{label}", not QImage(resource_path(preset.image)).isNull())
     # 用无秘密的样例验证二维码写出器被完整收集，不发起配对或 ADB 连接。
     try:
         import io
@@ -452,19 +465,20 @@ def _run_gui_session(trace, *, handoff=None) -> int:
     _configure_gui_scaling(settings.get("ui_scale", "Auto"))
     trace.record("settings")
     from PySide6.QtCore import QTimer
-    from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
 
     from gui.startup import StartupController
     from gui.startup_process import StartupSplashProcess
+    from utils.app_icon import load_app_icon
 
     app = QApplication(sys.argv)
     if automatic_platform:
         # 自动候选已由 Qt 完成连接验证，子进程继承实际平台，避免混用 X11/Wayland。
         os.environ["QT_QPA_PLATFORM"] = app.platformName()
-    app.setWindowIcon(QIcon(resource_path("icon.ico")))
+    accent = str(settings.get("accent_color", "#0F6CBD"))
+    app.setWindowIcon(load_app_icon(accent))
     setup_qt_search_paths()
-    splash = StartupSplashProcess(parent=app)
+    splash = StartupSplashProcess(parent=app, accent=accent)
     startup = StartupController(splash, parent=app)
     startup.diagnostics = trace
     splash.diagnostic.connect(lambda message: trace.record("splash-process", detail=message))
@@ -489,7 +503,7 @@ def _run_gui_session(trace, *, handoff=None) -> int:
             log_service.log(level, message)
         startup_diagnostics.clear()
         BaseStyles.reload_from_settings()
-        BaseStyles.set_accent_color(settings.get("accent_color", "#0F6CBD"))
+        BaseStyles.set_accent_color(accent)
         BaseStyles.switch_theme(settings.get("theme", "System"))
         yield "appearance", 25
 
@@ -540,11 +554,12 @@ def _run_gui_session(trace, *, handoff=None) -> int:
     # 排队退出，让中止信号所在轮次的 QObject 延迟释放先收口。
     startup.failed.connect(lambda _error: QTimer.singleShot(0, app, lambda: app.exit(1)))
     startup.cancelled.connect(lambda: QTimer.singleShot(0, app, lambda: app.exit(0)))
-    try:
-        startup.start(initialize())
-        exit_code = app.exec()
-    finally:
-        _finish_gui(startup, splash, log_service, trace)
+    with startup.handle_session_interrupts():
+        try:
+            startup.start(initialize())
+            exit_code = app.exec()
+        finally:
+            _finish_gui(startup, splash, log_service, trace)
     if startup.error is not None:
         raise startup.error
     return exit_code

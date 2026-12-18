@@ -46,14 +46,13 @@ def frame(qt_application):
 @pytest.mark.parametrize(
     ("section", "feature", "key", "title"),
     (
-        ("devices", "overview", "devicesPage", "设备概览"),
+        ("devices", "overview", "devicesPage", "设备列表"),
         ("devices", "files", "filesPage", "文件管理"),
-        ("devices", "remote", "remotePage", "远程控制"),
         ("apps", "manager", "appManagerPage", "应用管理"),
         ("apps", "overview", "appsPage", "应用与诊断"),
         ("apps", "media", "screenshotsPage", "截图与屏幕"),
         ("system", "overview", "systemPage", "系统工具"),
-        ("system", "logcat", "logcatPage", "实时 Logcat"),
+        ("system", "logcat", "logcatPage", "实时日志"),
         ("system", "performance", "performancePage", "性能采集"),
     ),
 )
@@ -176,12 +175,12 @@ def test_device_workbench_selection_commits_once_through_device_manager(frame):
     assert changes.count() == 1
 
 
-def test_package_alias_and_semantic_back_restore_manager(frame, qt_application):
+def test_package_alias_and_explicit_navigation_restore_manager(frame, qt_application):
     assert frame._open_workspace_feature("apps", "packages")
     assert frame._apps_page.current_route.feature == "manager"
     frame.navigationInterface.widget("appsPage").click()
     assert frame._apps_page.current_route.feature == "overview"
-    frame.navigationInterface.panel.returnButton.click()
+    frame.navigationInterface.widget("appManagerPage").click()
     qt_application.processEvents()
     assert frame._apps_page.current_route.feature == "manager"
     assert frame.navigationInterface.panel.currentItem() is (
@@ -264,7 +263,7 @@ def test_screen_tools_share_screenshot_page_without_requiring_a_device(frame, tm
 
 
 def test_text_input_stays_in_diagnostics_across_screenshot_recreation(frame, qt_application):
-    """发送文本留在应用诊断页；截图页清除和重开不丢输入、不重复发送。"""
+    """发送文本留在应用诊断页，截图库释放和重建时仍保留输入和信号。"""
     apps = frame.left_panel._apps_tab
     daily = apps.category_stack.page("daily")
     frame._on_devices_updated(["device-a"])
@@ -286,8 +285,11 @@ def test_text_input_stays_in_diagnostics_across_screenshot_recreation(frame, qt_
         assert not page.isAncestorOf(apps.email_text_sender)
         assert not page.isAncestorOf(apps.btn_send_text)
         assert page.isAncestorOf(apps.btn_screenshot)
-        host.close_current_session()
+        assert host.registry.request_dispose(host.registry.current_key, "test")
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert not isValid(page)
+        assert apps.text_screen_tools.parentWidget() is apps.text_screen_tools_parking
+        assert apps.text_screen_tools.isHidden()
         assert isValid(apps.email_text_sender)
         assert apps.email_text_sender.text() == "hello input"
     frame.navigationInterface.widget("appsPage").click()
@@ -367,9 +369,9 @@ def test_recording_partial_retry_does_not_replace_another_inflight_download(reco
 
 
 def test_screen_tools_follow_batch_selection_and_preserve_recording_targets_after_clear(
-    frame, qt_application,
+    frame, tmp_path,
 ):
-    """清除截图只重建图片页；原录屏批次、输入和一次性信号连接继续有效。"""
+    """原地清空图库后仍可停止原批次录屏，并继续向新勾选的设备发送操作。"""
     frame._on_devices_updated(["device-a", "device-b"])
     frame._global_device_bar.selection_requested.emit(["device-a", "device-b"])
     frame.navigationInterface.widget("screenshotsPage").click()
@@ -396,22 +398,21 @@ def test_screen_tools_follow_batch_selection_and_preserve_recording_targets_afte
     assert apps.btn_stop_record.isEnabled()
     original_page = host.stack.currentWidget()
     key = host.registry.current_key
-    host.close_current_session()
-    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-    assert host.registry.get(key) is None
-    assert not isValid(original_page)
-    assert all(isValid(widget) for widget in controls)
-    assert apps.text_screen_tools.parentWidget() is apps.text_screen_tools_parking
-    assert apps.text_screen_tools.isHidden()
-    assert not apps.text_screen_tools.headerView.isHidden()
+    path = tmp_path / "capture.png"
+    pixmap = QPixmap(8, 8)
+    pixmap.fill(Qt.GlobalColor.green)
+    assert pixmap.save(str(path))
+    original_page.receive_payload([str(path)])
+    wait_for_screenshot(original_page)
+    original_page._clear_results_action.trigger()
+    assert host.stack.currentWidget() is host.registry.get(key) is original_page
+    assert original_page.image_paths == () and path.is_file()
+    assert all(original_page.isAncestorOf(widget) for widget in controls)
     assert apps._recording_batch_id == batch_id
 
     frame._global_device_bar.selection_requested.emit([])
-    frame.navigationInterface.widget("screenshotsPage").click()
     page = host.stack.currentWidget()
-    assert isinstance(page, ScreenshotPage)
-    assert page.image_paths == ()
-    assert all(page.isAncestorOf(widget) for widget in controls)
+    assert page is original_page
     assert apps.category_stack.page("daily").isAncestorOf(apps.email_text_sender)
     assert not page.isAncestorOf(apps.btn_send_text)
     assert apps.text_screen_tools.headerView.isHidden()
@@ -579,6 +580,9 @@ def localized_tools(qt_application, monkeypatch, request):
     monkeypatch.setattr(MainFrame, "_start_scan_thread", lambda _self: None)
     monkeypatch.setattr(DeviceStore, "get_basic_devices_info", lambda: [])
     monkeypatch.setattr(DeviceStore, "get_full_devices_info", lambda _devices: [])
+    monkeypatch.setattr(
+        "gui.widgets.adb_client_card.AdbClientSettingCard.start_detection", lambda _self: None,
+    )
 
     def unexpected_command(*_args, **_kwargs):
         pytest.fail("语言控件测试不应执行外部命令")
@@ -608,61 +612,70 @@ def localized_tools(qt_application, monkeypatch, request):
 
 
 @pytest.mark.parametrize(
-    ("localized_tools", "quality", "default_size", "recovery"),
+    ("localized_tools", "quality", "default_size", "recovery", "automatic_codec"),
     [
-        ("en_US", "Quality", "Default", "Recovery"),
-        ("zh_CN", "画质优先", "默认", "恢复模式"),
-        ("zh_HK", "畫質優先", "預設", "恢復模式"),
+        ("en_US", "Quality", "Default", "Recovery", "Automatic video encoding"),
+        ("zh_CN", "画质优先", "默认", "恢复模式", "自动视频编码"),
+        ("zh_HK", "畫質優先", "預設", "恢復模式", "自動視訊編碼"),
     ],
     indirect=["localized_tools"],
 )
 def test_localized_options_preserve_remote_settings_and_system_commands(
-    localized_tools, quality, default_size, recovery,
+    localized_tools, qt_application, quality, default_size, recovery, automatic_codec,
 ):
     from services.remote.scrcpy_args import build_scrcpy_args
 
     window, settings = localized_tools
+    settings.values["scrcpy_codec"] = "h265"
     window._on_devices_updated(["demo-a"])
     window._global_device_bar.selection_requested.emit(["demo-a"])
-    window.navigationInterface.widget("remotePage").click()
+    window.navigationInterface.widget("devicesPage").click()
     remote = window.left_panel._scrcpy_tab
-    for preset, maximum, fps, bitrate, codec, buffer in (
-        ("Smooth", "1024", "30", "4", "h264", "50"),
-        ("Balanced", "1280", "30", "8", "h264", "20"),
-        ("Quality", "1920", "60", "12", "h265", "50"),
-        ("Low Latency", "720", "24", "2", "h264", "0"),
+    from tests.test_responsive_panels import _expand_remote_settings
+
+    _expand_remote_settings(qt_application, remote)
+    for preset, maximum, fps, bitrate, buffer in (
+        ("Smooth", "1024", "30", "4", "50"),
+        ("Balanced", "1280", "30", "8", "20"),
+        ("Quality", "1920", "60", "12", "50"),
+        ("Low Latency", "720", "24", "2", "0"),
     ):
         remote.preset.setCurrentIndex(remote.preset.findData(preset))
         config = remote._scrcpy_config("scrcpy", "demo-a")
-        assert all(getattr(remote, key).currentData() for key in (
-            "maxsize", "fps", "bitrate", "codec", "buffer", "orientation",
-        ))
+        assert all(dial.options[dial.value()][0] == getattr(config, key)
+                   for key, dial in remote.parameter_dials.items())
         args = build_scrcpy_args(config)
         assert args[args.index("-m") + 1] == maximum
         assert (config.fps, config.bitrate, config.codec, config.buffer) == (
-            fps, bitrate, codec, buffer,
+            fps, bitrate, "auto", buffer,
         )
+        assert remote.codec.accessibleName() == automatic_codec
+        assert remote.codec.text() and automatic_codec in remote.codec.toolTip()
+        assert settings.get("scrcpy_codec") == "h265"
         assert settings.get("scrcpy_preset") == preset
         assert settings.get("scrcpy_maxsize") == config.maxsize
     remote.preset.setCurrentIndex(remote.preset.findData("Quality"))
     assert remote.preset.currentText() == quality
     assert settings.get("scrcpy_preset") == "Quality"
     assert settings.get("scrcpy_maxsize") == "1920"
-    remote.maxsize.setCurrentIndex(remote.maxsize.findData("Default"))
-    assert remote.maxsize.currentText() == default_size
+    size_dial = remote.parameter_dials["maxsize"]
+    default_index = next(i for i, option in enumerate(size_dial.options) if option[0] == "Default")
+    size_dial.setValue(default_index)
+    assert size_dial.options[size_dial.value()][1] == default_size
+    assert default_size in size_dial.accessibleDescription()
     assert settings.get("scrcpy_maxsize") == "Default"
     assert settings.get("scrcpy_preset") == "Custom"
     config = remote._scrcpy_config("scrcpy", "demo-a")
     assert config.maxsize == "Default"
     assert config.device == "demo-a"
-    assert config.codec == "h265"
+    assert config.codec == "auto"
     settings.values.update(scrcpy_preset="Quality", scrcpy_maxsize="1280")
     assert remote.reload_from_settings()
     assert remote.preset.currentText() == quality
-    assert remote.maxsize.currentData() == "1280"
+    assert size_dial.options[size_dial.value()][0] == "1280"
     settings.values["scrcpy_maxsize"] = "obsolete-size"
     assert remote.reload_from_settings()
-    assert remote.maxsize.currentData() == "1280"
+    assert size_dial.options[size_dial.value()][0] == "1280"
 
     window.navigationInterface.widget("systemPage").click()
     system = window.left_panel._advanced_tab
@@ -748,9 +761,6 @@ def test_english_device_states_translate_around_original_metadata(localized_tool
 def test_english_task_states_and_cancel_preserve_operation_identity(
     localized_tools, qt_application,
 ):
-    from qfluentwidgets import BodyLabel
-
-    from gui.pages.tasks_page import _StatusBadge
     from services.task_history import TaskHistoryEntry
     from services.tasks.operations import OperationManager
 
@@ -760,6 +770,7 @@ def test_english_task_states_and_cancel_preserve_operation_identity(
     manager.mark_running(operation.operation_id)
     page = window._task_page
     page._operation_manager = manager
+    page._library = None
     raw_detail = "device-output: 原始诊断"
     page._history_store.record(TaskHistoryEntry(
         "known-task", "screenshot", "screenshot", True, state="succeeded",
@@ -770,21 +781,23 @@ def test_english_task_states_and_cancel_preserve_operation_identity(
     ))
     window.navigationInterface.widget("tasksPage").click()
     wait_for_stable_geometry(qt_application, (window, page))
-    badges = page._active_card.findChildren(_StatusBadge)
-    assert [badge.text() for badge in badges if badge.isVisible()] == ["Running"]
-    active_labels = page._active_card.findChildren(BodyLabel)
-    assert any(label.text().startswith("Install app · ") for label in active_labels)
-    history_labels = page._history_card.findChildren(BodyLabel)
-    assert any(label.text().startswith("Screenshot · ") for label in history_labels)
-    unknown = next(
-        label for label in history_labels if label.text().startswith("plugin_extension · ")
+    active_row = page.table.rows[f"operation:{operation.operation_id}"]
+    assert active_row.data.state == "Running"
+    assert active_row.data.title == "Install app"
+    assert active_row.isVisibleTo(page)
+    known = next(
+        row for key, row in page.table.rows.items() if key.startswith("history:known-task:")
     )
-    assert unknown.toolTip() == raw_detail
+    assert known.data.title == "Screenshot"
+    unknown = next(
+        row for key, row in page.table.rows.items() if key.startswith("history:plugin-task:")
+    )
+    assert unknown.data.title == "plugin_extension"
+    unknown.title.click()
+    assert page.operation_output.toPlainText() == raw_detail
     assert manager.get(operation.operation_id).kind == "install"
-    buttons = [button for button in page.findChildren(QPushButton) if button.text() == "Cancel"]
-    assert len(buttons) == 1
-    assert buttons[0].isVisible()
-    buttons[0].click()
+    assert active_row.cancel.isVisible()
+    active_row.cancel.click()
     assert manager.get(operation.operation_id).cancel_requested
 
 
@@ -814,3 +827,18 @@ def test_device_connection_errors_translate_and_valid_address_stays_original(
     assert not form.error_label.isVisible()
     assert connections.count() == 1
     assert connections.at(0) == ["192.0.2.20:5555"]
+
+
+def test_registered_workspace_matches_documented_routes(frame):
+    """按实际挂载的路由核对文档，不限制展示顺序或文案。"""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    guide = (root / "docs/project-knowledge/BUSINESS_FLOW.md").read_text(encoding="utf-8")
+    rows = re.findall(r"^\| `([\w-]+)/([\w-]+)` \|", guide, re.MULTILINE)
+    assert len(rows) == len(set(rows))
+    assert set(rows) == set(frame._workspace_navigation_keys)
+    for section, feature in rows:
+        host = frame._workspace_feature_hosts[section]
+        assert host.has_feature(feature) and host.canonical_feature(feature) == feature

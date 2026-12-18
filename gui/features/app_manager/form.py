@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
 from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
-    CardWidget,
     ComboBox,
     CommandBar,
     InfoBadge,
@@ -44,7 +43,9 @@ from gui.styles.fluent import (
     use_smooth_scroll,
 )
 from gui.styles.icon_loader import get_fluent_icon
+from gui.styles.tokens import WORKSPACE_INSET
 from gui.styles.typography import FontRole
+from gui.widgets.material_card import MaterialCard as CardWidget
 
 from .material import AppManagerMaterial
 from .rows import STATUS_ROLE, AppManagerIconView, AppManagerRowDelegate
@@ -464,14 +465,14 @@ class AppManagerForm:
             return
         self._frame._workspace_prepared = True
         # 列表左侧保持正文对齐，右滚条贴宿主边界，上下各留 8px 呼吸空间。
-        self._frame._page_layout.setContentsMargins(24, 0, 0, 0)
+        self._frame._page_layout.setContentsMargins(WORKSPACE_INSET - 8, 0, 0, 0)
         master_layout = self._frame._master_panel.layout()
         master_layout.setContentsMargins(8, 8, 0, 8)
-        self._frame._top_layout.setContentsMargins(0, 0, 32, 0)
-        self._frame.load_error_panel.layout().setContentsMargins(8, 4, 40, 4)
+        self._frame._top_layout.setContentsMargins(0, 0, WORKSPACE_INSET, 0)
+        self._frame.load_error_panel.layout().setContentsMargins(8, 4, WORKSPACE_INSET + 8, 4)
         command_row = QWidget(self._frame._master_panel)
         command_layout = QHBoxLayout(command_row)
-        command_layout.setContentsMargins(0, 0, 32, 0)
+        command_layout.setContentsMargins(0, 0, WORKSPACE_INSET, 0)
         command_layout.setSpacing(0)
         master_layout.removeWidget(self._frame._command_bar)
         command_layout.addWidget(self._frame._command_bar)
@@ -677,6 +678,8 @@ class AppManagerForm:
             for widget in controls
         ]
         if columns == 7:
+            # 单行需给大字号搜索文本及右侧的清除、搜索按钮保留自然宽度。
+            widths[1] = max(widths[1], self._frame.search_input.sizeHint().width())
             required_width = sum(widths) + spacing * 6
         elif columns == 5:
             required_width = max(widths[0], widths[2]) + spacing + max(

@@ -41,7 +41,7 @@ from shiboken6 import isValid
 
 from gui.i18n import tr
 from gui.styles import BaseStyles, FontRole
-from gui.styles.fluent import apply_font_role
+from gui.styles.fluent import apply_font_role, use_smooth_scroll
 from gui.styles.icon_loader import ResourceIcon, get_themed_icon
 from gui.widgets.remote_toolbar_material import RemoteToolbarMaterial
 
@@ -91,6 +91,64 @@ _MORE_GROUPS = (
         _Command("下一个", "MEDIA_NEXT", "remote-media-next.svg"),
     )),
 )
+
+
+RAIL_WIDTH_PADDING = 12
+
+
+def dock_geometry(
+    window: tuple[int, int, int, int], work: tuple[int, int, int, int],
+    size: tuple[int, int], *, gap: int = 0, inset: int = 0,
+) -> tuple[int, int, int, int]:
+    """默认沿镜像右侧贴边且顶部对齐；空间不足改左侧或约束到工作区内。"""
+    x, y, width, _height = window
+    left, top, available_width, available_height = work
+    tool_width, tool_height = size
+    right, bottom = left + available_width, top + available_height
+    if x + width + gap + tool_width <= right:
+        target_x = x + width + gap
+    elif x - gap - tool_width >= left:
+        target_x = x - gap - tool_width
+    else:
+        target_x = right - tool_width - gap
+    target_x = max(left, min(target_x, right - tool_width))
+    target_y = max(top, min(y + inset, bottom - tool_height))
+    return target_x, target_y, tool_width, tool_height
+
+
+def configure_remote_rail(layout: QVBoxLayout, indicator: QLabel) -> None:
+    """两端投屏使用相同的顶部标记、紧凑按钮间距和轨道留白。"""
+    layout.setContentsMargins(5, 7, 5, 7)
+    layout.setSpacing(4)
+    indicator.setObjectName("remoteToolbarIndicator")
+    indicator.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    indicator.setFixedHeight(12)
+    layout.addWidget(indicator)
+
+
+def remote_rail_style(background: str) -> str:
+    """按宿主实际材质生成投屏轨道、操作按钮及键盘焦点的共用样式。"""
+    color = BaseStyles.color
+    return f"""
+        QWidget#remoteToolbar, QWidget#iosPreviewControls {{
+            background: {background}; border: 1px solid {color("BORDER_COLOR")};
+            border-radius: 10px; }}
+        QLabel#remoteToolbarIndicator {{ color: {color("BORDER_FOCUS")};
+            background: transparent; border: none; }}
+        QToolButton, QPushButton {{ color: {color("TEXT_PRIMARY")}; background: transparent;
+            border: 1px solid transparent; border-radius: 6px; padding: 4px; }}
+        QToolButton:hover, QPushButton:hover {{ background: {color("BUTTON_HOVER")};
+            border-color: {color("BORDER_COLOR")}; }}
+        QToolButton:pressed, QPushButton:pressed {{ background: {color("BUTTON_PRESSED")}; }}
+        QToolButton[adblabKeyboardFocus="true"]:focus,
+        QToolButton[remoteKeyboardFocus="true"]:focus,
+        QPushButton[remoteKeyboardFocus="true"]:focus {{ border-color: {color("BORDER_FOCUS")}; }}
+        QToolButton:disabled, QPushButton:disabled {{ color: {color("TEXT_DISABLED")}; }}
+        QScrollBar::handle:vertical {{ background: {color("SCROLLBAR_HANDLE")}; }}
+        QScrollBar[adblabScrolling="true"]::handle:vertical,
+        QScrollBar::handle:vertical:hover, QScrollBar::handle:vertical:pressed {{
+            background: {color("SCROLLBAR_HANDLE_HOVER")}; }}
+    """
 
 
 def _paint_floating_surface(widget: QWidget) -> None:
@@ -264,7 +322,14 @@ class _PowerButton(QToolButton):
         return super().event(event)
 
 
-class RemoteToolbar(QWidget):
+class RemoteToolbarSurface(QWidget):
+    """以相同方式为独立工具窗绘制圆角底面与透明四角。"""
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        _paint_floating_surface(self)
+
+
+class RemoteToolbar(RemoteToolbarSurface):
     """单个会话的紧凑操作入口，不查询设备或管理 scrcpy 窗口。
 
     调用方负责按固定会话目标解释信号，并提供不含设备标识的友好标签。侧栏初始不可用；
@@ -308,17 +373,12 @@ class RemoteToolbar(QWidget):
             outer.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
             outer.addWidget(self._rail, 0, Qt.AlignmentFlag.AlignTop)
         layout = QVBoxLayout(self._rail)
-        layout.setContentsMargins(5, 7, 5, 7)
-        layout.setSpacing(4)
         self._indicator = _DragHandle("•", self._rail) if portable else QLabel("•", self)
-        self._indicator.setObjectName("remoteToolbarIndicator")
-        self._indicator.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._indicator.setFixedHeight(12)
+        configure_remote_rail(layout, self._indicator)
         if portable:
             self._indicator.setCursor(Qt.CursorShape.OpenHandCursor)
             self._indicator.setToolTip(self._target_label)
             self._indicator.setAccessibleName(tr("设备操作"))
-        layout.addWidget(self._indicator)
         self._common_buttons = []
         for command in _COMMON:
             button = self._make_button(command, self._rail, compact=True)
@@ -327,19 +387,16 @@ class RemoteToolbar(QWidget):
         self._more_button = QToolButton(self._rail)
         self._more_button.setObjectName("remoteToolbarMore")
         self._more_button.setCheckable(True)
-        self._more_button.setIconSize(QSize(20, 20))
+        self._more_button.setIconSize(QSize(16, 16))
         self._more_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self._more_button.setFixedSize(44, 38)
         self._more_button.clicked.connect(self._toggle_popup)
         layout.addWidget(self._more_button)
         self._collapse_button = QToolButton(self._rail)
         self._collapse_button.setObjectName("remoteToolbarCollapse")
         self._collapse_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self._collapse_button.setIconSize(QSize(20, 20))
-        self._collapse_button.setFixedSize(44, 28)
+        self._collapse_button.setIconSize(QSize(16, 16))
         self._collapse_button.clicked.connect(self._toggle_collapsed)
         layout.addWidget(self._collapse_button)
-        self._rail.setFixedWidth(56)
 
         self._popup = _MorePopup(self, embedded=portable)
         if portable:
@@ -368,7 +425,7 @@ class RemoteToolbar(QWidget):
         self._target.setTextFormat(Qt.TextFormat.PlainText)
         self._target.setWordWrap(True)
         popup_layout.addWidget(self._target)
-        scroll = QScrollArea(self._popup)
+        scroll = use_smooth_scroll(QScrollArea(self._popup))
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -398,6 +455,16 @@ class RemoteToolbar(QWidget):
         scroll.setWidget(self._popup_content)
         self._popup_scroll = scroll
         popup_layout.addWidget(scroll, 1)
+        if not portable:
+            # Qt 的 Tool 会共享主窗口激活状态；ClickFocus 会对不接收焦点的工具窗
+            # 发起 requestActivate。附着控件只保留原有 Tab 导航，鼠标操作不转移焦点。
+            for widget in self.findChildren(QWidget):
+                policy = widget.focusPolicy()
+                if policy & Qt.FocusPolicy.ClickFocus:
+                    widget.setFocusPolicy(
+                        Qt.FocusPolicy.TabFocus if policy & Qt.FocusPolicy.TabFocus
+                        else Qt.FocusPolicy.NoFocus,
+                    )
         self._button_focus_filter = _ButtonFocusFilter(self)
         for button in self.findChildren(QAbstractButton):
             button.installEventFilter(self._button_focus_filter)
@@ -491,10 +558,8 @@ class RemoteToolbar(QWidget):
         button.setAccessibleName(tr(command.label))
         button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.setIconSize(QSize(20 if compact else 18, 20 if compact else 18))
-        if compact:
-            button.setFixedSize(44, 40)
-        else:
+        button.setIconSize(QSize(16, 16))
+        if not compact:
             button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         button.clicked.connect(lambda _checked=False, item=command: self._request(item))
         self._commands[command.code] = (command, button)
@@ -567,8 +632,7 @@ class RemoteToolbar(QWidget):
         self._indicator.setVisible(self._portable or not self._collapsed)
         for widget in (*self._common_buttons, self._more_button):
             widget.setVisible(not self._collapsed)
-        self._rail.setFixedWidth(32 if self._collapsed else 56)
-        self._collapse_button.setFixedWidth(20 if self._collapsed else 44)
+        self._refresh_control_metrics()
         self._update_collapse_label()
         if self._portable:
             self._refresh_portable_geometry()
@@ -655,6 +719,17 @@ class RemoteToolbar(QWidget):
         layout.activate()
         self.adjustSize()
 
+    def _refresh_control_metrics(self) -> None:
+        """沿用主窗口的字体安全高度；Qt 负责显示缩放，避免额外放大点击面。"""
+        height = BaseStyles.control_height()
+        for button in (*self._common_buttons, self._more_button):
+            button.setFixedSize(height, height)
+        self._collapse_button.setFixedSize(20 if self._collapsed else height, height)
+        self._rail.setFixedWidth(32 if self._collapsed else height + RAIL_WIDTH_PADDING)
+        for _command, button in self._commands.values():
+            if isinstance(button, QPushButton):
+                button.setFixedHeight(max(height, button.minimumSizeHint().height()))
+
     @Slot()
     def _refresh_style(self) -> None:
         if self._disposed:
@@ -669,8 +744,6 @@ class RemoteToolbar(QWidget):
         toolbar_background = mica_background if self.isMicaEffectEnabled() else background
         popup_background = mica_background if self._popup.isMicaEffectEnabled() else background
         border = BaseStyles.color("BORDER_COLOR")
-        hover = BaseStyles.color("BUTTON_HOVER")
-        pressed = BaseStyles.color("BUTTON_PRESSED")
         accent = BaseStyles.color("BORDER_FOCUS")
         # 展开态轻染当前强调色；不借用固定蓝色的全局文本选区颜色。
         selection = QColor(accent)
@@ -678,38 +751,22 @@ class RemoteToolbar(QWidget):
         selected = (
             f"rgba({selection.red()}, {selection.green()}, {selection.blue()}, {selection.alpha()})"
         )
-        disabled = BaseStyles.color("TEXT_DISABLED")
         scroll_background = BaseStyles.color("SCROLLBAR_BG")
-        scroll_handle = BaseStyles.color("SCROLLBAR_HANDLE")
-        scroll_hover = BaseStyles.color("SCROLLBAR_HANDLE_HOVER")
-        style = f"""
-        QWidget#remoteToolbar {{
-            background: {toolbar_background}; border: 1px solid {border}; border-radius: 10px;
-        }}
+        style = remote_rail_style(toolbar_background) + f"""
         QFrame#remoteToolbarPopup {{
             background: {popup_background}; border: 1px solid {border}; border-radius: 10px;
         }}
         QLabel {{ color: {foreground}; background: transparent; border: none; }}
         QLabel#remoteToolbarTarget, QLabel#remoteToolbarGroup {{ color: {secondary}; }}
-        QLabel#remoteToolbarIndicator {{ color: {accent}; }}
-        QToolButton, QPushButton {{ color: {foreground}; background: transparent;
-            border: 1px solid transparent; border-radius: 6px; padding: 4px; }}
         QToolButton#remoteToolbarCollapse {{ padding: 0; }}
-        QPushButton {{ text-align: left; padding: 7px 9px; border-color: {border}; }}
-        QToolButton:hover, QPushButton:hover {{ background: {hover}; border-color: {border}; }}
-        QToolButton:pressed, QPushButton:pressed {{ background: {pressed}; }}
+        QPushButton {{ text-align: left; padding: 4px 9px; border-color: {border}; }}
         QToolButton#remoteToolbarMore:checked {{ background: {selected}; }}
-        QToolButton[remoteKeyboardFocus="true"]:focus,
-        QPushButton[remoteKeyboardFocus="true"]:focus {{ border-color: {accent}; }}
-        QToolButton:disabled, QPushButton:disabled {{ color: {disabled}; }}
         QScrollArea, QScrollArea > QWidget > QWidget {{
             background: {popup_background}; border: none;
         }}
         QScrollBar:vertical {{ background: {scroll_background}; width: 8px;
             margin: 0; border: none; border-radius: 4px; }}
-        QScrollBar::handle:vertical {{ background: {scroll_handle};
-            min-height: 24px; border-radius: 4px; }}
-        QScrollBar::handle:vertical:hover {{ background: {scroll_hover}; }}
+        QScrollBar::handle:vertical {{ min-height: 24px; border-radius: 4px; }}
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
             height: 0; border: none; background: transparent; }}
         QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
@@ -727,6 +784,9 @@ class RemoteToolbar(QWidget):
             button.setIcon(get_themed_icon(command.icon))
             button.ensurePolished()
             button.updateGeometry()
+        apply_font_role(self._more_button, FontRole.UI)
+        apply_font_role(self._collapse_button, FontRole.UI)
+        self._refresh_control_metrics()
         # 首次显示或字号变化时，嵌套网格仍可能保留旧样式的尺寸缓存。
         # 在计算浮窗尺寸前同步自然下限，避免首帧把系统操作三行挤成图标高度。
         for grid in self._group_grids:
@@ -735,6 +795,8 @@ class RemoteToolbar(QWidget):
         assert content_layout is not None
         content_layout.invalidate()
         content_layout.activate()
+        # 轨道改宽会同步触发 resizeEvent；丢弃其在按钮尺寸更新途中产生的测量。
+        self._popup_measurement = None
         self._sync_more_button()
         self._update_collapse_label()
         self.adjustSize()
@@ -751,9 +813,6 @@ class RemoteToolbar(QWidget):
         elif event.type() == QEvent.Type.ApplicationDeactivate:
             self.dismiss_popup()
         return super().eventFilter(watched, event)
-
-    def paintEvent(self, event: QPaintEvent) -> None:
-        _paint_floating_surface(self)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if self._portable and event.key() == Qt.Key.Key_Escape and self._popup.isVisible():

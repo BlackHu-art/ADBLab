@@ -28,6 +28,7 @@ from gui.panels.device_manager_responsive import (
 )
 from gui.panels.device_manager_view import DeviceManagerView, _DeviceCardRow
 from gui.styles import FontRole
+from gui.styles.fluent import use_smooth_scroll
 from gui.widgets.responsive_controller import ReflowReason
 from models.device_store import DeviceStore  # noqa: F401  供测试通过本模块命名空间补丁。
 from services.devices.device_context import DeviceContext
@@ -125,7 +126,7 @@ class DeviceManager(BasePanel):
         body.setContentsMargins(0, 0, 0, 0)
         self._device_body_layout = body
 
-        self.listbox_devices = _ShrinkableDeviceList()
+        self.listbox_devices = use_smooth_scroll(_ShrinkableDeviceList())
         self.listbox_devices.setObjectName("deviceList")
         self.listbox_devices.setAccessibleName(tr("已连接设备"))
         self.listbox_devices.setAccessibleDescription(

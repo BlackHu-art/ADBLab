@@ -38,6 +38,7 @@ def _accent_outline_is_visible(button):
 
 
 @pytest.mark.parametrize("primary", [False, True])
+@pytest.mark.usefixtures("all_controls_tab_focus")
 def test_connection_action_only_shows_focus_outline_for_keyboard(qt_application, primary):
     """透明与强调动作保留键盘提示，点击、换主题及重复聚焦不增加业务提交。"""
     window = QWidget()
@@ -53,6 +54,8 @@ def test_connection_action_only_shows_focus_outline_for_keyboard(qt_application,
     clicked = QSignalSpy(button.clicked)
     window.resize(320, 180)
     window.show()
+    window.activateWindow()
+    wait_until(qt_application, window.isActiveWindow)
 
     def settle_without_hover():
         QTest.mouseMove(spacer, spacer.rect().center())
@@ -226,6 +229,8 @@ def test_connection_history_starts_at_top_and_last_row_can_be_filled(
     viewport = form.history_scroll.viewport()
     assert form.history_box.mapTo(form, QPoint()).y() <= 1
     assert form.history_box.rect().contains(form.history_scroll.geometry())
+    for first, second in zip(form.history_rows, form.history_rows[1:]):
+        assert first.geometry().bottom() < second.geometry().top()
     for row in form.history_rows[:4]:
         assert viewport.rect().contains(QRect(row.mapTo(viewport, QPoint()), row.size()))
         assert form.rect().contains(QRect(row.mapTo(form, QPoint()), row.size()))
@@ -710,7 +715,6 @@ def test_inline_tabs_share_natural_height_and_reflow_fields(
     pairing = PairingDouble()
     host = SmoothScrollArea()
     host.setWidgetResizable(True)
-    host.resize(width + 26, 800)
     content = QWidget()
     layout = QVBoxLayout(content)
     layout.setContentsMargins(12, 12, 12, 12)
@@ -719,6 +723,8 @@ def test_inline_tabs_share_natural_height_and_reflow_fields(
     layout.addStretch()
     host.setWidget(content)
     host.show()
+    # Cocoa 与其他平台的滚动区边框宽度不同，按实际视口构造目标断点。
+    host.resize(width + 24 + host.width() - host.viewport().width(), 800)
     panel.expand([("First phone", "192.0.2.1:5555"), ("Second phone", "192.0.2.2:5555")])
 
     def settle():

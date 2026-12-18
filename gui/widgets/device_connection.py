@@ -77,6 +77,8 @@ def _connection_button(icon, text, parent, *, primary=False):
     button.setText(tr(text))
     button.setIcon(icon)
     button.setToolTip(tr(text))
+    # 点击后焦点跟随操作，只有从键盘进入时才绘制焦点框。
+    button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
     apply_focus_indicator(button, keyboard_only=True)
     return button
 
@@ -209,22 +211,28 @@ class _AddressForm(QWidget):
         self.connect_button.clicked.connect(self._connect)
         self.address.returnPressed.connect(self._connect)
         self.address.textEdited.connect(lambda _text: self.show_feedback(""))
+        self._history = None
         self.set_history(history)
 
-    def set_history(self, history):
-        """刷新展示快照并保留用户输入；历史不会成为另一份持久化状态。"""
+    def set_history(self, history) -> bool:
+        """仅历史变更时重建行，返回是否需要为新控件应用字体。"""
+        snapshot = tuple(history)
+        if snapshot == self._history:
+            return False
         while self.history_layout.count():
             item = self.history_layout.takeAt(0)
             if item.widget() is not None:
                 item.widget().deleteLater()
         self.history_rows = []
-        for name, endpoint in history:
+        for name, endpoint in snapshot:
             # 旧列表名称已拼接端点，仅清理精确后缀，不更改历史数据及连接目标。
             name = name.strip()
             if endpoint and name.endswith(endpoint):
                 name = name[:-len(endpoint)].rstrip(" ·")
             description = f"{name} · {endpoint}" if name else endpoint
             row = TransparentPushButton(self.history_content)
+            # macOS 原生按钮的布局矩形小于可点击区域，按完整行高计算滚动范围。
+            row.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
             row.setMinimumWidth(0)
             row.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             row.setAccessibleName(
@@ -245,6 +253,8 @@ class _AddressForm(QWidget):
         self.empty_history.setVisible(not self.history_rows)
         self.history_layout.addStretch()
         self._size_history()
+        self._history = snapshot
+        return True
 
     def _size_history(self):
         row_height = max(36, self.address.fontMetrics().height() + 16)
@@ -374,8 +384,6 @@ class DeviceConnectionPanel(QWidget):
         self.navigation.current_requested.connect(self.request_page)
         self._layout.addWidget(self.navigation)
         self.stack = _EqualHeightStack(self)
-        # 内容与设备卡内沿对齐；页签自带文字留白，保持现有导航位置。
-        self.stack.setContentsMargins(14, 0, 14, 0)
         self.stack.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._build_qr_page()
         self._build_manual_page()
@@ -476,8 +484,9 @@ class DeviceConnectionPanel(QWidget):
         """仅显式展开启动扫码；清理未结束时只显示停止状态，不排队自动重启。"""
         if self._expanded or self._shutting_down:
             return
-        self.address_form.set_history(history)
-        self._apply_fonts()
+        self._scan_size = QSize()
+        if self.address_form.set_history(history):
+            self._apply_fonts()
         self._expanded = True
         self._closed = False
         self._submitted_address = False
@@ -571,8 +580,10 @@ class DeviceConnectionPanel(QWidget):
         self._reveal_animation.start()
 
     def _apply_reveal_frame(self, progress):
-        height = self._reveal_start + (self._reveal_end - self._reveal_start) * progress
-        self.setFixedHeight(round(height))
+        height = round(self._reveal_start + (self._reveal_end - self._reveal_start) * progress)
+        if self.height() == height:
+            return
+        self.setFixedHeight(height)
         self._commit_reveal_geometry()
 
     def _commit_reveal_geometry(self):
@@ -636,7 +647,7 @@ class DeviceConnectionPanel(QWidget):
         self.qr_text_layout.setSpacing(8)
         self._label("扫码连接新设备", self.qr_text, self.qr_text_layout, strong=True)
         self._label("手机与电脑连接同一局域网。", self.qr_text, self.qr_text_layout)
-        self._label(
+        self.qr_steps = self._label(
             "1  打开手机的“开发者选项 → 无线调试”\n2  选择“使用二维码配对设备”，扫描二维码",
             self.qr_text,
             self.qr_text_layout,
@@ -769,6 +780,8 @@ class DeviceConnectionPanel(QWidget):
         status.addWidget(self.continuation_box)
 
     def _apply_fonts(self, *_args):
+        # 重新展开或改变字号后，不能复用上一轮扫码表单的换行高度。
+        self._scan_size = QSize()
         for widget in self.findChildren(QWidget):
             if isinstance(widget, _HistoryText):
                 apply_label_role(widget, FontRole.UI)
@@ -1118,7 +1131,10 @@ class DeviceConnectionPanel(QWidget):
         )
         self.code_button.setVisible(True)
         self.code_button.setEnabled(not stopping)
+        # 没有可扫码的图片时，用失败原因和重试操作替换扫码步骤。
+        self.qr_steps.setVisible(not failed)
         self.code_option.setVisible(not failed)
+        self.status_indicator.setVisible(not failed)
         self.recovery_code_button.setVisible(failed)
         self.recovery_code_button.setEnabled(not stopping)
         status_layout = self.status_box.layout()
@@ -1297,7 +1313,12 @@ class DeviceConnectionPanel(QWidget):
     def _schedule_reflow(self):
         if not self._reflow_pending:
             self._reflow_pending = True
-            QTimer.singleShot(0, self, self._reflow)
+            QTimer.singleShot(0, self, self._flush_reflow)
+
+    def _flush_reflow(self):
+        # 展开前的同步测量可能已处理本轮请求，避免在首帧再次拆装三页布局。
+        if self._reflow_pending:
+            self._reflow()
 
     def _status_text_size(self, text, width, height):
         metrics = self.status_label.fontMetrics()
@@ -1486,7 +1507,8 @@ class DeviceConnectionPanel(QWidget):
         qr_status_width = self._reflow_qr(width)
         normal_status_height = self._normal_qr_status_height(qr_status_width, status_height)
         active_status_width = qr_status_width if self.current_page == "qr" else width
-        compact_status = self.current_page == "qr" and (
+        failed = self._qr_failed()
+        compact_status = self.current_page == "qr" and not failed and (
             not self.status_detail.text() and self.continuation_box.isHidden()
         )
         status_line_width = (
@@ -1501,13 +1523,13 @@ class DeviceConnectionPanel(QWidget):
         indicator_width = max(20, self._countdown_width())
         self.status_indicator.setFixedSize(indicator_width, status_height)
         self.countdown_label.setFixedSize(indicator_width, status_height)
-        text_width = max(
+        text_width = status_line_width if failed else max(
             1, status_line_width - (12 if compact_status else 0) - indicator_width - 10,
         )
         label_size = self._status_text_size(
-            self.status_label.text(), text_width, status_height
+            self.status_label.text(), text_width, 1 if failed else status_height,
         )
-        if self.current_page == "qr":
+        if compact_status:
             label_size.setHeight(max(
                 label_size.height(), self._qr_status_line_height(qr_status_width, status_height),
             ))
@@ -1518,7 +1540,7 @@ class DeviceConnectionPanel(QWidget):
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         )
         self._reflow_actions(active_status_width, status_height)
-        self.qr_status_slot.setMinimumHeight(normal_status_height)
+        self.qr_status_slot.setMinimumHeight(0 if failed else normal_status_height)
         self.qr_status_slot.setMaximumHeight(
             16777215 if self.current_page == "qr" else normal_status_height
         )
@@ -1560,13 +1582,16 @@ class DeviceConnectionPanel(QWidget):
         self._layout.invalidate()
         if self._expanded:
             height = self.stack.heightForWidth(self.width())
+            # 只记录正常扫码的自然尺寸，避免错误提示和续连表单反向抬高下一轮的下限。
+            if compact_status:
+                self._scan_size = QSize(self.width(), height)
+            elif failed:
+                reserve = (self._scan_size.height() if self._scan_size.width() == self.width()
+                           else self.qr_label.height())
+                height = max(height, reserve)
             self.stack.setFixedHeight(height)
-            natural_height = (
-                height
-                + self.navigation.sizeHint().height()
-                + self._layout.spacing()
-                + self._layout.contentsMargins().bottom()
-            )
+            # 首帧页签可能还处于紧凑模式，布局的尺寸提示同时计入导航的最小高度。
+            natural_height = self._layout.sizeHint().height()
             changed = natural_height != self._natural_height
             self._natural_height = natural_height
             self._content.setGeometry(0, 0, self.width(), natural_height)
@@ -1583,7 +1608,7 @@ class DeviceConnectionPanel(QWidget):
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setPen(QColor(BaseStyles.color("BORDER_COLOR")))
-        painter.drawLine(14, self._natural_height - 1, self.width() - 14, self._natural_height - 1)
+        painter.drawLine(0, self._natural_height - 1, self.rect().right(), self._natural_height - 1)
         if self._release_pending:
             self._release_reveal()
 

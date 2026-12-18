@@ -31,19 +31,21 @@ def frame(qt_application, monkeypatch):
 
 
 @pytest.mark.parametrize("selected_devices", ([], ["demo-a", "demo-b"]))
-def test_home_remote_card_opens_existing_page_and_preserves_targets(
+def test_home_device_card_opens_merged_page_and_preserves_targets(
     frame, qt_application, selected_devices,
 ):
-    """首页必须能直达远程页，无设备也可进入，已有选择不因导航而改变。"""
+    """首页使用单一设备入口，进入概览可直接操作镜像且保留已有勾选。"""
     frame._on_devices_updated(selected_devices)
     frame._global_device_bar.selection_requested.emit(selected_devices)
     frame._on_nav_requested("home")
     qt_application.processEvents()
     home = frame._home_page
-    card = home.tool_cards.get("remote")
-    assert card is not None, "首页常用工具缺少远程控制入口"
+    from gui.pages.home import ActionCard
+
+    assert "remote" not in home.tool_cards
+    card, = (item for item in home.findChildren(ActionCard) if item.accessibleName() == "设备列表")
     assert card.isVisibleTo(frame) and card.isEnabled()
-    assert card.accessibleName() == "远程控制"
+    assert card.accessibleName() == "设备列表"
     remote = frame.left_panel.remote_panel
     assert remote is not None
     card.setFocus(Qt.FocusReason.TabFocusReason)
@@ -52,11 +54,12 @@ def test_home_remote_card_opens_existing_page_and_preserves_targets(
     qt_application.processEvents()
 
     assert frame.stackedWidget.currentWidget() is frame._devices_page
-    assert frame._devices_page.current_route == WorkspaceRoute("devices", "remote")
+    assert frame._devices_page.current_route == WorkspaceRoute("devices", "overview")
     assert frame.navigationInterface.panel.currentItem() is (
-        frame.navigationInterface.widget("remotePage")
+        frame.navigationInterface.widget("devicesPage")
     )
-    assert remote.btn_start.isVisibleTo(frame)
+    assert frame._device_hub.isVisibleTo(frame)
+    assert remote.settings_toggle.isVisibleTo(frame)
     assert frame.left_panel.remote_panel is remote
     assert frame.left_panel.selected_devices == selected_devices
     assert remote.selected_devices == selected_devices
@@ -98,14 +101,18 @@ def test_action_results_belong_to_section_and_survive_navigation(frame, qt_appli
     )
     frame._action_feedback.present(result)
     frame._on_nav_requested("tasks")
-    frame._task_page.history_views.set_current("operations")
+    assert frame._task_page.select_request(result.request_id)
     view = frame._task_page.action_results
     assert view.isVisibleTo(frame._tasks_page)
+    view.detail_toggle.click()
     assert "示例操作失败" in view.output.toPlainText()
-    view.detail_toggle.setChecked(False)
+    row = frame._task_page.table.rows[f"action:{result.request_id}"]
+    row.title.click()
+    assert frame._task_page.table.expanded_key == ""
     frame._on_nav_requested("home")
     frame._on_nav_requested("tasks")
-    view.detail_toggle.setChecked(True)
+    assert frame._task_page.select_request(result.request_id)
+    assert view.detail_toggle.isChecked()
     assert "示例操作失败" in view.output.toPlainText()
     assert frame._action_feedback._diagnostics._records["synthetic"] is result
 

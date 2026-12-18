@@ -13,11 +13,11 @@ pytestmark = pytest.mark.ui
 def test_dock_placement_prefers_right_then_left_and_clamps_negative_monitor():
     from gui.panels.remote_panel_dock import dock_geometry
 
-    assert dock_geometry((100, 100, 400, 600), (0, 0, 1200, 900), (56, 340)) == (508, 112, 56, 340)
-    assert dock_geometry((780, 100, 400, 600), (0, 0, 1200, 900), (56, 340)) == (716, 112, 56, 340)
+    assert dock_geometry((100, 100, 400, 600), (0, 0, 1200, 900), (56, 340)) == (500, 100, 56, 340)
+    assert dock_geometry((780, 100, 400, 600), (0, 0, 1200, 900), (56, 340)) == (724, 100, 56, 340)
     assert dock_geometry(
         (-1920, 0, 1920, 1080), (-1920, 0, 1920, 1040), (32, 80),
-    ) == (-40, 12, 32, 80)
+    ) == (-32, 0, 32, 80)
 
 
 class Frame(QObject):
@@ -127,14 +127,18 @@ def _set_dock_platform(monkeypatch, system, qt_platform):
     "system, qt_platform, tracker_factory, independent",
     [
         ("linux", "xcb", Tracker, True),
+        ("darwin", "cocoa", Tracker, True),
+        ("darwin", "cocoa", UnsupportedTracker, False),
+        ("darwin", "offscreen", Tracker, False),
         ("win32", "windows", Tracker, False),
         ("linux", "offscreen", Tracker, False),
         ("linux", "wayland", UnsupportedTracker, False),
         ("linux", "xcb", UnsupportedTracker, False),
     ],
-    ids=("linux-xcb", "windows", "offscreen", "wayland", "xcb-portable"),
+    ids=("linux-xcb", "cocoa", "cocoa-portable", "darwin-offscreen", "windows",
+         "offscreen", "wayland", "xcb-portable"),
 )
-def test_toolbar_owner_is_isolated_only_for_linux_xcb_native_tracking(
+def test_toolbar_ownership_follows_native_tracking_platform(
     qt_application, monkeypatch, system, qt_platform, tracker_factory, independent,
 ):
     module = _set_dock_platform(monkeypatch, system, qt_platform)
@@ -151,15 +155,58 @@ def test_toolbar_owner_is_isolated_only_for_linux_xcb_native_tracking(
         owner.close()
 
 
+@pytest.mark.integration
+def test_cocoa_mirror_toolbar_preserves_workspace_and_resize_hit_zones(qt_application):
+    from PySide6.QtCore import Qt
+
+    from gui.panels.remote_panel_dock import RemotePanelDock
+    from gui.widgets.frameless_resize import FramelessResizeController
+    from gui.widgets.task_detail_drawer import TaskDetailDrawer
+
+    if qt_application.platformName() != "cocoa":
+        pytest.skip("需要 Cocoa 的真实窗口句柄与子视图")
+
+    window = QWidget()
+    surface = QWidget(window)
+    owner = QWidget(surface)
+    # 镜像页的分类内容与工具窗原来共用父控件，须保留同级控件才能观测句柄对主树的影响。
+    content = QWidget(owner)
+    drawer = TaskDetailDrawer(surface)
+    resize = FramelessResizeController(window)
+    watched = (surface, owner, content, drawer, *resize.zones)
+    frame = Frame()
+    current = session("a")
+    frame._device_sessions = {"a": current}
+    dock = RemotePanelDock(frame, owner, tracker_factory=Tracker)
+    try:
+        window.show()
+        assert all(widget.windowHandle() is None for widget in watched)
+        dock.sync()
+        entry = dock.entries["a"]
+        assert entry.session is current
+        assert entry.toolbar.isVisible() and entry.toolbar.windowHandle() is not None
+        # 工具窗已经取得独立句柄，工作区、抽屉与八个缩放热区仍应由同一表面合成。
+        assert all(widget.windowHandle() is None for widget in watched)
+        assert not any(
+            widget.testAttribute(Qt.WidgetAttribute.WA_NativeWindow) for widget in watched
+        )
+    finally:
+        dock.close()
+        drawer.shutdown()
+        window.close()
+        window.deleteLater()
+
+
 @pytest.mark.parametrize("reason", ["exit", "cancel", "close", "owner_destroyed"])
-def test_independent_xcb_toolbar_retires_popup_and_rejects_late_input(
-    qt_application, monkeypatch, reason,
+@pytest.mark.parametrize("system, qt_platform", [("linux", "xcb"), ("darwin", "cocoa")])
+def test_independent_toolbar_retires_popup_and_rejects_late_input(
+    qt_application, monkeypatch, reason, system, qt_platform,
 ):
     from PySide6.QtCore import QCoreApplication, QEvent
     from PySide6.QtWidgets import QToolButton
     from shiboken6 import delete, isValid
 
-    module = _set_dock_platform(monkeypatch, "linux", "xcb")
+    module = _set_dock_platform(monkeypatch, system, qt_platform)
     closed = []
 
     class OwnedTracker(Tracker):
@@ -303,7 +350,7 @@ def test_dock_lifecycle_keeps_target_and_hides_popup_on_minimize(qt_application)
         assert frame.calls == [(first, "HOME")]
         entry.tracker.current.rect = (200, 180, 420, 620)
         dock.tick()
-        assert entry.tracker.positions[-1][:2] == (628, 192)
+        assert entry.tracker.positions[-1][:2] == (620, 180)
         entry.tracker.current.minimized = True
         dock.tick()
         assert not entry.toolbar.isVisible()
@@ -430,6 +477,36 @@ def test_more_dismisses_on_foreground_change_but_opens_for_background_target(qt_
         owner.close()
 
 
+@pytest.mark.parametrize("system,qt_platform", [
+    ("darwin", "cocoa"), ("win32", "windows"), ("linux", "xcb"),
+])
+def test_macos_reorders_on_foreground_change_without_moving_mirror(
+    qt_application, monkeypatch, system, qt_platform,
+):
+    module = _set_dock_platform(monkeypatch, system, qt_platform)
+    owner, frame = QWidget(), Frame()
+    frame._device_sessions = {"a": session("a")}
+    dock = module.RemotePanelDock(frame, owner, tracker_factory=Tracker)
+    try:
+        dock.sync()
+        entry = dock.entries["a"]
+        placements = len(entry.tracker.positions)
+        entry.tracker.current.foreground = False
+        entry.tracker.current.foreground_hwnd = 800
+        dock.tick()
+        assert len(entry.tracker.positions) == placements + (system == "darwin")
+        placements = len(entry.tracker.positions)
+        dock.tick()
+        assert len(entry.tracker.positions) == placements
+        entry.tracker.current.foreground = True
+        entry.tracker.current.foreground_hwnd = 100
+        dock.tick()
+        assert len(entry.tracker.positions) == placements + (system == "darwin")
+    finally:
+        dock.close()
+        owner.close()
+
+
 @pytest.mark.parametrize("code", ["rotate_portrait", "MEDIA_PLAY"])
 def test_more_mouse_click_delivers_to_its_session_across_tracking_tick(qt_application, code):
     from PySide6.QtCore import Qt
@@ -487,35 +564,11 @@ def test_main_form_omits_standalone_controller_button_and_entry_section(
         assert not any(button.text() == tr("打开独立遥控器")
                        for button in content.findChildren(QAbstractButton))
         assert content.findChild(QWidget, "remoteControllerEntry") is None
-        assert not remote._standalone_remote.isVisible()
-        assert len(remote._remote_control_buttons) == 23
-        assert all(button.window() is remote._standalone_remote
-                   for button in remote._remote_control_buttons)
-        assert remote.maxsize.isVisibleTo(content)
-    finally:
-        _close_feature_panel(panel)
-
-
-def test_controller_resize_alone_reflows_without_resizing_main_page(
-    qt_application, monkeypatch, isolated_app_settings,
-):
-    from tests.test_responsive_panels import _close_feature_panel, _show_feature_panel
-    from tests.ui_geometry_helpers import wait_until
-
-    panel, remote, _scroll, _content = _show_feature_panel(
-        "remote", 780, 12, qt_application, monkeypatch,
-    )
-    try:
-        window = remote._standalone_remote
-        window.show()
-        qt_application.processEvents()
-        window.resize(1100, 500)
-        wait_until(qt_application, lambda: panel._responsive_coordinator.diagnostics.stable)
-        initial_columns = remote._remote_navigation_binding.applied_plan.mode.columns
-        window.resize(270, 500)
-        wait_until(qt_application, lambda: (
-            remote._remote_navigation_binding.applied_plan.mode.columns < initial_columns
-        ))
-        assert remote._remote_navigation_binding.applied_plan.mode.columns < initial_columns
+        assert content.findChild(QWidget, "remoteControllerWindow") is None
+        assert not any(button.property("remoteKey") or button.property("remoteAction")
+                       for button in content.findChildren(QAbstractButton))
+        assert remote.settings_toggle.isVisibleTo(content)
+        remote.settings_toggle.click()
+        assert remote.parameter_dials["maxsize"].isVisibleTo(content)
     finally:
         _close_feature_panel(panel)

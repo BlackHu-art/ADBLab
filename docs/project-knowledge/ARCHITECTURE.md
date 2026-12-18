@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-10-24
+last_verified: 2026-12-18
 related: [MODULE_MAP.md, BUSINESS_FLOW.md, DATA_FLOW.md, DEPENDENCY_MAP.md, UI_IMPLEMENTATION.md]
 ---
 
@@ -25,8 +25,16 @@ ADBLab 通过 Qt Signal/Slot 连接桌面界面与异步设备操作。普通面
 设置规则位于 `core/settings/schema.py`，历史字典变换位于 `core/settings/migrations.py`，后者显式接收诊断回调。
 `core/settings_manager.py` 仍是唯一持久化与线程资源owner；`gui/i18n.py` 直接消费纯语言规则，无需加载该owner。
 
-Remote窗口契约和Win32/X11/事件订阅实现位于 `services/remote/windowing/`；原 `window_tracking.py` 保留实际
+Remote窗口契约和Win32/X11/macOS/事件订阅实现位于 `services/remote/windowing/`；原 `window_tracking.py` 保留实际
 跟踪策略和平台工厂。平台模块只依赖契约，不反向导入策略；旧X11和事件入口保留相同类/资源集合的兼容导出。
+macOS 后端只在 cocoa 界面线程创建，使用现有 PyObjC 的辅助功能接口验证会话窗口，AppKit
+仅定位本进程的侧栏。辅助功能未授权时，若系统已允许读取窗口标题，则按进程树、精确标题与
+CG 窗口编号核验归属，按 60ms 轮询几何和可见性。两种权限均不可用时保留便携工具栏。
+辅助功能路径通过主 RunLoop 的 AXObserver 通知几何与状态变化，绑定的 CG 窗口编号和 PID
+用于轻量几何刷新。macOS 空闲以 60ms 检查几何，移动期间按屏幕刷新率合并采样，静止后
+降频；独立的 250ms 生命周期检查和每次设备输入仍完整核验 AX 身份。状态通知使下一次
+几何刷新先核验身份；订阅暂时失败可节流重试。关闭先作废回调、移除 RunLoop source 和
+通知，再释放窗口引用；不新增后台线程或系统权限请求。
 
 ```mermaid
 flowchart LR
@@ -37,6 +45,9 @@ flowchart LR
     Model --> Exec["CommandRunner / ProcessRunner / ADBBridge"]
     Service --> Exec
     Exec --> Device["ADB / Android / scrcpy"]
+    Exec --> USB["libimobiledevice / Apple USB"]
+    GUI --> Mirror["iOS 镜像子进程"]
+    Mirror --> USB
     Service --> MP["MobilePerf 隔离子进程"]
     MP --> Device
     GUI --> Store["设置 / 设备元数据 / 测试结果库 / 日志"]
@@ -45,16 +56,16 @@ flowchart LR
 
 ## 启动与组合根
 
-- `main.py::_dispatch_cli()` 分派打包自检、MobilePerf worker 和内部原生工具启动器
+- `main.py::_dispatch_cli()` 分派打包自检、MobilePerf worker、
+  iOS 镜像预览 `--ios-mirror-worker` 和内部原生工具启动器
   `--adblab-native-launch`，以及启动图标显示入口 `--startup-splash`；普通启动进入 `_run_gui()`。
   GUI 在创建 QApplication 前加载设置、应用缩放并缓冲诊断；先显示纯 Qt 的透明启动图标，
   首次绘制后才加载 Fluent、安装翻译器、初始化 LogService、转交诊断并加载主题。翻译器保持到
   事件循环结束，页面始终在翻译、字体和主题就绪后创建。
   自检模式与翻译资源构建见 [构建与运行](../guides/BUILD_AND_RUN.md)。
 - `gui/startup.py::StartupController` 在 GUI 线程逐阶段推进隐藏的 MainFrame，各阶段完成后
-  返回事件循环。瓶内液体按真实阶段从左向右恢复亮度；首帧后等待高光持续活动，尚无进度或
-  已追上当前阶段时也会刷新，但不推进真实百分比。显式静态显示、完成和关闭都会停止动画。
-  缓动不阻塞下一阶段，也不设置最短展示时间；主窗完成首次绘制后立即交接，
+  返回事件循环。启动窗只绘制选中配色的静态 A，阶段通知保留单调进度，不驱动重绘。
+  主窗完成首次绘制后在下一轮事件循环交接，不设最短展示时间，
   ADB 检测和客户端预热不计入启动完成条件。
   `MainFrame(deferred_startup=True)` 使用同一构建序列分步初始化，默认构造仍同步完成。
   `gui/startup_stages.py` 统一主窗阶段位置及诊断名称，任务内容、任务页面外壳、设置和首页
@@ -72,6 +83,8 @@ flowchart LR
   中止。后台准备任务的完成只表示线程已退出，是否降级由入口阶段生成器决定。
   取消会中断历史锁等待、唤醒读取重试、阻止后续快照发布，并等待任务实际退出；已进入的
   系统 I/O 需自然返回。
+  GUI 会话收到默认的 `SIGINT` 时，由主线程在当前 Qt 回调返回后处理。启动中取消启动，
+  窗口交接后请求关闭主窗，让设备扫描和其他后台任务走同一套关闭流程。宿主自行注册的信号处理器保持有效。
 - `core/startup_diagnostics.py` 在设置加载前缓冲有界脱敏摘要，记录入口模块就绪至图标首帧、
   图标首帧至主窗首帧，以及组件导入、历史加载、侧面板、控制器和页面构建耗时。
   LogService 就绪后转交现有诊断持久化链；早期失败在退出收尾时独立原子保存最近一次报告，
@@ -79,17 +92,24 @@ flowchart LR
   通知的里程碑；显示进程降级记录原因、错误枚举和退出码，
   不采集原始 stderr 或命令路径。退出收尾逐项尝试清理，并保留原始启动异常。
 - `gui/startup_process.py::StartupSplashProcess` 拥有独立 Qt 显示进程，通过当前用户可访问的
-  本地 socket 传送真实阶段。子进程只加载启动图标，不加载设置、Fluent 或设备业务；动画不受
-  父进程构建 QWidget 时占用 GUI 线程影响。初始动画偏好在子进程首次显示前通过进程环境
-  同步，后续阶段通过 socket 更新。首帧通知只放行一次，连接断开即关闭子窗口，
-  启动失败、超时或异常退出时回退到本地启动图标。用户取消时先关闭图标，再异步排空通知，
+  本地 socket 传送真实阶段。主进程从设置匹配图标预设，通过子进程专用环境变量
+  `ADBLAB_STARTUP_ACCENT` 传递预设色。子进程在首帧前从内置列表解析图片，不加载设置、
+  Fluent 或设备业务。首帧通知只放行一次，连接断开即关闭子窗口，
+  启动失败、超时或异常退出时回退到相同配色的本地启动图标。用户取消时先关闭图标，再异步排空通知，
   有界等待后仍通过专用退出码保留取消原因；父端不会把该退出误判为需要降级的故障。
   主窗交接时异步关闭并回收显示进程，
   应用事件循环退出后用有界等待兜底终止；冻结运行复用当前解包环境和缩放配置。
+  macOS Cocoa 显示子进程在创建 QApplication 前设为 Accessory，并禁用 Qt 的前台应用
+  自动转换，避免启动时多出 Python Dock 图标；只作用于该子进程，主程序策略不变。
+  Windows、Linux 和不含 Cocoa 的显式后端候选不加载此原生配置；Cocoa 候选回退也受保护。
+  配置失败沿用现有本地启动图标降级。
 - `MainFrame` 组合 SidePanel、ADBController、QtTaskSupervisor、RunLibraryController 和页面树。
   六个物理页面为 Home、Devices/Apps/System 三个业务宿主、Tasks、Settings；可见左栏功能通过
   `WorkspaceRoute` 映射到宿主，具体目录只在 [路由表](BUSINESS_FLOW.md#workspace-路由目录)维护。
-- `SidePanel` 是隐藏的兼容协调器，拥有纯 Python `DeviceContext` 和业务面板控制器；可见内容
+  页面、信号入口和关闭顺序归主窗口所有。分段装配在 `gui/workspace_builder.py`，路由与别名在
+  `gui/workspace_router.py`，发现结果与选择同步在 `gui/device_context_coordinator.py`，
+  当前会话、设备栏与任务来源协调在 `gui/session_coordinator.py`。各模块使用窗口实例，不共享窗口状态。
+- `SidePanel` 是隐藏的兼容协调器，拥有 Android 的纯 Python `DeviceContext` 和业务面板控制器；可见内容
   由业务宿主持有。它在构建控件前创建上下文并注入 DeviceManager，列表、顶部栏与设备概览
   都经同一适配入口提交选择；列表复选只投影状态，不再作为查询真源。独立构造的 DeviceManager
   可拥有自己的上下文，窗口之间不共享状态。上下文不依赖 Qt，不管理扫描、元数据或持久化，
@@ -98,10 +118,14 @@ flowchart LR
   `set_selected_devices()` 提交选择；连接历史返回值副本。公开的面板属性及
   `take_overview_content()` 明确组合与视觉归属，不再由主窗口穿透内部设备控件和缓存。
   协调器和 Remote 控制器按 QObject 父子关系随窗口/视图释放，不能仅靠 Python 引用管理寿命。
+- Apple USB 发现和投屏选择独立于 ADB。设备目录、准入判断和目标选择分别在
+  `services/devices/device_catalog.py`、`device_capabilities.py`、`device_selection.py`。
+  实时日志页按平台合并只读快照。一次扫描失败只冻结对应平台的缓存行，成功枚举后再确认离线。
 - `DeviceContextBar` 在页面堆叠外提供页面标题及当前任务所需的设备入口，不拥有会话或运行锁。
   批量页显示选择数量，固定设备页显示当前设备；已有入口共用普通 QWidget 承载的页内
   `DevicePicker`，与正文共用材质面，展开时由布局分配高度，不创建设备选择浮窗。
-  单选页选择目标时同时切换对应会话，多选页保留全部目标，均提交到同一 DeviceManager。
+  单选页选择目标时同时切换对应会话，多选页保留全部目标。Android 选择经 DeviceManager 提交，
+  iOS 日志目标单独保存在当前窗口，不覆盖 Android 勾选或 iOS 投屏目标。
   具体页面范围、单行布局和关闭动作归属见[设备入口](../guides/OPERATION_RESULTS.md#统一操作设备入口)。
   会话设备编号在当前运行内固定，组合根向结果和采集区域投影显示名称；必要状态和原关闭动作
   只从当前宿主投影，选择器不建立新的任务状态源。
@@ -140,7 +164,7 @@ flowchart LR
     Dispose -->|"归零"| Removed["移除旧代次"]
 ```
 
-- 导航历史保存 section/feature/device 的稳定位置；一次性 `payload` 不进入返回历史。
+- 主窗只记录当前 section/feature/device 的稳定位置，侧栏显隐不触发路由或重放 `payload`。
   等待设备时保留完整 pending route，后台宿主不能提前消费；前台激活后才交给页面。
 - 切页调用 `deactivate()`，返回调用 `activate()`；切页不等于停止后台任务。设备离线或取消选择
   时保留缓存，新的设备操作由页面准入边界拒绝，停止仍绑定原任务。自动候选和准入条件见
@@ -243,8 +267,9 @@ flowchart LR
   显式允许快速执行、无输入且携带冻结环境的两种 mDNS 查询，边界见 [ADB 自动适配](../guides/ADB_FAST.md)。
   默认调用保持原路由。`NativeCommandScope` 在 spawn 前登记资源义务，只拥有本次客户端；停止请求
   不阻塞调用线程，后台等待覆盖启动竞态与未确认退出的句柄。输入只在首次 communicate 发送，
-  轮询、超时与取消不会重放。未传作用域的 `native_capture` 为每条命令建立独立归属，交还时仍
-  未释放的客户端转交应用级清理集合；`CommandRunner.active_count()` 和 `wait_for_idle()` 纳入
+  轮询、超时与取消不会重放。未传作用域的 `native_capture` 和默认 `run_native` 为每条命令建立
+  独立归属，交还时仍未释放的客户端转交 `core/native_process.py` 的应用级清理集合；
+  `CommandRunner.active_count()` 和 `wait_for_idle()` 纳入
   这些残留，只有确认退出才报告空闲。显式作用域仍由原 owner 监督，不被全局等待接管。
 - GUI 在事件循环中安装 `AdbRuntime`；默认本机设备列表和已验证的指定设备 shell 可通过
   `adb_transport` 直接访问已有服务。后台探测与业务调用分离，原生和快速路径共用结果转换。
@@ -286,7 +311,9 @@ flowchart LR
 | `ADBAdvanced._record_pool` | 双槽池等待录屏完成并保存，超过槽位的保存请求排队；模型关闭同时等待运行与排队任务收口 |
 | `gui.workers.device_discovery._ScanThread` | 主窗口拥有实例并接线、停止与等待；快速查询走可取消的 CommandRunner，原生查询走 ProcessRunner，保留 15 秒超时和 100ms 停止检查；旧 MainFrame 模块导出同一类对象，快照和防抖契约不变 |
 | `QtAdbRuntime` / `AdbRuntime` | 窗口拥有 Qt 适配器；唯一后台线程检测服务和设备能力，活动快速请求独占短连接；后台通知抵达 GUI 后读取最新快照，模式与实际能力分别投影；关闭先取消探测和在途请求，清理后最终封闭 |
-| 功能页 QThread/worker | 应用、文件、Logcat、包查询；由页面与 TaskSupervisor 管理释放屏障 |
+| IOSDiscoveryMonitor / IOSDiscoveryThread | 窗口拥有，单轮限并发，扫描期间的多次手动刷新合并为一次后续扫描。关闭封闭投递、取消命令并等待工作线程退出 |
+| IOSMirrorProcess | 每台设备单独管理预览子进程，停止与回收由镜像会话负责 |
+| 功能页 QThread/worker | 页面与 TaskSupervisor 协作释放。收到 finished 后，通过 `gui/adapters/thread_lifecycle.py` 的非阻塞 `wait(0)` 确认原生线程退出。未退出时延后释放，保留所有权 |
 | FileTransferCoordinator / 文件预览线程 | 页面串行调度传输，预览优先排队但不抢占运行中的普通传输；动态监督 worker、子进程及准备前登记的清理义务，后台等待实际 join 和进程退出；图片线程交付 QImage，GUI 拥有有界像素缓存；文本读取保留原始字节，保存和另存为也由受监督的后台任务执行 |
 | 截图校验/读取/删除 QThread | 页面独占有界像素缓存；只通过信号向 GUI 交付 QImage，当前图先显示；本地图校验、快照删除与读取均由 TaskSupervisor 监督，停止后以非阻塞 join 确认释放 |
 | QtTaskSupervisor cleanup QThreadPool | 执行单资源及 owner 级停止和等待，与普通命令全局池分离 |
@@ -296,7 +323,25 @@ flowchart LR
 | Remote 启动协调器 / scrcpy helper | 单个可追加 QThread 最多并发三台预检，逐台信号交回 GUI 启动；每台独立进程与会话，自然退出按进程身份解除跟踪，reader 退出时关闭自有流；helper 父进程监测、文件锁租约及后台端口清理纳入停止屏障 |
 | RunLibraryController 串行线程 | 测试库读写、正文原子导出、诊断快照写入及附件探测，空闲退出；结果库在后台有界等待跨进程锁并应用单次变更，协调范围见 [结果库数据流](DATA_FLOW.md#测试结果与方案)；系统关联程序回到 GUI 线程打开，关闭时排空最后提交记录 |
 | PerformanceResultLoader / 结果读取 QThread | 按运行快照后台发现附件并单次解析 CSV；新图表代次不覆盖旧运行归档，线程退出、实际 join 和 GUI 归档交付均确认后才释放页面义务 |
-| MobilePerf 子进程与内部线程 | 每次运行独立配置、RuntimeData 与 MobilePerfAdbExecutor；父进程的逐运行后台线程原子同步模式，同步短查询在准入时应用并独立验证能力；采集取消与报告收尾分阶段准入；stop 文件、报告等待及必要时强停，双管道排空且模式线程收口后通知完成；本机进程结束与远端清理义务分别确认 |
+| MobilePerf 子进程与内部线程 | 每次运行独立配置、RuntimeData 与 MobilePerfAdbExecutor；父进程的逐运行后台线程原子同步模式，同步短查询在准入时应用并独立验证能力；采集取消与报告收尾分阶段准入；stop 文件、报告等待及必要时强停，完成通知与线程实际退出分别确认；本机进程结束与远端清理义务分别确认 |
+
+POSIX 上的 scrcpy 长进程使用私有 PTY 交付 stdout，避免 C stdio 将画面就绪日志缓存到退出；
+Windows 的 stdout 和各平台 stderr 保留 PIPE。启动计划仍返回同一个 ProcessRunner 进程句柄，
+两个 reader 分别关闭自有流；PTY 的 EOF/EIO 仅表示输出结束，不替代真实 Texture/录制就绪证据，
+也不表示进程和 helper 资源已经释放。输出尚未交付 reader 时，由原停止与后台清理路径回收。
+
+MobilePerf 的 `has_active_resources()` 覆盖所有代次的进程、stdout/stderr reader、模式同步线程及
+远端清理义务，`wait()` 在同一预算内确认这些资源。业务用的 `is_running()` 保留原模式线程与
+进程判定；不能用它代替资源归零。`is_current_run_complete()` 只判断最近一次运行的完成通知、
+进程退出与全部本地线程实际退出；旧代次残留不阻塞新报告交付，但仍阻止页面释放。
+完成回调可能早于最后线程返回，页面继续轮询，确认后才解锁配置并交付报告。
+
+实时日志页的 Android 报告按钮通过 `gui/workspace_builder.py` 转发给「应用与诊断」已有信号。
+转发前复核该会话目标是否已选中并在线，仅发送当前设备。多设备操作仍由原入口负责。
+筛选文本和 iOS 设备报告共用导出 QThread，启动前登记到页面 owner。文件选择器返回后重新核对
+关闭和忙碌状态，设备请求还需复核目标、信任和在线状态。`services/logs/` 负责文件写入和 iOS 报告采集。
+导出结果由页面 QObject 槽在 GUI 线程处理，只有实际 `wait(0)` 成功才解除线程归属；
+业务完成信号不等于页面可以销毁。
 
 File Explorer 的传输协调器由页面持有，文件删除、复制和移动与传输共用单槽队列，排队项取消
 也交付生命周期终态。Root 单文件准备前调用 `hold_cleanup()` 登记归还义务，清理回调完成后
@@ -341,7 +386,10 @@ QObject 树释放，不把 Qt 网络对象交给后台等待线程操作。
    磁盘失败保留原文件及冻结快照供重试，冻结失败不重新读取关闭后的可变数据。阻塞 I/O 仍由
    finalizer 的存活状态受监督，不以内层超时提前撤销归属。关闭中的窗口忽略晚到主题通知。
    最后排空测试记录及诊断写入队列。某页归档或设置保存失败仍继续其他收尾，失败不能报告为成功。
-4. 汇总收尾结果并完成关闭；超时返回不表示资源全部退出。
+4. 汇总收尾结果；超时返回不表示资源全部退出。若主窗口 QObject 树仍持有未完成实际 join 的
+   QThread，使用 GUI 定时回调继续非阻塞等待，禁止销毁其父对象。不可合作的原生线程可能让
+   窗口持续处于关闭状态；不强杀线程，也不抹掉此前失败或残留。普通 Python 线程和进程残留
+   保留既有截止时间处理；升级交接仍须通过原失败／残留门禁才可授权。
 
 验证入口：`tests/test_phase2_mainframe_shutdown_gate.py`、`tests/test_window_lifecycle.py`、
 `tests/test_model_shutdown_admission.py`、`tests/test_run_library_integration.py`。
@@ -353,15 +401,26 @@ QObject 树释放，不把 Qt 网络对象交给后台等待线程操作。
   不能通过重建任务页面切换外观。控件工厂、QSS 合成、图标例外、滚动/动画与响应式接入细则集中在
   [UI 实现](UI_IMPLEMENTATION.md)，未统一项集中在 [UI 优化账本](RISKS_AND_DEBT.md#ui-一致性与体验优化)。
 - 页面标题由全局设备栏消费可访问名称，会话状态从当前 WorkspaceFeatureHost 投影；
-  侧栏主题入口只更新外观与设置，不参与导航选中或历史。
+  侧栏主题入口只更新外观与设置，不改变当前导航位置。
 - UI 的绘制状态不替代任务状态。切页停用各页面约定的瞬态工作，保留仍在运行的任务与资源；
   局部动画只负责视觉过渡，业务取消、晚到结果拦截与资源释放仍走原生命周期。
 - 通用操作由 `ActionResults` 管理请求身份与不可变结果，`ActionEnvelope` 穿过原异步模型边界；
   `ActionFeedbackPresenter` 订阅 `action_result_changed` 并将快照投影到任务中心“本次操作”，
-  同时驱动分级 Toast、报告文件入口及诊断正文阅读器，
+  同时驱动共享右侧任务抽屉、报告文件入口及诊断正文阅读器，
   不把过程日志解释为终态；普通功能页不设置通用操作结果面板。
   资源与取消仍由既有 OperationManager、use case 和 supervisor 管理，详见
   [操作结果](../guides/OPERATION_RESULTS.md)。
+- `TaskFeedbackCoordinator` 由主窗口拥有，组合任务页的固定阅读器、右侧覆盖抽屉及导航状态控件。
+  隐藏任务页仍以 UI 线程节拍读取内存快照；可见页保留自身轮询。图标只消费不可变活动／未读／
+  实时成功事件投影，不读取 Controller 或操作资源；应用关闭先停止这些呈现时钟，再走原资源屏障。
+- 持续会话通过 `gui/session_tasks.py` 的不可变快照与弱路由纳入任务中心。性能、Logcat、RemotePanel
+  公开资源 owner 快照与版本化停止入口；MainFrame 只枚举已有 registry 页面及唯一镜像面板，
+  协调器沿原刷新节拍投影。镜像面板通过 `task_snapshots()` 公开逐台快照，注册表兼容原单会话
+  接口；逐台停止复核 key 与 revision，批次级清理仍由原面板拥有。
+  显示状态与 `resource_owned` 独立，停止请求不改变原释放屏障，
+  隐藏或失选不迁移资源所有权；仅显示元数据进入内存，不复制日志或新增持久化格式。
+  镜像快照只读原面板的进程归属和服务的编码器登记；准备线程交还的客户端由既有后台队列
+  核对退出，展示与停止前的版本复核均不访问原生进程。性能页承担所有代次尚未交付并退出的归档。
 - 主窗口向任务中心注入 `RunLibraryController`，由“测试结果”显示持久化测试记录。
   `TaskHistoryStore` 与旧历史卡保留为兼容入口；主窗口中的旧历史卡隐藏，不是通用操作正文的存储源。
 - `LogService` 跨线程缓冲技术日志；警告/错误进入有界 `DiagnosticJournal`，设置页显示摘要，

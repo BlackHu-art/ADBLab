@@ -2,39 +2,34 @@
 
 import os
 import shutil
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, cast
 
 from PySide6.QtCore import (
     QAbstractAnimation,
     QEvent,
-    QRect,
     QSignalBlocker,
     QSize,
     Qt,
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QCloseEvent, QFocusEvent, QIcon, QRegion, QResizeEvent
+from PySide6.QtGui import QCloseEvent, QColor, QFocusEvent, QResizeEvent
 from PySide6.QtWidgets import (
     QApplication,
-    QFrame,
-    QVBoxLayout,
     QWidget,
 )
 from qfluentwidgets import (
     CardWidget,
-    FluentIcon,
-    FluentStyleSheet,
     FluentTitleBar,
     FluentWindow,
     MessageBox,
     NavigationDisplayMode,
-    NavigationItemPosition,
     NavigationPanel,
-    SmoothScrollArea,
     setCustomStyleSheet,
 )
 from shiboken6 import isValid
@@ -50,37 +45,29 @@ from core.settings_manager import AppSettings, set_error_sink
 from core.startup_diagnostics import StartupDiagnostics
 from core.tasks.qt_supervisor import QtTaskSupervisor
 from core.tasks.supervision import TaskStopResult
+from gui import device_context_coordinator, session_coordinator, workspace_builder, workspace_router
 from gui.action_feedback import ActionFeedbackPresenter
 from gui.adapters.apk_file_picker import QtApkFilePicker
-from gui.adapters.app_update import QtAppUpdate
 from gui.adapters.device_connection_lifecycle import QtDeviceConnectionLifecycle
 from gui.adapters.installer_handoff import QtInstallerHandoff
 from gui.close_controller import CloseController
 from gui.dialogs.fluent_dialog import _apply_role_font as apply_dialog_font_role
 from gui.i18n import tr
+from gui.macos_window_material import MacWindowMaterial
 from gui.main_frame_actions import MainFrameActions
 from gui.notifications import show_toast
-from gui.pages.device_hub import DeviceHubPage, _connection_kind, _device_name, _metadata_text
-from gui.pages.fluent_pages import (
-    GalleryPage,
-    HomePage,
-    SettingsPage,
-    WorkspaceAreaPage,
-    WorkspaceSectionPage,
-)
-from gui.pages.tasks_page import TaskCenterPage, _operation_label
+from gui.pages.tasks_page import _operation_label
 from gui.pages.workspace_features import WorkspaceFeatureHost, WorkspaceRoute
 from gui.panels.side_panel import SidePanel
-from gui.run_library import RunLibraryController
 from gui.screen_adapter import QtScreenAdapter, ScreenAdapter
+from gui.session_tasks import SessionTaskOwner
 from gui.startup_stages import WindowStartupStage
-from gui.styles.icon_loader import DEVICE_ICON
-from gui.widgets.device_context_bar import DeviceContextBar
 from gui.widgets.frame_animation import FrameAnimation
 from gui.widgets.frameless_resize import FramelessResizeController
 from gui.widgets.layout_settle import settle_responsive_layout
-from gui.widgets.navigation_theme import NavigationThemeToggle
 from gui.widgets.responsive_controller import ReflowReason
+from gui.widgets.task_navigation import TaskNavigationButton
+from gui.window_effects import is_macos_glass_supported
 from gui.window_layout import (
     DEFAULT_WINDOW_SIZE,
     MINIMUM_WINDOW_SIZE,
@@ -90,10 +77,12 @@ from gui.window_layout import (
 from gui.workers.device_discovery import _ScanDiscoveryState as _ScanDiscoveryState
 from gui.workers.device_discovery import _ScannedDevices as _ScannedDevices
 from gui.workers.device_discovery import _ScanThread as _ScanThread
-from models.device_store import DeviceStore
-from services.run_library import RunLibrary, RunRecord
-from services.task_history import TaskHistoryStore
-from utils.resource_path import resource_path
+from gui.workers.ios_discovery import IOSDiscoveryMonitor
+from models.device_store import DeviceStore as DeviceStore
+from services.devices.device_selection import mirror_targets
+from services.devices.ios_discovery import IOSDiscoverySnapshot
+from services.run_library import RunRecord
+from utils.app_icon import load_app_icon
 
 from .styles import BaseStyles, FontRole
 from .styles.fluent import (
@@ -101,14 +90,29 @@ from .styles.fluent import (
     font_qss,
     refresh_fluent_widget_style,
     set_fluent_font_rule,
-    use_smooth_scroll,
 )
+from .styles.icon_loader import ResourceIcon
 from .styles.theme import apply_dark_title_bar
 
 if TYPE_CHECKING:
+    from PySide6.QtWidgets import QAbstractScrollArea, QVBoxLayout
+
     from core.installer_handoff import InstallerHandoff
+    from gui.adapters.app_update import QtAppUpdate
     from gui.adapters.installer_update import QtInstallerUpdate
+    from gui.pages.device_hub import DeviceHubPage
+    from gui.pages.fluent_pages import GalleryPage, HomePage, SettingsPage, WorkspaceAreaPage
+    from gui.pages.tasks_page import TaskCenterPage
+    from gui.run_library import RunLibraryController
+    from gui.session_tasks import SessionTaskRegistry
+    from gui.task_feedback import TaskFeedbackCoordinator
+    from gui.widgets.device_connection import DeviceConnectionPanel
+    from gui.widgets.device_context_bar import DeviceContextBar
+    from gui.widgets.navigation_theme import NavigationThemeToggle
+    from gui.widgets.page_transition import PageTransition
+    from gui.widgets.workspace_edge import WorkspaceEdge
     from services.app_update import InstallerAsset
+    from services.task_history import TaskHistoryStore
 
 
 def _debug_log(owner, event: str, **fields) -> None:
@@ -122,6 +126,39 @@ def _debug_log(owner, event: str, **fields) -> None:
 
 
 class MainFrame(FluentWindow):
+    # 由工作区生成器分阶段挂载。启动中止路径仍须允许成员尚未创建。
+    if TYPE_CHECKING:
+        _central_widget: QWidget
+        run_library: RunLibraryController
+        _global_device_bar: DeviceContextBar
+        _content_surface: QWidget
+        _content_layout: QVBoxLayout
+        _page_transition: PageTransition
+        _workspace_edge: WorkspaceEdge
+        _device_hub: DeviceHubPage
+        _device_scroll_area: QAbstractScrollArea
+        _workspace_feature_hosts: dict[str, WorkspaceFeatureHost]
+        _devices_page: WorkspaceAreaPage
+        _apps_page: WorkspaceAreaPage
+        _system_page: WorkspaceAreaPage
+        _workspace_pages: dict[str, WorkspaceAreaPage]
+        _task_history: TaskHistoryStore
+        _task_page: TaskCenterPage
+        _tasks_page: GalleryPage
+        _session_task_registry: SessionTaskRegistry
+        _task_feedback: TaskFeedbackCoordinator
+        _settings_page: SettingsPage
+        _app_update: QtAppUpdate
+        _home_page: HomePage
+        _workspace_navigation_page_keys: dict[str, str]
+        _workspace_navigation_keys: dict[tuple[str, str], str]
+        _theme_navigation_widget: NavigationThemeToggle
+        _navigation_labels: dict[str, str]
+        _navigation_focus_scroll: QAbstractScrollArea
+        _navigation_focus_viewport: QWidget
+        _device_popup_location: tuple[str, str]
+        _visible_workspace_section: str | None
+
     startup_aborted = Signal()
     SHUTDOWN_DEADLINE_SECONDS = 6.0
     SHUTDOWN_FINALIZER_RESERVE_SECONDS = 1.0
@@ -129,9 +166,17 @@ class MainFrame(FluentWindow):
     WINDOW_SIZE_SAVE_DEBOUNCE_MS = 350
     WINDOW_SIZE_SAVE_POLL_MS = 50
     NAVIGATION_EXPAND_BREAKPOINT = 1120
+    NAVIGATION_BASE_WIDTH = 152
+    NAVIGATION_COMPACT_WIDTH = 42
+    BRAND_FONT_SIZE = 12
     NAVIGATION_LAYOUT_DEBOUNCE_MS = 60
-    _QFLUENT_DEFAULT_EXPAND_WIDTH = 322
     _CONTENT_CORNER_RADIUS = 10
+
+    def _initFrameless(self) -> None:
+        # 上游在此钩子中首次取 winId；之后再申请 alpha 无法改变原生窗口的绘图表面。
+        if is_macos_glass_supported():
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        super()._initFrameless()
 
     def __init__(
         self,
@@ -143,6 +188,16 @@ class MainFrame(FluentWindow):
         handoff: "InstallerHandoff | None" = None,
     ):
         super().__init__()
+        self._mac_material: MacWindowMaterial | None = None
+        self._mac_glass_active = False
+        self._mac_glass_requested = True
+        self.setCustomBackgroundColor(
+            QColor(BaseStyles.color_for("Light", "WINDOW_BG")),
+            QColor(BaseStyles.color_for("Dark", "WINDOW_BG")),
+        )
+        if is_macos_glass_supported():
+            self._mac_material = MacWindowMaterial(self)
+            self._mac_material.enabledChanged.connect(self._on_mac_material_changed)
         self._deferred_startup = deferred_startup
         self.startup_diagnostics: StartupDiagnostics | None = None
         # 仅 GUI 启动门禁完成后跳过重复读取；直接构造保留原有同步初始化契约。
@@ -179,12 +234,10 @@ class MainFrame(FluentWindow):
         self._workspace_constraint_refresh_timer.timeout.connect(
             self._refresh_workspace_after_responsive_layout
         )
-        self._navigation_wide_state: bool | None = None
-        self._navigation_history: list[str | WorkspaceRoute] = []
+        # 未手动切换时由窗口宽度决定初始布局，此后以三横线的选择为准。
+        self._navigation_expanded_by_user: bool | None = None
         self._current_navigation_location: str | WorkspaceRoute | None = None
         self._workspace_navigation_in_progress = False
-        self._navigation_reopen_after_collapse = False
-        self._navigation_reopen_requires_wide = False
         self._pending_navigation_scroll_key = ""
         self._navigation_layout_timer = QTimer(self)
         self._navigation_layout_timer.setSingleShot(True)
@@ -216,8 +269,10 @@ class MainFrame(FluentWindow):
         self._adb_pairing = None
         self._connection_panel = None
         self._connection_transition_active = False
+        self._mirror_settings_transition_active = False
         self._device_details_transition_active = False
         self._selector_transition_active = False
+        self._navigation_transition_active = False
         self._actions = MainFrameActions(self)
         self._close_controller = CloseController(self)
         self._shutdown_owner_id = f"application-{id(self)}"
@@ -232,6 +287,14 @@ class MainFrame(FluentWindow):
         self._layout_ready = False
         self._resize_controller = None
         self._scan_thread = None
+        self._ios_discovery = (
+            IOSDiscoveryMonitor(self) if sys.platform in {"darwin", "win32"} else None
+        )
+        if self._ios_discovery is not None:
+            self._ios_discovery.snapshot_ready.connect(self._on_ios_discovery)
+        self._ios_state = ""
+        self._ios_records: dict[str, dict[str, str]] = {}
+        self._ios_log_target: str | None = None
         self._continuous_scan_enabled = False
         self._closing = False
         self._accent_revision = 0
@@ -328,6 +391,7 @@ class MainFrame(FluentWindow):
         self._request_side_panel_reflow(self, ReflowReason.EXPLICIT)
         self._startup_complete = True
         self.navigationInterface.setEnabled(True)
+        self._sidebar_toggle.setEnabled(True)
         if not self._deferred_startup:
             self._start_startup_services()
         yield WindowStartupStage.NAVIGATION
@@ -391,12 +455,23 @@ class MainFrame(FluentWindow):
         """安排后台环境检查；服务可用即开始发现，不等待原生性能基准。"""
         from gui.adapters.adb_runtime import QtAdbRuntime
 
+        monitor = getattr(self, "_ios_discovery", None)
+        if monitor is not None:
+            settings = AppSettings.instance()
+            monitor.configure(
+                bool(settings.get("continuous_device_scan", True)),
+                int(settings.get("device_scan_interval_ms", 15000)),
+            )
+            monitor.request_refresh()
         self._adb_environment = QtAdbRuntime(self)
         self._adb_environment.ready.connect(self._start_device_discovery)
         self._adb_environment.changed.connect(self._update_adb_environment)
         self._adb_environment.diagnostic.connect(self._log_adb_environment)
         self._update_adb_environment(self._adb_environment.snapshot())
         self._adb_environment.schedule()
+
+    def _on_ios_discovery(self, snapshot: IOSDiscoverySnapshot) -> None:
+        device_context_coordinator.on_ios_discovery(self, snapshot)
 
     def _log_adb_environment(self, message: str) -> None:
         """后台诊断经主线程进入诊断记录，源码与打包环境均保留能力和耗时。"""
@@ -547,6 +622,12 @@ class MainFrame(FluentWindow):
 
     def set_continuous_scan(self, enabled: bool):
         self._continuous_scan_enabled = bool(enabled)
+        monitor = getattr(self, "_ios_discovery", None)
+        if monitor is not None:
+            interval = int(AppSettings.instance().get("device_scan_interval_ms", 15000))
+            monitor.configure(bool(enabled), interval)
+            if enabled:
+                monitor.request_refresh()
         if self._continuous_scan_enabled:
             self._start_scan_thread()
         else:
@@ -560,23 +641,40 @@ class MainFrame(FluentWindow):
                     )
 
     def _setup_window(self):
+        from core.settings_manager import AppSettings
+
+        s = AppSettings.instance()
+        accent = str(s.get("accent_color", "#0F6CBD"))
         self.setWindowTitle("ADBLab")
-        self.setWindowIcon(QIcon(resource_path("icon.ico")))
+        self.setWindowIcon(load_app_icon(accent))
         # 复用系统标题标签，名称处的鼠标操作仍交给标题栏处理拖动和双击。
         label = cast(FluentTitleBar, self.titleBar).titleLabel
         label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         label.show()
         getattr(self.titleBar, "iconLabel").hide()
+        panel = self.navigationInterface.panel
+        # 整列隐藏时开关仍需留在标题栏左侧，三横线继续由导航面板自己布局。
+        toggle = panel.returnButton
+        self._sidebar_toggle = toggle
+        panel.topLayout.removeWidget(toggle)
+        toggle.setParent(self)
+        toggle.setObjectName("sidebarVisibilityButton")
+        toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        toggle.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        toggle.installEventFilter(self)
+        toggle.show()
+        # 三段入口在动画首尾保持同一图标中线，不因展开而横跳。
+        for layout in (panel.topLayout, panel.scrollLayout, panel.bottomLayout):
+            layout.setContentsMargins(0, 0, 0, 0)
+        # 保留原生 40px 按钮及两侧各 1px 边界，外层容器和面板必须同步占宽。
+        self.navigationInterface.setFixedWidth(self.NAVIGATION_COMPACT_WIDTH)
+        panel.resize(self.NAVIGATION_COMPACT_WIDTH, panel.height())
         self._sync_title_bar_typography()
-        from core.settings_manager import AppSettings
-
-        s = AppSettings.instance()
-        BaseStyles.set_accent_color(str(s.get("accent_color", "#0F6CBD")))
+        BaseStyles.set_accent_color(accent)
         self.setMicaEffectEnabled(bool(s.get("mica_enabled", True)))
-        self.navigationInterface.setExpandWidth(220)
-        self.navigationInterface.setMinimumExpandWidth(
-            self.NAVIGATION_EXPAND_BREAKPOINT
-        )
+        self.navigationInterface.setExpandWidth(self.NAVIGATION_BASE_WIDTH)
+        # 所有宽度都在主布局内展开。禁用 Fluent 的窄窗覆盖菜单和自动折叠。
+        self.navigationInterface.setMinimumExpandWidth(0)
         self._always_on_top = bool(s.get("always_on_top", False))
         if self._always_on_top:
             self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
@@ -883,11 +981,24 @@ class MainFrame(FluentWindow):
         previous = self._device_scroll_vertical_maximum
         followed_previous_bottom = previous > 0 and bar.value() >= previous - 2
         self._device_scroll_vertical_maximum = maximum
-        if self._connection_transition_active or self._device_details_transition_active:
-            # 连接区和详情展开只推移后续内容，不逐帧跟底拖动阅读位置。
+        if self._device_reveal_active():
+            # 展开只推移后续内容，不逐帧跟底拖动阅读位置。
             return
         if maximum > previous and followed_previous_bottom:
             bar.setValue(maximum)
+
+    def _device_reveal_active(self) -> bool:
+        return (self._connection_transition_active or self._mirror_settings_transition_active
+                or self._device_details_transition_active)
+
+    def _on_mirror_settings_transition_changed(
+        self, state: QAbstractAnimation.State, _previous: QAbstractAnimation.State,
+    ) -> None:
+        active = state != QAbstractAnimation.State.Stopped
+        if self._mirror_settings_transition_active == active or (self._closing and active):
+            return
+        self._mirror_settings_transition_active = active
+        self._sync_viewport_transition_gate()
 
     def _on_connection_transition_changed(self, active: bool) -> None:
         """连接区与同页详情可同时展开，结束一处不能提前恢复整个工作区布局。"""
@@ -902,11 +1013,34 @@ class MainFrame(FluentWindow):
         self._selector_transition_active = active
         self._sync_viewport_transition_gate()
 
+    def _on_navigation_transition_state_changed(
+        self, state: QAbstractAnimation.State, previous_state: QAbstractAnimation.State,
+    ) -> None:
+        """导航宽度稳定后再规划网格，避免动画中间宽度触发多轮布局。"""
+        self._navigation_transition_active = state == QAbstractAnimation.State.Running
+        if getattr(self, "_closing", False):
+            # 关闭屏障仍可处理动画信号，不得重新启动已清理的布局计时器。
+            return
+        if (
+            self._navigation_transition_active
+            and previous_state == QAbstractAnimation.State.Stopped
+        ):
+            # Fluent 每次启动都会写回 48px，需同时覆盖展开起点和收起终点。
+            animation = self.navigationInterface.panel.expandAni
+            expanding = animation.property("expand")
+            rect = animation.startValue() if expanding else animation.endValue()
+            rect.setWidth(self.NAVIGATION_COMPACT_WIDTH)
+            if expanding:
+                animation.setStartValue(rect)
+            else:
+                animation.setEndValue(rect)
+        self._sync_viewport_transition_gate()
+
     def _sync_viewport_transition_gate(self) -> None:
         """等最后一个活动过渡结束，涵盖跨页时仍在收尾的旧页面。"""
         self.left_panel.set_viewport_transition_active(
-            self._connection_transition_active or self._device_details_transition_active
-            or self._selector_transition_active
+            self._device_reveal_active() or self._selector_transition_active
+            or self._navigation_transition_active
         )
 
     def _sync_device_reveal_geometry(self) -> None:
@@ -935,477 +1069,21 @@ class MainFrame(FluentWindow):
             pass
 
     def _init_panels_steps(self) -> Iterator[int]:
-        """页面先完成归属再交还事件循环，局部宿主引用由生成器保存。"""
-
-        from gui.features.app_manager import AppManagerPage
-        from gui.features.file_explorer import FileExplorerPage
-        from gui.features.logcat import LiveLogcatPage
-        from gui.features.media import ScreenshotPage
-        from gui.features.performance import PerformancePage
-
-        self._central_widget = self.stackedWidget
-        self.run_library = RunLibraryController(RunLibrary.for_user(), self)
-        self.run_library.error.connect(self._on_run_library_error)
-
-        self._global_device_bar = DeviceContextBar(self)
-        self._global_device_bar.selector_transition_changed.connect(
-            self._on_selector_transition_changed,
-        )
-        self.widgetLayout.removeWidget(self.stackedWidget)
-        # 设备栏与页面共用一个材质面，避免两次半透明合成或接缝处出现色带。
-        self._content_surface = QWidget(self)
-        self._content_surface.setObjectName("workspaceSurface")
-        self._content_surface.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self._content_surface.installEventFilter(self)
-        FluentStyleSheet.FLUENT_WINDOW.apply(self._content_surface)
-        self._content_layout = QVBoxLayout(self._content_surface)
-        self._content_layout.setContentsMargins(0, 0, 0, 0)
-        self._content_layout.setSpacing(0)
-        self._content_layout.addWidget(self._global_device_bar)
-        # 滚动区铺满材质面；阅读留白由滚动内容承担，避免覆盖滚动条随正文内缩。
-        self.stackedWidget.hBoxLayout.setContentsMargins(0, 0, 0, 0)
-        self._content_layout.addWidget(self.stackedWidget, 1)
-        self.widgetLayout.addWidget(self._content_surface, 1)
-        self._sync_material_surface_styles()
-        self._device_hub = DeviceHubPage(self)
-        self._device_hub.details_transition_changed.connect(
-            self._on_device_details_transition_changed,
-        )
-        self._device_hub.details_geometry_changed.connect(self._sync_device_reveal_geometry)
-        # 旧设备视图作为兼容状态源保留在协调器下；不拆走仍被响应式绑定引用的控件。
-        self.left_panel.device_widget.setParent(self.left_panel)
-        self.left_panel.device_widget.hide()
-
-        device_scroll = use_smooth_scroll(SmoothScrollArea(self))
-        device_scroll.setObjectName("deviceScrollArea")
-        device_scroll.setWidgetResizable(True)
-        device_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        device_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        device_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._device_scroll_area = device_scroll
-        device_scroll.verticalScrollBar().rangeChanged.connect(
-            self._on_device_scroll_range_changed
-        )
-
-        devices_overview = WorkspaceSectionPage(
-            "devicesOverviewPage",
-            self._device_hub,
-            scroll_area=device_scroll,
-            parent=self,
-        )
-
-        def build_overview(
-            index: int,
-            route: str,
-        ) -> WorkspaceSectionPage:
-            scroll, content = self.left_panel.take_overview_content(index)
-            if content is None:
-                content = QWidget()
-            return WorkspaceSectionPage(
-                f"{route}OverviewPage",
-                content,
-                scroll_area=scroll,
-                parent=self,
-            )
-
-        apps_overview = build_overview(0, "apps")
-        yield WindowStartupStage.APPS_OVERVIEW
-        system_overview = build_overview(1, "system")
-        yield WindowStartupStage.SYSTEM_OVERVIEW
-        remote_overview = build_overview(2, "remote")
-        yield WindowStartupStage.REMOTE_OVERVIEW
-
-        apps_panel = self.left_panel.app_panel
-        system_panel = self.left_panel.system_panel
-        remote_panel = self.left_panel.remote_panel
-        if apps_panel is None or system_panel is None or remote_panel is None:
-            raise RuntimeError("workspace overview panel was not initialized")
-        for panel in (apps_panel, system_panel, remote_panel):
-            panel.panel_header.hide()
-            panel.category_stack.set_navigation_visible(False)
-
-        devices_host = WorkspaceFeatureHost(
-            "devices",
-            tr("设备概览"),
-            devices_overview,
-            self,
-        )
-        devices_host.configure_overview_category(
-            "overview",
-            icon=DEVICE_ICON,
-        )
-        devices_host.register_feature(
-            "files",
-            tr("文件管理"),
-            FluentIcon.FOLDER,
-            lambda key: FileExplorerPage(
-                device_ip=key.device_id, task_supervisor=self.task_supervisor,
-            ),
-            close_label=tr("关闭文件管理"),
-        )
-        devices_host.register_overview_category(
-            "remote",
-            tr("远程控制"),
-            FluentIcon.PROJECTOR,
-            page=remote_overview,
-            requires_device=False,
-            activate=lambda device_id: self._activate_remote_workspace(
-                "mirroring",
-                device_id,
-            ),
-        )
-        devices_host.register_alias("remote-control", "remote")
-        yield WindowStartupStage.DEVICES_HOST
-
-        apps_host = WorkspaceFeatureHost(
-            "apps",
-            tr("应用与诊断"),
-            apps_overview,
-            self,
-        )
-        apps_host.configure_overview_category(
-            "overview",
-            icon=FluentIcon.CODE,
-            activate=lambda _device_id: apps_panel.category_stack.set_current("daily"),
-        )
-        apps_host.register_feature(
-            "manager",
-            tr("应用管理"),
-            FluentIcon.APPLICATION,
-            lambda key: AppManagerPage(device_ip=key.device_id),
-            close_label=tr("关闭应用管理"),
-        )
-        apps_host.register_alias("packages", "manager")
-        apps_host.register_alias("monkey", "overview")
-        apps_host.register_alias("diagnostics", "overview")
-
-        def create_screenshot_page(_key):
-            page = ScreenshotPage()
-            page.set_device_tools(
-                apps_panel.text_screen_tools, apps_panel.text_screen_tools_parking,
-            )
-            page.back_requested.connect(apps_host.show_overview)
-            return page
-
-        apps_host.register_feature(
-            "media",
-            tr("截图与屏幕"),
-            FluentIcon.CAMERA,
-            create_screenshot_page,
-            requires_device=False,
-            defer_payload_while_disposing=True,
-            close_label=tr("清除截图结果"),
-        )
-        yield WindowStartupStage.APPS_HOST
-
-        system_host = WorkspaceFeatureHost(
-            "system",
-            tr("系统工具"),
-            system_overview,
-            self,
-        )
-        system_host.configure_overview_category(
-            "overview",
-            icon=FluentIcon.COMMAND_PROMPT,
-            activate=lambda _device_id: system_panel.category_stack.set_current(
-                "commands"
-            ),
-        )
-        system_host.register_alias("connectivity", "overview")
-        system_host.register_alias("settings", "overview")
-        system_host.register_alias("device", "overview")
-        system_host.register_feature(
-            "logcat",
-            tr("实时 Logcat"),
-            FluentIcon.SCROLL,
-            lambda key: LiveLogcatPage(
-                device_ip=key.device_id,
-                task_supervisor=self.task_supervisor,
-                log_service=self.log_service,
-            ),
-            close_label=tr("关闭日志会话"),
-        )
-
-        def create_performance_page(key):
-            try:
-                package_name = self.left_panel.current_package_text()
-            except RuntimeError:
-                package_name = ""
-            page = PerformancePage(
-                device_ip=key.device_id,
-                package_name=package_name,
-            )
-            page.setProperty(
-                "run_device_label", self._global_device_bar.device_label(key.device_id),
-            )
-            page.set_run_library(self.run_library)
-            return page
-
-        system_host.register_feature(
-            "performance",
-            tr("性能采集"),
-            FluentIcon.SPEED_HIGH,
-            create_performance_page,
-            show_close_action=False,
-        )
-
-        self._workspace_feature_hosts = {
-            "devices": devices_host,
-            "apps": apps_host,
-            "system": system_host,
-        }
-        for host in self._workspace_feature_hosts.values():
-            host.feature_selector.set_navigation_visible(False)
-            host.set_external_device_controls(True)
-            host.controls_changed.connect(self._sync_global_session_controls)
-            host.route_requested.connect(self._on_nav_requested)
-            host.choose_device_requested.connect(
-                self._global_device_bar.open_picker
-            )
-
-        bar = self._global_device_bar
-        bar.selection_requested.connect(self._select_operation_devices)
-        bar.connect_requested.connect(self.left_panel.signals.connect_requested)
-        self._device_hub.disconnect_requested.connect(
-            lambda: self.left_panel.signals.disconnect_requested.emit(
-                self.left_panel.selected_devices
-            )
-        )
-        bar.session_requested.connect(self._choose_global_session)
-        bar.close_session_requested.connect(self._close_global_session)
-        bar.device_operation_requested.connect(self._request_remote_device_operation)
-        remote_panel.device_selection_requested.connect(self._show_remote_device_selector)
-        remote_panel.device_operations_changed.connect(self._sync_global_session_controls)
-        self._device_hub.choose_requested.connect(bar.open_picker)
-        self._device_hub.connect_requested.connect(self._show_global_connection)
-        self._device_hub.refresh_requested.connect(self._request_device_refresh)
-        self._device_hub.selection_requested.connect(
-            self.left_panel.set_selected_devices
-        )
-        self._device_hub.device_action_requested.connect(self._open_device_tool)
-
-        self._devices_page = WorkspaceAreaPage(
-            "devicesPage",
-            "devices",
-            tr("设备概览"),
-            tr("双击设备行选择或取消操作目标，右侧按钮打开该设备工具"),
-            devices_host,
-            feature_host=devices_host,
-            parent=self,
-        )
-        self._apps_page = WorkspaceAreaPage(
-            "appsPage",
-            "apps",
-            tr("应用与诊断"),
-            tr("应用包操作、Monkey 测试与诊断报告"),
-            apps_host,
-            feature_host=apps_host,
-            parent=self,
-        )
-        self._system_page = WorkspaceAreaPage(
-            "systemPage",
-            "system",
-            tr("系统工具"),
-            tr("系统命令、设备配置、网络与模拟器操作"),
-            system_host,
-            feature_host=system_host,
-            parent=self,
-        )
-        for host in (devices_host, apps_host, system_host):
-            host_layout = host.layout()
-            assert host_layout is not None
-            host_layout.setContentsMargins(0, 8, 0, 0)
-            for state in (host.no_device_page, host.closing_page):
-                state_layout = state.layout()
-                assert state_layout is not None
-                # 等待和关闭状态的卡片也属于正文，不能随滚动外壳贴到窗口边缘。
-                state_layout.setContentsMargins(32, 0, 32, 24)
-            sessions_layout = host.performance_sessions.layout()
-            assert sessions_layout is not None
-            # 固定会话控件不属于下方滚动内容，单独与正文阅读边界对齐。
-            sessions_layout.setContentsMargins(32, 0, 32, 0)
-            host.manage_devices_requested.connect(lambda: self._on_nav_requested("devices"))
-        self._workspace_pages = {
-            "devices": self._devices_page,
-            "apps": self._apps_page,
-            "system": self._system_page,
-        }
-        yield WindowStartupStage.WORKSPACE
-
-        self._task_history = TaskHistoryStore()
-        self._task_page = TaskCenterPage(
-            self.adb_controller.operation_manager,
-            history_store=self._task_history,
-            stop_hook=self._stop_operation_from_task_center,
-            run_library=self.run_library,
-            parent=self,
-        )
-        assert self._task_page.run_results is not None
-        self._task_page.run_results.reuse_requested.connect(self._reuse_test_run)
-        yield WindowStartupStage.TASK_CENTER
-
-        self._tasks_page = GalleryPage(
-            "tasksPage",
-            tr("任务中心"),
-            tr("查看任务进度、测试归档与本次操作结果"),
-            self._task_page,
-            scroll=False,
-            parent=self,
-        )
-        yield WindowStartupStage.TASKS_PAGE
-
-        self._settings_page = SettingsPage(self, self, defer_startup_detection=True)
-        self._app_update = QtAppUpdate(self)
-        self._settings_page.about_panel.updateRequested.connect(self._app_update.check)
-        self._app_update.changed.connect(self._settings_page.about_panel.set_update_snapshot)
-        self._wire_installer_update()
-        yield WindowStartupStage.SETTINGS_PAGE
-
-        self._home_page = HomePage(self, self)
-        self._sync_material_surface_styles()
-        yield WindowStartupStage.HOME_PAGE
-
-        # 导航亚克力会在云母上再做一层实时模糊，拖动和滚动时容易掉帧。
-        self.navigationInterface.setAcrylicEnabled(False)
-        self.addSubInterface(self._home_page, FluentIcon.HOME, tr("首页"))
-        self.navigationInterface.addSeparator(NavigationItemPosition.SCROLL)
-        self._workspace_navigation_page_keys: dict[str, str] = {}
-        self._workspace_navigation_keys: dict[tuple[str, str], str] = {}
-        workspace_navigation = (
-            ("devices", "overview", "devicesPage", DEVICE_ICON, tr("设备概览"),
-             tr("双击设备行选择或取消操作目标，右侧按钮打开该设备工具")),
-            ("devices", "files", "filesPage", FluentIcon.FOLDER, tr("文件管理"),
-             tr("浏览、传输和管理当前设备的文件")),
-            ("devices", "remote", "remotePage", FluentIcon.PROJECTOR, tr("远程控制"),
-             tr("屏幕镜像、按键和手势在同一页面操作")),
-            ("apps", "manager", "appManagerPage", FluentIcon.APPLICATION, tr("应用管理"),
-             tr("查看已安装应用，管理列表中的应用")),
-            ("apps", "overview", "appsPage", FluentIcon.CODE, tr("应用与诊断"),
-             tr("应用包操作、文本输入、Monkey 测试与诊断报告")),
-            ("apps", "media", "screenshotsPage", FluentIcon.CAMERA, tr("截图与屏幕"),
-             tr("截图录屏，查看并保存截图")),
-            ("system", "overview", "systemPage", FluentIcon.DEVELOPER_TOOLS, tr("系统工具"),
-             tr("系统命令、设备配置、网络与模拟器操作")),
-            ("system", "logcat", "logcatPage", FluentIcon.SCROLL, tr("实时 Logcat"),
-             tr("持续读取当前设备日志，支持应用过滤")),
-            ("system", "performance", "performancePage", FluentIcon.SPEED_HIGH, tr("性能采集"),
-             tr("配置采样，查看运行状态与采集结果")),
-        )
-        for section, page in self._workspace_pages.items():
-            # 物理宿主继续保有会话，左栏直接选择语义功能；不重复创建页面或业务资源。
-            page.setProperty("isStackedTransparent", False)
-            self.stackedWidget.addWidget(page)
-            self._workspace_navigation_page_keys[section] = page.objectName()
-        for section, feature, route_key, icon, label, subtitle in workspace_navigation:
-            self.navigationInterface.addItem(
-                routeKey=route_key, icon=icon, text=label,
-                onClick=lambda _clicked=False, s=section, f=feature: (
-                    self._open_workspace_feature(s, f)
-                ),
-                position=NavigationItemPosition.SCROLL, tooltip=label,
-            )
-            self._workspace_navigation_keys[(section, feature)] = route_key
-            self._workspace_pages[section].set_route_presentation(feature, label, subtitle)
-        self.navigationInterface.addSeparator(NavigationItemPosition.SCROLL)
-        for page, icon, label in (
-            (self._tasks_page, FluentIcon.HISTORY, tr("任务中心")),
-        ):
-            self.addSubInterface(page, icon, label, NavigationItemPosition.SCROLL)
-        self._theme_navigation_widget = NavigationThemeToggle(self.navigationInterface)
-        self.navigationInterface.addWidget(
-            routeKey="themeToggle",
-            widget=self._theme_navigation_widget,
-            onClick=self._toggle_theme,
-            position=NavigationItemPosition.BOTTOM,
-            tooltip=self._theme_navigation_widget.toolTip(),
-        )
-        self.addSubInterface(
-            self._settings_page,
-            FluentIcon.SETTING,
-            tr("设置"),
-            NavigationItemPosition.BOTTOM,
-        )
-        self._navigation_labels = {
-            self._home_page.objectName(): tr("首页"),
-            self._tasks_page.objectName(): tr("任务中心"),
-            self._settings_page.objectName(): tr("设置"),
-        }
-        self._navigation_labels.update({
-            route_key: label for _s, _f, route_key, _icon, label, _subtitle in workspace_navigation
-        })
-        self._sync_navigation_typography()
-        panel = self.navigationInterface.panel
-        self._navigation_focus_scroll = panel.scrollArea
-        self._navigation_focus_viewport = panel.scrollArea.viewport()
-        self._navigation_keyboard_focus = False
-        panel.scrollArea.installEventFilter(self)
-        panel.scrollArea.viewport().installEventFilter(self)
-        try:
-            panel.menuButton.clicked.disconnect(panel.toggle)
-        except (RuntimeError, TypeError):
-            pass
-        panel.menuButton.clicked.connect(self._toggle_navigation_panel)
-        try:
-            panel.returnButton.clicked.disconnect(panel.history.pop)
-        except (RuntimeError, TypeError):
-            pass
-        try:
-            panel.history.emptyChanged.disconnect(panel.returnButton.setDisabled)
-        except (RuntimeError, TypeError):
-            pass
-        panel.returnButton.clicked.connect(self._navigate_back)
-        panel.expandAni.finished.connect(self._on_navigation_animation_finished)
-        self.navigationInterface.setUpdateIndicatorPosOnCollapseFinished(True)
-        self.navigationInterface.displayModeChanged.connect(
-            self._on_navigation_display_mode_changed
-        )
-        self._sync_navigation_accessibility()
-
-        self._connect_all_signals()
-        for page in self._workspace_pages.values():
-            page.routeChanged.connect(self._on_workspace_route_changed)
-            page.routeChanged.connect(self._sync_global_session_controls)
-        self._visible_workspace_section: str | None = None
-        self.stackedWidget.currentChanged.connect(self._on_stacked_page_changed)
-        current = self.stackedWidget.currentWidget()
-        if current is not None:
-            self._current_navigation_location = self._navigation_location_for_page(
-                current
-            )
-        self._update_navigation_back_button()
-        self.left_panel.device_discovery_state_changed.connect(self._sync_device_context)
-        self.left_panel.responsive_layout_settled.connect(
-            self._on_side_panel_responsive_layout_settled
-        )
-        BaseStyles.theme_changed.connect(self._on_theme_changed)
-        BaseStyles.accent_color_changed.connect(self._on_accent_color_changed)
-        BaseStyles.ui_font_changed.connect(self._on_ui_font_changed)
-        self._bind_system_theme_changes()
-        self._sync_plain_container_palettes()
-        self._sync_device_context()
-
-    def _activate_remote_workspace(self, category: str, device_id: str) -> str:
-        """远程页面使用全部已选在线目标，已有镜像的停止归属由面板保存。"""
-
-        panel = self.left_panel.remote_panel
-        if panel is None:
-            return device_id
-        context = self.left_panel.device_context_snapshot()
-        panel.set_connected_devices(
-            list(context.connected_devices) if context.discovery_state == "ready" else [],
-        )
-        panel.set_target_devices(self._remote_operation_devices())
-        panel.category_stack.set_current(category)
-        panel.apply_responsive_width(0)
-        return ""
+        """按原启动阶段交还事件循环，保留构造器注入与异常中止边界。"""
+        yield from workspace_builder.build_workspace(self)
 
     def _remote_operation_devices(self) -> list[str]:
         """发现状态不可靠时撤销新操作准入，但不停止已有远程会话。"""
-        context = self.left_panel.device_context_snapshot()
-        if context.discovery_state != "ready":
-            return []
-        return [device for device in context.selected_devices
-                if device in context.connected_devices]
+        return mirror_targets(self.left_panel.device_context_snapshot())
+
+    def _session_task_owners(self) -> tuple[SessionTaskOwner, ...]:
+        return session_coordinator.session_task_owners(self)
+
+    def _session_task_labels(self, owner: SessionTaskOwner) -> tuple[str, ...] | None:
+        return session_coordinator.session_task_labels(self, owner)
+
+    def _open_session_task_source(self, task_key: str) -> bool:
+        return session_coordinator.open_session_task_source(self, task_key)
 
     def _stop_operation_from_task_center(self, operation_id: str) -> None:
         """把任务中心取消动作路由到拥有实际资源的控制器用例。"""
@@ -1419,7 +1097,7 @@ class MainFrame(FluentWindow):
             self.adb_controller.cancel_screenshot(operation_id)
 
     def _onCurrentInterfaceChanged(self, index: int) -> None:
-        """同步物理页面，但把返回历史统一交给应用级逻辑路由。"""
+        """根据当前物理页面及业务路由同步左栏选中项。"""
 
         widget = self.stackedWidget.widget(index)
         if widget is None:
@@ -1433,84 +1111,13 @@ class MainFrame(FluentWindow):
 
     @staticmethod
     def _stable_workspace_route(route: WorkspaceRoute) -> WorkspaceRoute:
-        """返回可进入历史的稳定位置，排除一次性激活参数。"""
-
-        return WorkspaceRoute(route.section, route.feature, route.device_id)
+        return workspace_router.stable_workspace_route(route)
 
     def _navigation_location_for_page(
         self,
         page: QWidget | None,
     ) -> str | WorkspaceRoute | None:
-        workspace_pages = getattr(self, "_workspace_pages", {})
-        for workspace_page in workspace_pages.values():
-            if workspace_page is page:
-                return self._stable_workspace_route(workspace_page.current_route)
-        route_key = getattr(page, "objectName", lambda: "")()
-        return str(route_key) or None
-
-    def _commit_navigation_location(
-        self,
-        location: str | WorkspaceRoute | None,
-        *,
-        record_history: bool,
-    ) -> None:
-        """原子提交当前语义位置，并维护去重的应用级返回栈。"""
-
-        if isinstance(location, WorkspaceRoute):
-            location = MainFrame._stable_workspace_route(location)
-        current = getattr(self, "_current_navigation_location", None)
-        if location is None or location == current:
-            MainFrame._update_navigation_back_button(self)
-            return
-        history = getattr(self, "_navigation_history", None)
-        if history is None:
-            history = []
-            self._navigation_history = history
-        if record_history and current is not None:
-            if not history or history[-1] != current:
-                history.append(current)
-                del history[:-100]
-        self._current_navigation_location = location
-        MainFrame._update_navigation_back_button(self)
-
-    def _update_navigation_back_button(self) -> None:
-        navigation = getattr(self, "navigationInterface", None)
-        if navigation is None:
-            return
-        can_go_back = bool(getattr(self, "_navigation_history", ()))
-        navigation.panel.returnButton.setEnabled(can_go_back)
-
-    def _navigate_to_location(self, location: str | WorkspaceRoute) -> bool:
-        """在不产生新历史项的前提下恢复一个语义位置。"""
-
-        if isinstance(location, WorkspaceRoute):
-            return self._open_workspace_feature(
-                location.section,
-                location.feature,
-                device_id=location.device_id,
-                _record_history=False,
-            )
-        for index in range(self.stackedWidget.count()):
-            page = self.stackedWidget.widget(index)
-            if page is not None and page.objectName() == location:
-                self.switchTo(page, _record_history=False, _target_location=location)
-                return True
-        return False
-
-    def _navigate_back(self, *_args) -> None:
-        """返回上一个功能入口；设备弹层不改变页面或返回历史。"""
-
-        self._navigation_reopen_after_collapse = False
-        self._navigation_reopen_requires_wide = False
-        self._collapse_navigation_menu_after_switch()
-        history = getattr(self, "_navigation_history", [])
-        if not history:
-            self._update_navigation_back_button()
-            return
-        target = history.pop()
-        if not self._navigate_to_location(target):
-            history.append(target)
-        self._update_navigation_back_button()
+        return workspace_router.navigation_location_for_page(self, page)
 
     def _responsive_coordinator(self):
         """返回左侧栏与各功能面板共享的响应式协调器，尚未创建时返回 None。"""
@@ -1521,20 +1128,38 @@ class MainFrame(FluentWindow):
         self,
         interface,
         *,
-        _record_history: bool = True,
         _target_location: str | WorkspaceRoute | None = None,
     ) -> None:
         """切换独立主页面，并同步功能会话的前后台生命周期。"""
+
+        with MainFrame._page_change_batch(self):
+            MainFrame._switch_to_prepared_page(
+                self, interface, _target_location=_target_location,
+            )
+
+    def _page_change_batch(self):
+        """同宿主路由和跨宿主切换共用绘制批次；构建期及纯协调测试保持同步兼容。"""
+
+        transition = getattr(self, "_page_transition", None)
+        if transition is None:
+            return nullcontext()
+        return transition.batch(
+            lambda: self._navigation_location_for_page(self.stackedWidget.currentWidget()),
+        )
+
+    def _switch_to_prepared_page(
+        self, interface, *,
+        _target_location: str | WorkspaceRoute | None,
+    ) -> None:
+        """同步提交导航身份与会话；调用方在完整布局确定后一次恢复绘制。"""
 
         workspace_pages = getattr(self, "_workspace_pages", {})
         next_section = next(
             (key for key, page in workspace_pages.items() if page is interface),
             None,
         )
-        target_location = _target_location or self._navigation_location_for_page(interface)
-        self._commit_navigation_location(
-            target_location,
-            record_history=_record_history,
+        self._current_navigation_location = (
+            _target_location or self._navigation_location_for_page(interface)
         )
         super().switchTo(interface)
         self._refresh_page_accent(interface)
@@ -1552,20 +1177,15 @@ class MainFrame(FluentWindow):
             # FluentWindow 默认等页面过渡结束才更新 NavigationPanel。业务页面已经
             # 切换时选中态若仍停在旧项，会让快速连续点击看起来没有响应。
             self.navigationInterface.setCurrentItem(route_key)
-        self._navigation_reopen_after_collapse = False
-        self._navigation_reopen_requires_wide = False
-        self._collapse_navigation_menu_after_switch()
+        self._focus_device_entry_after_navigation()
 
     def _on_stacked_page_changed(self, index: int) -> None:
-        """统一处理点击导航和历史返回造成的业务宿主页可见性变化。"""
+        """统一处理点击导航和程序切页造成的业务宿主页可见性变化。"""
 
         self._global_device_bar.dismiss_popups()
         workspace_pages = getattr(self, "_workspace_pages", {})
         current = self.stackedWidget.widget(index)
-        self._commit_navigation_location(
-            self._navigation_location_for_page(current),
-            record_history=True,
-        )
+        self._current_navigation_location = self._navigation_location_for_page(current)
         next_section = next(
             (key for key, page in workspace_pages.items() if page is current),
             None,
@@ -1584,110 +1204,94 @@ class MainFrame(FluentWindow):
         self._sync_workspace_navigation_selection(page.current_route)
         self._sync_global_session_controls()
 
-    def _collapse_navigation_menu_after_switch(self) -> None:
-        """切页后收起窄窗覆盖菜单，包括尚在执行的展开动画。"""
-
+    def _focus_device_entry_after_navigation(self) -> None:
+        """从展开的导航进入工作区后，把焦点交给当前页的设备入口。"""
         panel = self.navigationInterface.panel
-        if panel.displayMode != NavigationDisplayMode.MENU:
+        if panel.displayMode != NavigationDisplayMode.EXPAND:
             return
         focus = QApplication.focusWidget()
-        target = self._global_device_bar.targets_button
+        target: QWidget = self._global_device_bar.targets_button
+        remote = self._current_remote_panel()
+        if remote is not None:
+            target = self._device_hub.selection_focus_target()
         if (focus is not None and (focus is panel or panel.isAncestorOf(focus))
                 and target.isVisible() and target.isEnabled()):
-            # Fluent 收起后重挂导航面板会把鼠标焦点自动标成 Tab；先按真实输入
-            # 来源交回页头，保留键盘提示，也避免点击切页凭空出现蓝色焦点框。
+            # 只有键盘入口需要显示焦点框，鼠标切页仍保留后续 Tab 导航能力。
             target.setFocus(
                 Qt.FocusReason.TabFocusReason
                 if self._navigation_keyboard_focus
                 else Qt.FocusReason.OtherFocusReason,
             )
-        animation = panel.expandAni
-        if animation.state() == QAbstractAnimation.State.Running:
-            # NavigationPanel.collapse() 会忽略运行中的动画；若当前已在收起，
-            # 保留原动画，否则先停止展开再从当前宽度开始收起。
-            if not bool(animation.property("expand")):
-                return
-            animation.stop()
-        panel.collapse()
+
+    def _sync_sidebar_toggle(self) -> None:
+        """开关表示整列的可见性，菜单在图标和文字间切换时不改变其含义。"""
+        navigation = self.navigationInterface
+        button = self._sidebar_toggle
+        hidden = navigation.isHidden()
+        action = tr("展开侧栏") if hidden else tr("收起侧栏")
+        icon = ResourceIcon("sidebar-show.svg" if hidden else "sidebar-hide.svg")
+        button.setIcon(icon.icon())
+        button.setToolTip(action)
+        button.setAccessibleName(action)
+        # 侧栏重新显示时仍要让左上角开关接收点击。
+        button.raise_()
+
+    def _toggle_sidebar_visibility(self, *_args) -> None:
+        """隐藏整列并释放布局占宽，打开时按当前窗口宽度恢复先前的导航形态。"""
+        if not self._startup_complete or self._closing:
+            return
+        navigation = self.navigationInterface
+        self._navigation_layout_timer.stop()
+        if navigation.isHidden():
+            navigation.show()
+            self._sync_navigation_width_mode()
+        else:
+            animation = navigation.panel.expandAni
+            if animation.state() != QAbstractAnimation.State.Stopped:
+                animation.setCurrentTime(animation.duration())
+            navigation.hide()
+        self._sync_sidebar_toggle()
+        self._navigation_reflow_timer.start(0)
 
     def _toggle_navigation_panel(self, *_args) -> None:
-        """按内容可用宽度切换常驻左栏或覆盖菜单。"""
-
+        """三横线只改变左栏占宽，展开时正文随动画同步让出空间。"""
         panel = self.navigationInterface.panel
+        self._navigation_layout_timer.stop()
         animation = panel.expandAni
         if animation.state() == QAbstractAnimation.State.Running:
-            if bool(animation.property("expand")):
-                animation.stop()
-                panel.collapse()
-            else:
-                # NavigationPanel 会忽略动画期间的 collapse/expand。记住第二次
-                # 点击，在收起尾沿重新展开，确保快速双击不会丢失用户意图。
-                self._navigation_reopen_after_collapse = True
-                self._navigation_reopen_requires_wide = False
-            return
-        if panel.displayMode in {
-            NavigationDisplayMode.COMPACT,
-            NavigationDisplayMode.MINIMAL,
-        }:
+            if not animation.property("expand"):
+                # Fluent 在收起期间不会再次展开，尾沿按最后一次点击选择处理。
+                self._navigation_expanded_by_user = not self._navigation_expanded_by_user
+                return
+            animation.stop()
+        self._navigation_expanded_by_user = panel.displayMode != NavigationDisplayMode.EXPAND
+        if self._navigation_expanded_by_user:
             self._expand_navigation_panel(use_animation=True)
-            return
-        panel.collapse()
+        else:
+            panel.collapse()
 
     def _expand_navigation_panel(self, *, use_animation: bool) -> None:
-        """消除自定义左栏宽度造成的展开断点偏移。"""
-
+        """无动画展开时 Fluent 不发送模式通知，需同步一次入口和正文。"""
         panel = self.navigationInterface.panel
-        configured_minimum = panel.minimumExpandWidth
-        # qfluentwidgets 以默认 322px 左栏修正展开阈值。项目把左栏收窄到
-        # 220px 后，直接调用会在 898px 就错误进入常驻模式；只在判定阶段
-        # 补回差值，动画宽度和后续自动折叠仍使用项目声明的 1120px 断点。
-        panel.minimumExpandWidth = (
-            self.NAVIGATION_EXPAND_BREAKPOINT
-            + self._QFLUENT_DEFAULT_EXPAND_WIDTH
-            - panel.expandWidth
-        )
-        try:
-            panel.expand(use_animation)
-        finally:
-            panel.minimumExpandWidth = configured_minimum
+        panel.expand(use_animation)
         if not use_animation:
             self._on_navigation_display_mode_changed(panel.displayMode)
 
     def _sync_navigation_width_mode(self) -> None:
-        """首次显示及跨断点缩放时同步桌面常驻左栏。"""
-
-        if not getattr(self, "_layout_ready", False):
+        """按用户选择或默认断点同步图标栏与常驻展开栏。"""
+        if not getattr(self, "_layout_ready", False) or self.navigationInterface.isHidden():
             return
         panel = self.navigationInterface.panel
-        wide = self.width() >= self.NAVIGATION_EXPAND_BREAKPOINT
-        if not wide:
-            self._navigation_wide_state = False
-            return
-        if (
-            self._navigation_wide_state is True
-            and panel.displayMode == NavigationDisplayMode.EXPAND
-            and panel.expandAni.state() != QAbstractAnimation.State.Running
-        ):
-            return
-        self._navigation_wide_state = False
-        if panel.displayMode == NavigationDisplayMode.MENU:
-            self._navigation_reopen_after_collapse = True
-            self._navigation_reopen_requires_wide = True
-            self._collapse_navigation_menu_after_switch()
-            return
+        expanded = self._navigation_expanded_by_user
+        if expanded is None:
+            expanded = self.width() >= self.NAVIGATION_EXPAND_BREAKPOINT
         if panel.expandAni.state() == QAbstractAnimation.State.Running:
-            self._navigation_layout_timer.start(
-                panel.expandAni.duration() + 20
-            )
+            self._navigation_layout_timer.start()
             return
-        if panel.displayMode in {
-            NavigationDisplayMode.COMPACT,
-            NavigationDisplayMode.MINIMAL,
-        }:
+        if expanded and panel.displayMode != NavigationDisplayMode.EXPAND:
             self._expand_navigation_panel(use_animation=False)
-        self._navigation_wide_state = (
-            panel.displayMode == NavigationDisplayMode.EXPAND
-        )
+        elif not expanded and panel.displayMode == NavigationDisplayMode.EXPAND:
+            panel.collapse()
 
     def _on_navigation_display_mode_changed(
         self,
@@ -1697,10 +1301,6 @@ class MainFrame(FluentWindow):
 
         self._sync_navigation_accessibility()
         self._sync_navigation_typography()
-        self._navigation_wide_state = (
-            mode == NavigationDisplayMode.EXPAND
-            and self.width() >= self.NAVIGATION_EXPAND_BREAKPOINT
-        )
         current = self.stackedWidget.currentWidget()
         for section, page in getattr(self, "_workspace_pages", {}).items():
             if page is current:
@@ -1710,11 +1310,7 @@ class MainFrame(FluentWindow):
                 break
         delay = (
             self.navigationInterface.panel.expandAni.duration() + 20
-            if mode
-            in {
-                NavigationDisplayMode.EXPAND,
-                NavigationDisplayMode.MENU,
-            }
+            if mode == NavigationDisplayMode.EXPAND
             else 0
         )
         self._navigation_reflow_timer.start(delay)
@@ -1730,21 +1326,9 @@ class MainFrame(FluentWindow):
             # 上游收起尾沿会重新设置 QStyle，清除面板背景填充和调色板。
             # 恢复当前材质策略，避免关闭云母后透明或开启后重新被实色遮挡。
             panel.setPalette(self.navigationInterface.palette())
-            panel.setAutoFillBackground(not self.isMicaEffectEnabled())
-        if self._navigation_reopen_after_collapse and panel.displayMode in {
-            NavigationDisplayMode.COMPACT,
-            NavigationDisplayMode.MINIMAL,
-        }:
-            should_reopen = (
-                not self._navigation_reopen_requires_wide
-                or self.width() >= self.NAVIGATION_EXPAND_BREAKPOINT
-            )
-            self._navigation_reopen_after_collapse = False
-            self._navigation_reopen_requires_wide = False
-            if should_reopen:
-                self._expand_navigation_panel(
-                    use_animation=self.width() < self.NAVIGATION_EXPAND_BREAKPOINT
-                )
+            panel.setAutoFillBackground(not self._has_translucent_chrome())
+            if self._navigation_expanded_by_user and not self.navigationInterface.isHidden():
+                self._expand_navigation_panel(use_animation=True)
                 return
         current = self.navigationInterface.panel.currentItem()
         if current is not None:
@@ -1780,11 +1364,14 @@ class MainFrame(FluentWindow):
         panel = navigation.panel
         panel.menuButton.setAccessibleName(tr("展开或收起主导航"))
         panel.menuButton.setToolTip(tr("展开或收起主导航"))
-        panel.returnButton.setAccessibleName(tr("返回上一页"))
-        panel.returnButton.setToolTip(tr("返回上一页"))
+        self._sync_sidebar_toggle()
         for route_key, label in getattr(self, "_navigation_labels", {}).items():
             item = self._navigation_widget(route_key)
             if item is None:
+                continue
+            if isinstance(item, TaskNavigationButton):
+                # 通用重同步不能覆盖在途数量和未读异常；重复快照不会重播成功动画。
+                item.set_snapshot(self._task_page.navigation_snapshot())
                 continue
             item.setAccessibleName(label)
             item.setToolTip(label)
@@ -1827,130 +1414,22 @@ class MainFrame(FluentWindow):
         panel.scrollArea.ensureVisible(0, center.y(), 0, item.height() // 2 + 12)
 
     def _on_workspace_route_changed(self, route: WorkspaceRoute) -> None:
-        page = getattr(self, "_workspace_pages", {}).get(route.section)
-        if page is self.stackedWidget.currentWidget():
-            location = (route.section, route.feature)
-            if location != getattr(self, "_device_popup_location", None):
-                self._global_device_bar.dismiss_popups()
-                self._device_popup_location = location
-            if not getattr(self, "_workspace_navigation_in_progress", False):
-                self._commit_navigation_location(
-                    route,
-                    record_history=False,
-                )
-            self._sync_workspace_navigation_selection(route)
-        self._request_side_panel_reflow(self, ReflowReason.EXPLICIT)
+        workspace_router.on_workspace_route_changed(self, route)
+
+    def _sync_log_device_context(self) -> None:
+        device_context_coordinator.sync_log_device_context(self)
 
     def _sync_device_context(self, *_args) -> None:
-        panel = getattr(self, "left_panel", None)
-        if panel is None:
-            return
-        context = panel.device_context_snapshot()
-        selected = list(context.selected_devices)
-        if self._pending_package_device and selected != [self._pending_package_device]:
-            self._package_query_invalidated = True
-        connected = list(context.connected_devices)
-        state = context.discovery_state
-        remote = panel.remote_panel
-        if remote is not None:
-            remote.set_connected_devices(connected if state == "ready" else [])
-            remote.set_target_devices(self._remote_operation_devices())
-        bar = getattr(self, "_global_device_bar", None)
-        if bar is not None:
-            bar.set_context(selected, connected, state)
-        pages = [getattr(self, "_home_page", None)]
-        pages.append(getattr(self, "_device_hub", None))
-        pages.extend(getattr(self, "_workspace_pages", {}).values())
-        for page in pages:
-            setter = getattr(page, "set_device_context", None)
-            if callable(setter):
-                setter(selected, connected, state)
-        self._sync_device_metadata(connected)
-        self._sync_global_session_controls()
+        device_context_coordinator.sync_device_context(self, *_args)
 
     def _sync_device_metadata(self, devices: list[str], *, incremental: bool = False) -> None:
-        """展示元数据独立于设备选择上下文；单设备响应只刷新该设备卡片。"""
-        panel = self.left_panel
-        bar = getattr(self, "_global_device_bar", None)
-        hub = getattr(self, "_device_hub", None)
-        if hub is not None:
-            records = {info["ip"]: info for info in DeviceStore.get_full_devices_info(devices)}
-            for device in devices:
-                records.setdefault(device, {"ip": device}).update(
-                    self._device_metadata.get(device, {})
-                )
-            if bar is not None:
-                def projected_name(device: str) -> str:
-                    record = records[device]
-                    if any(
-                        _metadata_text(record.get(key))
-                        for key in ("name", "alias", "Brand", "Model")
-                    ):
-                        return _device_name(device, record)
-                    # 没有新元数据时沿用顶部栏已有名称，避免把用户可见标签
-                    # 回退成“Android USB设备”；有元数据时以新快照为准。
-                    return bar.device_label(device) or _device_name(device, record)
+        device_context_coordinator.sync_device_metadata(self, devices, incremental=incremental)
 
-                names = {device: projected_name(device) for device in devices}
-                for device, name in names.items():
-                    records[device]["name"] = name
-                if bar.set_device_labels(names):
-                    # 电量等指标不改变显示名称，不应反复重建选择器和会话标签。
-                    labels = bar.device_labels()
-                    self.adb_controller.action_results.set_target_labels(labels)
-                    apps = panel.app_panel
-                    if apps is not None:
-                        apps.set_device_labels(labels)
-                    for host in self._workspace_feature_hosts.values():
-                        host.performance_sessions.set_device_labels(labels)
-                # 展示属性独立投影；仅品牌或版本变化也须更新已展开行，不改任务归属名称。
-                bar.set_device_details({
-                    device: {
-                        "brand": _metadata_text(info.get("Brand")),
-                        "model": _metadata_text(info.get("Model")),
-                        "android_version": (
-                            _metadata_text(info.get("Aversion"))
-                            or _metadata_text(info.get("Android Version"))
-                        ),
-                        "connection": _connection_kind(device),
-                    }
-                    for device, info in records.items()
-                })
-            if incremental:
-                for record in records.values():
-                    hub.update_device_metadata(record)
-            else:
-                hub.set_device_metadata(list(records.values()))
+    def _sync_device_labels(self) -> None:
+        device_context_coordinator.sync_device_labels(self)
 
     def _on_device_info_updated(self, device: str, info: dict) -> None:
-        """只保留在线设备的展示字段；补充信息不写入用户配置或缓存唯一标识。"""
-
-        if (
-            self._closing
-            or device not in self.left_panel.device_context_snapshot().connected_devices
-        ):
-            return
-        generation = info.get("_overview_generation")
-        if generation is not None and not self.adb_controller.is_device_overview_current(
-            device, generation,
-        ):
-            return
-        metrics = (
-            "Resolution", "Density", "Total Memory", "Available Memory", "Storage Total",
-            "Storage Available", "Battery Level", "Battery Status",
-        )
-        fields = (
-            "Brand", "Model", "Aversion", "SDK Version", "CPU Architecture", "Hardware", *metrics,
-        )
-        metadata = self._device_metadata.setdefault(device, {})
-        # 每次刷新都是新的设备快照，缺失的动态指标不能继续冒充本轮读取结果。
-        for field in metrics:
-            metadata.pop(field, None)
-        for field in fields:
-            value = str(info.get(field, "")).strip()
-            if value and value.casefold() not in ("unknown", "n/a", "-"):
-                metadata[field] = value
-        self._sync_device_metadata([device], incremental=True)
+        device_context_coordinator.on_device_info_updated(self, device, info)
 
     def _open_device_tool(self, section: str, feature: str, device_id: str) -> None:
         """概览快捷入口只接受已选在线目标，多选时保持其他目标不变。"""
@@ -1970,122 +1449,70 @@ class MainFrame(FluentWindow):
         return None
 
     def _sync_global_session_controls(self) -> None:
-        """设备任务显示当前页标题和所需目标入口，无设备任务保持独立页面。"""
-
-        bar = getattr(self, "_global_device_bar", None)
-        if bar is None:
-            return
-        host = self._current_feature_host()
-        remote = self._current_remote_panel()
-        bar.set_device_operations(
-            remote.device_operations() if remote is not None else None,
-            selection_locked=remote.is_mirror_selection_locked() if remote is not None else False,
-        )
-        current = self.stackedWidget.currentWidget()
-        device_overview = (
-            host is not None and host.section_key == "devices"
-            and host.current_feature == "overview"
-        )
-        bar.setVisible(host is not None and not device_overview)
-        bar.set_page_title(current.accessibleName() if current is not None else "")
-        if host is None:
-            bar.set_session_context(None, None)
-            return
-        requires = host.feature_requires_device(host.current_feature)
-        close = host.close_session_button
-        bar.set_session_context(
-            host.device_combo if requires else None,
-            close if not close.isHidden() else None,
-            host.session_badge if not host.session_badge.isHidden() else None,
-            single=requires and host.current_feature != "performance",
-            selection_locked=host.is_device_selection_locked(),
-            close_scope="session" if requires else "page",
-        )
+        session_coordinator.sync_global_session_controls(self)
 
     def _select_operation_devices(self, devices: list[str]) -> None:
-        """一次选择同时提交操作目标并切换单设备会话，避免查看与准入互相脱节。"""
-        remote = self._current_remote_panel()
-        if remote is not None and remote.is_mirror_selection_locked():
-            return
-        host = self._current_feature_host()
-        single = bool(host is not None and host.feature_requires_device(host.current_feature)
-                      and host.current_feature != "performance")
-        if single:
-            devices = devices[-1:]
-            if (host is not None and host.is_device_selection_locked() and devices
-                    and devices[0] != host.current_device_id):
-                return
-        self.left_panel.set_selected_devices(devices)
-        if host is not None and devices:
-            if single or (host.current_feature == "performance"
-                          and host.current_device_id not in devices):
-                self._choose_global_session(devices[0])
+        device_context_coordinator.select_operation_devices(self, devices)
 
     def _current_remote_panel(self):
-        """只为当前远程页面投影镜像状态，后台通知不污染其他页面的操作入口。"""
+        """仅在设备概览可见时提供页内镜像焦点和勾选保护。"""
         host = self._current_feature_host()
-        if host is None or host.section_key != "devices" or host.current_feature != "remote":
+        if host is None or host.section_key != "devices" or host.current_feature != "overview":
             return None
         return self.left_panel.remote_panel
 
     def _show_remote_device_selector(self) -> None:
-        """空目标镜像动作复用当前页选择区，不创建另一份设备列表。"""
-        if self._current_remote_panel() is not None and not self._closing:
-            self._global_device_bar.open_picker()
-
-    def _request_remote_device_operation(self, device: str, action: str) -> None:
-        """行内动作交回原镜像控制器重新准入，既不改勾选也不切换设备会话。"""
+        """镜像快捷键缺少目标时，将焦点交给当前页的设备列表。"""
         remote = self._current_remote_panel()
         if remote is not None and not self._closing:
-            remote.request_device_operation(device, action)
+            self._device_hub.focus_device_selection()
+
+    def _select_ios_overview_devices(self, devices: list[str]) -> None:
+        device_context_coordinator.select_ios_overview_devices(self, devices)
+
+    def _sync_mirror_operations(self) -> None:
+        device_context_coordinator.sync_mirror_operations(self)
 
     def _choose_global_session(self, device_id: str) -> None:
-        """会话切换走原宿主入口，运行锁生效且不改写批量目标。"""
-
-        host = self._current_feature_host()
-        if host is None or not host.device_combo.isEnabled():
-            return
-        for index in range(host.device_combo.count()):
-            if host.device_combo.itemData(index) == device_id:
-                host.device_combo.setCurrentIndex(index)
-                break
+        session_coordinator.choose_global_session(self, device_id)
 
     def _close_global_session(self) -> None:
-        host = self._current_feature_host()
-        if host is not None and host.close_session_button.isEnabled():
-            host.close_current_session()
-            self._sync_global_session_controls()
+        session_coordinator.close_global_session(self)
 
-    def _show_global_connection(self) -> None:
-        """仅在概览显式切换连接区；复用组件，每次展开读取当前历史快照。"""
-
+    def _prepare_global_connection(self) -> "DeviceConnectionPanel | None":
+        """按下时只准备隐藏表单。移出按钮取消点击时不启动扫码，也不展开。"""
         if self._closing or not self._device_hub.isVisibleTo(self):
-            return
-        panel = self._connection_panel
-        if panel is not None and panel.is_expanded:
-            panel.collapse()
-            return
+            return None
+        if self._connection_panel is not None:
+            return self._connection_panel
         from gui.adapters.adb_pairing import QtAdbPairing
         from gui.widgets.device_connection import DeviceConnectionPanel
 
         if self._adb_pairing is None:
             self._adb_pairing = QtAdbPairing(self.task_supervisor, self)
             self._adb_pairing.connected.connect(self._on_wireless_connected)
+        panel = DeviceConnectionPanel(
+            self._adb_pairing, history=self.left_panel.connection_history(),
+            parent=self._device_hub, animated=True,
+        )
+        self._connection_panel = panel
+        self._device_hub.set_connection_panel(panel)
+        panel.transition_changed.connect(self._on_connection_transition_changed)
+        panel.reveal_geometry_changed.connect(self._sync_device_reveal_geometry)
+        panel.address_connect_requested.connect(self._connect_address)
+        self.adb_controller.signals.connection_completed.connect(panel.complete_address_connection)
+        panel.expanded_changed.connect(self._device_hub.set_connection_expanded)
+        return panel
+
+    def _show_global_connection(self) -> None:
+        """快速点击和键盘激活也能直接展开，确认点击后才允许启动配对。"""
+        panel = self._prepare_global_connection()
         if panel is None:
-            panel = DeviceConnectionPanel(
-                self._adb_pairing, parent=self._device_hub, animated=True,
-            )
-            self._connection_panel = panel
-            self._device_hub.set_connection_panel(panel)
-            panel.transition_changed.connect(self._on_connection_transition_changed)
-            panel.reveal_geometry_changed.connect(self._sync_device_reveal_geometry)
-            panel.address_connect_requested.connect(self._connect_address)
-            self.adb_controller.signals.connection_completed.connect(
-                panel.complete_address_connection
-            )
-            panel.expanded_changed.connect(self._device_hub.set_connection_expanded)
-        panel.expand(history=self.left_panel.connection_history())
-        self._device_hub.set_connection_expanded(panel.is_expanded)
+            return
+        if panel.is_expanded:
+            panel.collapse()
+        else:
+            panel.expand(history=self.left_panel.connection_history())
 
     def _connect_address(self, target: str, request_id: str) -> None:
         """地址请求沿用任务反馈准入，并把终态关联到仍然打开的连接面板。"""
@@ -2108,39 +1535,7 @@ class MainFrame(FluentWindow):
             self.adb_controller.accept_wireless_connection(outcome)
 
     def _on_nav_requested(self, key: str | WorkspaceRoute) -> None:
-        """把业务键映射到对应的 FluentWindow 主页面。"""
-        if not getattr(self, "_startup_complete", True) or getattr(self, "_closing", False):
-            return
-
-        if isinstance(key, WorkspaceRoute):
-            self._open_workspace_feature(
-                key.section,
-                key.feature,
-                device_id=key.device_id,
-                payload=key.payload,
-            )
-            return
-
-        pages = {
-            "home": getattr(self, "_home_page", None),
-            "devices": getattr(self, "_devices_page", None),
-            "apps": getattr(self, "_apps_page", None),
-            "system": getattr(self, "_system_page", None),
-            "tasks": getattr(self, "_tasks_page", None),
-            "settings": getattr(self, "_settings_page", None),
-        }
-        if key == "remote":
-            self._open_workspace_feature("devices", "remote")
-            return
-        page = pages.get(key)
-        if page is None:
-            return
-        if key in getattr(self, "_workspace_pages", {}):
-            self._open_workspace_feature(key, "overview")
-            return
-        self.switchTo(page)
-        if key == "tasks":
-            self._task_page.refresh()
+        workspace_router.on_nav_requested(self, key)
 
     def _on_run_library_error(self, message: str) -> None:
         """保存错误在当前页提示，不导航或把底层设备路径写入日志。"""
@@ -2174,53 +1569,20 @@ class MainFrame(FluentWindow):
         *,
         device_id: str = "",
         payload=None,
-        _record_history: bool = True,
     ) -> bool:
         """在所属主页面打开内嵌功能，不创建独立业务窗口。"""
 
-        if not getattr(self, "_startup_complete", True) or getattr(self, "_closing", False):
-            return False
-        if section == "remote":
-            section = "devices"
-            feature = "remote" if feature == "overview" else feature
-        page = getattr(self, "_workspace_pages", {}).get(section)
-        if page is None:
-            return False
-        route = WorkspaceRoute(section, feature, device_id, payload)
-        if not page.supports_route(route):
-            self.log_service.log(
-                "WARNING",
-                f"Unknown workspace route: {section}/{feature}",
+        with MainFrame._page_change_batch(self):
+            return MainFrame._open_workspace_feature_now(
+                self, section, feature, device_id=device_id, payload=payload,
             )
-            return False
-        previous_transition = getattr(
-            self,
-            "_workspace_navigation_in_progress",
-            False,
+
+    def _open_workspace_feature_now(
+        self, section: str, feature: str, *, device_id: str, payload,
+    ) -> bool:
+        return workspace_router.open_workspace_feature_now(
+            self, section, feature, device_id=device_id, payload=payload,
         )
-        self._workspace_navigation_in_progress = True
-        try:
-            opened = page.open_route(route)
-        finally:
-            self._workspace_navigation_in_progress = previous_transition
-        if not opened:
-            self.log_service.log(
-                "WARNING",
-                f"Unknown workspace route: {section}/{feature}",
-            )
-            return False
-        stable_route = MainFrame._stable_workspace_route(page.current_route)
-        MainFrame._commit_navigation_location(
-            self,
-            stable_route,
-            record_history=_record_history,
-        )
-        self.switchTo(
-            page,
-            _record_history=False,
-            _target_location=stable_route,
-        )
-        return opened
 
     def _setup_shortcuts(self) -> None:
         self._actions.setup_shortcuts()
@@ -2228,12 +1590,18 @@ class MainFrame(FluentWindow):
     def _request_device_refresh(self) -> None:
         """让 SidePanel 统一提交扫描状态并抑制重复刷新。"""
 
+        monitor = getattr(self, "_ios_discovery", None)
+        if monitor is not None:
+            monitor.request_refresh()
         self.left_panel.request_device_refresh()
 
     def _on_theme_changed(self, _name: str):
         """主题变化后刷新窗口与页面状态，并持久化主题选择。"""
         if self._closing:
             return
+        transition = getattr(self, "_page_transition", None)
+        if transition is not None:
+            transition.cancel()
         _debug_log(self, "ui.theme", action="apply", phase="applied", theme=_name)
         from core.settings_manager import AppSettings
 
@@ -2247,8 +1615,10 @@ class MainFrame(FluentWindow):
             del blocker
 
         self._refresh_save_path()
+        self._sync_mac_material()
         self._refresh_window_chrome_theme()
         self._sync_title_bar_typography()
+        self._sync_sidebar_toggle()
         self._theme_navigation_widget.sync_theme()
         self.left_panel.apply_device_theme()
         task_page = getattr(self, "_task_page", None)
@@ -2278,9 +1648,12 @@ class MainFrame(FluentWindow):
             refresh_fluent_widget_style(widget)
         setattr(page, "_accent_applied_revision", revision)
 
-    def _on_accent_color_changed(self, _color: str) -> None:
+    def _on_accent_color_changed(self, color: str) -> None:
         """强调色变化后刷新主窗口及当前可见页面，隐藏页延迟到显示时补刷。"""
 
+        icon = load_app_icon(color)
+        QApplication.setWindowIcon(icon)
+        self.setWindowIcon(icon)
         self._accent_revision = getattr(self, "_accent_revision", 0) + 1
         self._sync_plain_container_palettes()
         refresh_fluent_widget_style(self)
@@ -2308,12 +1681,38 @@ class MainFrame(FluentWindow):
                 # 其 viewport 也在后代列表中，不能误入数据视图的更新接口。
                 QWidget.update(child)
 
+    def _sync_mac_material(self) -> None:
+        material = getattr(self, "_mac_material", None)
+        if material is not None and self.isVisible() and not getattr(self, "_closing", False):
+            material.sync(BaseStyles.resolved_theme() == "Dark", self._mac_glass_requested)
+
+    def _on_mac_material_changed(self, enabled: bool) -> None:
+        self._mac_glass_active = enabled
+        if not getattr(self, "_closing", False):
+            self._sync_material_surface_styles()
+            self._refresh_window_chrome_theme()
+
+    def _has_translucent_chrome(self) -> bool:
+        """窗口外壳可透出原生材质；正文的云母状态另由 Windows 提供。"""
+        return self.isMicaEffectEnabled() or getattr(self, "_mac_glass_active", False)
+
+    def _normalBackgroundColor(self):
+        if getattr(self, "_mac_glass_active", False):
+            tint = QColor(BaseStyles.color("CONTENT_BG"))
+            tint.setAlphaF(0.65)
+            return tint
+        return super()._normalBackgroundColor()
+
     def setMicaEffectEnabled(self, isEnabled: bool) -> None:
-        """切换系统云母并同步 Qt 表面；不支持的平台保留实际生效的实色模式。"""
+        """按当前平台应用窗口材质首选项，实际生效后再把对应 Qt 表面设为透明。"""
 
         super().setMicaEffectEnabled(isEnabled)
         # FluentWidget 构造期间也会调用此公开边界，此时尚无导航和内容栈。
         if getattr(self, "navigationInterface", None) is None:
+            return
+        if getattr(self, "_mac_material", None) is not None:
+            self._mac_glass_requested = isEnabled
+            self._sync_mac_material()
             return
         if QApplication.platformName() == "windows":
             from gui.window_effects import sync_mica_backdrop
@@ -2327,46 +1726,26 @@ class MainFrame(FluentWindow):
     def _sync_material_surface_styles(self) -> None:
         """保持原生内容层次，由根窗口决定云母或实色背景。"""
 
+        transition = getattr(self, "_page_transition", None)
+        if transition is not None:
+            transition.cancel()
         mica = self.isMicaEffectEnabled()
-        home = getattr(self, "_home_page", None)
-        # 云母只改变材质，页面形状保持一致；滚动视口与内容壳共用左上圆角。
+        # 云母只改变材质，页面形状保持一致；横幅滚动视口与内容壳共用左上圆角。
         corner_radius = self._CONTENT_CORNER_RADIUS
-        if home is not None:
-            home.set_top_left_radius(corner_radius)
+        for page in (getattr(self, "_home_page", None), getattr(self, "_settings_page", None)):
+            if page is not None:
+                page.set_top_left_radius(corner_radius)
         light = BaseStyles.color_for("Light", "WINDOW_BG")
         dark = BaseStyles.color_for("Dark", "WINDOW_BG")
-        content_light = BaseStyles.color_for("Light", "CONTENT_BG")
-        content_dark = BaseStyles.color_for("Dark", "CONTENT_BG")
         content_surface = getattr(self, "_content_surface", None)
         if content_surface is not None:
-            # 云母模式让 DWM 壁纸参与合成；实色模式使用与原生命中内容层一致
-            # 的不透明 token，避免浅色主题在关闭云母时仍透出一层灰色。
-            if mica:
-                light_style = (
-                    "background-color: rgba(255, 255, 255, 0.5); "
-                    "border: 1px solid rgba(0, 0, 0, 0.068);"
-                )
-                dark_style = (
-                    "background-color: rgba(255, 255, 255, 0.0314); "
-                    "border: 1px solid rgba(0, 0, 0, 0.18);"
-                )
-            else:
-                light_style = (
-                    f"background-color: {content_light}; "
-                    "border: 1px solid rgba(0, 0, 0, 0.068);"
-                )
-                dark_style = (
-                    f"background-color: {content_dark}; "
-                    "border: 1px solid rgba(0, 0, 0, 0.18);"
-                )
+            key = "CONTENT_MICA_BG" if mica else "CONTENT_BG"
+            surface_rule = "QWidget#workspaceSurface {{ background-color: {}; border: none; }}"
             setCustomStyleSheet(
                 content_surface,
-                f"QWidget#workspaceSurface {{ {light_style} border-right: none; "
-                f"border-bottom: none; border-top-left-radius: {corner_radius}px; }}",
-                f"QWidget#workspaceSurface {{ {dark_style} border-right: none; "
-                f"border-bottom: none; border-top-left-radius: {corner_radius}px; }}",
+                surface_rule.format(BaseStyles.color_for("Light", key)),
+                surface_rule.format(BaseStyles.color_for("Dark", key)),
             )
-            self._update_content_surface_mask()
         # 内容壳承接原生 FluentWindow 的表面；内层栈保持透明，避免重复叠色。
         for surface, selector, light_color, dark_color, border in (
             (
@@ -2379,9 +1758,9 @@ class MainFrame(FluentWindow):
             (
                 self.navigationInterface.panel,
                 "NavigationPanel[menu=false]",
-                "transparent" if mica else light,
-                "transparent" if mica else dark,
-                # 与 MENU 保持相同边框占位，避免展开时顶部下移、底部上移。
+                "transparent" if self._has_translucent_chrome() else light,
+                "transparent" if self._has_translucent_chrome() else dark,
+                # 保留两侧各 1px 的导航内距，展开时图标中线保持不动。
                 "1px solid transparent",
             ),
         ):
@@ -2392,21 +1771,6 @@ class MainFrame(FluentWindow):
                 f"{selector} {{ background-color: {dark_color}; "
                 f"border: {border}; border-radius: 0px; }}",
             )
-
-    def _update_content_surface_mask(self) -> None:
-        """裁剪内容壳及其子控件，避免实色页面背景覆盖左上圆角。"""
-
-        surface = self._content_surface
-        radius = min(self._CONTENT_CORNER_RADIUS, surface.width() // 2, surface.height() // 2)
-        if radius <= 0:
-            surface.clearMask()
-            return
-        # QRegion 是二值裁剪，QWidget 没有路径级 clip；移除 mask 会让滚动
-        # 内容直接盖住左上圆角。圆角背景/边框仍由 QSS 抗锯齿绘制，mask 只
-        # 负责裁掉圆角外的子树；这里的 1px 台阶是当前视口裁剪的硬约束。
-        corner = QRegion(QRect(0, 0, radius, radius))
-        circle = QRegion(QRect(0, 0, radius * 2, radius * 2), QRegion.RegionType.Ellipse)
-        surface.setMask(QRegion(surface.rect()).subtracted(corner.subtracted(circle)))
 
     def _refresh_window_chrome_theme(self) -> None:
         """在 Mica/DWM 更新之后重新同步 FluentWindow 壳层的实际明暗外观。"""
@@ -2497,7 +1861,7 @@ class MainFrame(FluentWindow):
             widget.setPalette(palette)
             # 页面留白始终透出共享内容层；只有窗口壳在关闭云母时填充根底色。
             widget.setAutoFillBackground(
-                identity in shell_ids and not self.isMicaEffectEnabled()
+                identity in shell_ids and not self._has_translucent_chrome()
             )
             widget.update()
 
@@ -2516,12 +1880,12 @@ class MainFrame(FluentWindow):
                     container.setPalette(palette)
                     container.update()
             if isinstance(root, CardWidget):
-                root.backgroundColorAni.stop()
-                root.setBackgroundColor(root._normalBackgroundColor())
+                root._updateBackgroundColor()
+                root.backgroundColorAni.setCurrentTime(root.backgroundColorAni.duration())
                 root.update()
             for card in root.findChildren(CardWidget):
-                card.backgroundColorAni.stop()
-                card.setBackgroundColor(card._normalBackgroundColor())
+                card._updateBackgroundColor()
+                card.backgroundColorAni.setCurrentTime(card.backgroundColorAni.duration())
                 card.update()
 
     def _on_ui_font_changed(self, _config) -> None:
@@ -2532,16 +1896,22 @@ class MainFrame(FluentWindow):
         self._sync_navigation_typography()
 
     def _sync_title_bar_typography(self) -> None:
-        """标题栏沿用界面字体，大字号时同步预留正文顶部空间。"""
+        """品牌固定使用 12pt，字体家族、主题颜色及系统显示缩放仍跟随界面。"""
         label = cast(FluentTitleBar, self.titleBar).titleLabel
         apply_label_role(label, FontRole.UI)
-        # Fluent 标题栏的父级 QSS 固定 13px，局部声明才能保留用户设置的字号。
-        set_fluent_font_rule(
-            label, f"QLabel#titleLabel {{ {font_qss(BaseStyles.font_for_role(FontRole.UI))} }}",
-        )
+        font = BaseStyles.font_for_role(FontRole.UI, self.BRAND_FONT_SIZE)
+        label.setFont(font)
+        set_fluent_font_rule(label, f"QLabel#titleLabel {{ {font_qss(font)} }}")
         label.adjustSize()
-        height = max(40, label.fontMetrics().height() + 4)
+        toggle = self._sidebar_toggle
+        height = max(toggle.height(), label.fontMetrics().height() + 4)
         self.titleBar.setFixedHeight(height)
+        panel = self.navigationInterface.panel
+        toggle.move(
+            (self.NAVIGATION_COMPACT_WIDTH - toggle.width()) // 2,
+            (height - toggle.height()) // 2,
+        )
+        panel.vBoxLayout.setContentsMargins(0, height + panel.topLayout.spacing(), 0, 5)
         self.widgetLayout.setContentsMargins(0, height, 0, 0)
 
     def _sync_navigation_typography(self) -> None:
@@ -2561,8 +1931,11 @@ class MainFrame(FluentWindow):
         font = BaseStyles.font_for_role(FontRole.UI)
         for item in items:
             item.setFont(font)
-        width = max(220, max(item.fontMetrics().horizontalAdvance(item.text()) + 67
-                             for item in items))
+        # Fluent 为图标和文字两端保留 57px，面板边框另占 2px。
+        width = max(
+            self.NAVIGATION_BASE_WIDTH,
+            max(item.fontMetrics().horizontalAdvance(item.text()) + 59 for item in items),
+        )
         panel = navigation.panel
         width_changed = panel.expandWidth != width
         if width_changed:
@@ -2570,14 +1943,12 @@ class MainFrame(FluentWindow):
         for item in items:
             text_item = getattr(item, "itemWidget", item)
             text_item.setFixedSize(
-                40 if text_item.isCompacted else width - 10,
+                (self.NAVIGATION_COMPACT_WIDTH if text_item.isCompacted else width) - 2,
                 max(36, text_item.fontMetrics().height() + 2),
             )
             if text_item is not item:
                 item.setFixedSize(item.sizeHint())
-        if width_changed and panel.displayMode in (
-            NavigationDisplayMode.EXPAND, NavigationDisplayMode.MENU,
-        ):
+        if width_changed and panel.displayMode == NavigationDisplayMode.EXPAND:
             if panel.expandAni.state() != QAbstractAnimation.State.Stopped:
                 # 动画继续使用原几何终点会覆盖新字号需要的宽度；收起仍保留原终点。
                 if panel.expandAni.property("expand"):
@@ -2813,29 +2184,10 @@ class MainFrame(FluentWindow):
         ]
 
     def _on_devices_updated(self, devices: list[str]):
-        """仅在设备列表变化后刷新设备界面。"""
-        if getattr(self, "_closing", False):
-            return
-        self._device_metadata = {
-            device: info for device, info in self._device_metadata.items() if device in devices
-        }
-        self.left_panel.update_device_list(devices)
-        self.left_panel.refresh_device_choices()
-        self._update_device_actions()
+        return device_context_coordinator.on_devices_updated(self, devices)
 
     def _update_device_actions(self, _devices=None) -> None:
-        """更新首页入口提示；无设备时由目标页提供可恢复空态。"""
-
-        selected_count = len(self.left_panel.selected_devices)
-        cards = getattr(getattr(self, "_home_page", None), "tool_cards", {})
-        for key in ("app_mgr", "file_explorer", "logcat", "performance"):
-            card = cards.get(key)
-            if card is not None:
-                card.setEnabled(True)
-                card.setToolTip(
-                    "" if selected_count else tr("打开后可前往设备页选择操作设备")
-                )
-        self._sync_device_context()
+        device_context_coordinator.update_device_actions(self, _devices)
 
 
     def _show_settings(self):
@@ -2934,16 +2286,49 @@ class MainFrame(FluentWindow):
         except Exception:
             return False
 
+    def _set_always_on_top_qt(self, enabled: bool) -> bool:
+        """非 Windows 更新 Qt 置顶请求，保留显隐、几何和窗口状态，不抢占后台窗口焦点。"""
+        flag = Qt.WindowType.WindowStaysOnTopHint
+        if bool(self.windowFlags() & flag) == enabled:
+            return True
+        visible = self.isVisible()
+        state = self.windowState()
+        geometry = self.saveGeometry()
+        active = self.isActiveWindow()
+        focus = self.focusWidget()
+        without_activation = self.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setWindowFlag(flag, enabled)
+        self.restoreGeometry(geometry)
+        self.setWindowState(state)
+        if visible:
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, not active)
+            self.show()
+            # Cocoa 重新显示窗口时可能撤销刚恢复的最大化，待原生窗口就绪后补回。
+            if state & Qt.WindowState.WindowMaximized and self.windowState() != state:
+                self.setWindowState(state)
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, without_activation)
+            if active and not self.isMinimized():
+                self.activateWindow()
+                if focus is not None:
+                    focus.setFocus(Qt.FocusReason.OtherFocusReason)
+        return bool(self.windowFlags() & flag) == enabled
+
     def set_always_on_top(self, enabled: bool):
         self._always_on_top = bool(enabled)
-        native_applied = self._set_always_on_top_native(self._always_on_top)
+        native_applied = False
+        if os.name == "nt":
+            # Windows 原生失败时不得通过重建窗口兜底，以免破坏材质与窗口生命周期。
+            applied = native_applied = self._set_always_on_top_native(self._always_on_top)
+        else:
+            applied = MainFrame._set_always_on_top_qt(self, self._always_on_top)
+            self._always_on_top = bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
         _debug_log(
             self,
             "ui.window",
             action="always_on_top",
             enabled=self._always_on_top,
             native_applied=native_applied,
-            phase="applied",
+            phase="applied" if applied else "deferred",
         )
         self._refresh_always_on_top_button()
         from core.settings_manager import AppSettings
@@ -3089,6 +2474,9 @@ class MainFrame(FluentWindow):
 
     def resizeEvent(self, event: QResizeEvent):
         super().resizeEvent(event)
+        # 顶部开关独立于导航占宽，整列隐藏时仍保留相同的标题拖动区域。
+        offset = self.NAVIGATION_COMPACT_WIDTH
+        self.titleBar.setGeometry(offset, 0, self.width() - offset, self.titleBar.height())
         forced_size = getattr(self, "_workspace_forced_size", None)
         if (
             not getattr(self, "_applying_workspace_constraints", False)
@@ -3106,17 +2494,31 @@ class MainFrame(FluentWindow):
     def showEvent(self, event):
         super().showEvent(event)
         self._bind_window_screen()
+        self._sync_mac_material()
         # FluentWidget.showEvent 会在 Win11 再次应用 Mica；必须在它之后覆盖
         # 标题栏和导航壳层，否则“浅色 + 系统深色”首次启动会出现黑色侧栏。
         self._refresh_window_chrome_theme()
         QTimer.singleShot(0, self, self._refresh_window_chrome_theme)
-        self._navigation_layout_timer.start(0)
+        if getattr(self, "_layout_ready", False):
+            # show 返回后原生窗口可能立即绘制，零延时回调不能保证早于首帧。
+            # 先提交导航占宽，再让当前页承接真实宽度，避免首页先错排再恢复。
+            self._navigation_layout_timer.stop()
+            self._sync_navigation_width_mode()
+            settle_responsive_layout(
+                self.stackedWidget.currentWidget(), self._responsive_coordinator()
+            )
         if getattr(self, "_startup_complete", False):
             self._start_startup_services()
 
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange:
+            if (sys.platform == "darwin"
+                    and (event.oldState() ^ self.windowState()) & Qt.WindowState.WindowMinimized):
+                from gui.macos_dock_icon import update_minimized_dock_icon
+
+                update_minimized_dock_icon(self)
+            self._sync_mac_material()
             self._finish_user_resize_transaction()
             controller = getattr(self, "_resize_controller", None)
             if controller is not None:
@@ -3124,6 +2526,17 @@ class MainFrame(FluentWindow):
 
     def eventFilter(self, watched, event):
         """同步内容边界裁剪，并在原生调色板事件后恢复云母明暗。"""
+        if watched is getattr(self, "_sidebar_toggle", None):
+            # Fluent 导航按钮对任意鼠标释放都会发出点击，避免标题区右键误切换。
+            if event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
+                if event.button() != Qt.MouseButton.LeftButton:
+                    return True
+            if event.type() == QEvent.Type.KeyPress and event.key() in (
+                Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter,
+            ):
+                if not event.isAutoRepeat():
+                    watched.click()
+                return True
         if watched in (
             getattr(self, "_navigation_focus_scroll", None),
             getattr(self, "_navigation_focus_viewport", None),
@@ -3142,7 +2555,7 @@ class MainFrame(FluentWindow):
             watched is getattr(self, "_content_surface", None)
             and event.type() == QEvent.Type.Resize
         ):
-            self._update_content_surface_mask()
+            self._workspace_edge.resize(self._content_surface.size())
         if (
             watched is getattr(self, "_bound_window_handle", None)
             and event.type() == QEvent.Type.ApplicationPaletteChange
@@ -3291,6 +2704,9 @@ class MainFrame(FluentWindow):
         self.close()
 
     def closeEvent(self, event):
+        transition = getattr(self, "_page_transition", None)
+        if transition is not None:
+            transition.cancel()
         if not getattr(self, "_startup_complete", True) and not self._startup_aborting:
             event.ignore()
             self.abort_startup()
@@ -3298,6 +2714,9 @@ class MainFrame(FluentWindow):
         (getattr(self, "_close_controller", None) or CloseController(self)).handle_close_event(
             event
         )
+        material = getattr(self, "_mac_material", None)
+        if material is not None and event.isAccepted():
+            material.release()
         if getattr(self, "_startup_aborting", False) and self._close_ready:
             self._finish_startup_abort()
 

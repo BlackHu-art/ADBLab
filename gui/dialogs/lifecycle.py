@@ -8,9 +8,11 @@ import weakref
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import QPoint, QRect, QSize, QThread
+from PySide6.QtCore import QPoint, QRect, QSize, QThread, QTimer
 from PySide6.QtWidgets import QWidget
 from shiboken6 import isValid
+
+from gui.adapters.thread_lifecycle import thread_active, thread_joined
 
 _FIT_ORIGINAL_MINIMUM_PROPERTY = "_adblab_fit_original_minimum"
 _FIT_ORIGINAL_SIZE_PROPERTY = "_adblab_fit_original_size"
@@ -143,6 +145,14 @@ def alive_signal_emitter(obj: Any, signal_name: str, *prefix_args: Any) -> Calla
     return _callback
 
 
+def defer_worker_release(owner, worker: QThread) -> bool:
+    """主线程延后清退尚未完成原生收尾的 worker，销毁页面时自动取消回调。"""
+    if not isinstance(worker, QThread) or thread_joined(worker):
+        return False
+    QTimer.singleShot(20, owner, alive_callback(owner, "_prune_worker", worker))
+    return True
+
+
 class QThreadGroupShutdownTask:
     """将一组已捕获的 QThread 适配为应用资源监督协议。"""
 
@@ -151,10 +161,7 @@ class QThreadGroupShutdownTask:
 
     @staticmethod
     def _running(thread: QThread) -> bool:
-        try:
-            return bool(thread.isRunning())
-        except RuntimeError:
-            return False
+        return thread_active(thread)
 
     def request_stop(self) -> None:
         for thread in self.threads:

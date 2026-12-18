@@ -35,7 +35,11 @@ from gui.styles.icon_loader import cached_fluent_icon
 from gui.styles.material import ensure_material_observer, is_mica_active
 from gui.styles.theme import ThemeMixin
 from gui.styles.typography import FontRole
-from gui.widgets.settings_scroll import SettingsWheelScroll
+from gui.widgets.settings_scroll import (
+    ScrollHandleFeedback,
+    SettingsWheelScroll,
+    VerticalHandleDrag,
+)
 from gui.widgets.transient_menu import TransientMenuFocusGuard
 
 _WidgetT = TypeVar("_WidgetT", bound=QWidget)
@@ -55,6 +59,19 @@ def _fluent_scroll_delegate(area: QWidget):
 def use_instant_scroll(area: _WidgetT) -> _WidgetT:
     """关闭 Fluent 的默认缓动，供专用视图或局部滚轮控制器接管输入。"""
 
+    delegate = _fluent_scroll_delegate(area)
+    bars = []
+    if delegate is not None:
+        bars.append(delegate.vScrollBar)
+        # 实时日志的横条有独立的悬停显隐规则，常驻滑块才需要静止态。
+        if not isinstance(area, QPlainTextEdit):
+            bars.append(delegate.hScrollBar)
+    elif isinstance(area, QAbstractScrollArea):
+        bars.append(area.verticalScrollBar())
+    for bar in bars:
+        if bar.findChild(ScrollHandleFeedback) is None:
+            ScrollHandleFeedback(bar)
+
     setter = getattr(area, "setScrollAnimation", None)
     if callable(setter):
         setter(Qt.Orientation.Vertical, 0)
@@ -64,7 +81,6 @@ def use_instant_scroll(area: _WidgetT) -> _WidgetT:
     if callable(smooth_setter):
         smooth_setter(SmoothMode.NO_SMOOTH, Qt.Orientation.Vertical)
         smooth_setter(SmoothMode.NO_SMOOTH, Qt.Orientation.Horizontal)
-    delegate = _fluent_scroll_delegate(area)
     if delegate is not None:
         delegate.vScrollBar.setScrollAnimation(0)
         delegate.hScrollBar.setScrollAnimation(0)
@@ -74,7 +90,7 @@ def use_instant_scroll(area: _WidgetT) -> _WidgetT:
 def use_smooth_scroll(area: _ScrollT) -> _ScrollT:
     """像素视图复用局部高刷滚轮；按行文本保留原生步长，重复安装不叠加时钟。
 
-    只替换普通垂直鼠标刻度。触控板、水平滚动、修饰键、选区和外部定位仍交给
+    垂直滚轮按刻度缓动，触控板和滑块跟随实际位移。水平滚动、修饰键和选区仍交给
     原控件；图片查看器的缩放/翻页不从此入口接入。
     """
     use_instant_scroll(area)
@@ -85,6 +101,8 @@ def use_smooth_scroll(area: _ScrollT) -> _ScrollT:
             engine.setSmoothMode(SmoothMode.NO_SMOOTH)
         delegate.vScrollBar.setScrollAnimation(0)
         delegate.hScrollBar.setScrollAnimation(0)
+        if delegate.vScrollBar.findChild(VerticalHandleDrag) is None:
+            VerticalHandleDrag(delegate.vScrollBar)
     if isinstance(area, QPlainTextEdit) or (
         isinstance(area, QAbstractItemView)
         and area.verticalScrollMode() != QAbstractItemView.ScrollMode.ScrollPerPixel

@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
 )
 from qfluentwidgets import (
     BodyLabel,
-    CardWidget,
     ComboBox,
     FluentIcon,
     FluentIconBase,
@@ -34,9 +33,15 @@ from gui.i18n import tr
 from gui.styles import BaseStyles, FontRole
 from gui.styles.fluent import apply_font_role, apply_label_role, use_smooth_scroll
 from gui.styles.icon_loader import DEVICE_ICON
+from gui.styles.tokens import WORKSPACE_INSET
 from gui.widgets.adaptive_navigation import AdaptiveNavigation
 from gui.widgets.layout_settle import settle_widget_layout
+from gui.widgets.material_card import MaterialCard as CardWidget
 from gui.widgets.performance_sessions import PerformanceSessions
+from services.devices.device_catalog import combined_context
+from services.devices.device_context import DeviceContextSnapshot
+from services.devices.device_selection import selectable
+from services.devices.ios_identity import is_ios_device_key
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,8 +99,9 @@ class _NoDevicePage(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("workspaceFeatureNoDevice")
-        self.card = CardWidget(self)
-        self.card.setBorderRadius(10)
+        # 未选设备是页面空态，直接透出宿主材质；容器只负责原有居中布局。
+        self.card = QWidget(self)
+        self.card.setAutoFillBackground(False)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(self.card)
@@ -110,8 +116,9 @@ class _NoDevicePage(QWidget):
             QSizePolicy.Policy.Expanding,
             QSizePolicy.Policy.Preferred,
         )
-        self.choose_button = PrimaryPushButton(DEVICE_ICON, tr("前往设备概览"), self.card)
-        self.choose_button.clicked.connect(self.manage_devices_requested)
+        self.choose_button = PrimaryPushButton(DEVICE_ICON, tr("前往设备列表"), self.card)
+        self._has_candidates = False
+        self.choose_button.clicked.connect(self._request_device)
 
         layout = QVBoxLayout(self.card)
         layout.setContentsMargins(24, 24, 24, 24)
@@ -134,19 +141,25 @@ class _NoDevicePage(QWidget):
     def set_feature_label(self, label: str) -> None:
         self.title_label.setText(tr("{label}需要选择设备").format(label=label))
 
+    def _request_device(self) -> None:
+        if self._has_candidates:
+            self.choose_device_requested.emit()
+        else:
+            self.manage_devices_requested.emit()
+
     def set_candidates_available(self, available: bool) -> None:
         """区分存在多台候选设备与完全没有设备的空态。"""
 
+        self._has_candidates = available
+        self.choose_button.setText(tr("选择设备") if available else tr("前往设备列表"))
         if available:
             self.message_label.setText(
-                tr("请在上方设备选项中明确选择当前查看的一台，或在设备概览中选择操作设备。")
+                tr("请在上方设备选项中明确选择当前查看的一台，或在设备列表中选择操作设备。")
             )
-            self.choose_button.setVisible(False)
             return
         self.message_label.setText(
-            tr("当前没有可用设备。请前往设备概览连接或刷新设备，再打开此功能。")
+            tr("当前没有可用设备。请前往设备列表连接或刷新设备，再打开此功能。")
         )
-        self.choose_button.setVisible(True)
 
 
 class _ClosingSessionPage(QWidget):
@@ -263,8 +276,8 @@ class WorkspaceFeatureHost(QWidget):
         self._external_device_controls = False
         self._overview_definitions: dict[str, _OverviewDefinition] = {}
         self._navigation_order: list[str] = ["overview"]
-        self._selected_devices: tuple[str, ...] = ()
-        self._connected_devices: tuple[str, ...] = ()
+        self._default_context = DeviceContextSnapshot((), (), "empty")
+        self._additional_contexts: dict[str, DeviceContextSnapshot] = {}
         self._current_feature = "overview"
         self._active_device_id = ""
         self._active_device_explicit = False
@@ -278,7 +291,9 @@ class WorkspaceFeatureHost(QWidget):
         self._active = True
         self._activating_route_from_background = False
         self._pending_route: WorkspaceRoute | None = None
+        self._awaiting_device_choice = False
         self._extent_update_scheduled = False
+        self._content_frame_sync_active = False
         self._extent_timer = QTimer(self)
         self._extent_timer.setSingleShot(True)
         self._extent_timer.timeout.connect(self._finish_content_extent_sync)
@@ -375,7 +390,7 @@ class WorkspaceFeatureHost(QWidget):
         content_layout.addWidget(self.content_scroll, 1)
 
         self._layout = QVBoxLayout(self)
-        self._layout.setContentsMargins(24, 8, 24, 24)
+        self._layout.setContentsMargins(WORKSPACE_INSET, 8, WORKSPACE_INSET, 24)
         self._layout.setSpacing(10)
         self._layout.addWidget(self.content_column, 1)
 
@@ -460,7 +475,8 @@ class WorkspaceFeatureHost(QWidget):
     def is_device_connected(self, device_id: str) -> bool:
         """返回设备是否包含在最近一次工作区在线快照中。"""
 
-        return str(device_id).strip() in self._connected_devices
+        context = self.device_context(self._current_feature)
+        return str(device_id).strip() in context.connected_devices
 
     def has_feature(self, feature: str) -> bool:
         """返回此宿主是否支持给定二级功能。"""
@@ -575,16 +591,47 @@ class WorkspaceFeatureHost(QWidget):
             activate,
         )
 
+    def device_context(self, feature: str) -> DeviceContextSnapshot:
+        """按功能取已选与在线目标，跨平台日志可以拥有独立于 ADB 的设备范围。"""
+        default = self._default_context
+        extra = self._additional_contexts.get(feature)
+        return default if extra is None else combined_context(default, extra)
+
+    def set_additional_device_context(self, feature: str, context: DeviceContextSnapshot) -> None:
+        """特定功能可接入其他平台的设备，保留默认 ADB 目标与后台会话。"""
+        if self._additional_contexts.get(feature) != context:
+            self._additional_contexts[feature] = context
+            self._refresh_device_context(feature)
+
+    def accepts_device(self, feature: str, device_id: str) -> bool:
+        """苹果目标只有在功能显式接入且为在线设备或原有会话时才可打开。"""
+        if not is_ios_device_key(device_id):
+            return True
+        context = self._additional_contexts.get(feature)
+        return context is not None and (
+            selectable(context, device_id)
+            or any(key.feature == feature and key.device_id == device_id
+                   for key in self.registry.keys())
+        )
+
     def set_device_context(
         self,
         selected_devices: Iterable[str],
         connected_devices: Iterable[str],
+        discovery_state: str = "ready",
     ) -> None:
-        self._selected_devices = self._normalized_devices(selected_devices)
-        self._connected_devices = self._normalized_devices(connected_devices)
+        self._default_context = DeviceContextSnapshot(
+            self._normalized_devices(selected_devices), self._normalized_devices(connected_devices),
+            discovery_state,
+        )
+        self._refresh_device_context()
+
+    def _refresh_device_context(self, feature: str = "") -> None:
         for key in self.registry.keys():
-            page = self.registry.get(key)
-            self._sync_page_device_context(page, key.device_id)
+            if not feature or key.feature == feature:
+                self._sync_page_device_context(self.registry.get(key), key)
+        if feature and self._current_feature != feature:
+            return
 
         resumed_pending = False
         if self._pending_route is not None:
@@ -609,15 +656,16 @@ class WorkspaceFeatureHost(QWidget):
         self._sync_feature_controls(current_definition or current_overview)
         self._sync_device_combo()
 
-    def _sync_page_device_context(self, page: QWidget | None, device_id: str) -> None:
+    def _sync_page_device_context(self, page: QWidget | None, key: FeatureSessionKey) -> None:
         """先撤销操作资格再更新在线状态，避免重连回调沿用历史会话启动命令。"""
 
+        context = self.device_context(key.feature)
         selected = optional_callback(page, "set_device_selected")
         if selected is not None:
-            selected(device_id in self._selected_devices)
+            selected(key.device_id in context.selected_devices)
         connected = optional_callback(page, "set_device_connected")
         if connected is not None:
-            connected(device_id in self._connected_devices)
+            connected(key.device_id in context.connected_devices)
 
     def set_device_selection_locked(
         self,
@@ -672,6 +720,9 @@ class WorkspaceFeatureHost(QWidget):
             return False
         if self._active:
             return self.open_route(route)
+        if self._awaiting_device_choice and route == self._pending_route:
+            self.activate()
+            return True
         self._active = True
         self._activating_route_from_background = True
         try:
@@ -687,8 +738,16 @@ class WorkspaceFeatureHost(QWidget):
         payload=None,
     ) -> bool:
         definition = self._definitions.get(feature)
-        if definition is None:
+        if definition is None or not self.accepts_device(feature, preferred_device.strip()):
             return False
+        if (self._awaiting_device_choice and self._pending_route is not None
+                and self._pending_route.feature == feature and not preferred_device
+                and payload is None):
+            # 同一路由可能由导航再次交付。保留待选页，直到用户提供具体设备。
+            return True
+        self._awaiting_device_choice = False
+        if not self.accepts_device(feature, self._active_device_id):
+            self._active_device_id = ""
         self._current_feature = feature
         self._sync_feature_selector(feature)
         self._sync_feature_controls(definition)
@@ -707,7 +766,7 @@ class WorkspaceFeatureHost(QWidget):
                 elif self._active_device_id in candidates:
                     device_id = self._active_device_id
                 else:
-                    device_id = self._automatic_device_candidate()
+                    device_id = self._automatic_device_candidate(feature)
                     if device_id:
                         self._active_device_explicit = False
             if not device_id:
@@ -742,9 +801,12 @@ class WorkspaceFeatureHost(QWidget):
             page.setParent(self.stack)
             self.stack.addWidget(page)
             page.installEventFilter(self)
+            geometry_signal = getattr(page, "workspace_geometry_changed", None)
+            if geometry_signal is not None:
+                geometry_signal.connect(self._on_workspace_geometry_changed)
             self._page_keys[page] = key
         if definition.requires_device:
-            self._sync_page_device_context(page, device_id)
+            self._sync_page_device_context(page, key)
         self.registry.activate(
             key,
             payload,
@@ -769,7 +831,7 @@ class WorkspaceFeatureHost(QWidget):
         """在后台更新一个会话，不改变当前分区、功能或前台生命周期。"""
 
         definition = self._definitions.get(feature)
-        if definition is None:
+        if definition is None or not self.accepts_device(feature, preferred_device.strip()):
             return None
         device_id = preferred_device.strip()
         if definition.requires_device:
@@ -781,7 +843,7 @@ class WorkspaceFeatureHost(QWidget):
                 elif self._active_device_id in candidates:
                     device_id = self._active_device_id
                 else:
-                    device_id = self._automatic_device_candidate()
+                    device_id = self._automatic_device_candidate(feature)
             if not device_id:
                 return None
         pair = (feature, device_id)
@@ -798,9 +860,12 @@ class WorkspaceFeatureHost(QWidget):
             page.setParent(self.stack)
             self.stack.addWidget(page)
             page.installEventFilter(self)
+            geometry_signal = getattr(page, "workspace_geometry_changed", None)
+            if geometry_signal is not None:
+                geometry_signal.connect(self._on_workspace_geometry_changed)
             self._page_keys[page] = key
         if definition.requires_device:
-            self._sync_page_device_context(page, device_id)
+            self._sync_page_device_context(page, key)
         receiver = getattr(page, "receive_payload", None)
         if callable(receiver):
             receiver(payload)
@@ -822,8 +887,11 @@ class WorkspaceFeatureHost(QWidget):
     ) -> bool:
         category = self.canonical_feature(category)
         definition = self._overview_definitions.get(category)
-        if definition is None:
+        if definition is None or not self.accepts_device(category, preferred_device.strip()):
             return False
+        self._awaiting_device_choice = False
+        if not self.accepts_device(category, self._active_device_id):
+            self._active_device_id = ""
         self.registry.deactivate_current(
             "overview",
             current_is_inactive=self._activating_route_from_background,
@@ -840,7 +908,7 @@ class WorkspaceFeatureHost(QWidget):
             if device_id and device_id not in candidates:
                 candidates = (device_id, *candidates)
             if not device_id:
-                automatic = self._automatic_device_candidate()
+                automatic = self._automatic_device_candidate(category)
                 if automatic and not self._active_device_explicit:
                     device_id = automatic
                     self._active_device_explicit = False
@@ -878,10 +946,25 @@ class WorkspaceFeatureHost(QWidget):
         )
         return True
 
+    def _can_close_current_session(self) -> bool:
+        """展示与执行共用会话准入，保留查看历史内容与勾选操作设备的区别。"""
+        key = self.registry.current_key
+        definition = self._definitions.get(self._current_feature)
+        if (self._shutting_down or definition is None or not definition.show_close_action
+                or key is None or key.feature != self._current_feature
+                or self.registry.get(key) is not self.stack.currentWidget()
+                or self.registry.is_disposing(key)):
+            return False
+        if not definition.requires_device:
+            return True
+        context = self.device_context(key.feature)
+        return (key.device_id == self._active_device_id
+                and key.device_id in context.selected_devices
+                and key.device_id in context.connected_devices)
+
     def close_current_session(self) -> None:
         key = self.registry.current_key
-        if key is None:
-            self.show_overview()
+        if not self._active or key is None or not self._can_close_current_session():
             return
         self.close_session_button.setEnabled(False)
         self.session_badge.setText(tr("正在关闭"))
@@ -1000,7 +1083,7 @@ class WorkspaceFeatureHost(QWidget):
             self.device_combo.addItem(tr("请选择一台设备"), userData="")
         for device_id in candidates:
             label = device_id
-            if device_id not in self._connected_devices:
+            if not self.is_device_connected(device_id):
                 label = tr("{device_id}（离线会话）").format(device_id=device_id)
             self.device_combo.addItem(label, userData=device_id)
         if current:
@@ -1041,7 +1124,8 @@ class WorkspaceFeatureHost(QWidget):
         """仅在工具栏仍有实际控件时占用内容区高度。"""
 
         self.performance_sessions.set_context(
-            self._selected_devices, self._connected_devices, self._active_device_id,
+            self._default_context.selected_devices, self._default_context.connected_devices,
+            self._active_device_id,
             enabled=self._current_feature == "performance",
         )
         if self._external_device_controls:
@@ -1068,7 +1152,7 @@ class WorkspaceFeatureHost(QWidget):
         is_overview = isinstance(definition, _OverviewDefinition)
         disposing = closable and any(
             key.feature == self._current_feature
-            and key.device_id == self._active_device_id
+            and (not requires_device or key.device_id == self._active_device_id)
             and self.registry.is_disposing(key)
             for key in self.registry.keys()
         )
@@ -1076,26 +1160,26 @@ class WorkspaceFeatureHost(QWidget):
         self.device_combo.setVisible(requires_device)
         lock_reason = self._device_selection_locks.get(self._current_feature, "")
         self.device_combo.setEnabled(not lock_reason)
-        show_close = closable and definition.show_close_action
+        context = self.device_context(self._current_feature)
+        selected = self._active_device_id in context.selected_devices
+        connected = self._active_device_id in context.connected_devices
+        show_closing = (closable and definition.show_close_action and disposing
+                        and (not requires_device or (selected and connected)))
+        show_close = self._can_close_current_session() or show_closing
         self.close_session_button.setVisible(show_close)
         self.close_session_button.setEnabled(show_close and not disposing)
-        # 外置设备栏和设备概览摘要已呈现目标数量，徽标只保留会话相关状态。
+        # 外置设备栏和设备列表摘要已呈现目标数量，徽标只保留会话相关状态。
         self.session_badge.setVisible(
             requires_device or closable or (is_overview and not self._external_device_controls)
         )
         if closable:
             self.close_session_button.setText(definition.close_label)
-        connected = bool(
-            self._active_device_id
-            and self._active_device_id in self._connected_devices
-        )
         if disposing:
             # 设备选择和在线快照可继续更新，但不能覆盖尚未结束的资源退出屏障。
             status = tr("正在关闭")
             level = InfoLevel.WARNING
             description = tr("后台资源仍在退出。完成后可重新打开此功能，不会复用正在关闭的页面。")
         elif requires_device and self._active_device_id:
-            selected = self._active_device_id in self._selected_devices
             status = (tr("在线") if selected else tr("未选为操作目标")) if connected else tr("离线")
             level = InfoLevel.SUCCESS if connected and selected else InfoLevel.WARNING
             description = (
@@ -1107,7 +1191,7 @@ class WorkspaceFeatureHost(QWidget):
             level = InfoLevel.INFOAMTION
             description = tr("请明确选择当前功能使用的一台设备")
         elif is_overview:
-            count = len(self._selected_devices)
+            count = len(context.selected_devices)
             status = (
                 tr("操作目标：{count} 台").format(count=count)
                 if count else tr("操作目标：未选择")
@@ -1166,6 +1250,25 @@ class WorkspaceFeatureHost(QWidget):
         # 定时器属于宿主，宿主销毁时 Qt 自动取消排队回调。
         self._extent_timer.start(0)
 
+    def _on_workspace_geometry_changed(self) -> None:
+        """当前页的动画帧直接提交滚动范围和叠页尺寸，避免异步测高短暂挤压字段。"""
+        page = self.stack.currentWidget()
+        if (self._shutting_down or self.sender() is not page
+                or self._content_frame_sync_active):
+            return
+        self._content_frame_sync_active = True
+        try:
+            self._sync_content_extent()
+            size = self.content_scroll.viewport().size().expandedTo(self.stack.minimumSize())
+            if self.stack.hasHeightForWidth():
+                size.setHeight(max(size.height(), self.stack.heightForWidth(size.width())))
+            self.stack.resize(size)
+            for widget in (self.stack, page):
+                if widget is not None and (layout := widget.layout()) is not None:
+                    layout.activate()
+        finally:
+            self._content_frame_sync_active = False
+
     def _finish_content_extent_sync(self) -> None:
         self._extent_update_scheduled = False
         self._sync_content_extent()
@@ -1193,11 +1296,13 @@ class WorkspaceFeatureHost(QWidget):
 
     def _device_candidates(self, feature: str) -> tuple[str, ...]:
         current = self._last_device_by_feature.get(feature, "")
-        values = list(self._connected_devices)
-        for device_id in self._selected_devices:
+        context = self.device_context(feature)
+        values = list(context.connected_devices)
+        for device_id in context.selected_devices:
             if device_id not in values:
                 values.append(device_id)
-        if self._active_device_id and self._active_device_id not in values:
+        if (self._active_device_id and self._active_device_id not in values
+                and self.accepts_device(feature, self._active_device_id)):
             values.append(self._active_device_id)
         if current and current not in values:
             values.append(current)
@@ -1206,26 +1311,27 @@ class WorkspaceFeatureHost(QWidget):
                 values.append(key.device_id)
         return tuple(values)
 
-    def _automatic_device_candidate(self) -> str:
+    def _automatic_device_candidate(self, feature: str) -> str:
         """仅沿用唯一且在线的操作目标；连接状态本身不代表用户选择。"""
 
-        if (len(self._selected_devices) == 1
-                and self._selected_devices[0] in self._connected_devices):
-            return self._selected_devices[0]
+        context = self.device_context(feature)
+        if (len(context.selected_devices) == 1
+                and context.selected_devices[0] in context.connected_devices):
+            return context.selected_devices[0]
         return ""
 
     def _resume_pending_route_if_possible(self) -> bool:
         """前台恢复待打开路由；只有依赖设备的功能才要求唯一自动候选。"""
 
         route = self._pending_route
-        if route is None or not self._active:
+        if route is None or not self._active or self._awaiting_device_choice:
             return False
         definition = self._definitions.get(route.feature) or self._overview_definitions.get(
             route.feature,
         )
         if definition is not None and not definition.requires_device:
             return self.open_route(route)
-        device_id = self._automatic_device_candidate()
+        device_id = self._automatic_device_candidate(route.feature)
         if not device_id:
             return False
         return self.open_route(
@@ -1250,9 +1356,10 @@ class WorkspaceFeatureHost(QWidget):
             return
         self._current_feature = route.feature
         self._sync_feature_selector(route.feature)
-        candidates = self._device_candidates(route.feature)
         self.no_device_page.set_feature_label(current_definition.label)
-        self.no_device_page.set_candidates_available(bool(candidates))
+        self.no_device_page.set_candidates_available(
+            bool(self.device_context(route.feature).connected_devices)
+        )
         self.stack.setCurrentWidget(self.no_device_page)
         self._sync_feature_controls(current_definition)
         self._sync_device_combo()
@@ -1290,6 +1397,10 @@ class WorkspaceFeatureHost(QWidget):
                 del pending[:-50]
 
     def _on_session_removed(self, key: FeatureSessionKey, page: QWidget) -> None:
+        visible = self.stack.currentWidget()
+        showing_session = visible is page or (
+            visible is self.closing_page and self._active_device_id == key.device_id
+        )
         if self.stack.indexOf(page) >= 0:
             self.stack.removeWidget(page)
         self._page_keys.pop(page, None)
@@ -1312,7 +1423,7 @@ class WorkspaceFeatureHost(QWidget):
             return
         if (
             self._active_device_id == key.device_id
-            and key.device_id not in self._connected_devices
+            and key.device_id not in self.device_context(key.feature).connected_devices
             and not any(
                 session_key.device_id == key.device_id
                 for session_key in self.registry.keys()
@@ -1324,7 +1435,18 @@ class WorkspaceFeatureHost(QWidget):
             and self._current_feature == key.feature
             and self.registry.current_key is None
         ):
-            self.show_overview()
+            definition = self._definitions[key.feature]
+            if not (definition.requires_device and definition.show_close_action):
+                self.show_overview()
+            elif showing_session:
+                # 用户刚释放了此设备的会话。在线快照仍可刷新候选，须等用户重新选择后才创建页面。
+                self._active_device_id = ""
+                self._active_device_explicit = False
+                self._awaiting_device_choice = True
+                route = WorkspaceRoute(self.section_key, key.feature)
+                self._pending_route = route
+                self._refresh_pending_route_state()
+                self.route_changed.emit(route)
 
     def _show_disposing_session(
         self,

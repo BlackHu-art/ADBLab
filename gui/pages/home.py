@@ -8,13 +8,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QRegion
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
-    CardWidget,
     FlowLayout,
     FluentIcon,
     IconWidget,
@@ -22,7 +20,6 @@ from qfluentwidgets import (
     InfoLevel,
     PrimaryPushButton,
     PushButton,
-    ScrollArea,
     StrongBodyLabel,
 )
 
@@ -30,10 +27,19 @@ from gui.i18n import tr
 from gui.styles import BaseStyles, FontRole
 from gui.styles.fluent import apply_font_role, apply_label_role, use_smooth_scroll
 from gui.styles.icon_loader import DEVICE_ICON, cached_fluent_icon
-from gui.widgets.home_banner import HomeBanner
+from gui.styles.tokens import WORKSPACE_INSET
+from gui.widgets.home_banner import (
+    GALLERY_CARD_ICON_GAP,
+    GALLERY_CARD_ICON_SIZE,
+    GALLERY_CARD_MIN_HEIGHT,
+    GALLERY_CARD_SPACING,
+    BannerScrollArea,
+    HomeBanner,
+)
+from gui.widgets.material_card import MaterialCard
 
 
-class ActionCard(CardWidget):
+class ActionCard(MaterialCard):
     """由 Gallery ``SampleCard`` 改写的 ADBLab 快捷操作卡片。"""
 
     activated = Signal()
@@ -50,7 +56,7 @@ class ActionCard(CardWidget):
         self._callback = callback
         self._preferred_width = 300
         self.setMinimumWidth(0)
-        self.setMinimumHeight(92)
+        self.setMinimumHeight(GALLERY_CARD_MIN_HEIGHT)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -58,7 +64,7 @@ class ActionCard(CardWidget):
         self.setAccessibleDescription(content)
 
         icon_widget = IconWidget(cached_fluent_icon(icon), self)
-        icon_widget.setFixedSize(36, 36)
+        icon_widget.setFixedSize(GALLERY_CARD_ICON_SIZE, GALLERY_CARD_ICON_SIZE)
         title_label = StrongBodyLabel(title, self)
         content_label = CaptionLabel(content, self)
         self.title_label = title_label
@@ -77,7 +83,7 @@ class ActionCard(CardWidget):
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(18, 12, 12, 12)
-        layout.setSpacing(14)
+        layout.setSpacing(GALLERY_CARD_ICON_GAP)
         layout.addWidget(icon_widget)
         layout.addLayout(text_layout, 1)
         self.activated.connect(callback)
@@ -108,13 +114,13 @@ class ActionCard(CardWidget):
             max(label.fontMetrics().height(), label.heightForWidth(text_width))
             for label in (self.title_label, self.content_label)
         )
-        return max(92, text_height + 28)
+        return max(GALLERY_CARD_MIN_HEIGHT, text_height + 28)
 
     def sizeHint(self) -> QSize:
         return QSize(self._preferred_width, self.heightForWidth(self._preferred_width))
 
     def minimumSizeHint(self) -> QSize:
-        return QSize(0, 92)
+        return QSize(0, GALLERY_CARD_MIN_HEIGHT)
 
     def mouseReleaseEvent(self, event) -> None:
         super().mouseReleaseEvent(event)
@@ -130,6 +136,27 @@ class ActionCard(CardWidget):
         super().keyPressEvent(event)
 
 
+class _ActionCardFlowLayout(FlowLayout):
+    """按待排版宽度测量卡片，即使首页隐藏也能得到正确的横幅高度。"""
+
+    def card_grid(self, width: int) -> tuple[int, int]:
+        # FlowLayout 按 QRect 的含端点右边界换行，需要为最后一列预留一个像素。
+        available = max(1, width - 1)
+        spacing = self.horizontalSpacing()
+        columns = min(3, max(1, (available + spacing) // (300 + spacing)))
+        return columns, max(1, (available - (columns - 1) * spacing) // columns)
+
+    def heightForWidth(self, width: int) -> int:
+        columns, card_width = self.card_grid(width)
+        heights = []
+        for index in range(self.count()):
+            item = self.itemAt(index)
+            assert item is not None
+            heights.append(item.widget().heightForWidth(card_width))
+        rows = [max(heights[i:i + columns]) for i in range(0, len(heights), columns)]
+        return sum(rows) + max(0, len(rows) - 1) * self.verticalSpacing()
+
+
 class ActionCardView(QWidget):
     """参考 Gallery ``SampleCardView`` 的流式卡片分组。"""
 
@@ -139,13 +166,13 @@ class ActionCardView(QWidget):
         self.setMinimumWidth(0)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.title_label = StrongBodyLabel(title, self)
-        self.flow_layout = FlowLayout()
+        self.flow_layout = _ActionCardFlowLayout()
         self.flow_layout.setContentsMargins(0, 0, 0, 0)
-        self.flow_layout.setHorizontalSpacing(12)
-        self.flow_layout.setVerticalSpacing(12)
+        self.flow_layout.setHorizontalSpacing(GALLERY_CARD_SPACING)
+        self.flow_layout.setVerticalSpacing(GALLERY_CARD_SPACING)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(32, 0, 32, 0)
+        layout.setContentsMargins(WORKSPACE_INSET, 0, WORKSPACE_INSET, 0)
         layout.setSpacing(12)
         layout.addWidget(self.title_label)
         layout.addLayout(self.flow_layout)
@@ -176,10 +203,7 @@ class ActionCardView(QWidget):
         if layout is None:
             return
         margins = layout.contentsMargins()
-        width = max(1, self.width() - margins.left() - margins.right() - 1)
-        spacing = self.flow_layout.horizontalSpacing()
-        columns = min(3, max(1, (width + spacing) // (300 + spacing)))
-        card_width = max(1, (width - (columns - 1) * spacing) // columns)
+        _, card_width = self.flow_layout.card_grid(self.width() - margins.left() - margins.right())
         for card in self._cards:
             card.set_preferred_width(card_width)
         self.flow_layout.invalidate()
@@ -195,7 +219,7 @@ class ActionCardView(QWidget):
         return card
 
 
-class DeviceContextCard(CardWidget):
+class DeviceContextCard(MaterialCard):
     """在首页和工作台持续展示当前操作设备。"""
 
     manageRequested = Signal()
@@ -359,13 +383,12 @@ class DeviceContextCard(CardWidget):
             self.manage_button.setMaximumWidth(16777215)
 
 
-class HomePage(ScrollArea):
+class HomePage(BannerScrollArea):
     """按参考 Gallery 首页组织的 ADBLab 入口页。"""
 
     def __init__(self, frame, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         use_smooth_scroll(self)
-        self._top_left_radius = 0
         self.setObjectName("homePage")
         self.setAccessibleName(tr("首页"))
         # Windows 原生滚动区在透明窗口上仍会绘制 Base 底色，须限定清除首页承载层。
@@ -387,7 +410,7 @@ class HomePage(ScrollArea):
         self.device_context.refreshRequested.connect(frame._request_device_refresh)
         context_host = QWidget(view)
         context_layout = QVBoxLayout(context_host)
-        context_layout.setContentsMargins(32, 0, 32, 0)
+        context_layout.setContentsMargins(WORKSPACE_INSET, 0, WORKSPACE_INSET, 0)
         context_layout.addWidget(self.device_context)
         context_host.setVisible(not hasattr(frame, "_global_device_bar"))
 
@@ -412,17 +435,10 @@ class HomePage(ScrollArea):
                 lambda: frame._open_workspace_feature("devices", "files"),
             ),
             (
-                "remote",
-                FluentIcon.PROJECTOR,
-                tr("远程控制"),
-                tr("屏幕镜像、按键和手势在同一页面操作"),
-                lambda: frame._open_workspace_feature("devices", "remote"),
-            ),
-            (
                 "logcat",
                 FluentIcon.SCROLL,
-                tr("实时 Logcat"),
-                tr("按设备查看实时 Android 日志"),
+                tr("实时日志"),
+                tr("查看 Android 和 iOS 设备的实时日志"),
                 lambda: frame._open_workspace_feature("system", "logcat"),
             ),
             (
@@ -448,12 +464,12 @@ class HomePage(ScrollArea):
         workspace = ActionCardView(tr("设备工作流"), view)
         workspace_layout = workspace.layout()
         assert workspace_layout is not None
-        workspace_layout.setContentsMargins(32, 0, 32, 0)
+        workspace_layout.setContentsMargins(WORKSPACE_INSET, 0, WORKSPACE_INSET, 0)
         for key, icon, title, content in (
             (
                 "devices",
                 DEVICE_ICON,
-                tr("设备概览"),
+                tr("设备列表"),
                 tr("查看连接状态，选择设备并打开工具"),
             ),
             ("apps", FluentIcon.CODE, tr("应用与诊断"), tr("应用包操作、Monkey 测试与诊断报告")),
@@ -477,32 +493,6 @@ class HomePage(ScrollArea):
         layout.addWidget(workspace)
 
         self.setWidget(view)
-
-    def set_top_left_radius(self, radius: int) -> None:
-        """把材质圆角固定在视口边界，避免滚动中的横幅或卡片覆盖主窗口圆角。"""
-
-        self._top_left_radius = max(0, radius)
-        self.banner.set_top_left_radius(self._top_left_radius)
-        self._update_viewport_mask()
-
-    def _update_viewport_mask(self) -> None:
-        viewport = self.viewport()
-        radius = min(self._top_left_radius, viewport.width() // 2, viewport.height() // 2)
-        if radius == 0:
-            viewport.clearMask()
-            return
-        # 只裁掉左上角圆弧之外的区域，其他三角及贴边滚动条仍占用完整视口。
-        # QWidget 只能二值裁剪；不能为抗锯齿直接去掉 mask，否则滚动内容会在
-        # 左上角覆盖云母背景。
-        corner = QRegion(QRect(0, 0, radius, radius))
-        circle = QRegion(QRect(0, 0, radius * 2, radius * 2), QRegion.RegionType.Ellipse)
-        viewport.setMask(QRegion(viewport.rect()).subtracted(corner.subtracted(circle)))
-
-    def viewportEvent(self, event: QEvent) -> bool:
-        result = super().viewportEvent(event)
-        if event.type() == QEvent.Type.Resize and hasattr(self, "_top_left_radius"):
-            self._update_viewport_mask()
-        return result
 
     def set_device_context(
         self,

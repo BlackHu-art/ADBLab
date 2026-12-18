@@ -13,6 +13,7 @@ from qfluentwidgets import SmoothScrollArea
 from gui.i18n import tr
 from gui.pages.workspace_features import WorkspaceFeatureHost, WorkspaceRoute
 from gui.styles.fluent import use_smooth_scroll
+from gui.styles.tokens import WORKSPACE_INSET
 
 
 class GalleryPage(QWidget):
@@ -49,7 +50,7 @@ class GalleryPage(QWidget):
             wrapper = QWidget(body)
             wrapper.setObjectName(f"{route_key}View")
             content_layout = QVBoxLayout(wrapper)
-            content_layout.setContentsMargins(32, 16, 32, 28)
+            content_layout.setContentsMargins(WORKSPACE_INSET, 8, WORKSPACE_INSET, 28)
             content_layout.setSpacing(20)
             content_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
             content.setParent(wrapper)
@@ -105,7 +106,7 @@ class WorkspaceSectionPage(QWidget):
         wrapper.setObjectName(f"{route_key}View")
         wrapper_layout = QVBoxLayout(wrapper)
         # 正文留白随页面滚动，外层滚动容器始终占满内容区。
-        wrapper_layout.setContentsMargins(32, 8, 32, 44)
+        wrapper_layout.setContentsMargins(WORKSPACE_INSET, 8, WORKSPACE_INSET, 44)
         wrapper_layout.setSpacing(18)
         wrapper_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         content.setParent(wrapper)
@@ -201,7 +202,9 @@ class WorkspaceAreaPage(QWidget):
             return False
         if self._feature_host is None:
             return route.feature == "overview"
-        return self._feature_host.has_feature(route.feature)
+        return self._feature_host.has_feature(route.feature) and self._feature_host.accepts_device(
+            self._feature_host.canonical_feature(route.feature), route.device_id,
+        )
 
     def open_route(self, route: WorkspaceRoute) -> bool:
         """选择目标路由；页面在后台时延迟到进入前台后再激活会话。"""
@@ -221,8 +224,7 @@ class WorkspaceAreaPage(QWidget):
                     and pending_route is not None
                     and self._stable_route(pending_route) == self._stable_route(route)
                 ):
-                    # 历史返回只携带稳定位置；同一路由仍在等待设备时，不能用
-                    # 这个无 payload 的恢复请求覆盖尚未实际消费的一次性参数。
+                    # 重新打开等待设备的同一路由时，保留尚未实际消费的一次性参数。
                     queued_route = pending_route
                 self._queued_route = queued_route
                 self._set_route_presentation(route)
@@ -262,10 +264,12 @@ class WorkspaceAreaPage(QWidget):
         self,
         selected_devices: list[str],
         connected_devices: list[str],
-        _discovery_state: str,
+        discovery_state: str,
     ) -> None:
         if self._feature_host is not None:
-            self._feature_host.set_device_context(selected_devices, connected_devices)
+            self._feature_host.set_device_context(
+                selected_devices, connected_devices, discovery_state,
+            )
 
     def _on_feature_route_changed(self, route: WorkspaceRoute) -> None:
         stable_route = self._stable_route(route)

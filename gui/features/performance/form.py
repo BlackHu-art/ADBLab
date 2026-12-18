@@ -39,7 +39,9 @@ from gui.dialogs.fluent_dialog import FluentMessageBox
 from gui.i18n import tr
 from gui.styles.fluent import apply_label_role, configure_button, use_smooth_scroll
 from gui.styles.icon_loader import get_fluent_icon, get_themed_icon
+from gui.styles.tokens import WORKSPACE_INSET
 from gui.styles.typography import FontRole
+from gui.widgets.collapsible_tools import ContentReveal
 from gui.widgets.content_section import ContentSection
 from gui.widgets.performance_progress import PerformanceProgress
 from gui.widgets.preset_spin_box import StrictIntComboBox, StrictIntLineEdit
@@ -429,7 +431,9 @@ class PerformanceLauncherForm:
         assert content_layout is not None
         margins = content_layout.contentsMargins()
         # 留白归内容所有，宿主滚动条可贴页面边缘；独立页面仍保留原滚动条通道。
-        content_layout.setContentsMargins(32, margins.top(), 32, margins.bottom() + 24)
+        content_layout.setContentsMargins(
+            WORKSPACE_INSET, margins.top(), WORKSPACE_INSET, margins.bottom() + 24,
+        )
         for section in content.findChildren(ContentSection):
             title_margins = section.headerLayout.contentsMargins()
             body_margins = section.viewLayout.contentsMargins()
@@ -606,7 +610,8 @@ class PerformanceLauncherForm:
         monkey.setObjectName("performanceMonkey")
         monkey_layout = QVBoxLayout(monkey)
         monkey_layout.setContentsMargins(0, 0, 0, 0)
-        monkey_layout.setSpacing(8)
+        # 开关下方留白归裁切内容所有，不能在外壳显隐时由父布局瞬间增删。
+        monkey_layout.setSpacing(0)
         layout.addWidget(target)
 
         self._frame.package_edit = LineEdit()
@@ -744,7 +749,10 @@ class PerformanceLauncherForm:
         monkey_layout.addWidget(self._frame.monkey_check)
         self._apply_hint(self._frame.monkey_check, tr(CONFIG_HINTS["monkey"]))
         self._frame._monkey_details = self._build_monkey_row()
-        monkey_layout.addWidget(self._frame._monkey_details)
+        self._frame._monkey_reveal = ContentReveal(
+            self._frame._monkey_details, self._frame.monkey_check, monkey,
+        )
+        monkey_layout.addWidget(self._frame._monkey_reveal)
         target.viewLayout.addWidget(self._frame._diagnostic_tools)
         target.viewLayout.addWidget(monkey)
         self._frame._configuration_sections = (target,)
@@ -755,7 +763,7 @@ class PerformanceLauncherForm:
         container = QWidget()
         container.setObjectName("performanceMonkeyOptions")
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(0, 8, 0, 0)
         layout.setSpacing(8)
         self._frame.monkey_throttle_input = StrictIntComboBox(
             1, 2_147_483_647, 500, presets=(100, 200, 300, 500, 1000, 2000)
@@ -882,9 +890,9 @@ class PerformanceLauncherForm:
         return widgets
 
     def _on_monkey_enabled_changed(self, checked: bool):
-        details = getattr(self._frame, "_monkey_details", None)
-        if details is not None:
-            details.setVisible(checked)
+        reveal = getattr(self._frame, "_monkey_reveal", None)
+        if reveal is not None:
+            reveal.set_expanded(checked)
         pending_invalid = {}
         for field in getattr(self._frame, "monkey_pct_combos", {}).values():
             editor = self._numeric_editor(field)

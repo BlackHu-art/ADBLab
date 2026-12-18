@@ -275,6 +275,10 @@ def test_selector_controls_only_show_focus_frame_for_keyboard(
             source if mode == "single" else None, close,
             single=mode == "single", close_scope="page" if mode == "page" else "session",
         )
+    # 按主窗路径提交用户勾选，后续恢复初始设备时才能重放真实的选择变化。
+    bar.selection_requested.connect(
+        lambda devices: bar.set_context(devices, ["demo-a", "demo-b"], "ready")
+    )
     bar.open_picker()
     window.activateWindow()
     picker = bar._picker
@@ -470,7 +474,7 @@ def test_expanded_rows_and_actions_follow_window_width_round_trip(
         ).x()
 
 
-def test_current_offline_session_keeps_only_nonselectable_close_row(selector, qt_application):
+def test_current_offline_session_shows_status_without_selection_or_close(selector, qt_application):
     window, bar, _body = selector
     source = ComboBox(window)
     source.addItem("demo-a", userData="demo-a")
@@ -485,12 +489,14 @@ def test_current_offline_session_keeps_only_nonselectable_close_row(selector, qt
     assert picker.device_list.count() == 2
     row = picker.device_list.itemWidget(picker.device_list.item(1))
     assert row.status_label.text() == "离线"
-    assert not row.check_box.isEnabled()
-    assert picker.close_button.parentWidget().parentWidget() is row
-    assert picker.close_button.isEnabled()
+    assert not row.check_box.isEnabled() and not row.check_box.isChecked()
+    assert not picker.close_button.isVisible()
     changed = QSignalSpy(bar.selection_requested)
+    closed = QSignalSpy(bar.close_session_requested)
     QTest.mouseClick(row, Qt.MouseButton.LeftButton)
+    picker.close_button.click()
     assert changed.count() == 0
+    assert closed.count() == 0
 
 
 def test_selection_lock_keeps_close_and_clear_available(selector, qt_application):
@@ -505,9 +511,9 @@ def test_selection_lock_keeps_close_and_clear_available(selector, qt_application
     qt_application.processEvents()
     picker = bar._picker
     row = picker.device_list.itemWidget(picker.device_list.item(0))
-    assert not row.check_box.isEnabled()
+    assert not row.check_box.isEnabled() and row.check_box.isChecked()
     assert picker.clear_button.isEnabled()
-    assert picker.close_button.isEnabled()
+    assert picker.close_button.isEnabled() and picker.close_button.isVisible()
     changed = QSignalSpy(bar.selection_requested)
     QTest.mouseClick(row, Qt.MouseButton.LeftButton)
     assert changed.count() == 0

@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -106,6 +107,7 @@ def test_gui_propagates_resolved_auto_platform_before_starting_children(
     monkeypatch.setattr(QtWidgets, "QApplication", Application)
     if entry == "self-check":
         monkeypatch.setattr(QtWidgets, "QWidget", child_boundary)
+    monkeypatch.setattr("utils.app_icon.load_app_icon", lambda accent: None)
     monkeypatch.setattr("PySide6.QtGui.QIcon", lambda _path: None)
     monkeypatch.setattr(settings_manager.AppSettings, "instance", lambda **_kwargs: {})
     monkeypatch.setattr(settings_manager, "_error_sink", None)
@@ -335,6 +337,7 @@ def test_packaging_check_reports_translation_catalog_loadability(
         (("resources/images/gallery_header.png",), "resource:resources/images/gallery_header.png"),
         (("resources/app-icon.png",), "resource:resources/app-icon.png"),
         (("resources/app-icon.png",), "image:startup-icon"),
+        (("resources/app-icons/mint.png",), "image:resources/app-icons/mint.png"),
         (
             ("resources/images/LICENSE.gallery.txt", "licenses/gallery/LICENSE.gallery.txt"),
             "resource:gallery-license",
@@ -373,12 +376,13 @@ def test_packaging_check_reports_missing_visual_resource(
     "mode", [
         "normal", "fluent-error", "phase-error", "exit-early", "exit-partial",
         "exit-history", "history-error", "writeback", "writeback-error", "exit-writeback",
+        "sigint-history", "sigint-ready",
     ],
 )
 def test_cold_gui_entry_paints_before_fluent_and_cleans_failed_startup(tmp_path, mode):
     """真实冷 Qt 入口验证首次绘制、失败退出和 CLI 以外的最早导入边界。"""
     script = r'''
-import json, sys, threading
+import json, signal, sys, threading
 from types import SimpleNamespace
 import main
 from PySide6.QtCore import QTimer, Signal
@@ -388,10 +392,16 @@ from gui.widgets import startup_splash
 mode = sys.argv[1]
 events = []
 splashes = []
+def interrupt_slot():
+    app = QApplication.instance()
+    QTimer.singleShot(2000, app, lambda: app.exit(99))
+    signal.raise_signal(signal.SIGINT)
+    events.append('slot-completed')
+
 class ObservedSplash(startup_splash.StartupSplash):
     diagnostic = Signal(str)
-    def __init__(self, parent=None):
-        super().__init__()
+    def __init__(self, parent=None, *, accent):
+        super().__init__(accent=accent)
         splashes.append(self)
         self.seen = False
         self.shutdown_count = 0
@@ -414,14 +424,17 @@ def fluent():
     if mode == 'fluent-error':
         raise RuntimeError('synthetic-fluent-error')
     load_fluent()
-    if mode in ('exit-history', 'history-error'):
+    if mode in ('exit-history', 'history-error', 'sigint-history'):
         from models.device_store import DeviceStore
         def history(stop):
             if mode == 'history-error':
                 raise OSError('synthetic history failure')
             events.append('history-entered')
             app = QApplication.instance()
-            QTimer.singleShot(0, app, lambda: app.exit(0))
+            if mode == 'sigint-history':
+                QTimer.singleShot(0, app, interrupt_slot)
+            else:
+                QTimer.singleShot(0, app, lambda: app.exit(0))
             assert stop.wait(3)
             events.append('history-stopped')
         DeviceStore.load = history
@@ -454,8 +467,27 @@ class Window(QWidget):
     def paintEvent(self, event):
         events.append('window-painted')
         super().paintEvent(event)
-        QTimer.singleShot(0, lambda: QApplication.instance().exit(27))
+        if mode != 'sigint-ready':
+            QTimer.singleShot(0, lambda: QApplication.instance().exit(27))
+    def closeEvent(self, event):
+        if mode == 'sigint-ready' and 'close-finished' not in events:
+            event.ignore()
+            events.append('close-started')
+            QTimer.singleShot(0, self, lambda: signal.raise_signal(signal.SIGINT))
+            def finish():
+                events.append('close-finished')
+                self.close()
+            QTimer.singleShot(10, self, finish)
+        else:
+            super().closeEvent(event)
 sys.modules['gui.main_frame'] = SimpleNamespace(MainFrame=Window)
+if mode == 'sigint-ready':
+    from gui import startup
+    class ObservedStartup(startup.StartupController):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.ready.connect(lambda window: QTimer.singleShot(0, window, interrupt_slot))
+    startup.StartupController = ObservedStartup
 if mode in ('writeback', 'writeback-error', 'exit-writeback'):
     from core.settings_manager import AppSettings
     original_save = AppSettings._save_atomic
@@ -485,6 +517,8 @@ except RuntimeError as error:
     assert str(error) == 'synthetic-' + mode
     code = 1
 assert len(splashes) == 1
+if mode.startswith('sigint-'):
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
 assert all(not splash.isVisible() for splash in splashes)
 assert splashes[0].shutdown_count == 1
 if mode in ('normal', 'history-error', 'writeback', 'writeback-error'):
@@ -502,6 +536,13 @@ elif mode == 'exit-early':
 elif mode == 'exit-history':
     assert code == 0 and 'window-painted' not in events
     assert events[-2:] == ['history-entered', 'history-stopped']
+elif mode == 'sigint-history':
+    assert code == 0 and 'window-painted' not in events
+    assert events[-3:] == ['history-entered', 'slot-completed', 'history-stopped']
+elif mode == 'sigint-ready':
+    assert code == 0 and events.count('close-started') == 1
+    assert events.index('slot-completed') < events.index('close-started')
+    assert events.index('close-started') < events.index('close-finished')
 elif mode == 'exit-writeback':
     assert code == 0 and 'window-painted' not in events
     assert events[-2:] == ['exit-requested', 'writeback-finished']
@@ -526,6 +567,8 @@ print(json.dumps({'code': code, 'events': events}))
         text=True, encoding="utf-8", timeout=20, check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+    if mode.startswith("sigint-"):
+        assert "KeyboardInterrupt" not in result.stderr
     payload = json.loads(result.stdout.splitlines()[-1])
     assert payload["events"][0] == "splash-painted"
     if mode in ("fluent-error", "phase-error"):
@@ -587,6 +630,9 @@ def test_gui_reads_scale_before_application_and_delivers_early_and_late_diagnost
         error = None
         is_settled = False
 
+        def handle_session_interrupts(self):
+            return nullcontext()
+
         def __init__(self, splash, parent=None):
             nonlocal startup
             startup = self
@@ -630,13 +676,15 @@ def test_gui_reads_scale_before_application_and_delivers_early_and_late_diagnost
         reload_from_settings=reload_fonts, set_accent_color=Mock(), switch_theme=Mock(),
     )
     monkeypatch.setattr("PySide6.QtWidgets.QApplication", FakeApplication)
+    monkeypatch.setattr("utils.app_icon.load_app_icon", lambda accent: None)
     monkeypatch.setattr("PySide6.QtGui.QIcon", Mock())
     monkeypatch.setattr(main, "setup_qt_search_paths", Mock())
     monkeypatch.setattr("models.device_store.DeviceStore.load", lambda _cancel: None)
     monkeypatch.setitem(sys.modules, "gui.startup", SimpleNamespace(StartupController=FakeStartup))
     splash = Mock()
 
-    def create_splash(*, parent):
+    def create_splash(*, parent, accent):
+        assert accent == "#0F6CBD"
         assert isinstance(parent, FakeApplication)
         return splash
 

@@ -48,9 +48,9 @@ def test_action_cards_fill_available_row_and_keep_wrapped_text_visible(
 
     first_row = [card for card in cards if card.y() == cards[0].y()]
     right_margin = view.width() - max(card.geometry().right() for card in first_row) - 1
-    assert 32 <= right_margin <= 36
-    assert all(card.geometry().left() >= 32 for card in cards)
-    assert all(card.geometry().right() < view.width() - 30 for card in cards)
+    assert 20 <= right_margin <= 24
+    assert all(card.geometry().left() >= 20 for card in cards)
+    assert all(card.geometry().right() < view.width() - 18 for card in cards)
     for card in cards:
         assert card.title_label.font().pointSize() == font_size
         for label in (card.title_label, card.content_label):
@@ -66,7 +66,8 @@ def test_action_card_font_change_preserves_identity_focus_and_activation(
     view = ActionCardView("常用工具")
     callback = Mock()
     card = view.add_card(FluentIcon.FOLDER, "文件管理", "浏览设备文件并传输内容", callback)
-    view.resize(420, 500)
+    # 收紧外距后预留足够窄的行宽，确保大字号下说明仍需换行。
+    view.resize(350, 500)
     view.show()
     card.setFocus()
     qt_application.processEvents()
@@ -166,4 +167,4 @@ def test_home_wide_layout_does_not_keep_empty_vertical_scroll_range(
     tools = page.tool_cards["app_mgr"].parentWidget()
     assert tools is not None and tools.isVisibleTo(page)
     assert page.banner.mapTo(page.viewport(), QPoint()).y() == 0
-    assert tools.mapTo(page.banner, QPoint()).y() == 24
+    assert tools.mapTo(page.banner, QPoint()).y() == 16

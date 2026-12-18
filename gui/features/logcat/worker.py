@@ -56,6 +56,10 @@ class LogcatBatch:
 
 
 class LogcatWorker(QThread):
+    normalize_filter = staticmethod(normalize_android_package)
+    INVALID_FILTER_MESSAGE = "包名格式无效，请输入有效包名后按 Enter"
+    USES_PID_PROBE = True
+    CONNECT_TIMEOUT: float | None = None
     BATCH_SIZE = 100
     BATCH_INTERVAL_SECONDS = 0.075
     MAX_INFLIGHT_BATCHES = 8
@@ -98,6 +102,7 @@ class LogcatWorker(QThread):
         self._reader_error: Exception | None = None
         self._inflight_batches = 0
         self._dropped_lines = 0
+        self._capture_connected = self.CONNECT_TIMEOUT is None
 
     def update_package(self, package: str) -> bool:
         """原子切换运行中的包过滤目标；非法包名保持原过滤目标不变。"""
@@ -105,9 +110,9 @@ class LogcatWorker(QThread):
         requested = package.strip()
         if requested:
             try:
-                requested = normalize_android_package(requested)
+                requested = self.normalize_filter(requested)
             except ValueError:
-                self.status_changed.emit("包名格式无效，请输入有效包名后按 Enter")
+                self.status_changed.emit(self.INVALID_FILTER_MESSAGE)
                 return False
         with self._package_lock:
             self.package = requested
@@ -322,6 +327,9 @@ class LogcatWorker(QThread):
             return None
         return text, level, pid
 
+    def _capture_command(self) -> list[str]:
+        return ["adb", "-s", self.device_ip, "logcat", "-T", "1", "-v", "threadtime"]
+
     def run(self):
         termination = None
         batch: list[tuple[str, str, int]] = []
@@ -330,7 +338,6 @@ class LogcatWorker(QThread):
         started_helpers: list[threading.Thread] = []
         raw_lines: Queue[tuple[int, str]] = Queue(maxsize=self.RAW_QUEUE_SIZE)
         reader_done = threading.Event()
-        cmd = ["adb", "-s", self.device_ip, "logcat", "-T", "1", "-v", "threadtime"]
         try:
             if self._stop_event.is_set():
                 termination = LogcatTermination(LogcatTerminationKind.CANCELLED)
@@ -338,13 +345,13 @@ class LogcatWorker(QThread):
             package, _generation, _pids = self._package_snapshot()
             if package:
                 try:
-                    normalized = normalize_android_package(package)
+                    normalized = self.normalize_filter(package)
                 except ValueError:
                     termination = LogcatTermination(
                         LogcatTerminationKind.START_FAILED,
                         error_type="InvalidPackage",
                     )
-                    self.status_changed.emit("包名格式无效，请输入有效包名后按 Enter")
+                    self.status_changed.emit(self.INVALID_FILTER_MESSAGE)
                     return
                 with self._package_lock:
                     if self.package == package:
@@ -355,13 +362,14 @@ class LogcatWorker(QThread):
                 return
             self._proc = self._process_runner.start(
                 self._process_key,
-                cmd,
+                self._capture_command(),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
                 bufsize=1,
                 encoding="utf-8",
                 errors="ignore",
+                native_tool=True,
             )
             # 取消早于句柄登记时，由启动线程收口晚到进程；监督仍持有本 worker。
             if self._stop_event.is_set():
@@ -373,27 +381,31 @@ class LogcatWorker(QThread):
             assert stdout is not None  # stdout=PIPE 时输出句柄非空
 
             package, generation, _pids = self._package_snapshot()
-            if package:
+            if package and self.USES_PID_PROBE:
                 # 在 reader 开始消费前先取得初始 PID，避免启动瞬间把目标日志当作未知进程丢弃。
                 self._refresh_filter_pids(package, generation)
-            else:
+            elif self._capture_connected:
                 self.status_changed.emit("正在采集")
             self._reader_thread = threading.Thread(
                 target=self._read_stdout,
                 args=(stdout, raw_lines, reader_done),
                 name=f"live-logcat-reader-{id(self)}",
             )
-            self._pid_thread = threading.Thread(
-                target=self._refresh_package_loop,
-                name=f"live-logcat-pid-{id(self)}",
-            )
             self._reader_thread.start()
             started_helpers.append(self._reader_thread)
-            self._pid_thread.start()
-            started_helpers.append(self._pid_thread)
+            if self.USES_PID_PROBE:
+                self._pid_thread = threading.Thread(
+                    target=self._refresh_package_loop,
+                    name=f"live-logcat-pid-{id(self)}",
+                )
+                self._pid_thread.start()
+                started_helpers.append(self._pid_thread)
 
+            connect_deadline = time.monotonic() + (self.CONNECT_TIMEOUT or 0)
             while not self._stop_event.is_set():
                 now = time.monotonic()
+                if not self._capture_connected and now >= connect_deadline:
+                    raise TimeoutError
                 if batch_started_at is not None and (
                     now - batch_started_at >= self.BATCH_INTERVAL_SECONDS
                 ):
@@ -441,7 +453,8 @@ class LogcatWorker(QThread):
                 termination = LogcatTermination(LogcatTerminationKind.CANCELLED)
             else:
                 termination = LogcatTermination(
-                    LogcatTerminationKind.UNEXPECTED_EXIT,
+                    LogcatTerminationKind.UNEXPECTED_EXIT if self._capture_connected
+                    else LogcatTerminationKind.START_FAILED,
                     exit_code=self._proc.poll(),
                 )
         except Exception as exc:
@@ -451,7 +464,7 @@ class LogcatWorker(QThread):
                     if self._stop_event.is_set()
                     else (
                         LogcatTerminationKind.START_FAILED
-                        if self._proc is None
+                        if self._proc is None or not self._capture_connected
                         else LogcatTerminationKind.UNEXPECTED_EXIT
                     )
                 ),
@@ -478,6 +491,9 @@ class LogcatWorker(QThread):
                     process_exited = False
                 if process_exited:
                     self._process_runner.stop(self._process_key, timeout=0)
+                elif termination.kind is LogcatTerminationKind.START_FAILED:
+                    # 部分 USB 工具握手失败后仍等待重连；关闭管道前先回收占住读取端的进程。
+                    self._process_runner.stop(self._process_key, timeout=1)
                 else:
                     self._process_runner.request_stop(self._process_key)
                 if self._proc and self._proc.stdout:

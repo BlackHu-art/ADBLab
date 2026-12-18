@@ -151,12 +151,13 @@ def test_scrollbar_hover_expands_from_actual_track_hit(qt_application, monkeypat
     )
     bar = scroll.scrollDelagate.vScrollBar
     assert QTest.qWaitForWindowExposed(window)
-    QTest.mouseMove(window, QPoint(400, 300))
+    QTest.mouseMove(window.windowHandle(), QPoint(400, 300))
     hit, point = _hit(window, bar, QPoint(bar.width() - 2, bar.height() // 2))
     assert hit is bar or bar.isAncestorOf(hit)
     if qt_application.platformName() == "windows":
         assert QApplication.widgetAt(hit.mapToGlobal(point)) is hit
-    QTest.mouseMove(hit, point)
+    # 从窗口分派真实命中，避免 Cocoa 上控件级模拟移动没有发送 Enter。
+    QTest.mouseMove(window.windowHandle(), hit.mapTo(window, point))
     elapsed = QElapsedTimer()
     elapsed.start()
     while bar.handle.width() <= 3 and elapsed.elapsed() < 800:

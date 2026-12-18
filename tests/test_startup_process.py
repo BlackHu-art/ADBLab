@@ -1,10 +1,12 @@
 """启动显示进程独立绘制，并在异常、取消与退出时释放全部资源。"""
 
 import json
+import os
 import subprocess
 import sys
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 from PySide6.QtCore import QElapsedTimer, QProcess
@@ -36,6 +38,8 @@ def worker_probe(tmp_path, monkeypatch):
         "import json, sys, time\n"
         f"sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r})\n"
         "from gui.widgets import startup_splash\n"
+        "from PySide6.QtCore import QTimer\n"
+        "import hashlib\n"
         f"trace = {str(trace)!r}\n"
         "def record(**values):\n"
         "    with open(trace, 'a', encoding='utf-8') as output:\n"
@@ -44,10 +48,11 @@ def worker_probe(tmp_path, monkeypatch):
         "    def paintEvent(self, event):\n"
         "        super().paintEvent(event)\n"
         "        record(kind='paint', progress=self._progress,\n"
-        "               active=self._animation.isActive())\n"
+        "               active=any(t.isActive() for t in self.findChildren(QTimer)),\n"
+        "               image=hashlib.sha256(self._source.constBits()).hexdigest())\n"
         "    def set_progress(self, value, *, animate=True):\n"
         "        super().set_progress(value, animate=animate)\n"
-        "        record(kind='progress', value=value, animate=animate)\n"
+        "        record(kind='progress', progress=self._progress)\n"
         "startup_splash.StartupSplash = ProbeSplash\n"
         "from gui.startup_worker import run_startup_splash\n"
         "raise SystemExit(run_startup_splash(sys.argv[1]))\n",
@@ -60,10 +65,10 @@ def worker_probe(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def splash(qt_application):
+def splash(qt_application, request):
     from gui.startup_process import StartupSplashProcess
 
-    proxy = StartupSplashProcess()
+    proxy = StartupSplashProcess(accent=getattr(request, "param", ""))
     yield proxy
     proxy.shutdown()
     proxy.deleteLater()
@@ -105,29 +110,121 @@ def test_source_cli_worker_starts_and_finishes_without_user_data(splash, tmp_pat
     assert not list(tmp_path.rglob("app_settings.json"))
 
 
-@pytest.mark.parametrize("animate", [False, True], ids=["static", "animated"])
-def test_worker_respects_initial_animation_while_parent_cannot_read_ready(
-    worker_probe, splash, monkeypatch, animate,
+@pytest.mark.skipif(
+    sys.platform != "darwin" or os.environ.get("QT_QPA_PLATFORM") != "cocoa",
+    reason="macOS Dock 身份需显式 cocoa 验收，其余平台验证隔离和启动生命周期",
+)
+@pytest.mark.parametrize("worker_qpa", ["cocoa", "missing;cocoa"])
+def test_macos_splash_worker_is_accessory_without_changing_parent_policy(
+    splash, monkeypatch, worker_qpa,
 ):
-    # 父代理必须覆盖继承的启动偏好；ready 尚未读取时不能靠后续消息纠正首帧。
-    monkeypatch.setenv("ADBLAB_STARTUP_ANIMATE", "1" if not animate else "0")
+    """启动辅助窗可正常绘制和退出，但不能注册为第二个普通 Dock 应用。"""
+    import AppKit
+    import Quartz
+
+    parent_policy = AppKit.NSApplication.sharedApplication().activationPolicy()
+    monkeypatch.setenv("QT_QPA_PLATFORM", worker_qpa)
+    painted, diagnostics = [], []
+    splash.first_painted.connect(lambda: painted.append(True))
+    splash.diagnostic.connect(diagnostics.append)
+    splash.show()
+    _wait_until(lambda: bool(painted))
+    process = splash.findChild(QProcess)
+    assert diagnostics[:3] == ["launch", "connected", "ready"]
+    assert process.state() == QProcess.ProcessState.Running
+    child = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(
+        process.processId(),
+    )
+    assert child is not None
+    assert child.activationPolicy() == AppKit.NSApplicationActivationPolicyAccessory
+    # Qt 的 applicationDidFinishLaunching 也可能改变策略，跨过该轮事件循环再核验。
+    QTest.qWait(150)
+    splash.set_progress(80, animate=False)
+    assert child.activationPolicy() == AppKit.NSApplicationActivationPolicyAccessory
+    windows = Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, 0) or ()
+    assert any(window.get("kCGWindowOwnerPID") == process.processId() for window in windows)
+    assert AppKit.NSApplication.sharedApplication().activationPolicy() == parent_policy
+    splash.finish()
+    _wait_until(lambda: process.state() == QProcess.ProcessState.NotRunning)
+    assert process.exitCode() == 0
+    assert process.exitStatus() == QProcess.ExitStatus.NormalExit
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="仅 Unix 本地 socket 受临时目录路径长度限制")
+def test_worker_starts_with_macos_length_temporary_directory(splash, monkeypatch):
+    from PySide6.QtCore import QDir
+
+    # macOS 默认临时目录长 56 字节；Qt 用户权限监听还会占用额外路径空间。
+    with TemporaryDirectory(prefix="adblab-", dir="/tmp") as directory:
+        root = Path(directory).resolve()
+        temporary = root / ("t" * (56 - len(str(root).encode()) - 1))
+        temporary.mkdir()
+        monkeypatch.setenv("TMPDIR", str(temporary))
+        assert len(QDir.tempPath().encode()) == 56
+        painted, diagnostics = [], []
+        splash.first_painted.connect(lambda: painted.append(True))
+        splash.diagnostic.connect(diagnostics.append)
+        try:
+            splash.show()
+            _wait_until(lambda: bool(painted))
+            assert diagnostics[:3] == ["launch", "connected", "ready"]
+            assert not any(record.startswith("fallback") for record in diagnostics)
+            splash.finish()
+            process = splash.findChild(QProcess)
+            _wait_until(lambda: process.state() == QProcess.ProcessState.NotRunning)
+            assert process.exitCode() == 0
+            assert process.exitStatus() == QProcess.ExitStatus.NormalExit
+            assert not list(temporary.iterdir())
+        finally:
+            splash.shutdown()
+
+
+def test_listen_failure_reports_error_and_falls_back(splash, monkeypatch):
+    from PySide6.QtNetwork import QAbstractSocket, QLocalServer
+
+    server = splash.findChild(QLocalServer)
+    monkeypatch.setattr(server, "listen", lambda _name: False)
+    monkeypatch.setattr(
+        server, "serverError", lambda: QAbstractSocket.SocketError.SocketAccessError,
+    )
+    painted, diagnostics = [], []
+    splash.first_painted.connect(lambda: painted.append(True))
+    splash.diagnostic.connect(diagnostics.append)
+    splash.show()
+    _wait_until(lambda: bool(painted))
+    assert diagnostics == ["fallback listen-failed error=SocketAccessError"]
+    assert splash.findChild(QProcess).state() == QProcess.ProcessState.NotRunning
+
+
+@pytest.mark.parametrize("splash,expected_path", [
+    ("#007F72", "resources/app-icons/mint.png"),
+    ("#C94A1B", "resources/app-icons/sunset.png"),
+    ("#123456", "resources/app-icon.png"),
+], indirect=["splash"])
+def test_worker_uses_selected_static_icon_before_parent_reads_ready(
+    worker_probe, splash, monkeypatch, expected_path,
+):
+    import hashlib
+
+    from PySide6.QtGui import QImage
+
+    from utils.resource_path import resource_path
+
+    monkeypatch.setenv("ADBLAB_STARTUP_ACCENT", "#7742D6")
     painted = []
     splash.first_painted.connect(lambda: painted.append(True))
-    splash.set_progress(0, animate=animate)
     splash.show()
     deadline = time.monotonic() + 5
     while not any(row["kind"] == "paint" for row in _records(worker_probe)):
         assert time.monotonic() < deadline, _records(worker_probe)
         time.sleep(.01)
-    # 不泵送父 Qt 事件，保留真实子进程自己的连接、首帧与等待动画。
-    time.sleep(.45)
+    # 父进程暂未处理 ready，第一帧也必须与所选图标完全一致。
+    time.sleep(.15)
     frames = [row for row in _records(worker_probe) if row["kind"] == "paint"]
+    expected = QImage(resource_path(expected_path))
+    assert {row["image"] for row in frames} == {hashlib.sha256(expected.constBits()).hexdigest()}
     assert not painted
-    assert all(row["progress"] == 0 for row in frames)
-    if animate:
-        assert sum(row["active"] for row in frames) >= 8
-    else:
-        assert not any(row["active"] for row in frames)
+    assert all(row["progress"] == 0 and not row["active"] for row in frames)
     _wait_until(lambda: bool(painted))
 
 
@@ -158,52 +255,22 @@ def test_parent_reports_launch_connection_and_ready_milestones(worker_probe, spl
     _wait_until(lambda: splash.findChild(QProcess).state() == QProcess.ProcessState.NotRunning)
 
 
-def test_worker_keeps_painting_while_parent_gui_is_blocked(worker_probe, splash):
+@pytest.mark.parametrize("progress", [0, 40, 80])
+def test_worker_keeps_static_frame_while_parent_gui_is_blocked(worker_probe, splash, progress):
     painted = []
     splash.first_painted.connect(lambda: painted.append(True))
     splash.show()
     _wait_until(lambda: bool(painted))
-    splash.set_progress(80)
-    started = time.perf_counter()
-    # 明确模拟启动中的不可切分 GUI 构造，期间不泵送父进程 Qt 事件。
-    while time.perf_counter() - started < .55:
-        sum(range(500))
-    ended = time.perf_counter()
-    frames = [
-        row for row in _records(worker_probe)
-        if row["kind"] == "paint" and started < row["time"] < ended
-        and 0 < row["progress"] < 80
-    ]
-    assert len(frames) >= 12
-    assert len({row["progress"] for row in frames}) >= 12
-    assert frames[-1]["time"] - frames[0]["time"] >= .3
-
-
-@pytest.mark.parametrize("progress", [0, 40])
-def test_worker_keeps_waiting_animation_while_parent_has_no_new_progress(
-    worker_probe, splash, progress,
-):
-    painted = []
-    splash.first_painted.connect(lambda: painted.append(True))
-    splash.show()
-    _wait_until(lambda: bool(painted))
-    if progress:
-        splash.set_progress(progress)
-        _wait_until(lambda: any(
-            row.get("progress") == progress for row in _records(worker_probe)
-        ))
-    started = time.perf_counter()
-    # 首阶段导入或后续构建占用父 GUI，子进程不能依赖下一笔进度才继续绘制。
-    while time.perf_counter() - started < .55:
-        sum(range(500))
-    ended = time.perf_counter()
-    frames = [
-        row for row in _records(worker_probe)
-        if row["kind"] == "paint" and started < row["time"] < ended
-    ]
-    assert len(frames) >= 12
-    assert all(row["progress"] == progress for row in frames)
-    assert frames[-1]["time"] - frames[0]["time"] >= .3
+    splash.set_progress(progress)
+    _wait_until(lambda: any(
+        row["kind"] == "progress" and row["progress"] == progress for row in _records(worker_probe)
+    ))
+    before = [row for row in _records(worker_probe) if row["kind"] == "paint"]
+    time.sleep(.25)
+    assert splash.findChild(QProcess).state() == QProcess.ProcessState.Running
+    frames = [row for row in _records(worker_probe) if row["kind"] == "paint"]
+    assert frames == before
+    assert frames and not any(row["active"] for row in frames)
 
 
 @pytest.mark.parametrize("show_first", [False, True])
@@ -243,7 +310,8 @@ def test_worker_start_failure_falls_back_and_preserves_progress(splash, monkeypa
     assert len(cancelled) == 1
 
 
-def test_worker_fallback_keeps_waiting_visible_before_first_progress(splash, monkeypatch):
+@pytest.mark.parametrize("splash", ["#7742D6"], indirect=True)
+def test_worker_fallback_keeps_selected_static_icon(splash, monkeypatch):
     from gui import startup_process
     from gui.widgets.startup_splash import StartupSplash
 
@@ -264,7 +332,12 @@ def test_worker_fallback_keeps_waiting_visible_before_first_progress(splash, mon
         frames.append(bytes(image.constBits()))
         assert fallback._progress == 0
         QTest.qWait(35)
-    assert len(set(frames)) >= 4
+    from PySide6.QtGui import QImage
+
+    from utils.resource_path import resource_path
+
+    assert fallback._source == QImage(resource_path("resources/app-icons/violet.png"))
+    assert len(set(frames)) == 1
     assert painted == [True]
 
 
@@ -332,8 +405,8 @@ def _cancel_worker_after_first_frame(trace):
         "class ProbeSplash(startup_splash.StartupSplash):\n",
         "from PySide6.QtCore import QTimer\n"
         "class ProbeSplash(startup_splash.StartupSplash):\n"
-        "    def __init__(self):\n"
-        "        super().__init__()\n"
+        "    def __init__(self, **kwargs):\n"
+        "        super().__init__(**kwargs)\n"
         "        self.first_painted.connect(lambda: QTimer.singleShot(80, self.close))\n",
     )
     helper.write_text(source, encoding="utf-8")

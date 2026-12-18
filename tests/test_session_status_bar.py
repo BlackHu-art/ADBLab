@@ -54,7 +54,7 @@ def session_bar(qt_application):
     return window, bar, combo, close, badge
 
 
-def test_session_status_updates_without_changing_device_or_close_controls(session_bar):
+def test_session_status_updates_close_visibility_without_switching_devices(session_bar):
     _window, bar, combo, close, badge = session_bar
     switched = QSignalSpy(bar.session_requested)
     badge_owner = badge.parentWidget()
@@ -76,6 +76,12 @@ def test_session_status_updates_without_changing_device_or_close_controls(sessio
         ("正在关闭", InfoLevel.WARNING, "后台资源释放后自动恢复操作"),
         ("正在关闭", InfoLevel.INFOAMTION, "仍在等待资源释放"),
     ):
+        selected = text == "正在关闭"
+        if text == "离线":
+            bar.set_context([], ["demo-b"], "ready")
+        else:
+            bar.set_context(["demo-a"] if selected else [], ["demo-a", "demo-b"], "ready")
+        close.setEnabled(not selected)
         badge.setText(text)
         badge.setLevel(level)
         badge.setToolTip(description)
@@ -86,17 +92,20 @@ def test_session_status_updates_without_changing_device_or_close_controls(sessio
         assert bar.session_hint.toolTip() == description
         assert bar.session_hint.accessibleDescription() == description
         assert bar.session_hint.isHidden()
-        for control in (bar.session_combo, picker.close_button):
+        assert picker.close_button.isVisible() == selected
+        controls = (bar.session_combo, picker.close_button) if selected else (bar.session_combo,)
+        for control in controls:
             assert text in control.accessibleDescription()
             assert description in control.accessibleDescription()
             assert text in control.toolTip()
             assert description in control.toolTip()
         assert bar.session_combo.currentData() == "demo-a"
-        assert picker.close_button.accessibleName() == "关闭应用管理"
+        if selected:
+            assert not picker.close_button.isEnabled()
     assert switched.count() == 0
 
 
-def test_session_status_visibility_and_route_clear_do_not_leave_stale_text(session_bar):
+def test_session_status_clear_keeps_open_picker_free_of_stale_actions(session_bar):
     _window, bar, combo, close, badge = session_bar
     bar.set_session_context(None, None, badge)
     bar.open_picker()
@@ -116,14 +125,13 @@ def test_session_status_visibility_and_route_clear_do_not_leave_stale_text(sessi
     assert bar._picker.close_button.isVisible()
     picker = bar._picker
     bar.set_session_context(None, None)
-    assert not bar.is_selector_expanded
+    assert bar.is_selector_expanded
     assert bar._picker is picker
     assert bar.session_hint.text() == ""
     assert bar.session_hint.toolTip() == ""
     assert bar.session_hint.accessibleDescription() == ""
     assert bar.session_combo.accessibleDescription() == ""
     assert bar.session_combo.toolTip() == ""
-    bar.open_picker()
     assert not bar._picker.close_button.isVisible()
     assert bar._picker.close_button.accessibleDescription() == ""
 
@@ -168,7 +176,7 @@ def test_device_selection_preserves_bar_rows(
         bar.open_picker()
         picker = bar._picker
         wait_for_stable_geometry(qt_application, (picker, picker.close_button))
-        if close_text is not None:
+        if selected and close_text is not None:
             assert picker.close_button.isVisible()
             _assert_close_action_fits(picker)
             assert status in picker.close_button.accessibleDescription()
@@ -212,13 +220,12 @@ def test_long_session_name_does_not_force_a_second_row(session_bar, qt_applicati
         bar.open_picker()
         picker = bar._picker
         wait_for_stable_geometry(qt_application, (picker, picker.close_button))
-        assert picker.close_button.isVisible()
-        _assert_close_action_fits(picker)
+        assert not picker.close_button.isVisible()
         bar.dismiss_popups()
 
 
 @pytest.mark.parametrize("width,font_size", [(452, 12), (452, 22), (1120, 22)])
-@pytest.mark.parametrize("status", ["等待选择设备", "未选为操作目标"])
+@pytest.mark.parametrize("status", ["在线", "等待选择设备", "未选为操作目标"])
 def test_session_status_and_actions_fit_after_width_and_font_changes(
     session_bar, qt_application, monkeypatch, width, font_size, status
 ):
@@ -230,6 +237,7 @@ def test_session_status_and_actions_fit_after_width_and_font_changes(
         classmethod(lambda _cls, _role, size=None: QFont("Microsoft YaHei", size or font_size)),
     )
     badge.setText(status)
+    bar.set_context(["demo-a"] if status == "在线" else [], ["demo-a", "demo-b"], "ready")
     bar._apply_fonts()
     bar.set_session_context(combo, close, badge)
     window.resize(width, 680)
@@ -244,13 +252,14 @@ def test_session_status_and_actions_fit_after_width_and_font_changes(
     bar.open_picker()
     picker = bar._picker
     wait_for_stable_geometry(qt_application, (picker, picker.close_button))
-    assert picker.close_button.isVisible()
-    _assert_close_action_fits(picker)
-    assert picker.close_button.height() >= picker.close_button.fontMetrics().height()
+    assert picker.close_button.isVisible() == (status == "在线")
+    if status == "在线":
+        _assert_close_action_fits(picker)
+        assert picker.close_button.height() >= picker.close_button.fontMetrics().height()
+        assert status in picker.close_button.accessibleDescription()
+        assert "关闭应用管理" in picker.close_button.accessibleName()
     assert status in bar.session_combo.accessibleDescription()
     assert status in bar.accessibleDescription()
-    assert status in picker.close_button.accessibleDescription()
-    assert "关闭应用管理" in picker.close_button.accessibleName()
 
 
 def test_external_controls_keep_host_badge_owned_and_project_online_changes(qt_application):
@@ -301,6 +310,7 @@ def test_closing_session_projects_resource_wait_instead_of_operation_permission(
     bar.resize(960, 200)
     bar.show()
     expected = "后台资源仍在退出。完成后可重新打开此功能，不会复用正在关闭的页面。"
+    bar.set_context(["demo-a"], ["demo-a"], "ready")
     host.close_current_session()
     assert before_dispose == [(expected, expected)]
     for reopen in (False, True):
@@ -349,16 +359,21 @@ def test_closing_projection_survives_target_and_connection_changes(qt_applicatio
     host.close_current_session()
     expected = "后台资源仍在退出。完成后可重新打开此功能，不会复用正在关闭的页面。"
 
-    def assert_closing():
+    def assert_closing(*, selected=True):
         assert host.stack.currentWidget() is host.closing_page
         assert host.registry.is_disposing(key)
         assert not host.close_session_button.isEnabled()
         if not bar.is_selector_expanded:
             bar.open_picker()
-        assert not bar._picker.close_button.isEnabled()
-        assert bar._picker.close_button.accessibleName() == "正在关闭"
+        assert bar._picker.close_button.isVisible() == selected
+        if selected:
+            assert not bar._picker.close_button.isEnabled()
+            assert bar._picker.close_button.accessibleName() == "正在关闭"
         assert host.session_badge.text() == "正在关闭"
-        for control in (bar.session_combo, bar._picker.close_button):
+        controls = [bar.session_combo]
+        if selected:
+            controls.append(bar._picker.close_button)
+        for control in controls:
             assert "正在关闭" in control.toolTip()
             assert expected in control.accessibleDescription()
             assert "当前设备可执行操作" not in control.accessibleDescription()
@@ -368,12 +383,13 @@ def test_closing_projection_survives_target_and_connection_changes(qt_applicatio
         bar.session_target.click()
         assert bar.session_target.isChecked() is checked
         assert bar.session_target.isEnabled()
-        assert tuple(host._selected_devices) == (("demo-a",) if checked else ())
-        assert_closing()
+        selected = host.device_context(host.current_feature).selected_devices
+        assert selected == (("demo-a",) if checked else ())
+        assert_closing(selected=checked)
     connected = []
     select_targets([])
     assert not bar.session_target.isEnabled()
-    assert_closing()
+    assert_closing(selected=False)
     connected = ["demo-a", "demo-b"]
     select_targets(["demo-a"])
     assert bar.session_target.isEnabled()

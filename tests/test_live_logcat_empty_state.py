@@ -58,11 +58,12 @@ def _report_stop(page, disposition):
     ))
 
 
-def test_initial_hint_explains_ready_state_and_keeps_separate_capture_actions(logcat_page):
+def test_initial_hint_explains_ready_state_and_uses_single_capture_button(logcat_page):
     page = logcat_page
-    assert page.start_btn is not page.stop_btn
+    assert page.start_btn.action() is page.capture_action
+    assert not hasattr(page, "stop_btn")
     assert page.start_btn.text() == page.start_action.text() == "开始"
-    assert page.stop_btn.text() == page.stop_action.text() == "停止"
+    assert page.stop_action.text() == "停止"
     assert page.start_action.isEnabled()
     assert not page.stop_action.isEnabled()
     assert page.output.document().isEmpty()
@@ -72,7 +73,9 @@ def test_initial_hint_explains_ready_state_and_keeps_separate_capture_actions(lo
 
 def test_starting_hint_keeps_stop_available_before_first_worker_message(logcat_page):
     page = logcat_page
-    page._start()
+    page.start_btn.click()
+    assert page.start_btn.accessibleName() == "停止采集"
+    assert page.start_btn.text() == "停止"
     assert not page.start_action.isEnabled()
     assert page.stop_action.isEnabled()
     assert page.output.document().isEmpty()

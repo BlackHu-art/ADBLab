@@ -27,7 +27,7 @@ def selector_frame(request, monkeypatch):
 
 
 @pytest.mark.parametrize("route,feature", [
-    ("devices", "remote"), ("apps", "overview"), ("system", "overview"),
+    ("devices", "files"), ("apps", "overview"), ("system", "overview"),
 ])
 def test_selector_defers_workspace_planning_until_transition_finishes(
     selector_frame, qt_application, monkeypatch, route, feature,
@@ -36,7 +36,7 @@ def test_selector_defers_workspace_planning_until_transition_finishes(
     frame._open_workspace_feature(route, feature)
     coordinator = frame.left_panel._responsive_coordinator
     wait_until(qt_application, lambda: (
-        frame.stackedWidget.view._ani.state() == QAbstractAnimation.State.Stopped
+        frame._page_transition.animation.state() == QAbstractAnimation.State.Stopped
         and coordinator.diagnostics.stable
     ))
     collect = Mock(wraps=coordinator._collect_candidates)
@@ -82,11 +82,11 @@ def test_viewport_height_only_resize_skips_horizontal_geometry_probe(
 ):
     frame = selector_frame
     panel = frame.left_panel
-    frame._open_workspace_feature("devices", "remote")
+    frame._open_workspace_feature("devices", "overview")
     wait_until(qt_application, lambda: panel._responsive_coordinator.diagnostics.stable)
     probe = Mock(return_value=True)
     monkeypatch.setattr(panel.remote_panel, "responsive_geometry_is_applied", probe)
-    viewport = panel._tab_scroll_areas[2].viewport()
+    viewport = frame._device_scroll_area.viewport()
     size = viewport.size()
     QCoreApplication.sendEvent(viewport, QResizeEvent(
         QSize(size.width(), size.height() - 20), size,
@@ -102,11 +102,11 @@ def test_transition_applies_final_width_font_and_theme_after_resume(
     selector_frame, qt_application, monkeypatch,
 ):
     frame = selector_frame
-    frame._open_workspace_feature("devices", "remote")
+    frame._open_workspace_feature("apps", "overview")
     panel = frame.left_panel
     coordinator = panel._responsive_coordinator
     wait_until(qt_application, lambda: (
-        frame.stackedWidget.view._ani.state() == QAbstractAnimation.State.Stopped
+        frame._page_transition.animation.state() == QAbstractAnimation.State.Stopped
         and coordinator.diagnostics.stable
     ))
     collect = Mock(wraps=coordinator._collect_candidates)
@@ -127,7 +127,7 @@ def test_transition_applies_final_width_font_and_theme_after_resume(
     bar._selector_animation.setCurrentTime(bar._selector_animation.duration())
     wait_until(qt_application, lambda: coordinator.diagnostics.stable)
     assert collect.call_count > 0
-    assert panel.remote_panel.responsive_geometry_is_applied()
+    assert panel.app_panel.responsive_geometry_is_applied()
     assert bar.targets_button.font().pointSize() == 22
     assert coordinator.diagnostics.fallback_reason is None
 
@@ -136,7 +136,7 @@ def test_shutdown_finishes_selector_before_stopping_layout_timers(
     selector_frame, qt_application,
 ):
     frame = selector_frame
-    frame._open_workspace_feature("devices", "remote")
+    frame._open_workspace_feature("apps", "overview")
     panel = frame.left_panel
     wait_until(qt_application, lambda: panel._responsive_coordinator.diagnostics.stable)
     bar = frame._global_device_bar

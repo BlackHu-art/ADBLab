@@ -25,7 +25,7 @@ def test_visible_page_pixel_scroll_uses_one_controller(frame, qt_application, se
     else:
         frame._open_workspace_feature(section, feature)
     wait_until(qt_application, lambda: (
-        frame.stackedWidget.view._ani.state() == QAbstractAnimation.State.Stopped
+        frame._page_transition.animation.state() == QAbstractAnimation.State.Stopped
         and frame.left_panel._responsive_coordinator.diagnostics.stable
     ))
     areas = [area for area in frame.findChildren(QAbstractScrollArea)
@@ -41,15 +41,18 @@ def test_visible_page_pixel_scroll_uses_one_controller(frame, qt_application, se
 
 
 def test_application_shutdown_rejects_late_input_on_all_installed_scrolls(frame, qt_application):
-    frame.resize(1000, 620)
     frame.show()
     frame._on_nav_requested("home")
-    wait_until(qt_application, lambda: (
-        frame.stackedWidget.view._ani.state() == QAbstractAnimation.State.Stopped
-    ))
+    # 首次显示会恢复窗口尺寸。此后再缩窄首页，确保关闭前确实有可滚动内容。
+    frame.resize(860, 500)
     area = frame._home_page
+    wait_until(qt_application, lambda: (
+        frame._page_transition.animation.state() == QAbstractAnimation.State.Stopped
+        and area.verticalScrollBar().maximum() > 0
+    ))
     _wheel(qt_application, area.viewport())
     assert area._wheel_scroll._animation.state() == QAbstractAnimation.State.Running
+    assert frame.navigationInterface.panel.scrollArea.findChild(SettingsWheelScroll)
     frame._close_controller._prepare_ui_for_shutdown()
     controllers = frame.findChildren(SettingsWheelScroll)
     assert len(controllers) > 1

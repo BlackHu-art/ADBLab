@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import gc
 import os
+import sys
 import warnings
+from contextlib import contextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -10,17 +12,15 @@ from unittest.mock import Mock, patch
 import pytest
 from PySide6.QtCore import (
     QAbstractAnimation,
-    QCoreApplication,
-    QDeadlineTimer,
     QEvent,
-    QEventLoop,
     QObject,
     QPoint,
+    QRect,
     QSignalBlocker,
     QSize,
     Qt,
 )
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QColor, QFont, QFontDatabase
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QGridLayout, QPushButton, QWidget
 from qfluentwidgets import (
@@ -50,9 +50,9 @@ from tests.ui_geometry_helpers import (
 
 
 @pytest.fixture(autouse=True)
-def isolate_settings_client_detection(monkeypatch):
+def isolate_settings_client_detection(isolated_settings_client_detection):
     """布局事件可能兑现 Settings 延迟检测；本模块不启动任何本地 ADB 探针。"""
-    monkeypatch.setattr("gui.widgets.adb_client_card.AdbClientSettingCard.start_detection", Mock())
+    return isolated_settings_client_detection
 
 
 @pytest.fixture(autouse=True)
@@ -185,7 +185,17 @@ class _FakeMouseButtons:
 def build_main_frame(
     *, screen_adapter=None, settings=None, mouse_buttons_provider=None, controller=None
 ):
-    """用本地依赖替身构造 MainFrame，不访问 ADB 或外部 helper。"""
+    """先验证 Qt 原生平台，再用本地依赖替身构造窗口，不访问 ADB。"""
+
+    application = QApplication.instance()
+    if application is None:
+        raise RuntimeError("build_main_frame 需要 QApplication；请使用 qt_application 夹具。")
+    if sys.platform == "darwin" and application.platformName() != "cocoa":
+        raise RuntimeError(
+            "macOS MainFrame 需要 Cocoa 原生窗口；请使用 "
+            "QT_QPA_PLATFORM=cocoa .venv/bin/python -m pytest -q <测试节点> "
+            "启动新的测试进程。"
+        )
 
     settings = settings or _MainFrameSettings()
     if controller is None:
@@ -226,10 +236,10 @@ def populate_device_workbench(frame, count=8):
 
 
 @pytest.mark.parametrize("theme,width,font_size", [("Light", 1120, 12), ("Dark", 720, 22)])
-def test_main_title_bar_shows_brand_with_live_font_and_window_metadata(
+def test_main_title_bar_keeps_brand_size_and_window_metadata(
     qt_application, monkeypatch, theme, width, font_size,
 ):
-    """品牌常驻标题栏并随字体更新，窗口元数据及拖动区仍保留。"""
+    """品牌字号固定，正文随设置变化，保留窗口元数据和拖动区域。"""
     settings = _MainFrameSettings()
     settings.values.update(ui_font_size=font_size, mica_enabled=False, window_width=width)
     monkeypatch.setattr(AppSettings, "instance", classmethod(lambda _cls: settings))
@@ -262,18 +272,42 @@ def test_main_title_bar_shows_brand_with_live_font_and_window_metadata(
             settings.values["ui_font_size"] = size
             BaseStyles.reload_from_settings()
             qt_application.processEvents()
-            assert title.font().pointSizeF() == size
+            assert title.font().pointSizeF() == 12
+            assert frame.font().pointSizeF() == size
             assert title.width() >= title.fontMetrics().horizontalAdvance(title.text())
             assert title.height() >= title.fontMetrics().height()
             assert bar.rect().contains(title.geometry())
             assert bar.canDrag(title.geometry().center())
+            toggle = frame.navigationInterface.panel.returnButton
+            assert bar.height() == max(toggle.height(), title.fontMetrics().height() + 4)
+            if bar.height() == toggle.height():
+                title_y = title.mapTo(frame, title.rect().center()).y()
+                toggle_y = toggle.mapTo(frame, toggle.rect().center()).y()
+                assert abs(title_y - toggle_y) <= 2
             assert title.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             for next_theme in ("Dark", "Light"):
                 BaseStyles.switch_theme(next_theme)
                 qt_application.processEvents()
-                assert title.font().pointSizeF() == size
+                assert title.font().pointSizeF() == 12
                 assert bar.rect().contains(title.geometry())
-        assert all(button.isVisibleTo(frame) for button in (bar.minBtn, bar.maxBtn, bar.closeBtn))
+        buttons = (bar.minBtn, bar.maxBtn, bar.closeBtn)
+        if sys.platform == "darwin":
+            import objc
+            from AppKit import (
+                NSWindowCloseButton,
+                NSWindowMiniaturizeButton,
+                NSWindowZoomButton,
+            )
+
+            # macOS 使用真实系统按钮，Fluent 按钮须隐藏以免出现两套操作入口。
+            assert frame.isSystemButtonVisible()
+            assert all(button.isHidden() for button in buttons)
+            native_window = objc.objc_object(c_void_p=int(frame.winId())).window()
+            for kind in (NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton):
+                native_button = native_window.standardWindowButton_(kind)
+                assert native_button is not None and not native_button.isHidden()
+        else:
+            assert all(button.isVisibleTo(frame) for button in buttons)
         frame._bind_window_screen()
         for notification in (
             frame._screen_adapter.emit_logical_dpi_changed,
@@ -576,12 +610,19 @@ def test_device_medium_compact_transition_does_not_collapse_wide_right_panel_row
         classmethod(lambda _cls, _role, size=None: QFont("Arial", size or 10)),
     )
     monkeypatch.setattr(MainFrame, "_start_scan_thread", lambda _self: None)
+    settings = _MainFrameSettings()
+    settings.values.update(window_width=1400, window_height=900)
     frame = build_main_frame(
-        screen_adapter=_FakeScreenAdapter(_FakeScreen("large", QSize(1600, 1000)))
+        screen_adapter=_FakeScreenAdapter(_FakeScreen("large", QSize(1600, 1000))),
+        settings=settings,
     )
     try:
         frame.resize(1400, 900)
         frame.show()
+        wait_until(qt_application, lambda: (
+            frame.width() == 1400
+            and frame.navigationInterface.panel.displayMode == NavigationDisplayMode.EXPAND
+        ))
         frame._on_nav_requested("devices")
         assert frame.stackedWidget.currentWidget() is frame._devices_page
         assert frame._devices_page.isVisibleTo(frame)
@@ -628,7 +669,7 @@ def test_dark_theme_updates_hidden_workspace_surfaces_before_navigation(qt_appli
         wrapper = frame._workspace_feature_hosts["apps"].overview.body.widget()
         layout_surfaces = [wrapper, wrapper.layout().itemAt(0).widget()]
         assert all(not widget.autoFillBackground() for widget in layout_surfaces)
-        animation = frame.stackedWidget.view._ani
+        animation = frame._page_transition.animation
         animation.setCurrentTime(animation.duration())
         image = frame.grab().toImage()
         scale = image.devicePixelRatio()
@@ -759,7 +800,7 @@ def test_theme_switch_keeps_mica_content_stack_edges_borderless(qt_application, 
         frame._on_nav_requested("settings")
         wait_until(
             qt_application,
-            lambda: frame.stackedWidget.view._ani.state() == QAbstractAnimation.State.Stopped,
+            lambda: frame._page_transition.animation.state() == QAbstractAnimation.State.Stopped,
         )
         qt_application.processEvents()
         # 用可控背景验证 Qt 遮罩，真实桌面的 DWM 纹理仍需人工检查。
@@ -807,7 +848,7 @@ def test_theme_switch_updates_mica_fluent_window_shell(qt_application):
             qt_application.processEvents()
             expected = BaseStyles.color("WINDOW_BG").lower()
             assert all(
-                surface.autoFillBackground() == (not frame.isMicaEffectEnabled())
+                surface.autoFillBackground() == (not frame._has_translucent_chrome())
                 for surface in shell_surfaces
             )
             assert all(
@@ -861,9 +902,9 @@ def test_navigation_and_workspace_selection_feedback_is_immediate(qt_application
 
         frame._on_nav_requested("remote")
         assert frame.stackedWidget.currentWidget() is frame._devices_page
-        assert frame._devices_page.current_route.feature == "remote"
+        assert frame._devices_page.current_route.feature == "overview"
         assert frame.navigationInterface.panel.currentItem().property("routeKey") == (
-            frame._workspace_navigation_keys[("devices", "remote")]
+            frame._workspace_navigation_keys[("devices", "overview")]
         )
 
         packages_key = frame._workspace_navigation_keys[("apps", "manager")]
@@ -895,7 +936,7 @@ def test_navigation_and_workspace_selection_feedback_is_immediate(qt_application
 
 
 def test_workspace_overviews_expose_task_categories(qt_application):
-    """九个业务入口唯一登记在左栏，三个宿主不再展示区内功能选择器。"""
+    """八个业务入口唯一登记在左栏，三个宿主不再展示区内功能选择器。"""
 
     frame = build_main_frame()
     try:
@@ -905,7 +946,6 @@ def test_workspace_overviews_expose_task_categories(qt_application):
                 frame.left_panel._advanced_tab,
                 ("commands",),
             ),
-            (frame.left_panel._scrcpy_tab, ("mirroring",)),
         )
         for panel, keys in expected_panels:
             assert panel is not None
@@ -919,7 +959,7 @@ def test_workspace_overviews_expose_task_categories(qt_application):
             assert panel.category_stack.combo.isHidden()
 
         expected_navigation = {
-            "devices": ("overview", "files", "remote"),
+            "devices": ("overview", "files"),
             "apps": (
                 "overview",
                 "manager",
@@ -953,7 +993,8 @@ def test_workspace_overviews_expose_task_categories(qt_application):
             f"workspace-group:{section}" not in frame.navigationInterface.panel.items
             for section in expected_navigation
         )
-        assert len(route_keys) == 9
+        assert len(route_keys) == 8
+        assert "remotePage" not in frame.navigationInterface.panel.items
         assert len(frame._workspace_pages) == 3
         assert frame.stackedWidget.count() == 6
     finally:
@@ -989,63 +1030,8 @@ def test_programmatic_workspace_route_selects_native_navigation_item(qt_applicat
         frame.close()
 
 
-def test_navigation_history_restores_workspace_child_and_lifecycle(qt_application):
-    """返回业务宿主页时须恢复功能入口选中态并重新激活当前会话。"""
-
-    frame = build_main_frame()
-    try:
-        frame.show()
-        assert frame._open_workspace_feature("apps", "packages") is True
-        assert frame._apps_page._active is True
-
-        frame._on_nav_requested("tasks")
-        assert frame._apps_page._active is False
-
-        frame.navigationInterface.panel.returnButton.click()
-        wait_until(
-            qt_application,
-            lambda: frame.stackedWidget.currentWidget() is frame._apps_page,
-        )
-
-        assert frame.stackedWidget.currentWidget() is frame._apps_page
-        assert frame._apps_page._active is True
-        assert frame._apps_page.current_route.feature == "manager"
-        assert frame.navigationInterface.panel.currentItem().property(
-            "routeKey"
-        ) == frame._workspace_navigation_keys[("apps", "manager")]
-        assert frame._workspace_feature_hosts["apps"].feature_selector.isHidden()
-    finally:
-        frame._unbind_window_screen()
-        frame._close_ready = True
-        frame.close()
-
-
-def test_navigation_history_tracks_workspace_leaves_on_same_physical_page(
-    qt_application,
-):
-    """同一业务宿主页内切换功能后，返回应逐个恢复逻辑入口。"""
-
-    frame = build_main_frame()
-    try:
-        frame.show()
-        assert frame._open_workspace_feature("apps", "packages")
-        assert frame._open_workspace_feature("apps", "monkey")
-
-        frame.navigationInterface.panel.returnButton.click()
-        assert frame._apps_page.current_route.feature == "manager"
-        assert frame.stackedWidget.currentWidget() is frame._apps_page
-
-        frame.navigationInterface.panel.returnButton.click()
-        assert frame.stackedWidget.currentWidget() is frame._home_page
-        assert frame.navigationInterface.panel.returnButton.isEnabled() is False
-    finally:
-        frame._unbind_window_screen()
-        frame._close_ready = True
-        frame.close()
-
-
-def test_inline_device_selector_preserves_history_and_ignores_ambiguous_resume(qt_application):
-    """页内设备选择不改变历史，多选和隐藏宿主信号不能夺走待打开意图。"""
+def test_inline_device_selector_preserves_route_and_ignores_ambiguous_resume(qt_application):
+    """页内设备选择不改变当前路由，多选和隐藏宿主信号不能夺走待打开意图。"""
 
     frame = build_main_frame()
     try:
@@ -1054,13 +1040,13 @@ def test_inline_device_selector_preserves_history_and_ignores_ambiguous_resume(q
         host = frame._workspace_feature_hosts["apps"]
         pending = host.pending_route
         assert pending is not None
-        history = tuple(frame._navigation_history)
+        location = frame._current_navigation_location
         frame._global_device_bar.open_picker()
         assert frame._global_device_bar._picker is not None
         assert frame._global_device_bar.is_selector_expanded
         assert not frame._global_device_bar._picker.isWindow()
         assert frame.stackedWidget.currentWidget() is frame._apps_page
-        assert tuple(frame._navigation_history) == history
+        assert frame._current_navigation_location == location
 
         frame._on_devices_updated(["device-1", "device-2"])
         # 多选快照从设备列表广播；当前 manager 的展开列表本身只允许单选。
@@ -1069,12 +1055,12 @@ def test_inline_device_selector_preserves_history_and_ignores_ambiguous_resume(q
         assert host.pending_route == pending
         assert host.stack.currentWidget() is host.no_device_page
         assert frame.stackedWidget.currentWidget() is frame._apps_page
-        assert tuple(frame._navigation_history) == history
+        assert frame._current_navigation_location == location
 
         frame._on_nav_requested("tasks")
         assert not frame._global_device_bar.is_selector_expanded
         assert host.pending_route == pending
-        frame.navigationInterface.panel.returnButton.click()
+        frame.navigationInterface.widget("appManagerPage").click()
         assert frame.stackedWidget.currentWidget() is frame._apps_page
         assert frame._apps_page.current_route.feature == "manager"
         assert host.pending_route == pending
@@ -1091,7 +1077,7 @@ def test_inline_device_selector_preserves_history_and_ignores_ambiguous_resume(q
             "device-1",
         )
 
-        frame.navigationInterface.panel.returnButton.click()
+        frame.navigationInterface.widget("homePage").click()
         assert frame.stackedWidget.currentWidget() is frame._home_page
     finally:
         frame._unbind_window_screen()
@@ -1176,7 +1162,7 @@ def test_workspace_status_stays_visible_above_full_height_overview_content(qt_ap
             page,
             QPoint(wrapper.layout().contentsRect().left(), 0),
         ).x()
-        assert abs(content_left - 32) <= 2
+        assert abs(content_left - 20) <= 2
         assert host.overview.body.geometry() == host.overview.rect()
     finally:
         frame._unbind_window_screen()
@@ -1187,7 +1173,7 @@ def test_workspace_status_stays_visible_above_full_height_overview_content(qt_ap
 def test_remote_workspace_uses_shared_multi_selection_and_keeps_running_targets(
     qt_application, monkeypatch,
 ):
-    """空选择主动作展开共享列表，勾选变化不改写已有镜像目标。"""
+    """空选择主动作定位行内列表，勾选变化不改写已有镜像目标。"""
     monkeypatch.setattr("models.device_store.DeviceStore.get_basic_devices_info", lambda: [])
     monkeypatch.setattr(
         "models.device_store.DeviceStore.get_full_devices_info", lambda _devices: [],
@@ -1207,62 +1193,62 @@ def test_remote_workspace_uses_shared_multi_selection_and_keeps_running_targets(
         monkeypatch.setattr(remote._scrcpy_controller, "_start_scrcpy", start_scrcpy)
         qt_application.processEvents()
         assert remote.selected_devices == []
-        assert remote.category_stack.current_key == "mirroring"
-        assert remote.btn_start.isVisible()
-        assert remote.btn_start.isEnabled()
-        assert remote.btn_start.text() == "选择设备"
-        assert remote.remote_status_badge.text() == "未选择"
+        hub = frame._device_hub
+        rows = {card.device_id: card for card in hub.device_cards}
+        assert all(not row.remote_button.isEnabled() for row in rows.values())
+        assert remote._mirror_session_controls.isHidden()
 
         bar = frame._global_device_bar
         assert not bar.is_selector_expanded
-        QTest.mouseClick(remote.btn_start, Qt.MouseButton.LeftButton)
+        remote._start_scrcpy()
         qt_application.processEvents()
-        assert bar.is_selector_expanded
-        picker = bar._picker
-        assert picker is not None and picker.isVisibleTo(frame)
+        assert not bar.is_selector_expanded
+        assert frame.focusWidget() is rows["device-1"].selection
         assert remote.selected_devices == []
         start_scrcpy.assert_not_called()
-        assert not picker.select_all_button.isHidden()
-        picker.select_all_button.click()
+        for row in rows.values():
+            row.selection.click()
         assert remote.selected_devices == ["device-1", "device-2"]
-        assert remote.btn_start.isEnabled()
-        assert remote.remote_status_badge.text() == "可启动"
+        assert all(row.remote_button.isVisibleTo(page) and row.remote_button.isEnabled()
+                   for row in rows.values())
+        assert remote._mirror_session_controls.isHidden()
+        remote._start_scrcpy()
+        start_scrcpy.assert_called_once_with()
+        start_scrcpy.reset_mock()
         assert bar.session_hint.isHidden()
         assert bar.device_label("device-1") != "device-1"
 
         remote._session_devices = ("device-1",)
         remote._set_session_state(remote._SESSION_RUNNING)
         assert remote.btn_stop.isEnabled()
-        assert not remote.fps.isEnabled()
+        assert not remote.parameter_dials["fps"].isEnabled()
         assert not host.is_device_selection_locked()
-        picker.clear_button.click()
+        for row in rows.values():
+            row.selection.click()
         assert remote.selected_devices == []
         assert remote.get_remote_session_devices() == ["device-1"]
         assert remote.btn_stop.isEnabled()
-        picker.select_all_button.click()
+        for row in rows.values():
+            row.selection.click()
         assert remote.selected_devices == ["device-1", "device-2"]
         assert remote.get_remote_session_devices() == ["device-1"]
         assert host.stack.currentWidget() is page
 
         remote._session_devices = ()
         remote._set_session_state(remote._SESSION_IDLE)
-        assert remote.fps.isEnabled()
+        assert remote.parameter_dials["fps"].isEnabled()
         frame._on_devices_updated([])
         assert remote.selected_devices == []
-        assert remote.btn_start.isEnabled()
-        assert remote.btn_start.text() == "选择设备"
         assert not remote.btn_stop.isEnabled()
-        assert remote.remote_status_badge.text() == "未选择"
+        assert remote._mirror_session_controls.isHidden()
         bar.collapse_selector()
         assert not bar.is_selector_expanded
-        QTest.mouseClick(remote.btn_start, Qt.MouseButton.LeftButton)
+        remote._start_scrcpy()
         qt_application.processEvents()
-        assert bar.is_selector_expanded
-        assert picker.isVisibleTo(frame)
-        assert not any(
-            picker.device_list.item(index).flags() & Qt.ItemFlag.ItemIsUserCheckable
-            for index in range(picker.device_list.count())
-        )
+        assert not bar.is_selector_expanded
+        assert hub.isVisibleTo(frame)
+        assert not hub.device_cards
+        assert frame.focusWidget() is hub.connect_button
         start_scrcpy.assert_not_called()
         assert host.stack.currentWidget() is page
     finally:
@@ -1372,12 +1358,18 @@ def test_app_manager_fits_inside_small_workspace_page(qt_application):
 
         page = host.stack.currentWidget()
         assert isinstance(page, AppManagerPage)
+        viewport = host.content_scroll.viewport()
+        wait_for_stable_geometry(
+            qt_application, (frame, viewport, host.stack, page, page._master_panel),
+        )
         assert page.minimumSize() == QSize(0, 0)
         assert page.geometry() == host.stack.rect()
         content_minimum = page.workspace_content_minimum_size()
         assert page.width() >= content_minimum.width()
         assert page.height() >= content_minimum.height()
-        assert host.content_scroll.verticalScrollBar().maximum() > 0
+        scroll_bar = host.content_scroll.verticalScrollBar()
+        # 平台字体决定实际内容高度；完整容纳时不应凭固定屏幕尺寸要求滚动。
+        assert scroll_bar.maximum() == max(0, page.height() - viewport.height())
 
         layout = page._master_panel.layout()
         visible_rects = sorted(
@@ -1393,6 +1385,12 @@ def test_app_manager_fits_inside_small_workspace_page(qt_application):
             current.bottom() < following.top()
             for current, following in zip(visible_rects, visible_rects[1:])
         )
+        assert_scroll_target_reachable(host.content_scroll, page.status_bar)
+        # 再制造确定溢出，仍严格验证外层滚动和底部状态可达，不能只覆盖无滚条分支。
+        host.content_scroll.setFixedHeight(max(1, content_minimum.height() - 40))
+        wait_for_stable_geometry(qt_application, (viewport, host.stack, page, page._master_panel))
+        assert viewport.height() < content_minimum.height()
+        assert scroll_bar.maximum() == page.height() - viewport.height() > 0
         assert_scroll_target_reachable(host.content_scroll, page.status_bar)
         assert frame.minimumSizeHint().width() <= 720
         assert frame.minimumSizeHint().height() <= 420
@@ -1494,6 +1492,16 @@ def test_logcat_route_injects_mainframe_owned_services(qt_application):
         assert page.device_ip == "device-1"
         assert page._task_supervisor is frame.task_supervisor
         assert page._log_service is frame.log_service
+        with patch.object(frame.left_panel, "signals") as signals:
+            for button, signal in zip(page.report_buttons, (
+                signals.capture_bugreport_requested, signals.pull_anr_file_requested,
+                signals.retrieve_logs_requested, signals.cleanup_logs_requested,
+            ), strict=True):
+                button.click()
+                if button.action().data() == "cleanup":
+                    signal.emit.assert_not_called()
+                    button.click()
+                signal.emit.assert_called_once_with(["device-1"])
     finally:
         frame._unbind_window_screen()
         frame._close_ready = True
@@ -1617,7 +1625,7 @@ def test_screenshot_batch_preserves_pending_device_route(qt_application, tmp_pat
         frame._global_device_bar.open_picker()
         assert frame._global_device_bar._picker is not None
         current_route = frame._system_page.current_route
-        history = tuple(frame._navigation_history)
+        location = frame._current_navigation_location
 
         frame._on_screenshot_batch_ready([str(image_path)])
 
@@ -1625,7 +1633,7 @@ def test_screenshot_batch_preserves_pending_device_route(qt_application, tmp_pat
         assert host.stack.currentWidget() is host.no_device_page
         assert frame.stackedWidget.currentWidget() is frame._system_page
         assert frame._system_page.current_route == current_route
-        assert tuple(frame._navigation_history) == history
+        assert frame._current_navigation_location == location
         assert current_route.section == "system"
         assert current_route.feature == "logcat"
     finally:
@@ -1648,319 +1656,253 @@ def test_settings_contains_inline_about_panel(qt_application):
         frame.close()
 
 
-def test_navigation_route_click_collapses_menu_during_expand_animation(qt_application):
-    """窄窗菜单尚在展开时切页，也必须收起覆盖层并保留目标页面。"""
-
-    frame = build_main_frame(
-        screen_adapter=_FakeScreenAdapter(_FakeScreen("large", QSize(1600, 1000)))
-    )
-    try:
-        frame.show()
-        qt_application.processEvents()
-        frame.resize(860, 640)
-        wait_until(
-            qt_application,
-            lambda: frame.navigationInterface.panel.displayMode
-            == NavigationDisplayMode.COMPACT,
-        )
-        assert frame.width() == 860
-        panel = frame.navigationInterface.panel
-        assert panel.displayMode == NavigationDisplayMode.COMPACT
-
-        panel.menuButton.click()
-        assert panel.displayMode == NavigationDisplayMode.MENU
-        assert panel.expandAni.state() == QAbstractAnimation.State.Running
-
-        frame.navigationInterface.widget(frame._tasks_page.objectName()).click()
-
-        assert frame.stackedWidget.currentWidget() is frame._tasks_page
-        assert panel.currentItem().property("routeKey") == frame._tasks_page.objectName()
-        wait_until(
-            qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.COMPACT and panel.width() == 48,
-        )
-        assert panel.parentWidget() is frame.navigationInterface
-    finally:
-        frame._unbind_window_screen()
-        frame._close_ready = True
-        frame.close()
-
-
-def test_navigation_back_closes_narrow_overlay_menu(qt_application):
-    """覆盖菜单打开时返回，菜单与页面必须在同一交互内一起恢复。"""
-
+@contextmanager
+def _sidebar_window(width=900):
+    """每个场景使用独立主窗，退出时解除屏幕监听并关闭窗口。"""
     settings = _MainFrameSettings()
-    settings.values.update(window_width=900, window_height=600)
+    settings.values.update(window_width=width, window_height=600)
     frame = build_main_frame(
         screen_adapter=_FakeScreenAdapter(_FakeScreen("large", QSize(1920, 1080))),
         settings=settings,
     )
     try:
         frame.show()
-        assert frame._open_workspace_feature("apps", "packages")
-        frame._on_nav_requested("tasks")
-        panel = frame.navigationInterface.panel
-        panel.menuButton.click()
-        assert panel.displayMode == NavigationDisplayMode.MENU
+        yield frame
+    finally:
+        frame._unbind_window_screen()
+        frame._close_ready = True
+        frame.close()
 
-        panel.returnButton.click()
-        wait_until(
-            qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.COMPACT,
-        )
+
+def _check_sidebar_visibility(frame, qt_application):
+    """隐藏和恢复整列时，当前页、选中项和原有占宽都应保留。"""
+    navigation = frame.navigationInterface
+    panel = navigation.panel
+    toggle = panel.returnButton
+    page = frame.stackedWidget.currentWidget()
+    item = panel.currentItem()
+    mode, width = panel.displayMode, navigation.width()
+    center = toggle.mapTo(frame, toggle.rect().center())
+    assert frame.childAt(center) is toggle
+    assert toggle.accessibleName() == toggle.toolTip() == "收起侧栏"
+    icon = toggle.icon().pixmap(32, 32).toImage()
+
+    QTest.mouseClick(toggle, Qt.MouseButton.LeftButton)
+    wait_until(qt_application, lambda: frame._content_surface.x() == 0)
+    assert frame._content_surface.width() == frame.width()
+    assert not navigation.isVisible() and not panel.isVisible() and not panel.menuButton.isVisible()
+    assert frame.childAt(center) is toggle
+    assert toggle.accessibleName() == toggle.toolTip() == "展开侧栏"
+    assert toggle.icon().pixmap(32, 32).toImage() != icon
+    assert frame.stackedWidget.currentWidget() is page and panel.currentItem() is item
+
+    QTest.keyClick(toggle, Qt.Key.Key_Space)
+    wait_until(qt_application, lambda: (
+        panel.isVisible() and panel.displayMode == mode and frame._content_surface.x() == width
+        and panel.expandAni.state() == QAbstractAnimation.State.Stopped
+    ))
+    assert panel.menuButton.isVisible() and frame.childAt(center) is toggle
+    assert toggle.accessibleName() == toggle.toolTip() == "收起侧栏"
+    assert frame.stackedWidget.currentWidget() is page and panel.currentItem() is item
+
+
+def test_title_button_hides_whole_sidebar_without_changing_page(qt_application):
+    """顶部开关与三横线分开，切换显隐不能回退到上一功能。"""
+    with _sidebar_window() as frame:
+        nav = frame.navigationInterface
+        panel = nav.panel
+        toggle = panel.returnButton
+        assert toggle.mapTo(frame, toggle.rect().center()).y() < frame.titleBar.height()
+        assert panel.menuButton.mapTo(frame, QPoint()).y() >= frame.titleBar.height()
+        assert frame._open_workspace_feature("apps", "packages")
+        assert frame._open_workspace_feature("apps", "monkey")
+        QTest.mouseClick(toggle, Qt.MouseButton.RightButton)
+        assert nav.isVisible() and panel.displayMode == NavigationDisplayMode.COMPACT
+        _check_sidebar_visibility(frame, qt_application)
         assert frame.stackedWidget.currentWidget() is frame._apps_page
+        assert frame._apps_page.current_route.feature == "overview"
+        assert panel.currentItem() is nav.widget("appsPage")
+        nav.widget("appManagerPage").click()
         assert frame._apps_page.current_route.feature == "manager"
-    finally:
-        frame._unbind_window_screen()
-        frame._close_ready = True
-        frame.close()
+        nav.widget("homePage").click()
+        assert frame.stackedWidget.currentWidget() is frame._home_page and toggle.isEnabled()
 
 
-def test_navigation_menu_resize_to_wide_settles_as_persistent_sidebar(
-    qt_application,
-):
-    """覆盖菜单跨越宽屏断点后必须重新归位为常驻左栏。"""
-
-    settings = _MainFrameSettings()
-    settings.values.update(window_width=900, window_height=600)
-    frame = build_main_frame(
-        screen_adapter=_FakeScreenAdapter(_FakeScreen("large", QSize(1920, 1080))),
-        settings=settings,
-    )
-    try:
-        frame.show()
-        panel = frame.navigationInterface.panel
-        panel.menuButton.click()
-        assert panel.displayMode == NavigationDisplayMode.MENU
-
-        frame.resize(1120, 640)
-        wait_until(
-            qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.EXPAND,
-        )
-        assert panel.parentWidget() is frame.navigationInterface
-        assert panel.width() == panel.expandWidth == 220
-        assert frame._navigation_wide_state is True
-    finally:
-        frame._unbind_window_screen()
-        frame._close_ready = True
-        frame.close()
-
-
-def test_compact_navigation_exposes_flat_routes_without_tree_flyouts(
-    qt_application,
-):
-    """窄栏只保留一级入口，点击功能时不再创建树形 Flyout。"""
-
-    settings = _MainFrameSettings()
-    settings.values.update(window_width=900, window_height=600)
-    frame = build_main_frame(
-        screen_adapter=_FakeScreenAdapter(_FakeScreen("large", QSize(1920, 1080))),
-        settings=settings,
-    )
-    try:
-        frame.show()
-        panel = frame.navigationInterface.panel
-        wait_until(
-            qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.COMPACT,
-        )
-        assert panel.width() == 48
-        visible_items = 0
-        for route_key in frame._workspace_navigation_keys.values():
-            item = frame.navigationInterface.widget(route_key)
-            visible = item.visibleRegion().boundingRect()
-            if visible.isEmpty():
-                continue
-            visible_items += 1
-            left = item.mapTo(panel, visible.topLeft()).x()
-            right = item.mapTo(panel, visible.bottomRight()).x()
-            assert 0 <= left <= right < panel.width()
-        assert visible_items > 0
-
-        route = frame.navigationInterface.widget(frame._apps_page.objectName())
-        assert route.treeParent is None
-        assert not route.property("parentRouteKey")
-        route.click()
-        frame.navigationInterface.widget(
-            frame._workspace_navigation_keys[("apps", "media")]
-        ).click()
-        assert frame._apps_page.current_route.feature == "media"
-
-        panel.menuButton.click()
-        assert panel.displayMode == NavigationDisplayMode.MENU
-        frame.navigationInterface.widget(frame._system_page.objectName()).click()
-        wait_until(
-            qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.COMPACT,
-        )
-        frame.navigationInterface.widget(
-            frame._workspace_navigation_keys[("system", "performance")]
-        ).click()
-        assert frame._system_page.current_route.feature == "performance"
-    finally:
-        frame._unbind_window_screen()
-        frame._close_ready = True
-        frame.close()
-
-
-def test_workspace_navigation_animation_keeps_flat_item_geometry_inside_panel(
-    qt_application,
-):
-    """菜单动画期间切换一级入口后，控件不得溢出导航面板。"""
-
-    settings = _MainFrameSettings()
-    settings.values.update(window_width=900, window_height=600)
-    frame = build_main_frame(
-        screen_adapter=_FakeScreenAdapter(_FakeScreen("large", QSize(1920, 1080))),
-        settings=settings,
-    )
-    try:
-        frame.show()
+def test_navigation_route_click_keeps_sidebar_during_expand_animation(qt_application):
+    """展开中切到任务页，显隐侧栏不能重启已离开的业务页。"""
+    with _sidebar_window() as frame:
+        nav = frame.navigationInterface
+        panel = nav.panel
         assert frame._open_workspace_feature("apps", "packages")
-        panel = frame.navigationInterface.panel
-        panel.menuButton.click()
-        media_key = frame._workspace_navigation_keys[("apps", "media")]
-        frame.navigationInterface.widget(media_key).click()
+        assert frame._apps_page._active
+        QTest.mouseClick(panel.menuButton, Qt.MouseButton.LeftButton)
+        assert panel.expandAni.state() == QAbstractAnimation.State.Running
+        nav.widget("tasksPage").click()
+        assert frame.stackedWidget.currentWidget() is frame._tasks_page
+        assert panel.currentItem() is nav.widget("tasksPage")
         wait_until(
-            qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.COMPACT,
+            qt_application, lambda: panel.expandAni.state() == QAbstractAnimation.State.Stopped,
         )
-        current = frame.navigationInterface.widget(media_key)
-        assert panel.currentItem() is current
-        assert current.treeParent is None
-        assert current.width() <= panel.expandWidth
+        assert panel.displayMode == NavigationDisplayMode.EXPAND
+        assert frame._content_surface.x() == panel.width() == panel.expandWidth
+        assert not frame._apps_page._active
+        _check_sidebar_visibility(frame, qt_application)
+        assert not frame._apps_page._active
+        assert frame._apps_page.current_route.feature == "manager"
+        nav.widget("appManagerPage").click()
+        wait_until(qt_application, lambda: frame.stackedWidget.currentWidget() is frame._apps_page)
+        assert frame._apps_page._active and frame._apps_page.current_route.feature == "manager"
+        assert panel.currentItem() is nav.widget("appManagerPage")
+        assert frame._workspace_feature_hosts["apps"].feature_selector.isHidden()
+
+
+def test_narrow_navigation_pushes_content_and_reveals_the_active_flat_route(qt_application):
+    """正文右缘不动，跨过宽窗断点后仍保留手动展开的侧栏。"""
+    with _sidebar_window() as frame:
+        nav = frame.navigationInterface
+        panel = nav.panel
+        assert frame._open_workspace_feature("apps", "packages")
+        wait_for_stable_geometry(qt_application, frame._apps_page)
+        page_width = frame._apps_page.width()
+        assert panel.displayMode == NavigationDisplayMode.COMPACT
+        compact_width = panel.width()
         panel.menuButton.click()
-        wait_until(
-            qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.MENU,
-        )
-        assert current.isVisibleTo(panel)
-        assert current.rect().right() < panel.expandWidth
-    finally:
-        frame._unbind_window_screen()
-        frame._close_ready = True
-        frame.close()
+        assert frame.width() == 900
+        for index, width in enumerate((900, 1120, 900)):
+            if index:
+                frame.resize(width, 640)
+            wait_until(qt_application, lambda: (
+                panel.expandAni.state() == QAbstractAnimation.State.Stopped
+                and frame._content_surface.x() == panel.expandWidth
+            ))
+            assert panel.displayMode == NavigationDisplayMode.EXPAND and panel.parentWidget() is nav
+            assert panel.width() == panel.expandWidth == 152
+            assert frame.width() == width
+            assert frame._content_surface.width() == width - panel.width()
+            assert nav.widget("appManagerPage").isVisibleTo(panel)
+            if width == 900:
+                assert frame._apps_page.width() == page_width - (panel.width() - compact_width)
+
+
+def test_compact_navigation_exposes_flat_routes_without_tree_flyouts(qt_application):
+    """图标栏入口不溢出，收窄和展开时均可切换功能。"""
+    with _sidebar_window() as frame:
+        nav = frame.navigationInterface
+        panel = nav.panel
+        wait_until(qt_application, lambda: panel.displayMode == NavigationDisplayMode.COMPACT)
+        assert nav.width() == panel.width() == 42
+        assert panel.returnButton.width() == panel.menuButton.width() == 40
+        assert panel.returnButton.mapTo(frame, QPoint()).x() == 1
+        items = [nav.widget(key) for key in frame._workspace_navigation_keys.values()]
+        visible = [item for item in items if not item.visibleRegion().isEmpty()]
+        assert visible
+        for item in visible:
+            rect = item.visibleRegion().boundingRect()
+            assert 0 <= item.mapTo(panel, rect.topLeft()).x()
+            assert item.mapTo(panel, rect.bottomRight()).x() < panel.width()
+        assert not nav.widget("appsPage").property("parentRouteKey")
+        nav.widget("appsPage").click()
+        nav.widget("screenshotsPage").click()
+        assert frame._apps_page.current_route.feature == "media"
+        panel.menuButton.click()
+        nav.widget("systemPage").click()
+        wait_until(qt_application, lambda: panel.width() == panel.expandWidth)
+        nav.widget("performancePage").click()
+        assert frame._system_page.current_route.feature == "performance"
 
 
 def test_navigation_hamburger_replays_click_received_during_collapse(qt_application):
-    """收起动画中的第二次点击不能被 NavigationPanel 静默丢弃。"""
+    """展开时切页再快速收放，保留最后一次点击和选中项的位置。"""
+    with _sidebar_window() as frame:
+        nav = frame.navigationInterface
+        panel = nav.panel
+        assert frame._open_workspace_feature("apps", "packages")
+        current = nav.widget("screenshotsPage")
+        panel.menuButton.click()
+        current.click()
+        assert panel.displayMode == NavigationDisplayMode.EXPAND
+        panel.menuButton.click()
+        wait_until(qt_application, lambda: panel.displayMode == NavigationDisplayMode.COMPACT)
+        assert panel.currentItem() is current and current.width() <= panel.expandWidth
 
-    settings = _MainFrameSettings()
-    settings.values.update(window_width=900, window_height=600)
-    frame = build_main_frame(
-        screen_adapter=_FakeScreenAdapter(_FakeScreen("large", QSize(1920, 1080))),
-        settings=settings,
-    )
-    try:
-        frame.show()
-        panel = frame.navigationInterface.panel
         panel.menuButton.click()
         panel.menuButton.click()
         assert panel.expandAni.state() == QAbstractAnimation.State.Running
         panel.menuButton.click()
-
-        wait_until(
-            qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.MENU
-            and panel.expandAni.state() != QAbstractAnimation.State.Running,
-        )
-    finally:
-        frame._unbind_window_screen()
-        frame._close_ready = True
-        frame.close()
+        wait_until(qt_application, lambda: (
+            panel.displayMode == NavigationDisplayMode.EXPAND
+            and panel.expandAni.state() == QAbstractAnimation.State.Stopped
+        ))
+        assert panel.currentItem() is current and current.isVisibleTo(panel)
+        assert current.rect().right() < panel.expandWidth
 
 
-def test_wide_workspace_opens_native_navigation_and_reveals_active_route(
+def test_wide_workspace_opens_native_navigation_and_reveals_active_route(qt_application):
+    """宽窗初始展开，投屏归入设备列表，所有入口仍为一级路由。"""
+    with _sidebar_window(1120) as frame:
+        nav = frame.navigationInterface
+        panel = nav.panel
+        assert panel.displayMode == NavigationDisplayMode.EXPAND
+        assert len(frame._workspace_navigation_page_keys) == 3
+        assert set(frame._workspace_navigation_keys) == {
+            ("devices", "overview"), ("devices", "files"), ("apps", "manager"),
+            ("apps", "overview"), ("apps", "media"), ("system", "overview"),
+            ("system", "logcat"), ("system", "performance"),
+        }
+        keys = [*frame._workspace_navigation_keys.values(), "homePage", "tasksPage", "settingsPage"]
+        assert len(set(keys)) == len(keys) == 11
+        assert frame.stackedWidget.count() == 6
+        for key in keys:
+            item = nav.widget(key)
+            assert item is not None and item.isSelectable and item.treeParent is None
+        assert frame._open_workspace_feature("apps", "packages")
+        current = nav.widget("appManagerPage")
+        assert current.isVisibleTo(panel.scrollArea.viewport())
+        assert panel.currentItem() is current
+        _check_sidebar_visibility(frame, qt_application)
+
+
+def test_navigation_animation_keeps_device_transition_gate_closed_until_both_finish(
     qt_application,
 ):
-    """桌面宽度直接展示左栏；切入业务页后当前入口必须可见。"""
-
     settings = _MainFrameSettings()
-    settings.values.update(window_width=1120, window_height=640)
+    settings.values.update(window_width=860, window_height=640)
     frame = build_main_frame(
-        screen_adapter=_FakeScreenAdapter(_FakeScreen("large", QSize(1920, 1080))),
         settings=settings,
+        screen_adapter=_FakeScreenAdapter(_FakeScreen("navigation-gate", QSize(1600, 1000))),
     )
     try:
         frame.show()
+        frame._on_connection_transition_changed(True)
+        frame._expand_navigation_panel(use_animation=True)
         panel = frame.navigationInterface.panel
-        wait_until(
-            qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.EXPAND,
-        )
-
-        assert frame._open_workspace_feature("apps", "packages") is True
-        current = frame.navigationInterface.widget(
-            frame._workspace_navigation_keys[("apps", "manager")]
-        )
-        assert current.isVisibleTo(panel.scrollArea.viewport())
-        assert current.treeParent is None
-        assert panel.currentItem() is current
+        assert panel.expandAni.state() == QAbstractAnimation.State.Running
+        coordinator = frame.left_panel._responsive_coordinator
+        frame._on_connection_transition_changed(False)
+        assert coordinator._geometry_transition_active
+        panel.expandAni.stop()
+        wait_until(qt_application, lambda: not coordinator._geometry_transition_active)
     finally:
         frame._unbind_window_screen()
         frame._close_ready = True
         frame.close()
 
 
-def test_narrow_navigation_overlay_reveals_the_active_flat_route(qt_application):
-    """窄窗菜单不得挤压内容，打开后应直接露出当前一级入口。"""
-
+def test_navigation_animation_stop_during_shutdown_does_not_restart_layout(qt_application):
     settings = _MainFrameSettings()
-    settings.values.update(window_width=900, window_height=600)
-    frame = build_main_frame(
-        screen_adapter=_FakeScreenAdapter(_FakeScreen("large", QSize(1920, 1080))),
-        settings=settings,
-    )
+    settings.values.update(window_width=860, window_height=640)
+    frame = build_main_frame(settings=settings)
     try:
         frame.show()
-        assert frame._open_workspace_feature("apps", "packages") is True
-        panel = frame.navigationInterface.panel
-        assert panel.displayMode == NavigationDisplayMode.COMPACT
-        page_width = frame._apps_page.width()
-
-        panel.menuButton.click()
-        assert panel.displayMode == NavigationDisplayMode.MENU
-        assert frame.navigationInterface.widget(
-            frame._workspace_navigation_keys[("apps", "manager")]
-        ).isVisibleTo(panel)
-        assert frame._apps_page.width() == page_width
-    finally:
-        frame._unbind_window_screen()
-        frame._close_ready = True
-        frame.close()
-
-
-def test_workspace_navigation_has_nine_flat_features_and_three_persistent_pages(qt_application):
-    """业务功能与三个常驻页均为一级入口，六个物理页面继续复用。"""
-
-    settings = _MainFrameSettings()
-    settings.values.update(window_width=1120, window_height=640)
-    frame = build_main_frame(
-        screen_adapter=_FakeScreenAdapter(_FakeScreen("large", QSize(1920, 1080))),
-        settings=settings,
-    )
-    try:
-        frame.show()
-        panel = frame.navigationInterface.panel
-        wait_until(
-            qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.EXPAND,
-        )
-        assert len(frame._workspace_navigation_page_keys) == 3
-        assert len(frame._workspace_navigation_keys) == 9
-        route_keys = tuple(frame._workspace_navigation_keys.values()) + tuple(
-            page.objectName() for page in (
-                frame._home_page, frame._tasks_page, frame._settings_page
-            )
-        )
-        assert len(set(route_keys)) == 12
-        assert frame.stackedWidget.count() == 6
-        for route_key in route_keys:
-            item = frame.navigationInterface.widget(route_key)
-            assert item is not None
-            assert item.isSelectable is True
-            assert item.treeParent is None
+        frame._expand_navigation_panel(use_animation=True)
+        animation = frame.navigationInterface.panel.expandAni
+        assert animation.state() == QAbstractAnimation.State.Running
+        frame._closing = True
+        frame._prepare_ui_for_shutdown()
+        timer = frame.left_panel._responsive_settle_timer
+        assert not timer.isActive()
+        animation.stop()
+        assert not timer.isActive()
     finally:
         frame._unbind_window_screen()
         frame._close_ready = True
@@ -2888,9 +2830,11 @@ def test_screen_binding_restores_preferred_size_and_disconnects_old_screen(
     small = _FakeScreen("small", QSize(720, 420), logical_dpi=144.0)
     adapter = _FakeScreenAdapter(large)
     settings = _MainFrameSettings()
+    settings.values["ui_font_size"] = "Auto"
     mouse_buttons = _FakeMouseButtons()
 
     with patch.object(AppSettings, "instance", classmethod(lambda _cls: settings)):
+        BaseStyles.reload_from_settings()
         frame = build_main_frame(
             screen_adapter=adapter,
             settings=settings,
@@ -2902,6 +2846,7 @@ def test_screen_binding_restores_preferred_size_and_disconnects_old_screen(
         wait_until(qt_application, lambda: adapter.token_count() == 3)
         coordinator = frame.left_panel._responsive_coordinator
         wait_until(qt_application, lambda: coordinator.diagnostics.stable)
+        font_points = frame.font().pointSizeF()
 
         begin_native_user_resize(frame, qt_application)
         frame.resize(1000, 600)
@@ -2934,6 +2879,8 @@ def test_screen_binding_restores_preferred_size_and_disconnects_old_screen(
         wait_until(qt_application, lambda: coordinator.diagnostics.stable)
         assert settings.writes == writes_after_user_resize
         assert coordinator.diagnostics.generation == before_small_metrics + 1
+        assert frame.font().pointSizeF() == font_points
+        assert settings.values["ui_font_size"] == "Auto"
 
         adapter.emit_screen_changed(large)
         wait_until(qt_application, lambda: frame._effective_window_size == QSize(1000, 600))
@@ -2944,6 +2891,7 @@ def test_screen_binding_restores_preferred_size_and_disconnects_old_screen(
 
         assert frame._preferred_window_size == QSize(1000, 600)
         assert frame.size() == QSize(1000, 600)
+        assert frame.font().pointSizeF() == font_points
         restored_minimum = frame._workspace_design_minimum()
         assert frame.minimumSize() == restored_minimum
         assert restored_minimum.width() == 860
@@ -3165,7 +3113,7 @@ def test_settings_reset_syncs_reference_cards_and_runtime(qt_application):
         assert page.pin_card.isChecked() is False
         assert page.log_lines_card.value() == "2000"
         assert page.font_family_card.value() == "系统默认"
-        assert page.ui_size_card.value() == "12"
+        assert page.ui_size_card.value() == "跟随系统"
         assert page.log_size_card.value() == "9"
         assert page.theme_card.value() == "跟随系统"
         assert page.accent_card.color_button.color.name().upper() == "#0F6CBD"
@@ -3248,10 +3196,21 @@ def test_settings_page_applies_typography_in_one_batch(qt_application):
         frame.close()
 
 
-@pytest.mark.parametrize("family", ["Segoe UI", "Microsoft YaHei UI"])
+@pytest.mark.parametrize("family", [
+    "Segoe UI", "Microsoft YaHei UI", "ADBLab Missing Font 604ecaf4",
+    pytest.param(None, id="installed-family"),
+])
 def test_navigation_items_follow_font_settings_through_expand_and_collapse(
     qt_application, monkeypatch, family,
 ):
+    installed_families = QFontDatabase.families()
+    assert installed_families
+    if family is None:
+        family = installed_families[0]
+    # 独立从 Qt 字体库判断预期；缺失字体回退后，用户保存的偏好仍需保留。
+    expected_family = family if family in installed_families else (
+        QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont).family()
+    )
     settings = _MainFrameSettings()
     settings.values.update(font_family=family, ui_font_size=12)
     monkeypatch.setattr(AppSettings, "instance", classmethod(lambda cls: settings))
@@ -3275,10 +3234,10 @@ def test_navigation_items_follow_font_settings_through_expand_and_collapse(
                 wait_until(qt_application, lambda: panel.expandAni.state()
                            == QAbstractAnimation.State.Stopped)
                 wait_for_stable_geometry(qt_application, (panel, panel.scrollWidget))
-                for key in frame._navigation_labels:
+                for key in (*frame._navigation_labels, "themeToggle"):
                     item = frame._navigation_widget(key)
                     text_item = getattr(item, "itemWidget", item)
-                    assert text_item.font().family() == family
+                    assert text_item.font().family() == expected_family
                     assert text_item.font().pointSizeF() == size
                     assert text_item.height() >= text_item.fontMetrics().height()
                     if expanded:
@@ -3286,6 +3245,7 @@ def test_navigation_items_follow_font_settings_through_expand_and_collapse(
                         assert text_item.width() - 57 - margins.left() - margins.right() >= (
                             text_item.fontMetrics().horizontalAdvance(text_item.text())
                         )
+        assert settings.values["font_family"] == family
     finally:
         frame._unbind_window_screen()
         frame._close_ready = True
@@ -3339,12 +3299,20 @@ def test_inline_selector_reallocates_workspace_height_and_restores_after_collaps
     try:
         frame.show()
         frame._on_devices_updated([f"demo-{index}" for index in range(20)])
-        frame._open_workspace_feature("devices", "remote")
+        frame._open_workspace_feature("apps", "overview")
         bar = frame._global_device_bar
         surface = frame._content_surface
         stack = frame.stackedWidget
         for height in (540, 800, 540):
             frame.resize(1017, height)
+            # 缩到此宽度还会收起主导航，不能拿动画中间的正文宽度作设备栏基线。
+            wait_until(qt_application, lambda: (
+                frame.navigationInterface.panel.displayMode == NavigationDisplayMode.COMPACT
+                and frame.navigationInterface.panel.expandAni.state()
+                == QAbstractAnimation.State.Stopped
+                and not frame._navigation_layout_timer.isActive()
+                and not frame._navigation_reflow_timer.isActive()
+            ))
             wait_for_stable_geometry(qt_application, (frame, bar, stack, surface))
             collapsed_height = bar.height()
             collapsed_body = stack.geometry()
@@ -3424,14 +3392,19 @@ def test_minimum_window_keeps_task_result_reachable_with_large_font(
             state="succeeded",
             items=(ActionItem("job", "demo", "设备 1", "succeeded", "完整结果"),), finished_at=2,
         )
-        frame._task_page.history_views.set_current("operations")
         frame._action_feedback.present(result)
+        assert frame._task_page.table.expanded_key == ""
+        assert frame._task_page.select_request(result.request_id)
+        frame._task_page.action_results.detail_toggle.click()
         scroll = frame._task_page._scroll
         output = frame._task_page.action_results.output
         wait_until(
             qt_application,
-            lambda: scroll.viewport().rect().contains(mapped_rect(output, scroll.viewport())),
+            lambda: frame._task_page.action_results.detail_reveal.animation.state()
+            == QAbstractAnimation.State.Stopped,
         )
+        wait_for_stable_geometry(qt_application, (scroll.viewport(), scroll.widget(), output))
+        assert_scroll_target_reachable(scroll, output)
         wait_for_stable_geometry(qt_application, (scroll.viewport(), scroll.widget(), output))
 
         assert not hasattr(frame, "_device_log_splitter")
@@ -3446,32 +3419,89 @@ def test_minimum_window_keeps_task_result_reachable_with_large_font(
         frame.close()
 
 
-def _visible_content_height(page: QWidget) -> int:
-    """用同一把尺子量页面内的可见内容，隐藏子树的历史几何不参与比较。"""
+@pytest.mark.parametrize("system_points", [13, 12.5])
+def test_auto_font_settings_cards_keep_title_and_description_separate_after_scroll(
+    qt_application, monkeypatch, system_points,
+):
+    """真实主窗滚入字体及关于分组时，自动字号不能让标题和说明重叠。"""
+    from tests.ui_lifecycle_helpers import cleanup_ui_windows
 
-    return sum(child.height() for child in page.findChildren(QWidget) if child.isVisible())
+    settings = _MainFrameSettings()
+    settings.values.update(font_family="", ui_font_size="Auto", window_width=1120)
+    system_font = QFont("Arial")
+    system_font.setPointSizeF(system_points)
+    original_system_font = QFontDatabase.systemFont
+    monkeypatch.setattr(QFontDatabase, "systemFont", lambda role: (
+        system_font if role == QFontDatabase.SystemFont.GeneralFont else original_system_font(role)
+    ))
+    monkeypatch.setattr(AppSettings, "instance", classmethod(lambda _cls: settings))
+    monkeypatch.setattr("models.device_store.DeviceStore.get_basic_devices_info", lambda: [])
+    monkeypatch.setattr("models.device_store.DeviceStore.get_full_devices_info", lambda *_: [])
+    BaseStyles.reload_from_settings()
+    frame = build_main_frame(settings=settings)
+    try:
+        frame.show()
+        frame._on_nav_requested("settings")
+        wait_until(qt_application, lambda: (
+            frame._page_transition.animation.state() == QAbstractAnimation.State.Stopped
+        ))
+        page = frame._settings_page
+        page.ensureWidgetVisible(page.ui_size_card, 0, 24)
+        cards = (page.font_family_card, page.ui_size_card, page.log_size_card)
+        wait_for_stable_geometry(qt_application, (page, *cards))
+
+        def assert_separate_text(cards):
+            for card in cards:
+                title = mapped_rect(card.titleLabel, card)
+                description = mapped_rect(card.contentLabel, card)
+                assert title.height() > 0 and description.height() > 0
+                assert title.bottom() < description.top(), (
+                    card.titleLabel.text(), title, description,
+                )
+                assert card.rect().contains(title)
+                assert card.rect().contains(description)
+
+        assert_separate_text(cards)
+        about = page.about_panel
+        about_cards = (about.project_card, about.installer_card, about.support_card)
+        for expanded in (False, True):
+            about.support_button.setChecked(expanded)
+            wait_until(qt_application, lambda: (
+                about.support_reveal.animation.state() == QAbstractAnimation.State.Stopped
+            ))
+            page.ensureWidgetVisible(about.support_button, 0, 24)
+            wait_for_stable_geometry(qt_application, (page, *about_cards))
+            assert_separate_text(about_cards)
+    finally:
+        assert not cleanup_ui_windows((frame,), cleanup_records={})
 
 
-def _settled_visible_content_height(app: QApplication, page: QWidget) -> int:
-    """推进事件循环直到可见内容高度连续稳定，返回稳定值。"""
+def _visible_content_geometry(page: QWidget) -> dict[QWidget, tuple[QRect, QRect]]:
+    """记录实际可见区域，滚动视口外的后代不代表用户看到的首帧。"""
 
-    previous = _visible_content_height(page)
-    stable_rounds = 0
-    deadline = QDeadlineTimer(3000)
-    while stable_rounds < 3 and not deadline.hasExpired():
-        QCoreApplication.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 10)
-        current = _visible_content_height(page)
-        stable_rounds = stable_rounds + 1 if current == previous else 0
-        previous = current
-    del app
-    return previous
+    frame = page.window()
+    snapshot = {}
+    for child in (page, *page.findChildren(QWidget)):
+        if not child.isVisible():
+            continue
+        rect = mapped_rect(child, frame)
+        clipped = QRect(rect)
+        ancestor = child.parentWidget()
+        while ancestor is not None:
+            clipped = clipped.intersected(mapped_rect(ancestor, frame))
+            if clipped.isEmpty() or ancestor is frame:
+                break
+            ancestor = ancestor.parentWidget()
+        if not clipped.isEmpty():
+            snapshot[child] = (rect, clipped)
+    return snapshot
 
 
 # 概览页与功能页共享同一套隐藏期规划：首次可见必须已经落实最终宽度计划。
 _FIRST_VISIBLE_FRAME_ROUTES = (
     ("system-overview", "system", "overview"),
     ("apps-overview", "apps", "overview"),
-    ("remote-overview", "devices", "remote"),
+    ("devices-overview", "devices", "overview"),
     ("logcat", "system", "logcat"),
     ("file-explorer", "devices", "files"),
     ("performance", "system", "performance"),
@@ -3505,11 +3535,35 @@ def test_first_visible_frame_already_uses_final_responsive_layout(
         populate_device_workbench(frame, 8)
         wait_for_stable_geometry(qt_application, frame.stackedWidget)
 
-        assert frame._open_workspace_feature(section, feature) is True
-        page = frame.stackedWidget.currentWidget()
-        first_frame = _visible_content_height(page)
+        page = frame._workspace_pages[section]
 
-        assert _settled_visible_content_height(qt_application, page) == first_frame
+        class PaintGeometry(QObject):
+            def __init__(self):
+                super().__init__(page)
+                self.snapshots = []
+
+            def eventFilter(self, _watched, event):  # noqa: N802
+                if event.type() == QEvent.Type.Paint:
+                    self.snapshots.append(_visible_content_geometry(page))
+                return False
+
+        probe = PaintGeometry()
+        page.installEventFilter(probe)
+        assert frame._open_workspace_feature(section, feature) is True
+        assert frame.stackedWidget.currentWidget() is page
+        # 切页函数返回时尚可能有未绘制的 LayoutRequest；以真实 Paint 为首帧边界。
+        wait_until(qt_application, lambda: bool(probe.snapshots))
+        wait_until(qt_application, lambda: (
+            frame.left_panel._responsive_coordinator.diagnostics.stable
+            and not frame._navigation_layout_timer.isActive()
+            and not frame._navigation_reflow_timer.isActive()
+            and not frame._workspace_constraint_refresh_timer.isActive()
+            and frame._page_transition.animation.state() == QAbstractAnimation.State.Stopped
+        ))
+        wait_for_stable_geometry(qt_application, (page, *page.findChildren(QWidget)))
+        final_frame = _visible_content_geometry(page)
+        assert final_frame
+        assert all(snapshot == final_frame for snapshot in probe.snapshots)
     finally:
         frame._unbind_window_screen()
         frame._close_ready = True

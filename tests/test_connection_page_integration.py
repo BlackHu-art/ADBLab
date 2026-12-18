@@ -85,6 +85,9 @@ def test_real_tab_clicks_keep_form_height_and_device_list_position(
         _settle(window, qt_application)
         assert panel.current_page == page
         assert panel.navigation._current_key == page
+        form = panel.stack.currentWidget()
+        assert _rect_in(form, hub)[0] == _rect_in(hub.cards_container, hub)[0]
+        assert form.width() == hub.cards_container.width()
         primary = painted.widgets[page]
         primary.update()
         qt_application.processEvents()

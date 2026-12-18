@@ -11,6 +11,7 @@ class DeviceContextSnapshot:
     selected_devices: tuple[str, ...]
     connected_devices: tuple[str, ...]
     discovery_state: str
+    unconfirmed_devices: tuple[str, ...] = ()
 
 
 class DeviceContext:

@@ -12,6 +12,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt
 from PySide6.QtGui import QFont
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QApplication,
     QPushButton,
     QStyle,
@@ -671,11 +672,10 @@ def test_remote_status_style_does_not_override_global_font():
     assert "font-weight: bold" in style
 
 
-def test_remote_start_stop_buttons_follow_running_state():
+def test_remote_session_lock_and_stop_button_follow_running_state():
     _app = QApplication.instance() or QApplication([])
     owner = QWidget()
     remote = SimpleNamespace(
-        btn_start=PrimaryPushButton(owner),
         btn_stop=PrimaryPushButton(owner),
         _SESSION_IDLE=RemotePanel._SESSION_IDLE,
         workspace_target_lock_changed=Mock(),
@@ -687,17 +687,17 @@ def test_remote_start_stop_buttons_follow_running_state():
     try:
         RemotePanel._set_running(remote, False)
 
-        assert remote.btn_start.isEnabled() is True
+        assert not remote._running
         assert remote.btn_stop.isEnabled() is False
 
         RemotePanel._set_running(remote, True)
 
-        assert remote.btn_start.isEnabled() is False
+        assert remote._running
         assert remote.btn_stop.isEnabled() is True
 
         RemotePanel._set_running(remote, False)
 
-        assert remote.btn_start.isEnabled() is True
+        assert not remote._running
         assert remote.btn_stop.isEnabled() is False
         assert remote.workspace_target_lock_changed.emit.call_args_list == [
             call(False),
@@ -709,14 +709,17 @@ def test_remote_start_stop_buttons_follow_running_state():
 
 
 def test_remote_control_buttons_are_grouped_without_duplicate_shortcuts():
+    from gui.widgets.remote_toolbar import RemoteToolbar
+
     _app = QApplication.instance() or QApplication([])
-    side_panel = SidePanel()
+    toolbar = RemoteToolbar(portable=True)
     try:
-        remote = side_panel._ensure_tab_loaded(2)
-
-        key_codes = [button.property("remoteKey") for button in remote._remote_key_buttons]
-        actions = [button.property("remoteAction") for button in remote._remote_action_buttons]
-
+        commands = [button for button in toolbar.findChildren(QAbstractButton)
+                    if button.property("remoteKey") or button.property("remoteAction")]
+        key_codes = [button.property("remoteKey") for button in commands
+                     if button.property("remoteKey")]
+        actions = [button.property("remoteAction") for button in commands
+                   if button.property("remoteAction")]
         assert "RECENTS" in key_codes
         assert "APP_SWITCH" not in key_codes
         assert "NOTIFICATION" not in key_codes
@@ -726,12 +729,10 @@ def test_remote_control_buttons_are_grouped_without_duplicate_shortcuts():
             actions
         )
         assert {"swipe_up", "swipe_down", "swipe_left", "swipe_right"}.issubset(actions)
-        assert len(remote._remote_control_buttons) == len(remote._remote_key_buttons) + len(
-            remote._remote_action_buttons
-        )
-        assert all(button.property("iconName") for button in remote._remote_control_buttons)
+        assert len(commands) == len(key_codes) + len(actions) == 23
+        assert all(not button.icon().isNull() for button in commands)
     finally:
-        side_panel.close()
+        toolbar.dispose()
 
 
 def test_remote_control_clicks_warn_when_no_device_selected():

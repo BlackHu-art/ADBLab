@@ -3,6 +3,28 @@
 import ctypes
 import sys
 from ctypes import wintypes
+from typing import Any
+
+
+def macos_native_api() -> tuple[Any, Any] | None:
+    """仅在 Cocoa GUI 使用可选的 AppKit 桥接，供主窗口材质与程序坞共用。"""
+    if not is_macos_glass_supported():
+        return None
+    try:
+        import AppKit
+        import objc
+    except (ImportError, OSError):
+        return None
+    return AppKit, objc
+
+
+def is_macos_glass_supported() -> bool:
+    """只有 Cocoa 原生窗口的句柄可以用来挂载 AppKit 材质。"""
+    if sys.platform != "darwin":
+        return False
+    from PySide6.QtGui import QGuiApplication
+
+    return QGuiApplication.instance() is not None and QGuiApplication.platformName() == "cocoa"
 
 
 def is_mica_supported() -> bool:

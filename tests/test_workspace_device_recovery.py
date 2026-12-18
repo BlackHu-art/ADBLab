@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QWidget
 from qfluentwidgets import FluentIcon
 
@@ -92,7 +93,11 @@ def test_pending_route_keeps_explicit_choice_and_empty_state_in_sync(qt_applicat
     assert host.device_combo.currentData() == ""
     assert host.device_combo.isEnabled() is True
     assert "选择当前查看的一台" in host.no_device_page.message_label.text()
-    assert host.no_device_page.choose_button.isHidden() is True
+    assert not host.no_device_page.choose_button.isHidden()
+    assert host.no_device_page.choose_button.text() == "选择设备"
+    choices = QSignalSpy(host.choose_device_requested)
+    host.no_device_page.choose_button.click()
+    assert choices.count() == 1
 
     host.set_device_context([], [])
 

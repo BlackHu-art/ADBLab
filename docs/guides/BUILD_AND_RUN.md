@@ -10,7 +10,7 @@
 | 语法兼容目标 | 静态检查与格式配置目标为 Python 3.10 | `ruff.toml`、`pyproject.toml` |
 | 主平台 | Windows；精确版本兼容矩阵待确认 | README；Windows 内置 adb/scrcpy；CI 未覆盖 OS 版本矩阵 |
 | GUI | PySide6；精确版本见依赖清单 | `requirements.txt` |
-| ADB/scrcpy | Windows/Linux x86_64 提供内置工具；其他平台使用环境工具；macOS 补充默认 SDK 与 Homebrew 路径发现，具体顺序见下文配置 | `utils/adb_resolver.py`、`services/remote/scrcpy_service.py` |
+| ADB/scrcpy | Windows/Linux x86_64、macOS x86_64/arm64 提供内置工具；其他架构使用环境工具，具体顺序见下文配置 | `utils/adb_resolver.py`、`services/remote/scrcpy_service.py` |
 | APK 解析与可选工具 | Windows/Linux x64 内置 AAPT2；其他平台兼容 PATH 中的 aapt/aapt2；Java 用于 chkbugreport JAR | [APK 解析工具](#apk-解析工具)、`models/adb_testing.py` |
 
 ## 安装
@@ -29,8 +29,10 @@ py -3.11 -m venv .venv
 - `requirements-build.txt`：包含运行依赖，并增加 PyInstaller。
 - `requirements-dev.txt`：包含构建依赖，并增加 pytest、Ruff、coverage、pytest-cov、
   pytest-xdist、pre-commit 和 pyright。
-- `constraints.txt`：由 `requirements.txt` 引入，固定 Python 3.11 / Windows 已验证环境的活动
-  依赖闭包，包括构建 hooks 和开发工具的传递依赖；它只约束版本，不改变三个安装入口的范围。
+- `constraints.txt`：由 `requirements.txt` 引入，基于 Python 3.11 / Windows 的既有活动依赖
+  闭包维护，包括构建 hooks 和开发工具的传递依赖；它只约束版本，不改变三个安装入口的范围。
+  Qt 的四个绑定包按运行清单统一固定，以包含 macOS 辅助功能表格缓存的上游修复；对应平台
+  验收以实际测试与构建记录为准，不将旧环境验证泛化到升级版本。
   更新依赖时同步更新约束并验证对应安装入口、`pip check` 与受影响测试。该快照不包含制品哈希，
   也未锁定 macOS 独有依赖，不将它称为所有平台的完整锁文件。
 
@@ -46,6 +48,26 @@ Poetry、PDM 或 npm 构建入口。
 PyCharm 等 IDE 执行 `pip install -r requirements.txt` 时会报 `No module named pip`。此时运行
 `.venv\Scripts\python.exe -m ensurepip --upgrade` 补种 pip 即可。
 
+### PyCharm 导入与解释器
+
+直接打开仓库根目录，并在 Settings → Python → Interpreter 中选择项目已有的虚拟环境：
+Windows 使用 `.venv/Scripts/python.exe`，macOS/Linux 使用 `.venv/bin/python`。
+确认 IDE 显示 Python 3.11；macOS 自带的 `/usr/bin/python3` 可能仍为 3.9，不能作为本项目
+的基础解释器。已经用错误版本创建的 `.venv` 需要先备份，再用 Python 3.11 重新创建；
+仅修改 IDE 中的环境名称不会改变 Python 版本。
+
+macOS/Linux 可在项目根目录核实环境并安装现有开发依赖：
+
+```bash
+.venv/bin/python --version
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python -m pip check
+```
+
+运行配置使用 `main.py`、项目解释器和仓库根目录作为 Working directory；测试使用 pytest。
+重建环境后若 IDE 仍显示旧版本或缺少依赖，通过 Add Interpreter → Add Local Interpreter →
+Select existing 重新选择上述 Python 路径，让 IDE 刷新解释器与包索引。
+
 ## 配置
 
 - 不需要在仓库内创建普通运行配置。首次读取后，AppSettings 会把旧 `resources/app_settings.json` 迁移到用户配置目录。
@@ -56,11 +78,12 @@ PyCharm 等 IDE 执行 `pip install -r requirements.txt` 时会报 `No module na
   不完整根路径或安装资源内部目录；目录不可创建/写入时在 worker 启动前失败。不会改写历史配置
   或调用方对象；临时 INI、结果预测与归档使用同一个绝对路径快照。
 - ADB 解析器按平台和架构门控：Windows x64 使用 `runtime-tools/windows-x86_64/adb.exe`，Linux x86_64 使用
-  `runtime-tools/linux-x86_64/adb`；依次尝试当前平台内置工具、`ADB_PATH`
+  `runtime-tools/linux-x86_64/adb`，macOS x86_64/arm64 分别使用
+  `runtime-tools/macos-x86_64/adb` / `runtime-tools/macos-arm64/adb`；依次尝试当前平台内置工具、`ADB_PATH`
   环境变量、Android SDK platform-tools（`ANDROID_HOME`/`ANDROID_SDK_ROOT`/`%LOCALAPPDATA%\Android\Sdk`）、
   再尝试 PATH；macOS 额外尝试 `~/Library/Android/sdk/platform-tools/adb`，随后检查
   `/opt/homebrew/bin/adb` 和 `/usr/local/bin/adb`，当前架构的标准 Homebrew 前缀优先。
-  macOS 和未提供内置包的架构使用环境工具，不执行其他平台二进制。
+  内置包未准备或未提供内置包的架构使用环境工具，不执行其他平台二进制。
 - 解析结果在进程内缓存，包含明确缺失结果；应用执行要求可用绝对路径，缺失时直接失败，
   不交给裸命令名重新搜索 PATH。设置页「重新检测」清空解析与执行两层缓存，并作废客户端
   探测缓存；安装或移除 platform-tools 后无需重启应用。重检合并、持久输入退休和子进程
@@ -78,7 +101,7 @@ PyCharm 等 IDE 执行 `pip install -r requirements.txt` 时会报 `No module na
   后端已通过检测。执行模式、能力探测及失败后的接管条件统一见 [ADB_FAST](ADB_FAST.md#应用内自动选择)。
 - Remote 非空 `SCRCPY_PATH` 显式覆盖 scrcpy 路径，支持 `~` 和相对文件路径；该值是单个文件路径，
   不能附加启动参数。无效覆盖会报错，不会静默回退。未配置时优先使用当前平台内置 scrcpy；
-  Linux 内置包未准备时及未提供内置包的平台使用 PATH；macOS 最后检查两个 Homebrew 标准前缀。
+  Linux/macOS 内置包未准备时及未提供内置包的平台使用 PATH；macOS 最后检查两个 Homebrew 标准前缀。
   主应用启动 MobilePerf 和 scrcpy 时分别冻结
   `ADB_PATH` / `ADB` 子进程环境；所选 ADB 缺失会在启动前失败，详情见
   [Remote 投屏与输入](ADB_FAST.md#remote-投屏与输入) 与 [MobilePerf 采集进程](ADB_FAST.md#mobileperf-采集进程)。
@@ -188,8 +211,9 @@ glibc 2.35 及 libudev 等系统库。固定版本 AAPT2 的 Linux 归档经摘�
 整个 ADBLab 产物还受 Python、Qt 和其他依赖的 ABI 约束，不能沿用 AAPT2 的 glibc 下限；
 应在计划支持的最低 Ubuntu 版本上构建并验证产物，参见
 [PyInstaller 的 Linux 兼容性说明](https://pyinstaller.org/en/v6.22.2/usage.html#making-gnu-linux-apps-forward-compatible)。
-实际桌面显示、USB 权限与设备授权仍需按部署环境验证。Linux ARM/macOS
-未交付内置包，需要兼容的系统 ADB/scrcpy。Windows 开发环境按上一节准备工具。
+实际桌面显示、USB 权限与设备授权仍需按部署环境验证。Linux ARM
+未交付内置包，需要兼容的系统 ADB/scrcpy。Windows 开发环境按上一节准备工具，
+macOS 见 [macOS 工具发现](#macos-工具发现)。
 完整产物打包与自检可使用：
 
 ```bash
@@ -210,10 +234,39 @@ QT_QPA_PLATFORM=xcb timeout 15s xvfb-run -a ./dist/ADBLab-linux-x64 --self-check
 
 ### macOS 工具发现
 
-macOS 发行包不内置 ADB/scrcpy。终端 PATH 已配置的工具继续优先；从 Finder 启动时，
-程序也能发现上述默认 SDK 和 Homebrew 路径。安装或移除 ADB 后在设置页重新检测；
-特殊位置的 scrcpy 可在启动环境中指定 `SCRCPY_PATH`。双架构安装时分别显示 Homebrew 来源，
-不能用来源标签代替真实可执行性和版本检查。
+macOS x64 与 Apple Silicon 发行 ZIP 分别携带原生架构的 `.app`，内置官方 scrcpy 4.1、
+ADB 与配套 server；解压后运行完整 `.app`，不需要 Homebrew、Android SDK 或外部 PATH。
+不要只复制 `Contents/MacOS` 下的主程序；工具、helper 和许可属于应用包的一部分。
+默认优先使用内置工具；显式 `SCRCPY_PATH` 和设置页固定 ADB 客户端的选择仍生效。
+内置包未准备的源码环境继续发现 PATH、默认 SDK 与 Homebrew 位置。
+
+源码首次运行和本地构建使用项目虚拟环境；准备脚本只下载当前主机架构的固定官方包，
+校验归档 SHA256 后保留完整内容与收据，不修改全局工具配置：
+
+```bash
+.venv/bin/python scripts/prepare_runtime_tools.py
+.venv/bin/python scripts/prepare_runtime_tools.py --check
+.venv/bin/python scripts/build_app.py --name ADBLab --onedir --windowed
+.venv/bin/python scripts/check_macos_package.py --app dist/ADBLab.app --machine arm64
+env -u ADB_PATH -u ADB -u SCRCPY_PATH PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+  .venv/bin/python scripts/check_build_artifacts.py frozen --executable dist/ADBLab.app/Contents/MacOS/ADBLab --timeout 60
+```
+
+Intel 主机将检查命令中的 `arm64` 改为 `x86_64`；构建和验收在对应架构的 Python 下执行。
+离线准备可用 `--archive <官方 tar.gz>`，摘要与归档根目录仍按共享清单校验。
+CLI 在 macOS 固定生成 windowed、onedir `.app`，拒绝 `--onefile`；工具从签名后的应用包运行。
+检查器验证主程序、helper、ADB 与 scrcpy 的架构及签名，允许 ADB 包含目标架构的 universal2，
+并拒绝 ADB/scrcpy 的非系统动态库依赖。随后冻结自检在受限 PATH 下校验随包资源及版本。
+PyInstaller 使用 ad-hoc 签名；当前流程不提供 Developer ID 签名或 Apple 公证。
+
+安装或移除环境 ADB 后可在设置页重新检测；双架构 Homebrew 安装会分别显示来源，
+来源标签不代替真实可执行性和版本检查。
+
+从 PyCharm 运行时，如果投屏侧栏停在原地，在 macOS「系统设置 → 隐私与安全性 → 辅助功能」中
+启用 PyCharm，然后停止并重新启动镜像。终端启动时选择对应终端，打包运行时选择 ADBLab。
+系统提示重开启动程序时，先退出再重新打开。辅助功能授权即可完成跟随。
+如果启动程序已有读取外部窗口标题的屏幕录制权限，也可以仅凭窗口元数据自动贴边；
+此路径只读取标题、位置和可见性，不采集屏幕图像。两种授权均不可用时显示可拖动的便携工具栏。
 
 GUI 启动命令来自 README，并由 `main.py` 入口确认：
 
@@ -248,11 +301,12 @@ Android 11+ 手机按[连接流程](../project-knowledge/BUSINESS_FLOW.md#2-连�
 设置页的“显示缩放”支持跟随系统、100%、125%、150%、175%、200%，写入正式键 `ui_scale`，
 重启应用后生效。GUI 入口在创建 QApplication 前应用手动比例；跟随系统保留系统 DPI 和外部启动环境。
 自检和 MobilePerf worker 不应用 GUI 比例。窗口内容仍按实际可用宽高重排，缩放不改变屏幕分辨率。
-字体沿用已保存的族和字号（pt），默认 12 pt；可选 11 pt 获得更紧凑的界面，输出文本字号单独配置。
+新配置的界面字体与字号默认跟随系统，已有字体和手动字号（pt）继续保留，输出文本字号单独配置。
+字体和字号修改即时生效；自动字号与不同屏幕的处理见[字体更新](../project-knowledge/UI_IMPLEMENTATION.md#字体更新)。
 
-设置页的“语言”支持跟随系统、简体中文、繁體中文和 English，保存后重启生效。云母效果在
-Windows 11 上即时切换；不支持的系统禁用该开关并使用主题实色。离屏 Qt 测试验证透明层合成与
-主题切换，桌面最终材质仍需在 Windows 11 实机观察。
+设置页的“语言”支持跟随系统、简体中文、繁體中文和 English，保存后重启生效。
+在“个性化”中，Windows 11 可即时切换云母效果，macOS 可即时切换标题栏和导航的窗口磨砂。
+不支持原生材质的平台使用主题实色。平台材质和系统辅助功能的行为见[材质与颜色](../project-knowledge/UI_IMPLEMENTATION.md#材质与颜色)。
 
 应用翻译源文件在 `resources/i18n/`；历史页面混用中文和英文源文案，简中、繁中、英文均安装
 应用词库。修改 `.ts` 后，用项目环境提供的 Qt 工具更新 `.qm` 和静态导入的
@@ -488,14 +542,15 @@ GitHub 发布响应，提供该信任源下的完整性，当前没有发布者�
    该作业继续打包，发布仍要求全部构建成功。该选择包含 integration，并不等同于纯单元测试，
    GUI 与完整套件的本地验收条件见 [测试指南](TESTING_GUIDE.md#增量验证策略)。随后准备当前平台
    工具；macOS/Linux 运行 source packaging self-check。
-4. PyInstaller 构建 Windows onedir、macOS/Linux onefile。macOS 使用 `macos-15-intel` 构建 x64、
+4. PyInstaller 构建 Windows onedir、macOS onedir `.app`、Linux onefile。macOS 使用 `macos-15-intel` 构建 x64、
    `macos-15` 构建 arm64；Python 显式选择架构并核对 machine，helper 与主程序用 file/lipo 核对架构。
 5. 三平台通过 `scripts/check_build_artifacts.py frozen` 显式等待产物退出并校验退出码，避免 Windows
    windowed EXE 被 shell 启动后直接放行。探针依次检查 packaging 自检、worker `--help` 的 `--config`
    输出，以及未知中文参数的 UTF-8 错误输出和退出码 2；每项运行超时为 60 秒，另给清理最多 2 秒，超时会尝试清理进程树，
    清理未确认也判失败。随包工具检查文件、可执行权限及版本命令，系统工具不参与兜底。
    Linux 额外对源码和产物运行有超时保护的 Xvfb/xcb GUI 探针，启用 `QT_DEBUG_PLUGINS` 记录插件加载失败原因；
-   macOS 架构检查继续保留。
+   macOS 另外运行 `scripts/check_macos_package.py`，验证主程序、helper 和工具的实际架构、
+   嵌套签名及工具的系统动态依赖；冻结探针清除 ADB/scrcpy 覆盖变量，并将 PATH 限制为系统目录。
 6. Windows 在冻结探针之后、原 ZIP 压缩删除 onedir 之前准备固定 Inno 编译器、构建 setup，
    并执行安装验收。验收器的 `--iscc` 指向已准备的固定编译器；先编译独立身份的 A/B/C
    测试安装包并验证升级、降级拒绝、中断修复和精确卸载，再安装正式 setup，验证稳定入口、
@@ -525,7 +580,10 @@ GitHub 发布响应，提供该信任源下的完整性，当前没有发布者�
 全部任务设置 `PYTHONUTF8=1` 和 `PYTHONIOENCODING=utf-8`，避免 Windows runner 的默认代码页使中文日志输出失败。
 CI 通过 `scripts/build_app.py` 生成 PyInstaller CLI 参数，和本地 `ADBLab.spec` 共用
 `scripts/packaging_manifest.py` 的资源及子模块白名单。平台产物名、onefile/onedir、windowed
-与图标选择仍由 workflow matrix 决定；`--dry-run` 只显示命令，不构建或写入产物。
+由 workflow matrix 决定。macOS 默认用 `resources/app-icon.png` 生成应用包的多尺寸 ICNS，
+供 Finder 和程序坞读取。Windows 的 CI 和仓库 spec 使用 `icon.ico`。两者均为原色 A，`--icon` 可指定其他图标。
+运行时还会加载 `resources/app-icons/` 下其余五款 PNG，切换色系不会改写包文件与系统快捷方式。
+`--dry-run` 只显示命令，不构建或写入产物。
 CLI 生成的 spec 位于 `build/app-spec`，资源、入口及图标路径按仓库根解析，避免默认名称
 `ADBLab` 覆盖受控的根目录 spec；生成文件不进入版本控制。
 CLI 与本地 spec 在构建前运行工具准备脚本，任一准备步骤失败即停止构建。onefile 继续把工具复制到
@@ -539,7 +597,8 @@ CLI 与本地 spec 在构建前运行工具准备脚本，任一准备步骤失�
 | Windows x64 | Genymobile/scrcpy 的 v4.1 Release：`scrcpy-win64-v4.1.zip`，包含 ADB、scrcpy/server、DLL 与许可 | `runtime-tools/windows-x86_64/` |
 | Linux x64 | 同一 Release：`scrcpy-linux-x86_64-v4.1.tar.gz`，包含 ADB、scrcpy/server 与许可 | `runtime-tools/linux-x86_64/` |
 | Windows / Linux x64 | Google Maven 的 AAPT2，版本与摘要见 `utils/tool_manifest.py`；包含可执行文件和 `NOTICE` | `runtime-tools/aapt2/windows-x86_64/` 或 `runtime-tools/aapt2/linux-x86_64/` |
-| macOS x64 / arm64 | 不生成内置工具包；运行时发现用户安装的兼容工具 | 无 |
+| macOS x64 | Genymobile/scrcpy 的 v4.1 Release：`scrcpy-macos-x86_64-v4.1.tar.gz`，包含 ADB、scrcpy/server、许可及图标/手册 | `runtime-tools/macos-x86_64/` |
+| macOS arm64 | 同一 Release：`scrcpy-macos-aarch64-v4.1.tar.gz`，包含 ADB、scrcpy/server、许可及图标/手册 | `runtime-tools/macos-arm64/` |
 
 只有校验通过的已有工具目录可复用；网络、摘要或准备过程失败会停止构建。生成目录不进入 Git，
 资源收集只带入当前平台工具。应用运行时不联网下载；macOS 安装与发现方式见
@@ -611,5 +670,5 @@ pip 缓存按系统与架构隔离，同时考虑 requirements 和 constraints �
 | 找不到设备 | ADB 不可用、设备未授权/offline、网络 target 不完整；连接目标必须含 port |
 | APK 信息解析失败 | 检查 [APK 解析工具](#apk-解析工具) 是否完整，以及 APK 是否存在且能被工具读取；保留工具返回的实际错误 |
 | bugreport 转换失败 | Java 或 JAR 不可用；保留原始输出再排查 |
-| Remote 提示 scrcpy 不可用 | 检查 SCRCPY_PATH；Windows/Linux x86_64 检查准备后的工具包，macOS/其他架构需兼容的系统工具 |
+| Remote 提示 scrcpy 不可用 | 检查 SCRCPY_PATH；Windows/Linux x86_64、macOS x86_64/arm64 检查准备后的工具包，其他架构需兼容的系统工具 |
 | Linux 提示无法加载 xcb 插件 | 检查实际缺失的系统库；缺少 libxcb-cursor.so.0 时安装 libxcb-cursor0，再运行 GUI 自检 |

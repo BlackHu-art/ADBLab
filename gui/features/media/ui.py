@@ -1,6 +1,6 @@
 """使用官方 Fluent 图片翻页、命令栏和圆点分页构建截图页面。"""
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QAbstractAnimation, QSize, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QFrame,
@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
 from qfluentwidgets import (
     Action,
     BodyLabel,
-    CardWidget,
     CommandBar,
     FluentIcon,
     InfoBadge,
@@ -23,7 +22,10 @@ from qfluentwidgets import (
 from gui.i18n import tr
 from gui.styles import BaseStyles
 from gui.styles.fluent import apply_focus_indicator, apply_label_role
+from gui.styles.tokens import WORKSPACE_INSET
 from gui.styles.typography import FontRole
+from gui.widgets.collapsible_tools import ContentReveal
+from gui.widgets.material_card import MaterialCard as CardWidget
 
 from .widgets import (
     ScreenshotDetailsBar,
@@ -50,7 +52,7 @@ class ScreenshotViewerUI:
         self._frame.header_card.hide()
         layout = self._frame.layout()
         if layout is not None:
-            layout.setContentsMargins(32, 8, 32, 8)
+            layout.setContentsMargins(WORKSPACE_INSET, 8, WORKSPACE_INSET, 8)
 
     def _init_shortcuts(self):
         frame = self._frame
@@ -68,10 +70,6 @@ class ScreenshotViewerUI:
             ("Alt+Right", frame.navigate_next),
         ):
             QShortcut(QKeySequence(key), frame, callback)
-
-    @staticmethod
-    def _theme_color(key: str) -> str:
-        return BaseStyles.color(key)
 
     def _apply_theme(self, _value=None):
         """同步项目字体和可访问性，保留 Fluent 控件自身的主题及溢出菜单绘制。"""
@@ -236,6 +234,8 @@ class ScreenshotViewerUI:
             frame._command_icons.append((action, icon))
             button = bar.addAction(action)
             assert button is not None
+            if name == "info":
+                frame._info_button = button
             button.setAccessibleName(action.text())
             button.setAccessibleDescription(action.toolTip())
             action.changed.connect(
@@ -243,7 +243,11 @@ class ScreenshotViewerUI:
             )
         bar.moreButton.setToolTip(tr("More image actions"))
         bar.moreButton.setAccessibleName(tr("More image actions"))
-        # 右键单张删除保留独立动作，命令栏和更多菜单只暴露删除全部。
+        frame._clear_results_action = Action(FluentIcon.BROOM.icon(), tr("清除截图结果"), frame)
+        frame._clear_results_action.triggered.connect(frame.clear_results)
+        frame._command_icons.append((frame._clear_results_action, FluentIcon.BROOM))
+        bar.addHiddenAction(frame._clear_results_action)
+        # 单张文件删除仅从当前图片的右键菜单进入。
         frame._delete_action = Action(FluentIcon.DELETE.icon(), tr("Delete"), frame)
         frame._delete_action.setToolTip(tr("Delete screenshot"))
         frame._delete_action.triggered.connect(frame._delete_file)
@@ -288,8 +292,11 @@ class ScreenshotViewerUI:
         frame._info_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         frame._info_label.setAccessibleName(tr("Screenshot metadata"))
         frame._info_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        frame._info_label.hide()
-        layout.addWidget(frame._info_label)
+        frame._info_reveal = ContentReveal(
+            frame._info_label, frame._info_button, frame._details_bar,
+        )
+        frame._info_reveal.geometry_changed.connect(frame._schedule_metadata_reflow)
+        layout.addWidget(frame._info_reveal)
         return frame._details_bar
 
     def _refresh_metadata(self) -> None:
@@ -306,12 +313,17 @@ class ScreenshotViewerUI:
         name = str(label.property("screenshotFullFileName") or "")
         width = max(0, available - 16)
         label.setText(label.fontMetrics().elidedText(name, Qt.TextElideMode.ElideMiddle, width))
-        frame._info_label.setVisible(frame._info_action.isChecked())
+        expanded = frame._info_action.isChecked()
+        revealing = frame._info_reveal.animation.state() != QAbstractAnimation.State.Stopped
         details = frame._details_bar
-        details.setFixedWidth(available if frame._info_action.isChecked() else min(
+        # 收起启动时仍用展开宽度；终帧隐藏信息后才恢复文件名宽度，避免横向闪缩。
+        keep_width = expanded or revealing or frame._info_reveal.expanded
+        details.setFixedWidth(available if keep_width else min(
             available, label.fontMetrics().horizontalAdvance(label.text()) + 18,
         ))
         details.layout().activate()
+        if expanded != frame._info_reveal.expanded:
+            frame._info_reveal.set_expanded(expanded)
         details.setFixedHeight(max(
             details.sizeHint().height(), details.heightForWidth(details.width()),
         ))

@@ -422,7 +422,7 @@ def test_main_window_wires_settings_to_manual_check_without_startup_request(
     monkeypatch.setattr(AppSettings, "instance", classmethod(lambda _cls: settings))
     monkeypatch.setattr(DeviceStore, "get_full_devices_info", lambda _devices: [])
     monkeypatch.setattr(
-        "gui.main_frame.QtAppUpdate", lambda parent: QtAppUpdate(parent, manager=manager),
+        "gui.workspace_builder.QtAppUpdate", lambda parent: QtAppUpdate(parent, manager=manager),
     )
     window = build_main_frame(settings=settings)
     try:
@@ -478,7 +478,7 @@ def test_update_check_keeps_focus_and_theme_independent(
     monkeypatch.setattr(AppSettings, "instance", classmethod(lambda _cls: settings))
     monkeypatch.setattr(DeviceStore, "get_full_devices_info", lambda _devices: [])
     monkeypatch.setattr(
-        "gui.main_frame.QtAppUpdate", lambda parent: QtAppUpdate(parent, manager=manager),
+        "gui.workspace_builder.QtAppUpdate", lambda parent: QtAppUpdate(parent, manager=manager),
     )
     opened = []
     monkeypatch.setattr(
@@ -548,10 +548,9 @@ def test_update_check_keeps_focus_and_theme_independent(
         assert qt_application.focusWidget() is focus
 
         # 后台结果只更新状态，不能从用户随后选中的其他控件抢回焦点。
-        theme_target = theme_button if theme_button.isCompacted else theme_button.switch.indicator
-        theme_target.setFocus(Qt.FocusReason.TabFocusReason)
+        theme_button.setFocus(Qt.FocusReason.TabFocusReason)
         manager.replies[-1].complete(b"bad response")
-        assert theme_target.hasFocus()
+        assert theme_button.hasFocus()
         assert BaseStyles.current_theme() == original_theme
         assert theme_calls.count() == 0
     finally:

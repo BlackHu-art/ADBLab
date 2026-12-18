@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QProcess, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QProcess, QSize, QTimer
 from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QWidget
 from shiboken6 import isValid
@@ -13,8 +13,8 @@ from shiboken6 import isValid
 from core.settings_manager import AppSettings
 from gui.main_frame import MainFrame
 from services.tasks.action_results import ActionResults
-from tests.test_main_window_layout import _MainFrameSettings
-from tests.ui_geometry_helpers import wait_until
+from tests.test_main_window_layout import _FakeScreen, _FakeScreenAdapter, _MainFrameSettings
+from tests.ui_geometry_helpers import wait_for_stable_geometry, wait_until
 
 STARTUP_POSITIONS = (40, 45, 50, 55, 60, 65, 70, 75, 78, 82, 85, 95)
 
@@ -69,6 +69,76 @@ def startup(qt_application, monkeypatch):
 def page_names(frame):
     return [frame.stackedWidget.widget(index).objectName()
             for index in range(frame.stackedWidget.count())]
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+@pytest.mark.parametrize("width,font_size,theme", [
+    (1280, 12, "Light"), (1120, 12, "Light"), (1000, 12, "Dark"),
+    (1280, 22, "Dark"), (860, 22, "Light"),
+    (1120, "Auto", "Light"), (1000, "Auto", "Dark"),
+])
+def test_home_first_paint_uses_final_navigation_and_card_geometry(
+    startup, qt_application, monkeypatch, deferred, width, font_size, theme,
+):
+    """首次显示就交付最终导航宽度与卡片排布，不把布局收敛暴露给用户。"""
+    from qfluentwidgets import NavigationDisplayMode
+
+    from gui.pages.home import ActionCard
+    from gui.styles import BaseStyles
+
+    settings = AppSettings.instance()
+    settings.values.update(
+        window_width=width, window_height=780, ui_font_size=font_size, mica_enabled=False,
+    )
+    monkeypatch.setattr("models.device_store.DeviceStore.get_basic_devices_info", lambda: [])
+    monkeypatch.setattr("models.device_store.DeviceStore.get_full_devices_info", lambda *_: [])
+    BaseStyles.reload_from_settings()
+    BaseStyles.switch_theme(theme)
+    create, _bootstrap, _detection, _controllers = startup
+    frame = create(
+        deferred_startup=deferred,
+        screen_adapter=_FakeScreenAdapter(_FakeScreen("startup", QSize(1600, 1000))),
+    )
+    if deferred:
+        while frame.advance_startup() is not None:
+            qt_application.processEvents()
+    assert frame.width() == width
+    home = frame._home_page
+    cards = home.findChildren(ActionCard)
+
+    def geometry():
+        widgets = (home, home.viewport(), home.banner, *cards)
+        return (
+            frame.navigationInterface.width(),
+            tuple((widget.mapTo(frame, QPoint()), widget.size()) for widget in widgets),
+            home.widget().height(), home.verticalScrollBar().maximum(),
+        )
+
+    class FirstPaint(QObject):
+        def __init__(self, parent):
+            super().__init__(parent)
+            self.snapshots = []
+
+        def eventFilter(self, _watched, event):  # noqa: N802
+            if event.type() == QEvent.Type.Paint:
+                self.snapshots.append(geometry())
+            return False
+
+    probe = FirstPaint(home)
+    home.viewport().installEventFilter(probe)
+    frame.show()
+    wait_until(qt_application, lambda: bool(probe.snapshots))
+    panel = frame.navigationInterface.panel
+    wide = frame.width() >= frame.NAVIGATION_EXPAND_BREAKPOINT
+    expected_mode = NavigationDisplayMode.EXPAND if wide else NavigationDisplayMode.COMPACT
+    wait_until(qt_application, lambda: (
+        panel.displayMode == expected_mode
+        and not frame._navigation_layout_timer.isActive()
+        and not frame._navigation_reflow_timer.isActive()
+        and frame.left_panel._responsive_coordinator.diagnostics.stable
+    ))
+    wait_for_stable_geometry(qt_application, (home, home.banner, *cards))
+    assert all(snapshot == geometry() for snapshot in probe.snapshots)
 
 
 @pytest.mark.parametrize("deferred", [False, True])
@@ -273,7 +343,7 @@ def test_stage_failure_preserves_exception_and_cleans_partial_children(
         leaked.extend((child, timer))
         raise ValueError("synthetic settings failure")
 
-    monkeypatch.setattr("gui.main_frame.SettingsPage", broken_settings)
+    monkeypatch.setattr("gui.workspace_builder.SettingsPage", broken_settings)
     for position in (position for position in STARTUP_POSITIONS if position < 82):
         assert frame.advance_startup() == position
     with pytest.raises(ValueError, match="synthetic settings failure"):
@@ -301,7 +371,7 @@ def test_auxiliary_pages_yield_between_construction_and_allow_cancellation(
     startup, qt_application, monkeypatch,
 ):
     """任务内容、外壳、设置和首页分别让出事件循环，后续页面不会抢先创建。"""
-    import gui.main_frame as module
+    import gui.workspace_builder as module
 
     events = []
     for name in ("TaskCenterPage", "GalleryPage", "SettingsPage", "HomePage"):
@@ -376,14 +446,14 @@ def test_overview_build_failure_releases_root_before_scroll_mount(
     frame = create(deferred_startup=True)
     roots = []
 
-    def broken_header(_panel, layout):
-        roots.append(layout.parentWidget())
+    def broken_header(owner, layout=None):
+        roots.append(layout.parentWidget() if layout is not None else owner._root)
         raise ValueError("synthetic overview failure")
 
     panel_class, hook = {
         "apps": (AppPanel, "_build_apps_header"),
         "system": (SystemPanel, "_build_system_header"),
-        "remote": (RemotePanelForm, "_build_header"),
+        "remote": (RemotePanelForm, "_build_session"),
     }[panel_name]
     monkeypatch.setattr(panel_class, hook, broken_header)
     with pytest.raises(ValueError, match="synthetic overview failure"):
@@ -520,7 +590,7 @@ def test_task_page_is_owned_when_its_gallery_constructor_fails(
         unmounted.append(content)
         raise ValueError("synthetic gallery failure")
 
-    monkeypatch.setattr("gui.main_frame.GalleryPage", broken_gallery)
+    monkeypatch.setattr("gui.workspace_builder.GalleryPage", broken_gallery)
     with pytest.raises(ValueError, match="synthetic gallery failure"):
         frame.advance_startup()
     aborted = QSignalSpy(frame.startup_aborted)
@@ -528,3 +598,39 @@ def test_task_page_is_owned_when_its_gallery_constructor_fails(
     wait_until(qt_application, lambda: aborted.count() == 1)
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     assert all(not isValid(widget) for widget in unmounted)
+
+
+def test_abort_waits_for_ios_scan_before_destroying_window(startup, qt_application, monkeypatch):
+    """已启动的 USB 查询仍拥有线程，窗口中止不得越过该线程的返回。"""
+    from gui.workers import ios_discovery
+    from services.devices.ios_discovery import IOSDiscoverySnapshot
+
+    entered = threading.Event()
+    release = threading.Event()
+    cancelled_at_return = []
+
+    def scan(cancelled, **_options):
+        entered.set()
+        release.wait(3)
+        cancelled_at_return.append(cancelled())
+        return IOSDiscoverySnapshot("ready")
+
+    monkeypatch.setattr(ios_discovery, "discover_ios_devices", scan)
+    create, _bootstrap, _detection, _controllers = startup
+    frame = create()
+    if frame._ios_discovery is None:
+        frame._ios_discovery = ios_discovery.IOSDiscoveryMonitor(frame)
+    monitor = frame._ios_discovery
+    monitor.request_refresh()
+    try:
+        assert entered.wait(1)
+        aborted = QSignalSpy(frame.startup_aborted)
+        snapshots = QSignalSpy(monitor.snapshot_ready)
+        frame.abort_startup()
+        qt_application.processEvents()
+        assert aborted.count() == 0
+        release.set()
+        wait_until(qt_application, lambda: aborted.count() == 1)
+        assert snapshots.count() == 0 and cancelled_at_return == [True]
+    finally:
+        release.set()

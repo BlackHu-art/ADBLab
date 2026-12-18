@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Generator
+import signal
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from time import perf_counter
 from typing import TYPE_CHECKING
 
@@ -136,7 +138,7 @@ class StartupController(QObject):
                     name, (perf_counter() - started_at) * 1000,
                     (perf_counter() - self._started_at) * 1000,
                 )
-                # 不等待动画走完，下一阶段仍在下一轮事件循环尽早执行。
+                # 将下一阶段交给下一轮事件循环，留出处理用户取消的机会。
                 self._timer.start(0)
         except BaseException as error:
             self._stop(error)
@@ -180,8 +182,8 @@ class StartupController(QObject):
             return
         self._paint_timeout.stop()
         self._splash.set_progress(100, animate=False)
-        # 让完成态至少被真实绘制一次，避免 100% 与关闭发生在同一帧。
-        self._handoff_timer.start(80)
+        # 静态图标无需停留展示完成态，下一轮事件循环交接并复核主窗是否已关闭。
+        self._handoff_timer.start(0)
 
     def _on_paint_timeout(self) -> None:
         """主窗未在预算内绘制时仍完成交接，避免启动窗永久停留。"""
@@ -213,6 +215,42 @@ class StartupController(QObject):
     def cancel(self) -> None:
         """停止调度并收口已建资源；重复取消及交接后的取消均无副作用。"""
         self._stop(None)
+
+    @contextmanager
+    def handle_session_interrupts(self) -> Iterator[None]:
+        """将默认 SIGINT 交给 GUI 的关闭流程，保留宿主已有的信号处理。"""
+        previous = signal.getsignal(signal.SIGINT)
+        if previous is not signal.default_int_handler:
+            yield
+            return
+
+        pending = False
+
+        def mark_pending(_signum, _frame):
+            # 信号可落入任意 Python 槽，延后关闭以免打断当前操作或重入 Qt。
+            nonlocal pending
+            pending = True
+
+        def deliver():
+            if pending:
+                timer.stop()
+                if not self._done:
+                    self.cancel()
+                elif not self._stopping and self._window is not None:
+                    self._window.close()
+
+        # Qt 空闲时可能一直停在原生事件循环，定时回到 Python 才能交付控制台中断。
+        timer = QTimer(self)
+        timer.timeout.connect(deliver)
+        signal.signal(signal.SIGINT, mark_pending)
+        try:
+            timer.start(200)
+            yield
+        finally:
+            if signal.getsignal(signal.SIGINT) is mark_pending:
+                signal.signal(signal.SIGINT, previous)
+            timer.stop()
+            timer.deleteLater()
 
     def _stop(self, error: BaseException | None) -> None:
         if self._stopping or self._done:

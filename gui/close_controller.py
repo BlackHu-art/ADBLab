@@ -3,7 +3,7 @@
 import time
 from datetime import datetime
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QThread, QTimer
 
 from core.exec import CommandRunner, ProcessRunner
 from core.tasks.supervision import (
@@ -11,6 +11,7 @@ from core.tasks.supervision import (
     TaskStopResult,
     ThreadedShutdownTask,
 )
+from gui.dialogs.lifecycle import is_qobject_alive
 from gui.i18n import tr
 from gui.widgets.settings_scroll import SettingsWheelScroll
 
@@ -20,6 +21,15 @@ class CloseController:
 
     def __init__(self, frame):
         self._frame = frame
+
+    def _shutdown_budget_seconds(self) -> float:
+        """为自有 iOS 触控会话释放和 Windows 串行 USB 恢复预留退出时间。"""
+        base = max(0.0, float(self._frame.SHUTDOWN_DEADLINE_SECONDS))
+        remote = getattr(getattr(self._frame, "left_panel", None), "remote_panel", None)
+        budget = getattr(remote, "ios_restore_budget_seconds", None)
+        restore = budget() if callable(budget) else 0.0
+        # 监督器把总时间的七成用于优雅退出。预留原有预算和足够的 USB 恢复时间。
+        return base + 1.5 * restore if isinstance(restore, (int, float)) and restore > 0 else base
 
     def handle_close_event(self, event):
         """启动异步关闭，只在资源停止和最终状态落盘完成后接受事件。"""
@@ -39,15 +49,13 @@ class CloseController:
         # 选框的嵌套事件循环可在后台关闭任务启动前返回；同步封结果准入，
         # 让 Controller 在选择返回后停止续发任务，不等待资源清理线程。
         self._frame.adb_controller.action_results.close()
-        self._frame._shutdown_deadline_at = time.monotonic() + max(
-            0.0,
-            float(self._frame.SHUTDOWN_DEADLINE_SECONDS),
-        )
+        budget = self._shutdown_budget_seconds()
+        self._frame._shutdown_deadline_at = time.monotonic() + budget
         self._frame.log_service.log(
             "DEBUG",
             (
                 "application shutdown requested: "
-                f"deadline_seconds={float(self._frame.SHUTDOWN_DEADLINE_SECONDS):.1f}"
+                f"deadline_seconds={budget:.1f}"
             ),
         )
         self._frame.setWindowTitle(tr("ADBLab - Closing..."))
@@ -78,6 +86,7 @@ class CloseController:
         """按扫描、面板、内嵌会话和 Controller 顺序注册关闭资源。"""
         supervisor = self._frame.task_supervisor.supervisor
         for attribute, kind in (
+            ("_ios_discovery", "ios_usb_discovery"),
             ("_installer_update", "installer_download"),
             ("_installer_handoff", "installer_handoff_prepare"),
         ):
@@ -243,6 +252,18 @@ class CloseController:
 
     def _prepare_ui_for_shutdown(self):
         """先停止界面定时器并断开生产者信号，再广播资源停止请求。"""
+        ios_discovery = getattr(self._frame, "_ios_discovery", None)
+        if ios_discovery is not None:
+            try:
+                ios_discovery.stop()
+            except RuntimeError as exc:
+                self._record_shutdown_failure("ios_discovery_preparation", exc)
+        task_feedback = getattr(self._frame, "_task_feedback", None)
+        if task_feedback is not None:
+            try:
+                task_feedback.shutdown()
+            except Exception as exc:
+                self._record_shutdown_failure("task_feedback_preparation", exc)
         # 升级线程的停止只能在 GUI 发起，必须先于其他可失败的页面清理且逐项尝试。
         installer_update = getattr(self._frame, "_installer_update", None)
         if installer_update is not None:
@@ -266,10 +287,14 @@ class CloseController:
         if device_bar is not None:
             # 先结束几何过渡，避免动画完成回调在 SidePanel 清理后恢复布局计时器。
             device_bar.dismiss_popups()
+        if getattr(self._frame, "_mirror_settings_transition_active", False):
+            self._frame.left_panel.remote_panel.settings_reveal.finish()
         device_hub = getattr(self._frame, "_device_hub", None)
         if device_hub is not None:
             device_hub.prepare_shutdown()
-        tasks_page = getattr(self._frame, "_tasks_page", None)
+        tasks_page = getattr(self._frame, "_task_page", None)
+        if tasks_page is None:
+            tasks_page = getattr(self._frame, "_tasks_page", None)
         shutdown_tasks = getattr(tasks_page, "shutdown", None)
         if callable(shutdown_tasks):
             # 关闭期间窗口仍可见，hideEvent 不会触发；这里显式停止任务中心轮询。
@@ -474,7 +499,10 @@ class CloseController:
         residual: tuple,
     ) -> None:
         """记录收尾结果并重新触发关闭事件，使 Qt 最终销毁窗口。"""
-        if not self._frame._close_started or self._frame._close_ready:
+        if (
+            not self._frame._close_started or self._frame._close_ready
+            or getattr(self._frame, "_shutdown_native_join_pending", False)
+        ):
             return
         if result is not None:
             self._frame._shutdown_results = (*self._frame._shutdown_results, result)
@@ -500,6 +528,21 @@ class CloseController:
                     count=len(self._frame._shutdown_residual)
                 )
             )
+        self._frame._shutdown_native_join_pending = True
+        self._finish_close_after_native_join(result)
+
+    def _finish_close_after_native_join(self, result: TaskStopResult | None) -> None:
+        """停止预算耗尽后仍保留原生子线程归属，确认 join 才销毁 Qt 父树。
+
+        普通残留沿用原有截止时间语义；只复核 QThread，不重跑停止、收尾或升级授权。
+        """
+        for worker in self._frame.findChildren(QThread):
+            if is_qobject_alive(worker) and not worker.wait(0):
+                QTimer.singleShot(
+                    50, self._frame, lambda: self._finish_close_after_native_join(result),
+                )
+                return
+        self._frame._shutdown_native_join_pending = False
         handoff = getattr(self._frame, "_handoff", None)
         if handoff is not None:
             # 普通退出保持原契约；升级另需严格成功证据，不能把关闭事件被接受当授权。

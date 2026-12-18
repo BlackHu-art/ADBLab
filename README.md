@@ -3,7 +3,8 @@
 ADBLab 是一款基于 Python 3.11、PySide6 和 PySide6-Fluent-Widgets 的 Android
 设备管理、自动化测试与性能诊断桌面应用，主要面向 Windows。项目将 ADB、scrcpy、
 logcat、dumpsys、Monkey、文件管理和性能采集能力整合到统一界面，并对长任务、外部进程、
-配置写入和窗口关闭进行集中管理。
+配置写入和窗口关闭进行集中管理。macOS 和 Windows 也支持 USB 连接的 iPhone、iPad
+识别、投屏与实时日志，具体条件见 [iOS 使用指南](docs/guides/IOS_USB_MIRROR.md)。
 
 应用版本以 [`utils/app_metadata.py`](utils/app_metadata.py) 为唯一来源。
 
@@ -13,14 +14,14 @@ logcat、dumpsys、Monkey、文件管理和性能采集能力整合到统一界�
 
 主窗口左侧直接选择具体功能，页面内不再重复展示功能页签，主要工具在窗口内运行：
 
-- **设备概览 / 文件管理 / 远程控制**：设备卡支持多选和直接打开该设备的工具；屏幕镜像与按键手势合并。
+- **设备列表 / 文件管理**：在设备卡上勾选目标、启动或停止投屏，或打开设备工具。顶部「Android 投屏设置」可展开调整画质、帧率和录制选项。
 - **应用管理 / 应用与诊断 / 截图与屏幕**：应用管理显示单设备应用列表；应用与诊断集中包管理、APK 工具、文本输入、Monkey 和报告；截图与屏幕提供截图、录屏和截图浏览。
-- **系统工具 / 实时 Logcat / 性能采集**：系统命令与设备配置在同一页面，其余工具独立直达。
+- **系统工具 / 实时日志 / 性能采集**：日志页可读取 Android Logcat 和 USB 连接的 iPhone、iPad 系统日志，支持按应用、等级和关键词组合筛选，以及[保存筛选结果和提取设备日志](docs/guides/LOG_EXPORT.md)。iOS 的连接条件见[使用指南](docs/guides/IOS_USB_MIRROR.md#读取实时日志)。
 - **操作结果**：任务中心的“本次操作”查看通用操作状态、正文和附件，“测试结果”保留 Monkey 与性能测试归档；Monkey 页显示运行状态，性能页提供日志和结果图表，设置页提供应用诊断导出。
 - **设置**：界面语言、主题、字体、显示缩放、窗口、路径、日志、设备扫描配置及 ADB 执行环境维护；About 信息也位于设置页。
 
-连接、断开和刷新入口位于设备概览；业务页设备栏按功能选择单台或多台目标。文件管理、应用列表
-和实时 Logcat 按设备维护会话；性能采集支持多设备并行。Monkey 与性能采集支持参数方案及跨重启
+连接、断开和刷新入口位于设备列表；业务页设备栏按功能选择单台或多台目标。文件管理、应用列表
+和实时日志按设备维护会话；性能采集支持多设备并行。Monkey 与性能采集支持参数方案及跨重启
 归档，回填参数后由用户明确启动。页面入口和会话关闭方式见
 [业务流程](docs/project-knowledge/BUSINESS_FLOW.md#workspace-路由目录)，语言、字体与显示缩放的
 生效时机见 [运行指南](docs/guides/BUILD_AND_RUN.md#启动)。
@@ -50,10 +51,10 @@ py -3.11 -m venv .venv
 - `requirements-dev.txt`：构建、测试、Lint、类型检查和 pre-commit 工具。
 
 开发时直接调用 `.venv\Scripts\python.exe`，避免把依赖安装到系统 Python。
-新检出的仓库不包含 `runtime-tools/`；首次使用设备功能前，Windows/Linux x64 还需按
+新检出的仓库不包含 `runtime-tools/`；首次使用设备功能前，Windows/Linux x64 与 macOS x64/arm64 需按
 [平台启动说明](docs/guides/BUILD_AND_RUN.md#启动)准备 ADB/scrcpy 工具；scrcpy 专用 helper
 供快速投屏与打包自检使用，未构建时源码投屏采用原生兼容模式。
-macOS 使用系统安装的工具，发现顺序见同一指南。
+上述平台的发行包内置 Android 所需的 ADB/scrcpy，macOS 使用 onedir `.app`。iOS 各项功能的主机依赖需另行准备。
 
 ## 项目结构
 

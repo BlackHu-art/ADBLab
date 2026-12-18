@@ -13,6 +13,7 @@ from shiboken6 import isValid
 
 from gui.dialogs.lifecycle import safe_disconnect
 from gui.styles import BaseStyles
+from gui.styles.tokens import WORKSPACE_INSET
 
 
 class AppManagerMaterial(QObject):
@@ -100,7 +101,8 @@ class AppManagerMaterial(QObject):
         selector = "QTreeView" if isinstance(view, QTreeView) else "QListView"
         # 只收窄视口和表头，覆盖式滚条仍使用整个控件的右边界。
         content_inset = (
-            f"{selector}#{view.objectName()} {{ padding-right: 32px; }}" if embedded else ""
+            f"{selector}#{view.objectName()} {{ padding-right: {WORKSPACE_INSET}px; }}"
+            if embedded else ""
         )
         font = view.font()
         font_size = f"{font.pointSizeF()}pt" if font.pointSizeF() > 0 else f"{font.pixelSize()}px"

@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 import threading
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from PySide6.QtGui import QFont
+import pytest
+from PySide6.QtGui import QFont, QFontDatabase
 
 from core import settings_manager
 from gui.styles import BaseStyles
@@ -41,7 +45,99 @@ def test_font_config_validates_sizes_and_falls_back_to_system_family():
     assert config.mono_family
 
 
-def test_role_fonts_preserve_point_sizes_user_family_and_monospace_separation():
+@pytest.mark.parametrize("family,points", [
+    ("Segoe UI", 9.0), (".AppleSystemUIFont", 13.0), ("Arial", 12.5),
+])
+def test_auto_font_size_uses_system_points_and_preserves_manual_settings(
+    qt_application, monkeypatch, family, points,
+):
+    system_font = QFont(family)
+    system_font.setPointSizeF(points)
+    mono_font = QFont("Arial", 10)
+    monkeypatch.setattr(QFontDatabase, "systemFont", lambda role: (
+        system_font if role == QFontDatabase.SystemFont.GeneralFont else mono_font
+    ))
+    monkeypatch.setattr(QFontDatabase, "families", lambda: [family, "Arial"])
+    config = font_config_from_mapping({"font_family": "", "ui_font_size": "Auto"})
+    assert config.ui_family == family
+    assert config.ui_size == points
+    assert font_for_config(config, FontRole.UI).pointSizeF() == points
+    assert font_for_config(config, FontRole.MONO).pointSizeF() == points
+    assert font_for_config(config, FontRole.TITLE).pointSizeF() == points + 4
+    assert font_for_config(config, FontRole.UI_SMALL).pointSizeF() == max(8, points - 1)
+    assert font_for_config(config, FontRole.LOG).pointSizeF() == 9
+    manual = font_config_from_mapping({
+        "font_family": "Arial", "ui_font_size": 17, "log_font_size": 11,
+    })
+    assert (manual.ui_family, manual.ui_size, manual.log_size) == ("Arial", 17, 11)
+
+
+def test_auto_font_pixel_size_is_resolved_by_qt_in_points(qt_application, monkeypatch):
+    from gui.styles import typography
+
+    pixel_font = QFont("Arial")
+    pixel_font.setPixelSize(16)
+    monkeypatch.setattr(QFontDatabase, "systemFont", lambda _role: pixel_font)
+    monkeypatch.setattr(
+        typography, "QFontInfo", lambda font: SimpleNamespace(pointSizeF=lambda: 10.5),
+        raising=False,
+    )
+    config = font_config_from_mapping({"ui_font_size": "Auto"})
+    assert config.ui_size == 10.5
+    assert font_for_config(config, FontRole.UI).pixelSize() == -1
+
+
+@pytest.mark.parametrize("points,expected", [(5, 8), (40, 22)])
+def test_auto_font_size_respects_supported_bounds(qt_application, monkeypatch, points, expected):
+    font = QFont("Arial", points)
+    monkeypatch.setattr(QFontDatabase, "systemFont", lambda _role: font)
+    assert font_config_from_mapping({"ui_font_size": "Auto"}).ui_size == expected
+
+
+@pytest.mark.parametrize("points", [0, -1, float("nan"), float("inf")])
+def test_auto_font_invalid_system_size_falls_back_to_twelve(qt_application, monkeypatch, points):
+    font = SimpleNamespace(family=lambda: "Arial", pointSizeF=lambda: points, pixelSize=lambda: -1)
+    monkeypatch.setattr(QFontDatabase, "systemFont", lambda _role: font)
+    assert font_config_from_mapping({"ui_font_size": "Auto"}).ui_size == 12
+
+
+def test_auto_font_before_application_uses_safe_fallback(monkeypatch):
+    from gui.styles import typography
+
+    monkeypatch.setattr(typography, "QGuiApplication", SimpleNamespace(instance=lambda: None))
+    assert font_config_from_mapping({"ui_font_size": "Auto"}).ui_size == 12
+
+
+def test_auto_font_reload_keeps_fractional_points_and_returns_from_manual(
+    qt_application, monkeypatch,
+):
+    from core.settings_manager import AppSettings
+
+    system_font = QFont("Arial")
+    system_font.setPointSizeF(12.5)
+    monkeypatch.setattr(QFontDatabase, "systemFont", lambda _role: system_font)
+    values = {"font_family": "", "ui_font_size": "Auto", "log_font_size": 9}
+    monkeypatch.setattr(
+        AppSettings, "instance", classmethod(lambda _cls: SimpleNamespace(get=values.get)),
+    )
+    previous = BaseStyles.current_font_config()
+    try:
+        for requested, expected in (("Auto", 12.5), (17, 17), ("Auto", 12.5)):
+            values["ui_font_size"] = requested
+            BaseStyles.reload_from_settings()
+            assert BaseStyles.current_font_config().ui_size == expected
+            assert BaseStyles.font_for_role(FontRole.UI).pointSizeF() == expected
+            assert qt_application.font().pointSizeF() == expected
+            assert values["ui_font_size"] == requested
+    finally:
+        BaseStyles._sync_legacy_values(previous)
+        typography_manager.apply(previous)
+
+
+def test_role_fonts_preserve_point_sizes_user_family_and_monospace_separation(monkeypatch):
+    monkeypatch.setattr(
+        QFontDatabase, "families", lambda: ["Microsoft YaHei", "Segoe UI", "Microsoft YaHei UI"],
+    )
     config = FontConfig("Microsoft YaHei", 12, 9, "Consolas")
     body = font_for_config(config, FontRole.UI)
     small = font_for_config(config, FontRole.UI_SMALL)
@@ -62,6 +158,76 @@ def test_role_fonts_preserve_point_sizes_user_family_and_monospace_separation():
         assert font.hintingPreference() == QFont.HintingPreference.PreferDefaultHinting
 
 
+@pytest.mark.parametrize(
+    ("primary", "installed", "expected"),
+    [
+        (
+            ".AppleSystemUIFont",
+            [".AppleSystemUIFont", "PingFang SC"],
+            [".AppleSystemUIFont", "PingFang SC"],
+        ),
+        (
+            "Segoe UI",
+            ["Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei"],
+            ["Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei"],
+        ),
+        ("Custom UI", ["Custom UI"], ["Custom UI"]),
+    ],
+    ids=["macos", "windows", "no-cjk-fallback"],
+)
+def test_ui_roles_only_request_installed_fallbacks(monkeypatch, primary, installed, expected):
+    monkeypatch.setattr(QFontDatabase, "families", lambda: installed)
+    config = FontConfig(primary, 12, 9, "Custom Mono")
+    for role in (FontRole.UI, FontRole.UI_SMALL, FontRole.TITLE):
+        assert font_for_config(config, role).families() == expected
+
+
+def test_typography_syncs_fluent_font_and_styles_without_saving(qt_application, monkeypatch):
+    from qfluentwidgets import getFont, qconfig
+    from qfluentwidgets.common.style_sheet import renderQss
+
+    def unexpected_save():
+        pytest.fail("应用字体只同步进程内 Fluent 状态，不能另写配置")
+
+    # 局部管理器也会更新共享 Fluent 状态，登记原值供 monkeypatch 在用例结束后恢复。
+    monkeypatch.setattr(qconfig.fontFamilies, "value", qconfig.get(qconfig.fontFamilies).copy())
+    monkeypatch.setattr(qconfig, "save", unexpected_save)
+    manager = TypographyManager()
+    manager.apply(manager.config)
+    expected = manager.font_for_role(FontRole.UI).families()
+    assert getFont().families() == expected
+    assert renderQss("QWidget { font-family: --FontFamilies; }") == (
+        "QWidget { font-family: " + ",".join(f"'{family}'" for family in expected) + "; }"
+    )
+
+
+def test_fresh_process_renders_application_and_fluent_fonts_without_missing_family_warning():
+    environment = dict(os.environ)
+    if sys.platform == "darwin":
+        # 验证真实 macOS 字体别名；offscreen 的合成 Sans Serif 不代表原生系统字体。
+        environment["QT_QPA_PLATFORM"] = "cocoa"
+    result = subprocess.run(
+        [sys.executable, "-c", """
+from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QFontMetrics
+app = QApplication([])
+from gui.styles.typography import TypographyManager
+from qfluentwidgets import PushButton
+manager = TypographyManager()
+manager.apply(manager.config)
+button = PushButton('ADBLab 中文')
+button.ensurePolished()
+assert QFontMetrics(app.font()).horizontalAdvance('ADBLab 中文') > 0
+assert button.fontMetrics().horizontalAdvance(button.text()) > 0
+button.grab()
+button.close()
+"""],
+        capture_output=True, text=True, timeout=15, env=environment,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "missing font family" not in result.stderr, result.stderr
+
+
 def test_legacy_font_factories_share_current_role_rendering_and_custom_size():
     assert BaseStyles.get_default_font() == BaseStyles.font_for_role(FontRole.UI)
     assert BaseStyles.get_default_font(11) == BaseStyles.font_for_role(FontRole.UI, size=11)
@@ -69,8 +235,11 @@ def test_legacy_font_factories_share_current_role_rendering_and_custom_size():
 
 
 def test_typography_manager_emits_only_changed_role_and_sets_application_font(
-    qt_application,
+    qt_application, monkeypatch,
 ):
+    from qfluentwidgets import qconfig
+
+    monkeypatch.setattr(qconfig.fontFamilies, "value", qconfig.get(qconfig.fontFamilies).copy())
     previous_application_font = QFont(qt_application.font())
     manager = TypographyManager()
     initial = manager.config

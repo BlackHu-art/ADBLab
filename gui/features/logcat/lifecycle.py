@@ -5,9 +5,11 @@ import weakref
 from PySide6.QtCore import QTimer
 
 from core.tasks.supervision import StopDisposition, TaskStopResult
+from gui.adapters.thread_lifecycle import thread_joined
 from gui.dialogs.lifecycle import is_qobject_alive, safe_disconnect
 from gui.i18n import tr
 
+from .ios_worker import IOSAppQueryWorker
 from .worker import CurrentPackageWorker, LogcatWorker
 
 
@@ -64,6 +66,8 @@ class LiveLogcatLifecycle:
         if not self._frame._can_operate_device():
             return
         source = self._frame.sender()
+        if isinstance(source, IOSAppQueryWorker) and source is not self._frame._pkg_worker:
+            return
         if source is not None and (
             getattr(source, "_package_filter_revision", self._frame._package_filter_revision)
             != self._frame._package_filter_revision
@@ -73,18 +77,7 @@ class LiveLogcatLifecycle:
         self._frame.pkg_input.setText(package)
         self._frame._apply_package_filter(package)
 
-    @staticmethod
-    def _thread_is_joined(worker) -> bool:
-        """非阻塞确认 QThread 的原生收尾已经完成。"""
-
-        wait = getattr(worker, "wait", None)
-        if not callable(wait):
-            return True
-        try:
-            return bool(wait(0))
-        except RuntimeError:
-            # C++ 对象已经释放时，不再存在需要等待的原生线程。
-            return True
+    _thread_is_joined = staticmethod(thread_joined)
 
     def _release_pkg_worker(self, worker: CurrentPackageWorker) -> bool:
         """释放已经停止的包名查询线程，并返回它是否仍是当前线程。"""
@@ -180,7 +173,7 @@ class LiveLogcatLifecycle:
         package_worker = self._frame._pkg_worker
         if package_worker is not None:
             if self._release_pkg_worker(package_worker):
-                self._frame.btn_get_pkg.setEnabled(not self._frame._logcat_stopping)
+                self._frame._sync_device_actions()
             else:
                 release_pending = True
         worker = self._frame.worker
@@ -238,9 +231,10 @@ class LiveLogcatLifecycle:
                 )
             return False
         export_worker = getattr(self._frame._stream_controller, "_export_worker", None)
-        if export_worker is not None and export_worker.isRunning():
-            # 文件导出不属于监督器任务，但同样必须在页面销毁前退出。
-            return False
+        if export_worker is not None:
+            if not self._frame._stream_controller._release_export_worker():
+                self._schedule_cleanup_recheck()
+                return False
         if self._frame.worker is not None and not self._frame.worker.is_active():
             self._release_logcat_worker(self._frame.worker)
         if self._frame._pkg_worker is not None and not self._frame._pkg_worker.isRunning():
@@ -346,10 +340,12 @@ class LiveLogcatLifecycle:
     ):
         for signal_, handler in (
             (worker.package_ready, self._frame._on_current_pkg),
-            (worker.status_changed, self._frame._on_status),
+            (worker.status_changed, self._frame._on_app_query_status),
         ):
             if handler is not None:
                 safe_disconnect(signal_, handler)
+        if isinstance(worker, IOSAppQueryWorker):
+            safe_disconnect(worker.apps_ready, self._frame._on_ios_apps)
         handler = getattr(worker, "_dialog_finished_handler", None)
         if handler is not None and not keep_finished:
             safe_disconnect(worker.finished, handler)

@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-10-24
+last_verified: 2026-12-18
 related: [BUSINESS_FLOW.md, DEPENDENCY_MAP.md, RISKS_AND_DEBT.md]
 ---
 
@@ -10,12 +10,13 @@ related: [BUSINESS_FLOW.md, DEPENDENCY_MAP.md, RISKS_AND_DEBT.md]
 
 | 数据对象 | 来源 | 转换/处理 | 存储/去向 | 生命周期 |
 | --- | --- | --- | --- | --- |
-| 设备标识与状态 | `adb devices`、用户输入的 IP:port | `utils.adb_targets` 校验；`ADBDevice` 只解析 `device` 状态行；SidePanel 统一提交 scanning/ready/empty/unavailable | DeviceManager、全局设备栏、设备概览/工作区上下文、Qt signals；属性缓存于 DeviceStore | 成功扫描才替换在线列表；查询失败保留旧快照；仅 IP 连接元数据跨会话保存 |
+| iOS USB 设备快照 | libimobiledevice | 重新确认信任，分阶段读属性 | 设备列表、投屏与日志页 | 窗口内存，公开展示不使用实际 USB 标识 |
+| Android 设备标识与状态 | `adb devices`、用户输入的 IP:port | `utils.adb_targets` 校验；`ADBDevice` 只解析 `device` 状态行；SidePanel 统一提交 scanning/ready/empty/unavailable | DeviceManager、全局设备栏、设备概览/工作区上下文、Qt signals；属性缓存于 DeviceStore | 成功扫描才替换在线列表；查询失败保留旧快照；仅 IP 连接元数据跨会话保存 |
 | `CommandResult` | subprocess 返回码/stdout/stderr/timeout | CommandRunner 规范化；model 转 dict；Controller handler 分派 | 日志、UI、批次状态 | 单次命令 |
 | 无线配对请求与续连快照 | 本轮随机二维码口令或用户六位码、已明确配对的 GUID | 固定客户端/环境与请求代次；秘密经 stdin，原始命令输出仅在服务内部解析；UI 只接收状态/原因 | 请求与 PNG 仅在内存；`PairedOnly` 续连快照只有 GUID 和原环境，不含口令 | 工作线程结束释放请求；取消、收起、离页、关窗或环境失效撤销续连；不将二维码、配对码或配对端口写入历史 |
 | AppSettings | 默认值、旧 resources JSON、用户设置及运行时 UI 更新 | 加载按白名单合并；加载/更新共用已知字段规范化；RLock 内更新、500ms 防抖、写锁后取最新快照并原子替换 | 用户配置 `app_settings.json` | 跨会话；批量更新只调度一次保存；运行时未知键不等于可跨重启保留的正式键 |
 | DeviceStore 字典 | 旧 resources YAML、ADB 属性 | 锁内 upsert/快照、筛选 IP 历史后原子写入 | 当前进程缓存与用户配置 `connected_devices.yaml` | IP 历史跨会话，非 IP 属性仅在当前进程 |
-| `WorkspaceRoute` | 首页快捷入口、左侧一级功能导航、设备卡和功能页动作 | section/feature/device 构成稳定语义位置；`payload` 只作为一次性激活参数 | MainFrame 语义历史、WorkspaceAreaPage 当前路由、WorkspaceFeatureHost 待恢复路由 | 稳定位置跨页面切换保留但不含 `payload`；等待设备时 `payload` 保留到首次实际激活后消费 |
+| `WorkspaceRoute` | 首页快捷入口、左侧一级功能导航、设备卡和功能页动作 | section/feature/device 构成稳定语义位置；`payload` 只作为一次性激活参数 | MainFrame 当前导航位置、WorkspaceAreaPage 当前路由、WorkspaceFeatureHost 待恢复路由 | 稳定位置跨页面切换保留但不含 `payload`；等待设备时 `payload` 保留到首次实际激活后消费 |
 | 应用翻译资源 | `resources/i18n/*.qm` 经静态 `translations_rc` 注册 | GUI 启动安装应用翻译器，缺失词条回退源文案 | Qt 资源系统、`QTranslator`、界面显示文案 | 翻译器由 QApplication 持有并保留到事件循环退出；生成与验证见 [构建指南](../guides/BUILD_AND_RUN.md) |
 | Workspace 功能会话 | 分区/功能路由、选中设备、会话代次 | `WorkspaceRoute` 解析；`FeatureSessionRegistry` 以 feature/device/generation 建键并转发生命周期 | MainFrame 子树中的 QWidget、会话 registry | 显式关闭或应用关闭前跨导航保留；旧代次释放后不可复用 |
 | 包/权限/进程信息 | pm/dumpsys/ps 等 ADB 输出 | model 或 services/apps 包信息解析、权限解析服务 | 应用管理 UI、日志、预设 JSON | 查询结果通常只在内存；预设跨会话 |
@@ -25,15 +26,32 @@ related: [BUSINESS_FLOW.md, DEPENDENCY_MAP.md, RISKS_AND_DEBT.md]
 | 应用图标 | 同一临时 DEX helper 读取原生 Drawable | service 校验有界 PNG 字节及同次渲染的元数据身份；GUI 线程解码并创建 QIcon；每批最多 12 个 | `AppManagerIcons` 的逐设备页面缓存，最多 512 项 | 只在当前页面会话；刷新隔离旧代次，元数据验证身份相同才复用图标；远端 helper 按本批次精确路径清理，不写主机图标缓存文件 |
 | 文件列表选择与当前项 | 当前目录表格的原始文件名、当前列和多选集合 | 成功交付目录列表后分批重建、排序并按名称恢复；完整构建后才提交快照 | File Explorer 页面的 Qt 选择模型与上一份完整快照；不持久化 | 归当前目录所有；刷新、导航及失败处理见 [文件管理流程](BUSINESS_FLOW.md#6-文件浏览与传输) |
 | 截图/录屏 | 设备 screencap/screenrecord | 截图二进制流写同目录临时文件，完整 PNG 解码后原子发布；录屏先拉取到目标同目录临时文件再原子发布，失败保留每设备一份原批次身份供重试（最多 64 份）；截图批次后台追加到既有媒体会话 | 用户保存目录、ScreenshotPage | 截图文件持续存在直到用户单张或全部删除，删除失败项保留；设备端录屏只在保存成功后删除，下载失败不删除；重试身份只存在于内存、不跨重启；页面数据持续到会话关闭 |
-| logcat/诊断 | adb logcat、bugreport、ANR | 过滤、批量渲染、安全 ZIP 解压、可选 JAR 转换 | UI 缓冲、txt/zip/目录 | UI 缓冲有上限；导出文件持久化 |
+| 实时日志 | adb logcat、idevicesyslog | 按应用、进程、等级和关键词筛选 | 最近 8,000 条记录、筛选结果文本 | 采集会话内保留，用户选择保存位置 |
+| 日志诊断 | 当前已勾选的在线设备 | Android 复用应用与诊断的任务，iOS 按设备导出原件 | Android 任务产物或 iOS ZIP | [保存和清理范围](../guides/LOG_EXPORT.md)。Android Bugreport 仍安全解压并可转换 HTML |
 | MobilePerf 配置 | PerformancePage | dataclass 校验/归一化、临时 config | 临时目录、worker 子进程环境 | 确认进程、reader 和清理义务全部释放后才清理；停止未确认时保留临时目录 |
 | MobilePerf 指标 | dumpsys/proc/SurfaceFlinger/流量等 | 多 monitor 采样、CSV、Report 汇总 | 结果目录 CSV/XLSX/设备信息/heapdump | 运行期间累积，结果持久化 |
 | `OperationMetadata` | Controller/use case 提交时构造 | `async_command` 组装信封，owner/generation token 校验响应归属与代次 | `command_finished(method, result)` 回 Controller；批次终态经 `InstallBatchUseCase` 汇总 | 单次操作；晚到/错代结果被丢弃 |
-| 操作结果 | 用户入口、异步命令原始返回、已验证 Operation 单元 | ActionResults 固定请求与目标，完成全部命令后汇总；正文不依赖日志截断 | 任务中心保存快照；Toast 通知终态；报告和诊断呈现专用内容 | 当前会话有界保留，导出才写入用户指定文件 |
+| 操作结果 | 用户入口、异步命令原始返回、已验证 Operation 单元 | ActionResults 固定请求与目标，完成全部命令后汇总；正文不依赖日志截断 | 任务中心保存快照；共享右侧抽屉呈现任务详情；报告和诊断呈现专用内容 | 当前会话有界保留，导出才写入用户指定文件 |
+| 持续会话投影 | 性能、Logcat、镜像原资源 owner | SessionTaskRegistry 弱路由读取公开快照；key/revision 复核后停止原 owner；resource_owned 独立于显示状态 | 统一任务列表、右侧抽屉和导航活动数 | 只在内存；停止受理、离线或取消勾选不解除活动；原 owner 真实释放资源后才结束，不复制持续日志 |
 | 测试结果与方案 | Monkey 设备终态、性能采集退出快照、用户保存的参数 | `RunRecord` / `RunPreset` 经 `RunLibraryController` 后台串行校验和原子写入；Qt 信号更新页面 | 用户配置 `test_runs.json`、任务中心测试结果、两页方案栏 | 跨重启；索引有界，原始产物由用户保管；不自动绑定或执行历史设备 |
 | 运行时工具缓存 | PyInstaller onefile bundle | 按版本校验并复制，普通工具与 scrcpy 桥接使用不同校验深度，见下方文件型存储表 | 平台 cache 目录 `runtime/<version>` | 跨进程复用；开发/onedir 不复制 |
 
 ## 设备发现与元数据流
+
+### 设备目录与 Apple USB
+
+`IOSDiscoveryMonitor` 串行启动扫描，合并重复的手动刷新。每轮先枚举 USB 名单，最多并行查询三台设备，
+重新确认信任、名称、机型和系统版本。名单完整后，有受信任设备且信息变化时先交付基础快照，
+再交付硬件详情。两次都按枚举顺序发布，避免把慢设备当成已断开。相邻成功轮次中，同一受信任设备的
+机型和系统版本均非空且未变时复用 CPU 架构与构建号。电池和容量每轮重读，读取失败清空对应值。
+停止后封闭结果投递，等待本轮查询池退出。
+
+`device_catalog.ios_log_context()` 仅纳入具有有效目标的受信任记录。日志目标未指定时跟随概览勾选，
+明确清空时保留空选择。日志页通过 `combined_context()` 合并两个平台，对发现失败的平台保留缓存行，
+用 `DeviceContextSnapshot.unconfirmed_devices` 标出暂不可选的目标。设备栏只统计已确认在线的设备，提交入口再次核对目标。
+平台恢复后按成功名单更新，原会话的停止仍指向启动时的设备。Apple 选择不写入 Android 的批量目标。
+
+### Android 发现与缓存
 
 连续扫描线程及带代次的列表/状态载荷实现在 `gui/workers/device_discovery.py`。
 `gui/main_frame.py` 保留同一类对象的旧导出；MainFrame 继续拥有线程、连接信号、防抖和关闭，
@@ -74,7 +92,7 @@ sequenceDiagram
 手动刷新起止使旧代次失效，手动刷新在途时拒收连续扫描结果，避免旧快照覆盖较新的刷新。
 每次手动刷新另有唯一请求身份，成功、失败和提交异常都只结算一次；并发手动刷新只允许最新
 请求发布结果，旧请求先返回不能清除新请求的扫描状态。
-单台元数据返回只更新该设备卡片，拓扑和选择上下文不重复广播到全部页面。
+单台元数据返回只刷新该设备的完整快照。同名关系变化时同步其他卡的编号和辅助文案，拓扑和选择上下文不重复广播到全部页面。
 同拓扑并发刷新合并为一个活动任务及一次待处理刷新；概览和兼容补查共用截止时间与关闭信号。
 同一 Controller 的设备概览查询最多三台并行，不同拓扑代次共享并发额度；每台返回即发布，
 慢设备不阻塞其他设备的显示。批次拥有子查询池，父任务等待子池退出，关闭后排队项不再查询。
@@ -134,7 +152,8 @@ AppSettings 以可重入锁保护读取、更新、计时器引用和写盘快�
 GUI 首次加载可选择延后旧版本/旧路径设置的迁移回写，内存规范化和缩放读取保持同步；图标
 首帧后的后台阶段使用相同写锁保存最新快照。普通调用仍立即回写；延后保存失败记录错误、
 保留待写状态，后续正常保存成功才清除，不改变 schema 或文件格式。
-DeviceStore 的读取、快照和写入位于同一可重入锁域，并使用临时文件、`fsync` 和 `os.replace`。
+DeviceStore 使用持久化锁串行化加载与保存，内存状态由独立可重入锁保护；写盘使用临时文件、
+`fsync` 和 `os.replace`，慢写盘不持有内存状态锁。
 连接下拉框和磁盘记录仅保留通过 `normalize_adb_connect_target` 校验的 IPv4:port 或 [IPv6]:port，
 合法记录保留品牌、型号等元数据。USB 序列号、模拟器和其他非 IP 标识仅缓存在当前进程，
 不写入连接历史；旧文件加载时清理非 IP 条目并原子回写。清理写入失败时保留磁盘原文件，
@@ -142,6 +161,9 @@ DeviceStore 的读取、快照和写入位于同一可重入锁域，并使用�
 空 YAML 文档与空映射表示空快照；列表、布尔值、数值和字符串根节点属于损坏数据，加载失败时
 保留已有内存快照并尝试备份原文件，不能因为值为空或为零而清空设备信息。
 读取会重试瞬态 I/O 错误；尾部附加内容可恢复出合法映射文档时采用该快照并尝试规范化回写。
+原文件未读取且未成功备份时按来源路径保留写保护，后续保存抛出 OSError，不以旧或空内存
+覆盖原文件；成功加载发布快照或完整备份后解除。加载在发布前取消或异常退出会恢复保护，
+切换路径或清空内存不会解除另一来源的保护；不自动合并故障期间的编辑，也不改变 YAML 格式。
 进程首次加载时若没有历史内存快照且文件持续不可读，仍无法凭空恢复其中的元数据；在线设备
 发现由独立扫描链路提供。
 
@@ -164,11 +186,12 @@ DeviceStore 的读取、快照和写入位于同一可重入锁域，并使用�
 | 存储 | 类型/位置 | 数据结构 | 主要读写入口 | 一致性机制 | 风险 |
 | --- | --- | --- | --- | --- | --- |
 | 应用设置 | JSON；用户配置目录 `app_settings.json` | `core.settings_manager.DEFAULTS` 白名单键，顶层携带 `schema_version`（当前 3） | `AppSettings._load/_save_atomic/get/set/update/set_many/reset` | RLock 保护数据、计时器和快照；写锁串行保存并在锁后取最新快照；批量更新只安排一次 500ms 防抖保存；独立临时文件 + `os.replace` | 跨进程没有文件锁；`get()` 不复制嵌套可变值；`schema_version` 由加载/保存托管，`update()` 写入被忽略；受支持版本的未知键加载时剔除并记录 WARNING；未来版本在加载时不立即改写，未知字段经 `_future_extra` 在保存时合并回写 |
-| 旧应用设置 | `resources/app_settings.json` | 首次安装兼容种子；不含本机保存路径，但仍带字体、主题和窗口尺寸等旧默认值 | AppSettings 首次迁移 | 只在用户文件不存在时读取；已知键经当前规则规范化后原子写入用户目录 | 与 `DEFAULTS` 存在差异，修改默认值时需同步评估首次安装行为 |
-| IP 连接历史 | YAML；用户配置目录 `connected_devices.yaml` | alias → 含 `ip`、`Brand`、`Model`、`Aversion` 的属性字典；默认 alias 为 `device_<ip>` | `DeviceStore.load/save/upsert_devices` | 同一 RLock 内读写；临时文件 + fsync + `os.replace`；损坏文件备份 | 地址属敏感元数据；无 schema/version；历史条目不代表当前在线或已选中 |
+| 旧应用设置 | `resources/app_settings.json` | 首次安装兼容种子；字体族和界面字号已与当前系统默认模式对齐，仍含主题和窗口尺寸等旧默认值 | AppSettings 首次迁移 | 只在用户文件不存在时读取；已知键经当前规则规范化后原子写入用户目录 | 部分字段仍与 `DEFAULTS` 存在差异，修改默认值时需同步评估首次安装行为 |
+| IP 连接历史 | YAML；用户配置目录 `connected_devices.yaml` | alias → 含 `ip`、`Brand`、`Model`、`Aversion` 的属性字典；默认 alias 为 `device_<ip>` | `DeviceStore.load/save/upsert_devices` | 持久化锁串行加载／保存，独立内存锁；临时文件 + fsync + `os.replace`；未读未备份文件写保护 | 地址属敏感元数据；无 schema/version；历史条目不代表当前在线或已选中 |
 | 旧设备元数据 | `resources/connected_devices.yaml` | 空映射占位（ADR-0006 清空当前种子文件中的设备标识） | DeviceStore 首次迁移 | 无用户文件时加载；空快照不写用户文件 | 当前种子不含设备记录；这一事实不等于日志、结果文件或 Git 历史已完成隐私审计 |
 | 启动失败诊断 | 用户数据根目录 `logs/startup-diagnostics.log` | 最近一次失败启动的阶段、耗时和错误类型；最多 200 条脱敏摘要 | `core/startup_diagnostics.py`、`main.py` | 退出时以临时文件和 `os.replace` 原子替换；写入失败保留原始启动异常 | 成功启动不覆盖上次失败；正常启动诊断复用现有 application-diagnostics 日志，不含启动器及 onefile 解包时间 |
-| App Manager 预设 | 用户选择的 JSON | name/author/description/selected_packages | `AppManagerPage._create_preset/_load_preset` | UTF-8 读写、结构校验和异常提示 | 无 schema；保存为直接覆盖，非原子写 |
+| 页面背景图 | 用户配置目录 `banner.png` | 首页和设置页共用的本地栅格图像 | [用户头图存储](../../utils/banner_image.py) | 导入 PNG、JPEG、BMP 或 WebP，源文件限 32 MiB、2400 万像素；按图像方向转正、等比缩至最长边 2560 像素，以 PNG 原子替换 | 只保存应用自己的副本；恢复默认时清理副本，文件缺失或损坏时显示内置图 |
+| App Manager 预设 | 用户选择的 JSON | name/author/description/selected_packages | `AppManagerPage._create_preset/_load_preset` | UTF-8 读写、结构校验和异常提示 | 无独立 schema，使用 `atomic_write_text` 原子替换 |
 | 测试结果与命名方案 | JSON；用户配置目录 `test_runs.json` | version=1、runs、presets；结果包含类型、包、可用版本与型号、起止时间、终态、参数和显式本地附件路径；参数顶层拒绝 `device_id`/`device_ip`/`serialnum`/`serial_number` 四个身份键 | `services/run_library.py`、`gui/run_library.py` | 实例内后台串行；跨进程锁内读取最新快照并应用单次操作；临时文件 + fsync + os.replace，成功后发布快照 | 最近 200 条结果、50 个方案、单文件 4 MiB、参数 16 KiB；损坏或未来版本只读保护；跨实例协调边界见下文；淘汰索引不删除产物 |
 | MobilePerf 临时配置 | 临时目录 `mobileperf_run.conf`，同目录 `mobileperf.stop`、`mobileperf.adb-mode` 与 `clients/` 归属记录 | INI sections/values；停止文件只作退出信号；模式文件仅为 auto/fast/native；归属记录保存本次进程身份与未释放远端义务 | `MobilePerfRunConfig.write_config`、`MobilePerfRunner`、`StartUp.parse_data_from_config`、`MobilePerfAdbExecutor`、`core.owned_process` | 每次运行独立临时目录；模式和客户端记录通过同目录临时文件原子发布 | 进程、reader、模式线程与清理义务确认释放后清理；停止未确认保留目录，详见 [进程归属](ARCHITECTURE.md#运行时并发模型)；配置包含设备/包/路径，模式不进入用户设置 |
 | MobilePerf 结果 | 用户结果目录 | CSV/XLSX/txt/log/heapdump | 各 monitor、`Report`、`StartUp.pull_*` | CSV 等文件独立写入；XLSX 完整关闭后原子发布，失败保留原报告 | 可能包含设备和业务敏感数据；无保留/加密策略 |
@@ -204,7 +227,7 @@ DeviceStore 的读取、快照和写入位于同一可重入锁域，并使用�
 
 | 分类 | 配置键 | 使用位置 |
 | --- | --- | --- |
-| 外观 | `theme`、`accent_color`、`mica_enabled`、`font_family`、`ui_font_size`、`log_font_size` | BaseStyles、qfluentwidgets、MainFrame、SettingsPage、日志/功能页/瞬态对话框；主题为 System/Light/Dark，强调色规范化为 `#RRGGBB`，Mica 为布尔值；空字体族表示系统默认，UI 字号限制 8–22，日志字号限制 7–16 |
+| 外观 | `theme`、`accent_color`、`mica_enabled`、`font_family`、`ui_font_size`、`log_font_size` | BaseStyles、qfluentwidgets、MainFrame、SettingsPage、日志/功能页/瞬态对话框；主题为 System/Light/Dark，强调色沿用 `#RRGGBB`，同时匹配[应用图标预设](../../utils/app_icon.py)，旧版自定义色保留至用户主动切换，窗口材质首选项为布尔值（Windows 云母、macOS 主窗口磨砂）；空字体族表示系统默认，UI 字号为 Auto 或 8–22 整数，日志字号为 7–16 整数 |
 | 显示缩放 | `ui_scale` | GUI 创建 QApplication 前读取；Auto 保留系统/外部环境，数值接受 1、1.25、1.5、1.75、2，无效值回退 Auto；设置后重启生效，不修改 schema v3 |
 | 界面语言 | `language` | Auto、zh_CN、zh_HK、en_US；无效值回退 Auto。设置页保存后提示重启，恢复默认回填 Auto；启动时按系统中文脚本/地区选择简繁中文，其他系统语言回退英文。只增加正式默认键，沿用 schema v3 |
 | 窗口 | `window_width`、`window_height`、`always_on_top`；旧分栏键仅在设置层保留 | MainFrame、SettingsPage；默认 1250×700、设计最小 860×500；屏幕工作区不足时由 `gui/window_layout.py` 下调实际最小尺寸 |
@@ -216,6 +239,12 @@ DeviceStore 的读取、快照和写入位于同一可重入锁域，并使用�
 | Monkey | `monkey_params` | AppPanel/Controller |
 | 旧分栏兼容 | `panel_split_ratio`、`left_panel_width`、`right_panel_width`、`device_log_split_ratio` | 仅为旧配置 schema 兼容保留；新 FluentWindow 运行时不创建 splitter，也不再写入这些键 |
 | Remote | `scrcpy_preset`、`scrcpy_maxsize`、`scrcpy_fps`、`scrcpy_codec`、`scrcpy_buffer`、`scrcpy_bitrate`、`scrcpy_orientation` | RemotePanel；这些键由 `SCRCPY_SETTING_DEFAULTS` 白名单纳入 `DEFAULTS`，运行时可写且重启可载入 |
+
+新配置及恢复默认保存空字体族和 `ui_font_size="Auto"`，日志默认仍为 9pt。
+Auto 持久化的是选择模式，实际系统 pt 只在字体层解析，不回写为固定数字；旧配置中的字体名和
+数字字号均保持，缺失字段使用当前默认。Auto 大小写与首尾空白规范化；无效手动字号仍安全回退
+12，原有数字范围校验保持。此为既有字段的模式扩展，沿用 schema v3；显示解析见
+[字体更新](UI_IMPLEMENTATION.md#字体更新)。
 
 正式配置键及默认值以 `core/settings/schema.py::DEFAULTS` 为准，旧manager出口引用同一对象。Remote 键经字符串
 规范化后保存；未知运行时键不会因此自动进入加载白名单。`AppSettings.reset()` 深复制默认值，

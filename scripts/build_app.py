@@ -17,16 +17,22 @@ def build_command(
     *, name: str, platform: str | None = None, onefile: bool = False,
     windowed: bool = False, icon: str = "",
 ) -> list[str]:
-    """生成当前解释器的构建参数，平台差异仅影响工具资源及参数分隔符。"""
+    """生成当前解释器的构建参数；macOS 固定为可保留嵌套签名的 onedir app。"""
     from scripts.packaging_manifest import collection_options
 
+    platform = sys.platform if platform is None else platform
+    if platform == "darwin" and onefile:
+        raise ValueError("macOS 构建必须使用 onedir .app，请改用 --onedir。")
     command = [
         sys.executable, "-m", "PyInstaller", "--name", name,
         "--specpath", str(ROOT / "build/app-spec"),
         "--onefile" if onefile else "--onedir",
     ]
-    if windowed:
+    if windowed or platform == "darwin":
         command.append("--windowed")
+    if platform == "darwin" and not icon:
+        # Finder 和 Dock 从应用包读取图标，PyInstaller 会将项目原图转换为多尺寸 ICNS。
+        icon = "resources/app-icon.png"
     if icon:
         command.extend(("--icon", icon if icon == "NONE" else str(ROOT / icon)))
     # 生成的 spec 位于子目录，源文件必须相对仓库解析，避免改变资源根目录。
@@ -52,11 +58,23 @@ def main(argv: list[str] | None = None) -> int:
     ]
     if sys.platform == "win32":
         commands.append([sys.executable, str(ROOT / "scripts/build_installer_update_handoff.py")])
-    commands.append(
-        build_command(
+    try:
+        app_command = build_command(
             name=args.name, onefile=args.onefile, windowed=args.windowed, icon=args.icon,
         )
-    )
+    except ValueError as error:
+        parser.error(str(error))
+    commands.append(app_command)
+    if sys.platform == "darwin":
+        # PyInstaller 的命令行不接收自定义 plist 字段。写入用途后只重签最外层，
+        # 保留已逐个签好的 Qt 框架和工具，随后由原有制品检查验证整个签名树。
+        bundle = ROOT / "dist" / f"{args.name}.app"
+        commands.extend((
+            ["/usr/bin/plutil", "-replace", "NSCameraUsageDescription", "-string",
+             "ADBLab 使用系统采集接口预览你选中的 USB iPhone 或 iPad 屏幕。",
+             str(bundle / "Contents" / "Info.plist")],
+            ["/usr/bin/codesign", "--force", "--sign", "-", str(bundle)],
+        ))
     if args.dry_run:
         print(json.dumps(commands, ensure_ascii=True))
         return 0

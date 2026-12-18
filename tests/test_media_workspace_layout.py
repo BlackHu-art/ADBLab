@@ -41,7 +41,7 @@ def test_media_workspace_reaches_balanced_content_edges(
         qt_application, (frame, page, page._canvas_frame, page._command_bar, *tools),
     )
     assert mapped_rect(apps.btn_screenshot, page).top() == 8
-    assert mapped_rect(apps.btn_screenshot, page).left() == 32
+    assert mapped_rect(apps.btn_screenshot, page).left() == 20
     assert not page.isAncestorOf(apps.email_text_sender)
     assert not page.isAncestorOf(apps.btn_send_text)
     assert all(page.isAncestorOf(widget) for widget in tools)
@@ -49,7 +49,7 @@ def test_media_workspace_reaches_balanced_content_edges(
     commands = mapped_rect(page._command_bar, frame)
     assert canvas.bottom() < commands.top()
     assert frame.rect().bottom() - commands.bottom() == 8
-    assert frame.rect().right() - commands.right() == 32
+    assert frame.rect().right() - commands.right() == 20
     assert host.content_scroll.verticalScrollBar().maximum() == 0
     assert host.content_scroll.horizontalScrollBar().maximum() == 0
     assert page._add_action.isEnabled()

@@ -65,6 +65,36 @@ def test_spec_and_cli_consume_the_same_resources_and_hidden_imports(monkeypatch,
     assert ("build/runtime-helpers", "runtime-helpers") in expected_data
 
 
+def test_macos_build_defaults_to_windowed_app_and_rejects_onefile():
+    from scripts.build_app import build_command
+
+    command = build_command(name="example", platform="darwin")
+    assert "--onedir" in command
+    assert "--windowed" in command
+    assert Path(command[command.index("--icon") + 1]) == ROOT / "resources/app-icon.png"
+    for override in ("custom.icns", "NONE"):
+        command = build_command(name="example", platform="darwin", icon=override)
+        expected = str(ROOT / override) if override != "NONE" else "NONE"
+        assert command[command.index("--icon") + 1] == expected
+    with pytest.raises(ValueError, match="onedir"):
+        build_command(name="example", platform="darwin", onefile=True)
+
+
+def test_macos_cli_rejects_onefile_before_preparing_tools(monkeypatch, capsys):
+    from scripts import build_app
+
+    monkeypatch.setattr(build_app.sys, "platform", "darwin")
+
+    def unexpected_subprocess(*args, **kwargs):
+        raise AssertionError("invalid mode must not prepare or build")
+
+    monkeypatch.setattr(build_app.subprocess, "run", unexpected_subprocess)
+    with pytest.raises(SystemExit) as failure:
+        build_app.main(["--onefile"])
+    assert failure.value.code == 2
+    assert "onedir" in capsys.readouterr().err
+
+
 def test_manifest_change_reaches_both_real_consumers(monkeypatch):
     from scripts import build_app, packaging_manifest
 
@@ -132,6 +162,7 @@ print(json.dumps(captured["hiddenimports"]))
 @pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
 @pytest.mark.parametrize("failed_stage,code", [
     (None, 0), ("tools", 5), ("helper", 7), ("handoff", 8), ("app", 9),
+    ("privacy", 10), ("sign", 11),
 ])
 def test_build_cli_stops_on_helper_failure_and_preserves_build_exit_code(
     monkeypatch, failed_stage, code, platform,
@@ -141,6 +172,9 @@ def test_build_cli_stops_on_helper_failure_and_preserves_build_exit_code(
     calls = []
     stages = ["tools", "helper", *(["handoff"] if platform == "win32" else []), "app"]
 
+    if platform == "darwin":
+        stages.extend(("privacy", "sign"))
+
     def run(command, **kwargs):
         calls.append((command, kwargs))
         stage = stages[len(calls) - 1]
@@ -148,7 +182,8 @@ def test_build_cli_stops_on_helper_failure_and_preserves_build_exit_code(
 
     monkeypatch.setattr(build_app.subprocess, "run", run)
     monkeypatch.setattr(build_app.sys, "platform", platform)
-    result = build_app.main(["--name", "example", "--onefile", "--windowed", "--icon", "icon.ico"])
+    mode = "--onedir" if platform == "darwin" else "--onefile"
+    result = build_app.main(["--name", "example", mode, "--windowed", "--icon", "icon.ico"])
     assert result == (code if failed_stage in stages else 0)
     expected_calls = stages.index(failed_stage) + 1 if failed_stage in stages else len(stages)
     assert len(calls) == expected_calls
@@ -157,12 +192,17 @@ def test_build_cli_stops_on_helper_failure_and_preserves_build_exit_code(
         assert Path(calls[1][0][-1]).name == "build_scrcpy_adb_bridge.py"
     if platform == "win32" and len(calls) > 2:
         assert Path(calls[2][0][-1]).name == "build_installer_update_handoff.py"
-    if len(calls) == len(stages):
-        command = calls[-1][0]
+    if len(calls) > stages.index("app"):
+        command, kwargs = calls[stages.index("app")]
         assert command[:3] == [sys.executable, "-m", "PyInstaller"]
-        assert "--onefile" in command and "--windowed" in command
+        assert mode in command and "--windowed" in command
         assert command[-1] == str(ROOT / "main.py")
-        assert calls[-1][1]["cwd"] == ROOT
+        assert kwargs["cwd"] == ROOT
+    if platform == "darwin" and len(calls) == len(stages):
+        assert calls[-2][0][0:3] == ["/usr/bin/plutil", "-replace", "NSCameraUsageDescription"]
+        assert Path(calls[-2][0][-1]) == ROOT / "dist/example.app/Contents/Info.plist"
+        assert calls[-1][0] == ["/usr/bin/codesign", "--force", "--sign", "-",
+                               str(ROOT / "dist/example.app")]
 
 
 def test_build_dry_run_does_not_import_qt_or_invoke_packager(tmp_path):
@@ -188,11 +228,12 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     )
     assert result.returncode == 0, result.stderr
     commands = json.loads(result.stdout)
-    assert len(commands) == (4 if sys.platform == "win32" else 3)
+    assert len(commands) == {"win32": 4, "darwin": 5}.get(sys.platform, 3)
     if sys.platform == "win32":
         assert Path(commands[2][-1]).name == "build_installer_update_handoff.py"
-    assert commands[-1][:3] == [sys.executable, "-m", "PyInstaller"]
-    assert commands[-1][commands[-1].index("--name") + 1] == "dry run"
+    packager = commands[-3] if sys.platform == "darwin" else commands[-1]
+    assert packager[:3] == [sys.executable, "-m", "PyInstaller"]
+    assert packager[packager.index("--name") + 1] == "dry run"
     assert not (tmp_path / "build").exists()
 
 

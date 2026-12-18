@@ -13,6 +13,7 @@ from PySide6.QtGui import (
     QFontDatabase,
     QPainter,
     QPalette,
+    QPixmap,
 )
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -21,12 +22,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from qfluentwidgets import (
-    ColorPickerButton,
     ComboBox,
     ExpandLayout,
     FluentIcon,
     PushSettingCard,
-    ScrollArea,
     SettingCard,
     SettingCardGroup,
     SwitchSettingCard,
@@ -43,17 +42,21 @@ from gui.styles.fluent import (
     apply_font_role,
     apply_label_role,
     set_fluent_font_rule,
-    use_instant_scroll,
+    use_smooth_scroll,
 )
 from gui.styles.icon_loader import cached_fluent_icon
 from gui.styles.theme import normalise_accent_color
+from gui.styles.tokens import WORKSPACE_INSET
 from gui.widgets.adb_client_card import AdbClientSettingCard, AdbEnvironmentSettingCard
+from gui.widgets.banner_image_setting import BannerImageSettingCard
+from gui.widgets.home_banner import BannerBackground, BannerScrollArea
 from gui.widgets.setting_card_layout import (
     SettingsCardPresentation as _SettingsCardPresentation,
 )
 from gui.widgets.setting_card_layout import apply_setting_text_style
 from gui.widgets.settings_scroll import SettingsWheelScroll
-from gui.window_effects import is_mica_supported
+from gui.widgets.theme_presets import ThemePresetSelector
+from gui.window_effects import is_macos_glass_supported, is_mica_supported
 from services.adb_clients import clear_client_probe_cache
 from utils.adb_resolver import (
     CLIENT_PREFERENCE_AUTO,
@@ -118,8 +121,11 @@ class _SettingsContentLayout(ExpandLayout):
         return super().heightForWidth(width) + self.contentsMargins().bottom()
 
 
-class SettingsPage(ScrollArea):
+class SettingsPage(BannerScrollArea):
     """使用参考项目 SettingCardGroup 体系重写的设置页。"""
+
+    bannerImageChanged = Signal(QPixmap)
+    _wheel_scroll: SettingsWheelScroll
 
     THEME_LABELS = {
         "System": "跟随系统",
@@ -140,12 +146,11 @@ class SettingsPage(ScrollArea):
         self, frame, parent: QWidget | None = None, *, defer_startup_detection: bool = False,
     ) -> None:
         super().__init__(parent)
-        use_instant_scroll(self)
-        self._wheel_scroll = SettingsWheelScroll(self, self.scrollDelagate.vScrollBar)
+        use_smooth_scroll(self)
         self._frame = frame
         self._settings = AppSettings.instance()
         self._startup_detection_scheduled = False
-        # 取色器会在拖动时逐帧发出 colorChanged；合并到停止拖动后只应用一次全局 QSS。
+        # 图标和名称即时反馈，连续点选只为最终选择刷新全局样式。
         self._accent_apply_timer = QTimer(self)
         self._accent_apply_timer.setSingleShot(True)
         self._accent_apply_timer.setInterval(120)
@@ -167,7 +172,7 @@ class SettingsPage(ScrollArea):
         self._language_values = {label: value for value, label in self.LANGUAGE_LABELS.items()}
         self.setObjectName("settingsPage")
         self.setAccessibleName(tr("设置"))
-        self.setFrameShape(ScrollArea.Shape.NoFrame)
+        self.setFrameShape(self.Shape.NoFrame)
         # 内容和底部留白使用同一透明表面，避免滚动区出现独立色带。
         self.setStyleSheet(
             "#settingsPage, #settingsView { background: transparent; border: none; }"
@@ -180,7 +185,7 @@ class SettingsPage(ScrollArea):
         self.expand_layout = _SettingsContentLayout(view)
         self.expand_layout.setSpacing(28)
         # 留白随内容滚动，滚动条保持原生定位及完整视口高度。
-        self.expand_layout.setContentsMargins(32, 16, 32, 44)
+        self.expand_layout.setContentsMargins(WORKSPACE_INSET, 8, WORKSPACE_INSET, 44)
 
         general = SettingCardGroup(tr("常规"), view)
         self.save_card = PushSettingCard(
@@ -229,20 +234,29 @@ class SettingsPage(ScrollArea):
         )
         self.accent_card = AccentColorSettingCard(
             FluentIcon.PALETTE,
-            tr("强调色"),
-            tr("应用到主要按钮、选中状态和键盘焦点"),
+            tr("主题色系"),
+            tr("原色"),
             str(self._settings.get("accent_color", "#0F6CBD")),
             appearance,
         )
+        mac_glass = is_macos_glass_supported()
+        if mac_glass:
+            material_title = tr("窗口磨砂")
+            material_description = tr("模糊显示标题栏和侧栏后方的内容，遵循系统的减少透明度设置")
+        else:
+            material_title = tr("云母效果")
+            material_description = (
+                tr("使用 Windows 云母材质，底色随主题和桌面壁纸变化") if is_mica_supported()
+                else tr("云母效果需要 Windows 11，当前系统使用实色背景")
+            )
         self.mica_card = _LocalizedSwitchSettingCard(
             FluentIcon.TRANSPARENT,
-            tr("云母效果"),
-            tr("使用 Windows 云母材质，底色随主题和桌面壁纸变化") if is_mica_supported()
-            else tr("云母效果需要 Windows 11，当前系统使用实色背景"),
+            material_title,
+            material_description,
             parent=appearance,
         )
         self.mica_card.setChecked(bool(self._settings.get("mica_enabled", True)))
-        self.mica_card.setEnabled(is_mica_supported())
+        self.mica_card.setEnabled(mac_glass or is_mica_supported())
         self.language_card = ComboSettingCard(
             FluentIcon.LANGUAGE,
             tr("语言"),
@@ -267,6 +281,8 @@ class SettingsPage(ScrollArea):
         appearance.addSettingCard(self.scale_card)
         appearance.addSettingCard(self.language_card)
         appearance.addSettingCard(self.pin_card)
+        self.banner_image_card = BannerImageSettingCard(appearance)
+        appearance.addSettingCard(self.banner_image_card)
 
         typography = SettingCardGroup(tr("字体"), view)
         configured_family = str(self._settings.get("font_family", "") or tr("系统默认"))
@@ -285,12 +301,13 @@ class SettingsPage(ScrollArea):
             configured_family,
             typography,
         )
+        configured_ui_size = self._settings.get("ui_font_size", "Auto")
         self.ui_size_card = ComboSettingCard(
             FluentIcon.FONT_SIZE,
             tr("界面字号（pt）"),
-            tr("即时调整正文大小；推荐 11 pt，已有字号保持不变"),
-            [str(value) for value in range(8, 23)],
-            str(self._settings.get("ui_font_size", 12)),
+            tr("默认跟随系统字号，也可手动选择；已有字号保持不变"),
+            [tr("跟随系统"), *[str(value) for value in range(8, 23)]],
+            tr("跟随系统") if configured_ui_size == "Auto" else str(configured_ui_size),
             typography,
         )
         self.log_size_card = ComboSettingCard(
@@ -355,7 +372,7 @@ class SettingsPage(ScrollArea):
         if not defer_startup_detection:
             self.start_startup_detection()
         self.about_panel = AboutPanel(view)
-        self.about_panel.layoutChanged.connect(self._reflow_settings)
+        self.about_panel.layoutChanged.connect(self._sync_about_geometry)
 
         self.expand_layout.addWidget(general)
         self.expand_layout.addWidget(appearance)
@@ -364,6 +381,13 @@ class SettingsPage(ScrollArea):
         self.expand_layout.addWidget(maintenance)
         self.expand_layout.addWidget(self.about_panel)
         self.setWidget(view)
+        # 背景与内容是视口下的同级控件；只有受滚动区管理的 view 随滚动移动。
+        view.setAutoFillBackground(False)
+        self.banner = BannerBackground(self.viewport(), image_opacity=0.30)
+        self.banner.setObjectName("settingsBackground")
+        self.banner.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.banner.setGeometry(self.viewport().rect())
+        self.banner.lower()
 
         self.save_card.clicked.connect(self._pick_save_directory)
         self.scan_card.checkedChanged.connect(self._set_continuous_scan)
@@ -399,6 +423,7 @@ class SettingsPage(ScrollArea):
                 (self.scale_card, self.scale_card.combo_box),
                 (self.language_card, self.language_card.combo_box),
                 (self.accent_card, self.accent_card.color_button),
+                (self.banner_image_card, self.banner_image_card.controls),
                 (self.mica_card, self.mica_card.switchButton),
                 (self.pin_card, self.pin_card.switchButton),
                 (self.font_family_card, self.font_family_card.combo_box),
@@ -419,6 +444,10 @@ class SettingsPage(ScrollArea):
         BaseStyles.ui_font_changed.connect(self._refresh_typography)
         BaseStyles.theme_changed.connect(self._refresh_typography)
         self._refresh_typography()
+        self.banner_image_card.imageChanged.connect(self.banner.set_custom_image)
+        self.banner_image_card.imageChanged.connect(self.bannerImageChanged)
+        self.banner_image_card.busyChanged.connect(self.reset_card.button.setDisabled)
+        self.banner_image_card.load_saved_image()
 
     # ── ADB 页签与客户端选择 ─────────────────────────────────────────────
 
@@ -431,10 +460,15 @@ class SettingsPage(ScrollArea):
             # 关闭阶段只持久化最后选择，不再触发全量 QSS；避免退出被 700ms 阻塞。
             self._settings.set("accent_color", normalise_accent_color(pending.name()))
         self._wheel_scroll.prepare_shutdown()
+        self.banner_image_card.prepare_shutdown()
         for card in (self.adb_client_card, self.adb_check_card):
             card.expandAni.stop()
             card.card.expandButton.rotateAni.stop()
         self.adb_client_card.prepare_shutdown()
+
+    def closeEvent(self, event) -> None:
+        self.banner_image_card.prepare_shutdown()
+        super().closeEvent(event)
 
     def start_startup_detection(self) -> None:
         """主窗就绪后预热一次客户端识别；卡片销毁会撤销尚未投递的回调。"""
@@ -618,6 +652,8 @@ class SettingsPage(ScrollArea):
         self._settings_reflow_width = viewport_width
         margins = self.expand_layout.contentsMargins()
         width = max(1, viewport_width - margins.left() - margins.right())
+        self.banner_image_card.reflow_actions(width)
+        self.accent_card.color_button.reflow(_SettingsCardPresentation.body_width(width))
         for presentation in self._card_presentations:
             presentation.reflow(width)
         for group in self._setting_groups:
@@ -634,6 +670,10 @@ class SettingsPage(ScrollArea):
                 content + self._adb_group.titleLabel.sizeHint().height() + 12,
             )
         self.about_panel.reflow(width)
+        self._sync_about_geometry()
+
+    def _sync_about_geometry(self) -> None:
+        """关于分组已提交卡片高度时，仅更新页面滚动范围，避免逐帧重排设置卡。"""
         view = self.widget()
         if view is not None:
             view.resize(
@@ -643,6 +683,7 @@ class SettingsPage(ScrollArea):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self.banner.setGeometry(self.viewport().rect())
         # 卡片换行只依赖可用宽度；高度变化由滚动容器承担，不重挂所有操作控件。
         # 拖动窗口时只保留最后一次宽度，字体/文案/状态变化仍同步重排。
         if self.viewport().width() != getattr(self, "_settings_reflow_width", None):
@@ -695,7 +736,7 @@ class SettingsPage(ScrollArea):
         )
 
     def _set_accent_color(self, color: QColor) -> None:
-        """记录取色器最新颜色；停止拖动 120ms 后再应用，避免逐帧全量重建。"""
+        """合并快速切换的预设，避免反复刷新全局样式。"""
         self._pending_accent = QColor(color)
         self._accent_apply_timer.start()
 
@@ -718,11 +759,13 @@ class SettingsPage(ScrollArea):
         self._settings.set("log_max_lines", lines)
 
     def _apply_typography(self, _value: str) -> None:
+        """批量保存原始字号选择，自动模式不回写字体管理器解析出的实际字号。"""
         family = self.font_family_card.value()
+        ui_size = self.ui_size_card.value()
         self._settings.set_many(
             {
                 "font_family": "" if family == tr("系统默认") else family,
-                "ui_font_size": int(self.ui_size_card.value()),
+                "ui_font_size": "Auto" if ui_size == tr("跟随系统") else int(ui_size),
                 "log_font_size": int(self.log_size_card.value()),
             }
         )
@@ -734,6 +777,7 @@ class SettingsPage(ScrollArea):
         self._pending_accent = None
         previous_language = self._settings.get("language", "Auto")
         self._settings.reset()
+        self.banner_image_card.restore_default()
 
         # reset() 会直接替换配置快照；显式回填全部可见卡片，避免页面仍显示
         # 重置前的值。阻断卡片信号后再统一应用运行态，防止重复写盘。
@@ -772,8 +816,9 @@ class SettingsPage(ScrollArea):
         )
         family = str(self._settings.get("font_family", "") or tr("系统默认"))
         self.font_family_card.combo_box.setCurrentText(family)
+        ui_size = self._settings.get("ui_font_size", "Auto")
         self.ui_size_card.combo_box.setCurrentText(
-            str(self._settings.get("ui_font_size", 12))
+            tr("跟随系统") if ui_size == "Auto" else str(ui_size)
         )
         self.log_size_card.combo_box.setCurrentText(
             str(self._settings.get("log_font_size", 9))
@@ -845,7 +890,7 @@ class ComboSettingCard(SettingCard):
 
 
 class AccentColorSettingCard(SettingCard):
-    """参考 CustomColorSettingCard 的 AppSettings 适配版。"""
+    """保留设置页的卡片布局，用当前款式名称和六个图标呈现主题色系。"""
 
     colorChanged = Signal(QColor)
 
@@ -858,20 +903,21 @@ class AccentColorSettingCard(SettingCard):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(icon, title, content, parent)
-        self.color_button = ColorPickerButton(
-            QColor(color),
-            tr("选择 ADBLab 强调色"),
-            self,
-        )
-        self.color_button.setToolTip(tr("选择主要按钮和选中状态使用的颜色"))
+        self.color_button = ThemePresetSelector(QColor(color), self)
+        self._sync_name()
         self.hBoxLayout.addWidget(self.color_button, 0, Qt.AlignmentFlag.AlignRight)
         self.hBoxLayout.addSpacing(16)
+        self.color_button.colorChanged.connect(self._sync_name)
         self.color_button.colorChanged.connect(self.colorChanged.emit)
 
+    def _sync_name(self) -> None:
+        name = self.color_button.selected_name()
+        self.contentLabel.setText(name)
+        self.color_button.setAccessibleDescription(name)
+
     def set_color(self, color: str) -> None:
-        blocker = QSignalBlocker(self.color_button)
         self.color_button.setColor(QColor(color))
-        del blocker
+        self._sync_name()
 
 
 __all__ = [

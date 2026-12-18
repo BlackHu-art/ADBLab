@@ -28,6 +28,7 @@ from gui.dialogs.fluent_dialog import FluentMessageBox
 from gui.dialogs.lifecycle import (
     QThreadGroupShutdownTask,
     alive_callback,
+    defer_worker_release,
     is_qobject_alive,
     safe_disconnect,
 )
@@ -641,6 +642,8 @@ class AppDetailsPage(QWidget):
         return w
 
     def _prune_worker(self, worker):
+        if defer_worker_release(self, worker):
+            return
         if worker in self._workers:
             self._workers.remove(worker)
         if is_qobject_alive(worker) and hasattr(worker, "deleteLater"):

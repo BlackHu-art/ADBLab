@@ -1535,6 +1535,14 @@ Modified: {value7}</source>
             <translation>事件比例未達到 100%</translation>
         </message>
         <message>
+            <source>窗口磨砂</source>
+            <translation>視窗磨砂</translation>
+        </message>
+        <message>
+            <source>模糊显示标题栏和侧栏后方的内容，遵循系统的减少透明度设置</source>
+            <translation>模糊顯示標題列和側邊欄後方的內容，遵循系統的減少透明度設定</translation>
+        </message>
+        <message>
             <source>云母效果</source>
             <translation>雲母效果</translation>
         </message>
@@ -2769,6 +2777,38 @@ Modified: {value7}</source>
         <message>
             <source>强行停止应用</source>
             <translation>強行停止應用</translation>
+        </message>
+        <message>
+            <source>主题色系</source>
+            <translation>主題色系</translation>
+        </message>
+        <message>
+            <source>原色</source>
+            <translation>原色</translation>
+        </message>
+        <message>
+            <source>冰川蓝</source>
+            <translation>冰川藍</translation>
+        </message>
+        <message>
+            <source>薄荷青</source>
+            <translation>薄荷青</translation>
+        </message>
+        <message>
+            <source>鸢尾紫</source>
+            <translation>鳶尾紫</translation>
+        </message>
+        <message>
+            <source>钛灰蓝</source>
+            <translation>鈦灰藍</translation>
+        </message>
+        <message>
+            <source>日落橙</source>
+            <translation>日落橙</translation>
+        </message>
+        <message>
+            <source>旧版自定义色</source>
+            <translation>舊版自訂色</translation>
         </message>
         <message>
             <source>强调色</source>
@@ -7196,7 +7236,6 @@ Android 裝置管理、應用程式操作與診斷工作台</translation>
             <source>MIME不能包含控制字符</source>
             <translation>MIME不能包含控制字元</translation>
         </message>
-
         <message>
             <source>当前用户未安装此应用</source>
             <translation>目前用戶未安裝此應用程式</translation>
@@ -7510,6 +7549,10 @@ Android 裝置管理、應用程式操作與診斷工作台</translation>
             <translation>幀率</translation>
         </message>
         <message>
+            <source>帧率上限</source>
+            <translation>幀率上限</translation>
+        </message>
+        <message>
             <source>视频缓冲</source>
             <translation>影片緩衝</translation>
         </message>
@@ -7709,7 +7752,6 @@ Android 裝置管理、應用程式操作與診斷工作台</translation>
             <source>操作主窗口当前已选的在线设备，无需启动镜像</source>
             <translation>操作主視窗目前已選的在線裝置，無需啟動鏡像</translation>
         </message>
-
         <message>
             <source>此项不能为空，请输入内容</source>
             <translation>此項不能為空，請輸入內容</translation>
@@ -7935,6 +7977,926 @@ Android 裝置管理、應用程式操作與診斷工作台</translation>
         <message>
             <source>继续使用</source>
             <translation>繼續使用</translation>
+        </message>
+        <message>
+            <source>Monkey</source>
+            <translation>Monkey</translation>
+        </message>
+        <message>
+            <source>Shell</source>
+            <translation>Shell</translation>
+        </message>
+        <message>
+            <source>{count} 项{state}</source>
+            <translation>{count} 項{state}</translation>
+        </message>
+        <message>
+            <source>{visible} / {total} 条记录 · {active} 项进行中 · {unread} 项异常待查看</source>
+            <translation>{visible} / {total} 條記錄 · {active} 項進行中 · {unread} 項異常待查看</translation>
+        </message>
+        <message>
+            <source>任务</source>
+            <translation>任務</translation>
+        </message>
+        <message>
+            <source>任务名称</source>
+            <translation>任務名稱</translation>
+        </message>
+        <message>
+            <source>任务提交时的目标</source>
+            <translation>任務提交時的目標</translation>
+        </message>
+        <message>
+            <source>任务状态</source>
+            <translation>任務狀態</translation>
+        </message>
+        <message>
+            <source>任务类型</source>
+            <translation>任務類型</translation>
+        </message>
+        <message>
+            <source>取消 {task}</source>
+            <translation>取消 {task}</translation>
+        </message>
+        <message>
+            <source>取消任务</source>
+            <translation>取消任務</translation>
+        </message>
+        <message>
+            <source>展开 · 完整输出</source>
+            <translation>展開 · 完整輸出</translation>
+        </message>
+        <message>
+            <source>展开任务详情</source>
+            <translation>展開任務詳情</translation>
+        </message>
+        <message>
+            <source>已归档</source>
+            <translation>已封存</translation>
+        </message>
+        <message>
+            <source>已归档 · 关闭应用后仍可查看</source>
+            <translation>已封存 · 關閉應用後仍可查看</translation>
+        </message>
+        <message>
+            <source>搜索任务</source>
+            <translation>搜尋任務</translation>
+        </message>
+        <message>
+            <source>搜索任务、设备、应用或日期</source>
+            <translation>搜尋任務、裝置、應用或日期</translation>
+        </message>
+        <message>
+            <source>收起 · 完整输出</source>
+            <translation>收合 · 完整輸出</translation>
+        </message>
+        <message>
+            <source>收起任务详情</source>
+            <translation>收合任務詳情</translation>
+        </message>
+        <message>
+            <source>时间</source>
+            <translation>時間</translation>
+        </message>
+        <message>
+            <source>暂无任务，执行操作或完成测试后会显示在这里。</source>
+            <translation>暫無任務，執行操作或完成測試後會顯示在此處。</translation>
+        </message>
+        <message>
+            <source>有未查看的异常</source>
+            <translation>有未查看的異常</translation>
+        </message>
+        <message>
+            <source>未记录设备名称</source>
+            <translation>未記錄裝置名稱</translation>
+        </message>
+        <message>
+            <source>本次</source>
+            <translation>本次</translation>
+        </message>
+        <message>
+            <source>本次会话 · 需要保留的正文请导出</source>
+            <translation>本次工作階段 · 需要保留的內容請匯出</translation>
+        </message>
+        <message>
+            <source>查看本次操作生成的文件</source>
+            <translation>查看本次操作產生的檔案</translation>
+        </message>
+        <message>
+            <source>查看本次测试保存的附件</source>
+            <translation>查看本次測試儲存的附件</translation>
+        </message>
+        <message>
+            <source>正在取消</source>
+            <translation>正在取消</translation>
+        </message>
+        <message>
+            <source>没有匹配的任务，请调整筛选条件。</source>
+            <translation>沒有符合的任務，請調整篩選條件。</translation>
+        </message>
+        <message>
+            <source>生成文件</source>
+            <translation>產生檔案</translation>
+        </message>
+        <message>
+            <source>目标</source>
+            <translation>目標</translation>
+        </message>
+        <message>
+            <source>进行中</source>
+            <translation>進行中</translation>
+        </message>
+        <message>
+            <source>部分成功 / 结果不完整</source>
+            <translation>部分成功 / 結果不完整</translation>
+        </message>
+        <message>
+            <source>部分完成</source>
+            <translation>部分完成</translation>
+        </message>
+        <message>
+            <source>暂无任务</source>
+            <translation>暫無任務</translation>
+        </message>
+        <message>
+            <source>执行操作或完成测试后，任务进度与结果会显示在这里。</source>
+            <translation>執行操作或完成測試後，任務進度與結果會顯示在這裡。</translation>
+        </message>
+        <message>
+            <source>没有匹配的任务</source>
+            <translation>沒有符合條件的任務</translation>
+        </message>
+        <message>
+            <source>请调整搜索或筛选条件。</source>
+            <translation>請調整搜尋或篩選條件。</translation>
+        </message>
+        <message>
+            <source>清除筛选</source>
+            <translation>清除篩選</translation>
+        </message>
+        <message>
+            <source>支付宝扫码支持</source>
+            <translation>支付寶掃碼支持</translation>
+        </message>
+        <message>
+            <source>打开支付宝「扫一扫」扫描二维码</source>
+            <translation>開啟支付寶「掃一掃」掃描二維碼</translation>
+        </message>
+        <message>
+            <source>感谢你支持 ADBLab 的开发与维护。</source>
+            <translation>感謝你支持 ADBLab 的開發與維護。</translation>
+        </message>
+        <message>
+            <source>默认跟随系统字号，也可手动选择；已有字号保持不变</source>
+            <translation>預設跟隨系統字號，也可手動選擇；保留現有字號</translation>
+        </message>
+        <message>
+            <source>任务详情</source>
+            <translation>任務詳情</translation>
+        </message>
+        <message>
+            <source>在任务中心查看</source>
+            <translation>在任務中心查看</translation>
+        </message>
+        <message>
+            <source>收起</source>
+            <translation>收起</translation>
+        </message>
+        <message>
+            <source>收起任务详情，任务继续执行</source>
+            <translation>收起任務詳情，任務繼續執行</translation>
+        </message>
+        <message>
+            <source>未读异常 {count} 项</source>
+            <translation>未讀異常 {count} 項</translation>
+        </message>
+        <message>
+            <source>返回来源页面</source>
+            <translation>返回來源頁面</translation>
+        </message>
+        <message>
+            <source>进行中 {count} 项</source>
+            <translation>進行中 {count} 項</translation>
+        </message>
+        <message>
+            <source>全部</source>
+            <translation>全部</translation>
+        </message>
+        <message>
+            <source>异常</source>
+            <translation>異常</translation>
+        </message>
+        <message>
+            <source>已结束</source>
+            <translation>已結束</translation>
+        </message>
+        <message>
+            <source>查看任务详情</source>
+            <translation>查看任務詳情</translation>
+        </message>
+        <message>
+            <source>停止 {task}</source>
+            <translation>停止 {task}</translation>
+        </message>
+        <message>
+            <source>停止会话</source>
+            <translation>停止工作階段</translation>
+        </message>
+        <message>
+            <source>完整会话内容请返回来源页面查看。</source>
+            <translation>完整工作階段內容請返回來源頁面查看。</translation>
+        </message>
+        <message>
+            <source>性能采集已停止</source>
+            <translation>效能擷取已停止</translation>
+        </message>
+        <message>
+            <source>性能采集已完成</source>
+            <translation>效能擷取已完成</translation>
+        </message>
+        <message>
+            <source>性能采集运行中</source>
+            <translation>效能擷取執行中</translation>
+        </message>
+        <message>
+            <source>持续会话</source>
+            <translation>持續工作階段</translation>
+        </message>
+        <message>
+            <source>日志采集或清理失败，请返回来源查看原因</source>
+            <translation>日誌擷取或清理失敗，請返回來源查看原因</translation>
+        </message>
+        <message>
+            <source>日志采集运行中</source>
+            <translation>日誌擷取執行中</translation>
+        </message>
+        <message>
+            <source>正在停止</source>
+            <translation>正在停止</translation>
+        </message>
+        <message>
+            <source>正在停止日志采集并等待资源释放</source>
+            <translation>正在停止日誌擷取並等待資源釋放</translation>
+        </message>
+        <message>
+            <source>正在停止采集或等待资源清理</source>
+            <translation>正在停止擷取或等待資源清理</translation>
+        </message>
+        <message>
+            <source>正在停止镜像并等待批次资源释放</source>
+            <translation>正在停止鏡像並等待批次資源釋放</translation>
+        </message>
+        <message>
+            <source>正在准备镜像批次</source>
+            <translation>正在準備鏡像批次</translation>
+        </message>
+        <message>
+            <source>正在启动性能采集</source>
+            <translation>正在啟動效能擷取</translation>
+        </message>
+        <message>
+            <source>设备 {count}</source>
+            <translation>裝置 {count}</translation>
+        </message>
+        <message>
+            <source>采集已停止，正在整理结果</source>
+            <translation>擷取已停止，正在整理結果</translation>
+        </message>
+        <message>
+            <source>采集或资源清理未完成，请返回来源查看原因</source>
+            <translation>擷取或資源清理未完成，請返回來源查看原因</translation>
+        </message>
+        <message>
+            <source>镜像或资源清理失败，请返回来源查看原因</source>
+            <translation>鏡像或資源清理失敗，請返回來源查看原因</translation>
+        </message>
+        <message>
+            <source>镜像批次已停止</source>
+            <translation>鏡像批次已停止</translation>
+        </message>
+        <message>
+            <source>镜像批次运行中</source>
+            <translation>鏡像批次執行中</translation>
+        </message>
+        <message>
+            <source>{total} 台设备 · 已选 {selected} 台</source>
+            <translation>{total} 台裝置 · 已選 {selected} 台</translation>
+        </message>
+        <message>
+            <source>{value} 可用</source>
+            <translation>{value} 可用</translation>
+        </message>
+        <message>
+            <source>{value} 总量</source>
+            <translation>{value} 總量</translation>
+        </message>
+        <message>
+            <source>停止全部投屏后可修改</source>
+            <translation>停止全部投屏後可修改</translation>
+        </message>
+        <message>
+            <source>停止投屏</source>
+            <translation>停止投屏</translation>
+        </message>
+        <message>
+            <source>内存 {value}</source>
+            <translation>記憶體 {value}</translation>
+        </message>
+        <message>
+            <source>启动所选 {count} 台</source>
+            <translation>啟動所選 {count} 台</translation>
+        </message>
+        <message>
+            <source>启动投屏</source>
+            <translation>啟動投屏</translation>
+        </message>
+        <message>
+            <source>声音与录制</source>
+            <translation>聲音與錄製</translation>
+        </message>
+        <message>
+            <source>屏幕分辨率</source>
+            <translation>螢幕解像度</translation>
+        </message>
+        <message>
+            <source>展开</source>
+            <translation>展開</translation>
+        </message>
+        <message>
+            <source>录屏文件</source>
+            <translation>錄影檔案</translation>
+        </message>
+        <message>
+            <source>总内存</source>
+            <translation>總記憶體</translation>
+        </message>
+        <message>
+            <source>投屏设置</source>
+            <translation>投屏設定</translation>
+        </message>
+        <message>
+            <source>投屏设置分类</source>
+            <translation>投屏設定分類</translation>
+        </message>
+        <message>
+            <source>机身存储</source>
+            <translation>內置儲存空間</translation>
+        </message>
+        <message>
+            <source>正在扫描设备…</source>
+            <translation>正在掃描裝置…</translation>
+        </message>
+        <message>
+            <source>画质预设</source>
+            <translation>畫質預設</translation>
+        </message>
+        <message>
+            <source>画面</source>
+            <translation>畫面</translation>
+        </message>
+        <message>
+            <source>窗口与设备</source>
+            <translation>視窗與裝置</translation>
+        </message>
+        <message>
+            <source>系统版本</source>
+            <translation>系統版本</translation>
+        </message>
+        <message>
+            <source>设备声音</source>
+            <translation>裝置聲音</translation>
+        </message>
+        <message>
+            <source>设备详情</source>
+            <translation>裝置詳情</translation>
+        </message>
+        <message>
+            <source>请先勾选这台设备</source>
+            <translation>請先選取此裝置</translation>
+        </message>
+        <message>
+            <source>请连接设备后刷新</source>
+            <translation>請連接裝置後重新整理</translation>
+        </message>
+        <message>
+            <source>选择 {device}</source>
+            <translation>選取 {device}</translation>
+        </message>
+        <message>
+            <source>选择或取消选择全部在线设备</source>
+            <translation>選取或取消選取全部在線裝置</translation>
+        </message>
+        <message>
+            <source>镜像窗口</source>
+            <translation>鏡像視窗</translation>
+        </message>
+        <message>
+            <source>停止全部 {count} 台</source>
+            <translation>停止全部 {count} 台</translation>
+        </message>
+        <message>
+            <source>手动</source>
+            <translation>手動</translation>
+        </message>
+        <message>
+            <source>API 级别</source>
+            <translation>API 級別</translation>
+        </message>
+        <message>
+            <source>设备标识无效，请刷新设备列表。</source>
+            <translation>裝置識別碼無效，請重新整理裝置清單。</translation>
+        </message>
+        <message>
+            <source>当前平台不支持 iOS USB 镜像。</source>
+            <translation>目前平台不支援 iOS USB 鏡像。</translation>
+        </message>
+        <message>
+            <source>缺少 iOS 镜像组件，请检查平台安装说明。</source>
+            <translation>缺少 iOS 鏡像元件，請查看平台安裝說明。</translation>
+        </message>
+        <message>
+            <source>iOS 镜像组件版本或架构不匹配。</source>
+            <translation>iOS 鏡像元件的版本或架構不相符。</translation>
+        </message>
+        <message>
+            <source>请允许当前启动程序使用相机，然后重试镜像。</source>
+            <translation>請允許目前啟動的程式使用相機，然後重試鏡像。</translation>
+        </message>
+        <message>
+            <source>未找到这台设备的屏幕，请解锁设备、信任电脑后重试。</source>
+            <translation>找不到此裝置的螢幕，請解鎖裝置並信任這部電腦後重試。</translation>
+        </message>
+        <message>
+            <source>请检查 Apple USB 支持和镜像采集驱动。</source>
+            <translation>請檢查 Apple USB 支援和鏡像擷取驅動程式。</translation>
+        </message>
+        <message>
+            <source>此设备正在被其他采集程序使用。</source>
+            <translation>另一個擷取程式正在使用此裝置。</translation>
+        </message>
+        <message>
+            <source>等待画面</source>
+            <translation>等待畫面</translation>
+        </message>
+        <message>
+            <source>请点亮设备屏幕，画面会自动出现。</source>
+            <translation>請點亮裝置螢幕，畫面會自動出現。</translation>
+        </message>
+        <message>
+            <source>正在处理键盘输入…</source>
+            <translation>正在處理鍵盤輸入…</translation>
+        </message>
+        <message>
+            <source>键盘输入通道已就绪，请重新点选手机输入框后输入。</source>
+            <translation>鍵盤輸入已就緒。請再次點選手機上的輸入框，然後輸入。</translation>
+        </message>
+        <message>
+            <source>键盘输入未完成，请检查手机输入框和连接后重试。</source>
+            <translation>鍵盤輸入未完成。請檢查手機上的輸入框和連線，然後重試。</translation>
+        </message>
+        <message>
+            <source>此设备的键盘输入暂不可用，请检查专用 WDA 是否就绪。</source>
+            <translation>此裝置暫時無法使用鍵盤輸入。請檢查專用 WDA 是否已就緒。</translation>
+        </message>
+        <message>
+            <source>待输入内容过多，请分段输入。</source>
+            <translation>等候輸入的內容過多，請分段輸入。</translation>
+        </message>
+        <message>
+            <source>等待设备首帧超时，请检查连接和采集权限。</source>
+            <translation>等候裝置首幀逾時，請檢查連線和擷取權限。</translation>
+        </message>
+        <message>
+            <source>镜像采集失败，请检查设备连接后重试。</source>
+            <translation>鏡像擷取失敗，請檢查裝置連線後重試。</translation>
+        </message>
+        <message>
+            <source>镜像资源释放失败，请检查设备连接后重试。</source>
+            <translation>無法釋放鏡像工作階段，請檢查裝置連線後重試。</translation>
+        </message>
+        <message>
+            <source>Android {android} 台 · iPhone / iPad {ios} 台</source>
+            <translation>Android {android} 部 · iPhone / iPad {ios} 部</translation>
+        </message>
+        <message>
+            <source>Android 设备请允许 USB 调试，iPhone 或 iPad 请解锁并信任此电脑。</source>
+            <translation>Android 裝置請允許 USB 偵錯，iPhone 或 iPad 請解鎖並信任這部電腦。</translation>
+        </message>
+        <message>
+            <source>iOS 识别需要 libimobiledevice 工具。</source>
+            <translation>識別 iOS 裝置需要 libimobiledevice 工具。</translation>
+        </message>
+        <message>
+            <source>信任状态待确认</source>
+            <translation>信任狀態待確認</translation>
+        </message>
+        <message>
+            <source>在屏幕镜像中查看设备</source>
+            <translation>在螢幕鏡像中檢視裝置</translation>
+        </message>
+        <message>
+            <source>已信任</source>
+            <translation>已信任</translation>
+        </message>
+        <message>
+            <source>暂时无法发现 iOS 设备。请检查 USB 连接和 Apple 移动设备服务，然后刷新。</source>
+            <translation>暫時無法搜尋 iOS 裝置。請檢查 USB 連線和 Apple 流動裝置服務，然後重新整理。</translation>
+        </message>
+        <message>
+            <source>请解锁设备</source>
+            <translation>請解鎖裝置</translation>
+        </message>
+        <message>
+            <source>请解锁设备并信任此电脑</source>
+            <translation>請解鎖裝置並信任這部電腦</translation>
+        </message>
+        <message>
+            <source>连接第一台设备</source>
+            <translation>連接第一部裝置</translation>
+        </message>
+        <message>
+            <source>Apple 设备</source>
+            <translation>Apple 裝置</translation>
+        </message>
+        <message>
+            <source>查看窗口</source>
+            <translation>檢視視窗</translation>
+        </message>
+        <message>
+            <source>暂不可用</source>
+            <translation>暫時無法使用</translation>
+        </message>
+        <message>
+            <source>等待授权</source>
+            <translation>等候授權</translation>
+        </message>
+        <message>
+            <source>请检查 Apple USB 设备连接后刷新</source>
+            <translation>請檢查 Apple USB 裝置連線後重新整理</translation>
+        </message>
+        <message>
+            <source>此设备的系统按键暂不可用，仍可继续使用屏幕手势。</source>
+            <translation>此裝置的系統按鍵暫時無法使用，仍可繼續使用螢幕手勢。</translation>
+        </message>
+        <message>
+            <source>Android 设备仅录制，iOS 设备将在独立窗口打开镜像</source>
+            <translation>Android 裝置只會錄影，iOS 裝置會在獨立視窗開啟鏡像。</translation>
+        </message>
+        <message>
+            <source>复制截图</source>
+            <translation>複製螢幕截圖</translation>
+        </message>
+        <message>
+            <source>未能复制截图，请在画面更新后重试。</source>
+            <translation>未能複製螢幕截圖，請在畫面更新後重試。</translation>
+        </message>
+        <message>
+            <source>部分机型在 USB 投屏时会将媒体音量固定为 100%。</source>
+            <translation>部分型號在 USB 鏡像期間會將媒體音量固定為 100%。</translation>
+        </message>
+        <message>
+            <source>未能请求手机播放媒体，请检查 iPhoneMirror 的版本和驱动。</source>
+            <translation>未能要求手機播放媒體，請檢查 iPhoneMirror 的版本及驅動程式。</translation>
+        </message>
+        <message>
+            <source>Android 投屏设置</source>
+            <translation>Android 投屏設定</translation>
+        </message>
+        <message>
+            <source>请只连接这台设备并启动一次镜像，然后再接回其他设备。</source>
+            <translation>請只連接這部裝置並啟動一次鏡像，然後再接回其他裝置。</translation>
+        </message>
+        <message>
+            <source>缺少匹配的 iPhoneMirror USB 切换组件，请检查完整安装。</source>
+            <translation>缺少相符的 iPhoneMirror USB 切換元件，請檢查安裝是否完整。</translation>
+        </message>
+        <message>
+            <source>型号标识</source>
+            <translation>型號識別碼</translation>
+        </message>
+        <message>
+            <source>系统构建号</source>
+            <translation>系統建置編號</translation>
+        </message>
+        <message>
+            <source>正在连接触控…</source>
+            <translation>正在連接觸控…</translation>
+        </message>
+        <message>
+            <source>触控服务启动失败。请解锁设备，并检查开发者信任和 WDA 签名后重试。</source>
+            <translation>觸控服務啟動失敗。請解鎖裝置，並檢查開發者信任和 WDA 簽署後重試。</translation>
+        </message>
+        <message>
+            <source>要点击手机屏幕，请在这台设备上启动专用 WebDriverAgent（端口 18100）。</source>
+            <translation>要點按手機螢幕，請在此裝置上啟動專用 WebDriverAgent（連接埠 18100）。</translation>
+        </message>
+        <message>
+            <source>此设备的触控服务正在使用中。请结束占用后再点按。</source>
+            <translation>此裝置的觸控服務使用中。請先結束佔用的工作階段，再點按。</translation>
+        </message>
+        <message>
+            <source>画面尺寸与设备方向尚未同步，请稍后再点按。</source>
+            <translation>畫面尺寸與裝置方向尚未同步，請稍後再點按。</translation>
+        </message>
+        <message>
+            <source>未能确认这次点按。请检查手机画面和 USB 连接。</source>
+            <translation>無法確認這次點按。請檢查裝置畫面與 USB 連線。</translation>
+        </message>
+        <message>
+            <source>触控连接不可用。请确认 Apple 移动设备服务仍能通过 USB 识别这台设备。</source>
+            <translation>觸控連線不可用。請確認 Apple 流動裝置服務仍能透過 USB 辨識此裝置。</translation>
+        </message>
+        <message>
+            <source>设备列表</source>
+            <translation>裝置列表</translation>
+        </message>
+        <message>
+            <source>前往设备列表</source>
+            <translation>前往裝置列表</translation>
+        </message>
+        <message>
+            <source>请在上方设备选项中明确选择当前查看的一台，或在设备列表中选择操作设备。</source>
+            <translation>請在上方裝置選項中明確選擇目前查看的一台，或在裝置列表中選擇操作裝置。</translation>
+        </message>
+        <message>
+            <source>当前没有可用设备。请前往设备列表连接或刷新设备，再打开此功能。</source>
+            <translation>目前沒有可用裝置。請前往裝置列表連接或重新整理裝置，再開啟此功能。</translation>
+        </message>
+        <message>
+            <source>页面背景图</source>
+            <translation>頁面背景圖片</translation>
+        </message>
+        <message>
+            <source>首页和设置页共用同一张背景图</source>
+            <translation>首頁與設定頁共用同一張背景圖片</translation>
+        </message>
+        <message>
+            <source>选择图片</source>
+            <translation>選擇圖片</translation>
+        </message>
+        <message>
+            <source>恢复默认</source>
+            <translation>還原預設</translation>
+        </message>
+        <message>
+            <source>选择页面背景图</source>
+            <translation>選擇頁面背景圖片</translation>
+        </message>
+        <message>
+            <source>图片文件</source>
+            <translation>圖片檔案</translation>
+        </message>
+        <message>
+            <source>无法更换背景图</source>
+            <translation>無法更換背景圖片</translation>
+        </message>
+        <message>
+            <source>无法恢复默认背景图</source>
+            <translation>無法還原預設背景圖片</translation>
+        </message>
+        <message>
+            <source>请使用 32 MiB 以内、最多 2400 万像素的 PNG、JPEG、BMP 或 WebP 图片，并确认应用配置目录可写。</source>
+            <translation>請使用 32 MiB 以內、最多 2400 萬像素的 PNG、JPEG、BMP 或 WebP 圖片，並確認應用程式設定目錄可寫入。</translation>
+        </message>
+        <message>
+            <source>请检查 ADBLab 配置目录是否可写后重试。</source>
+            <translation>請確認 ADBLab 設定目錄可寫入後再試。</translation>
+        </message>
+        <message>
+            <source>实时日志</source>
+            <translation>即時日誌</translation>
+        </message>
+        <message>
+            <source>实时日志 - {value0}</source>
+            <translation>即時日誌 - {value0}</translation>
+        </message>
+        <message>
+            <source>查看 Android 和 iOS 设备的实时日志</source>
+            <translation>檢視 Android 和 iOS 裝置的即時日誌</translation>
+        </message>
+        <message>
+            <source>按进程、关键词和等级筛选设备日志</source>
+            <translation>按程序、關鍵字及級別篩選裝置日誌。</translation>
+        </message>
+        <message>
+            <source>进程</source>
+            <translation>程序</translation>
+        </message>
+        <message>
+            <source>进程名；留空显示全部日志</source>
+            <translation>程序名稱（留空顯示全部日誌）</translation>
+        </message>
+        <message>
+            <source>进程名过滤</source>
+            <translation>依程序名稱篩選</translation>
+        </message>
+        <message>
+            <source>输入完整进程名后按 Enter；清空后按 Enter 查看全部进程</source>
+            <translation>輸入完整程序名稱後按 Enter；清空後按 Enter 可查看所有程序。</translation>
+        </message>
+        <message>
+            <source>筛选关键词</source>
+            <translation>篩選關鍵字</translation>
+        </message>
+        <message>
+            <source>可调整进程名、关键词或日志等级。</source>
+            <translation>可調整程序名稱、關鍵字或日誌級別。</translation>
+        </message>
+        <message>
+            <source>请输入有效的进程名</source>
+            <translation>請輸入有效的程序名稱</translation>
+        </message>
+        <message>
+            <source>进程名无效</source>
+            <translation>程序名稱無效</translation>
+        </message>
+        <message>
+            <source>进程名无效，请输入进程名称后按 Enter</source>
+            <translation>請輸入有效的程序名稱後按 Enter</translation>
+        </message>
+        <message>
+            <source>请先勾选并连接当前设备</source>
+            <translation>請先連接並勾選此裝置</translation>
+        </message>
+        <message>
+            <source>正在筛选进程：{value0}</source>
+            <translation>正在篩選程序：{value0}</translation>
+        </message>
+        <message>
+            <source>请安装 idevicesyslog，并确认 ADBLab 能找到该工具。</source>
+            <translation>請安裝 idevicesyslog，並確認 ADBLab 能找到此工具。</translation>
+        </message>
+        <message>
+            <source>请检查 USB 连接，在 iPhone 上解锁并信任此电脑后重试。</source>
+            <translation>請檢查 USB 連線，解鎖 iPhone 並信任此電腦後再試。</translation>
+        </message>
+        <message>
+            <source>正在采集</source>
+            <translation>正在擷取</translation>
+        </message>
+        <message>
+            <source>日志采集无法继续，请检查设备连接后重试</source>
+            <translation>日誌擷取已中止，請檢查裝置連線後再試</translation>
+        </message>
+        <message>
+            <source>前台查询不可用，请检查 iOS 开发工具或从列表选择应用。</source>
+            <translation>無法查詢前台應用程式，請檢查 iOS 開發工具或從清單選擇應用程式。</translation>
+        </message>
+        <message>
+            <source>搜索应用名称、标识或进程名</source>
+            <translation>搜尋應用程式名稱、識別碼或程序名稱</translation>
+        </message>
+        <message>
+            <source>未找到可筛选的应用</source>
+            <translation>找不到可篩選的應用程式</translation>
+        </message>
+        <message>
+            <source>未能读取设备应用，请检查 USB 连接及设备信任状态。</source>
+            <translation>無法讀取裝置上的應用程式，請檢查 USB 連線及裝置信任狀態。</translation>
+        </message>
+        <message>
+            <source>正在读取已安装应用…</source>
+            <translation>正在讀取已安裝的應用程式…</translation>
+        </message>
+        <message>
+            <source>没有匹配的应用</source>
+            <translation>沒有符合的應用程式</translation>
+        </message>
+        <message>
+            <source>缺少 ideviceinstaller，请安装后重试。</source>
+            <translation>缺少 ideviceinstaller，請安裝後重試。</translation>
+        </message>
+        <message>
+            <source>获取 iOS 前台应用的进程名并筛选日志</source>
+            <translation>按此 iOS 裝置的前台應用程式篩選日誌</translation>
+        </message>
+        <message>
+            <source>请先在设备上打开目标应用，再获取当前应用。</source>
+            <translation>請先在裝置上開啟目標應用程式，再取得目前的應用程式。</translation>
+        </message>
+        <message>
+            <source>选择应用</source>
+            <translation>選擇應用程式</translation>
+        </message>
+        <message>
+            <source>选择应用后按其进程名筛选日志</source>
+            <translation>選擇應用程式後，按其程序名稱篩選日誌</translation>
+        </message>
+        <message>
+            <source>选择应用或输入进程名</source>
+            <translation>選擇應用程式或輸入程序名稱</translation>
+        </message>
+        <message>
+            <source>保存失败</source>
+            <translation>儲存失敗</translation>
+        </message>
+        <message>
+            <source>压缩包 (*.zip)</source>
+            <translation>壓縮檔 (*.zip)</translation>
+        </message>
+        <message>
+            <source>取消导出</source>
+            <translation>取消匯出</translation>
+        </message>
+        <message>
+            <source>导出中</source>
+            <translation>匯出中</translation>
+        </message>
+        <message>
+            <source>已取消导出</source>
+            <translation>已取消匯出</translation>
+        </message>
+        <message>
+            <source>持续保存</source>
+            <translation>持續儲存</translation>
+        </message>
+        <message>
+            <source>文本文件 (*.txt)</source>
+            <translation>文字檔案 (*.txt)</translation>
+        </message>
+        <message>
+            <source>时间范围</source>
+            <translation>時間範圍</translation>
+        </message>
+        <message>
+            <source>未保存</source>
+            <translation>未儲存</translation>
+        </message>
+        <message>
+            <source>行</source>
+            <translation>行</translation>
+        </message>
+        <message>
+            <source>请重新选择</source>
+            <translation>請重新選擇</translation>
+        </message>
+        <message>
+            <source>部分导出完成</source>
+            <translation>部分匯出完成</translation>
+        </message>
+        <message>
+            <source>系统日志</source>
+            <translation>系統日誌</translation>
+        </message>
+        <message>
+            <source>崩溃报告</source>
+            <translation>崩潰報告</translation>
+        </message>
+        <message>
+            <source>所选范围没有日志，请调整时间或数据来源</source>
+            <translation>所選範圍沒有日誌，請調整時間或資料來源</translation>
+        </message>
+        <message>
+            <source>请检查工具、保存位置和日志文件</source>
+            <translation>請檢查工具、儲存位置和日誌檔案</translation>
+        </message>
+        <message>
+            <source>未获取到报告，请检查设备记录及访问权限</source>
+            <translation>未取得報告，請檢查裝置記錄及存取權限</translation>
+        </message>
+        <message>
+            <source>脱敏</source>
+            <translation>遮蔽敏感資訊</translation>
+        </message>
+        <message>
+            <source>页面缓存</source>
+            <translation>頁面快取</translation>
+        </message>
+        <message>
+            <source>系统日志归档</source>
+            <translation>系統日誌封存</translation>
+        </message>
+        <message>
+            <source>全部缓存</source>
+            <translation>全部快取</translation>
+        </message>
+        <message>
+            <source>从当前设备提取日志到保存目录</source>
+            <translation>將目前裝置的記錄儲存到輸出資料夾</translation>
+        </message>
+        <message>
+            <source>清除当前设备日志，保留页面内容</source>
+            <translation>清除目前裝置的記錄，保留頁面內容</translation>
+        </message>
+        <message>
+            <source>提取最近 10 分钟的系统日志原件</source>
+            <translation>擷取最近 10 分鐘的系統記錄原件</translation>
+        </message>
+        <message>
+            <source>复制崩溃报告，保留设备原件</source>
+            <translation>複製當機報告，保留裝置原件</translation>
+        </message>
+        <message>
+            <source>确认清理</source>
+            <translation>確認清理</translation>
+        </message>
+        <message>
+            <source>再次点击清理当前设备日志，此操作不可撤销</source>
+            <translation>再按一下清理目前裝置的記錄，此操作無法還原</translation>
+        </message>
+        <message>
+            <source>请确认清理</source>
+            <translation>請確認清理</translation>
         </message>
     </context>
 </TS>

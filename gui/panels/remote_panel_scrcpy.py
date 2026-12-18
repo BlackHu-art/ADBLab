@@ -3,9 +3,13 @@
 import re
 import threading
 import time
+import weakref
+from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
+from uuid import uuid4
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread, QTimer
+from shiboken6 import isValid
 
 from core.diagnostics import redact_diagnostic
 from gui.i18n import tr
@@ -85,6 +89,12 @@ class RemoteDeviceSession:
     stop_inflight: bool = False
     cancel_event: threading.Event = field(default_factory=threading.Event)
     launch_plan: ScrcpyLaunchPlan | None = None
+    task_key: str = field(default_factory=lambda: f"session:remote-device:{uuid4().hex}")
+    task_revision: int = 1
+    task_label: str = ""
+    task_threads: list[threading.Thread] = field(default_factory=list)
+    task_futures: set[Future] = field(default_factory=set)
+    task_workers: list[weakref.ReferenceType[QThread]] = field(default_factory=list)
 
 
 class RemotePanelScrcpy:
@@ -153,7 +163,15 @@ class RemotePanelScrcpy:
             controller = getattr(frame, "_input_controller", None)
             if old is not None and controller is not None:
                 controller._invalidate_session_input(old)
-            sessions[config.device] = RemoteDeviceSession(config)
+            session = RemoteDeviceSession(config)
+            if old is not None:
+                # 同设备行保持身份；旧代次尚未退出的后台资源继续由原屏障等待。
+                session.task_key = old.task_key
+                session.task_revision = old.task_revision + 1
+                session.task_threads = old.task_threads
+                session.task_futures = old.task_futures
+                session.task_workers = old.task_workers
+            sessions[config.device] = session
         frame._status_device_info = ""
         frame._launch_admission_revision = getattr(frame, "_device_admission_revision", 0)
         self._queue_launch_configs(configs)
@@ -170,6 +188,8 @@ class RemotePanelScrcpy:
                 frame._pending_launch_configs = [
                     *getattr(frame, "_pending_launch_configs", ()), *configs,
                 ]
+            for config in configs:
+                frame._device_sessions[config.device].task_workers.append(weakref.ref(worker))
             return
         config = configs[0] if len(configs) == 1 else configs
         worker = ScrcpyLaunchWorker(config, service=frame._scrcpy_service)
@@ -181,6 +201,8 @@ class RemotePanelScrcpy:
             Qt.ConnectionType.QueuedConnection,
         )
         frame._launch_worker = worker
+        for config in configs:
+            frame._device_sessions[config.device].task_workers.append(weakref.ref(worker))
         try:
             worker.start()
         except Exception as exc:
@@ -238,11 +260,11 @@ class RemotePanelScrcpy:
         frame.signals.log_message.emit(
             "DEBUG", f"scrcpy launch backend={backend} version={version}",
         )
-        self._start_process_task(self._read_process_stderr, process, diagnostics)
-        self._start_process_task(self._read_process_stdout, process, diagnostics)
+        self._start_process_task(self._read_process_stderr, process, diagnostics, session=session)
+        self._start_process_task(self._read_process_stdout, process, diagnostics, session=session)
         if not config.no_window:
-            self._start_process_task(self._focus_window_title, config.window_title)
-        self._start_process_task(self._warm_device_input, session)
+            self._start_process_task(self._focus_window_title, config.window_title, session=session)
+        self._start_process_task(self._warm_device_input, session, session=session)
         frame._watchdog.start(500)
 
     def _on_device_plan_failed(self, config: ScrcpyConfig, error_type: str) -> None:
@@ -305,7 +327,6 @@ class RemotePanelScrcpy:
             if frame._session_process_keys or worker is not None or busy_threads:
                 frame._set_session_state(frame._SESSION_STOPPING)
                 frame._watchdog.start(100)
-                self._refresh_session_rows()
                 return
             frame._stop_all_pending = False
         if frame._session_process_keys:
@@ -326,12 +347,6 @@ class RemotePanelScrcpy:
             frame._watchdog.stop()
         # 行状态已由上面的 _set_session_state 刷新；这里不再重复整表重写。
         frame._update_status(status, None)
-
-    def _refresh_session_rows(self) -> None:
-        form = getattr(self._frame, "_form_controller", None)
-        if form is not None:
-            form.refresh_session_rows()
-        self._refresh_encoding_status()
 
     def _refresh_encoding_status(self) -> None:
         """只读显示已接纳的逐台计划，旧设备结果不能覆盖当前选择。"""
@@ -407,7 +422,7 @@ class RemotePanelScrcpy:
                 frame._log("ERROR", f"scrcpy stop failed: {type(exc).__name__}")
             frame._device_stop_completed_requested.emit(device, session, stopped)
 
-        if not self._start_process_task(stop, None):
+        if not self._start_process_task(stop, None, session=session):
             self._on_device_stop_completed(device, session, False)
 
     def _on_device_stop_completed(self, device: str, original_session, stopped: bool) -> None:
@@ -468,7 +483,9 @@ class RemotePanelScrcpy:
                 frame._release_scrcpy_stop_claim(claim)
             frame._stop_completed_requested.emit(succeeded)
 
-        if not self._start_process_task(stop_all, None):
+        if not self._start_process_task(
+            stop_all, None, sessions=tuple(frame._device_sessions.values()),
+        ):
             frame._release_scrcpy_stop_claim(claim)
             self._on_stop_completed(False)
 
@@ -519,7 +536,11 @@ class RemotePanelScrcpy:
             frame._set_running(False)
             frame._update_status("Error", None)
 
-    def _start_process_task(self, target, argument, *extra_arguments) -> bool:
+    def _start_process_task(
+        self, target, argument, *extra_arguments,
+        session: RemoteDeviceSession | None = None,
+        sessions: tuple[RemoteDeviceSession, ...] = (),
+    ) -> bool:
         """保留每个镜像 reader/焦点任务，关闭屏障等待它们退出后再释放面板。"""
         frame = self._frame
         with frame._shutdown_lifecycle_lock():
@@ -541,6 +562,9 @@ class RemotePanelScrcpy:
                 return False
             # 发布与启动共用关闭锁，清理快照不能漏掉已启动但尚未登记的线程。
             threads.append(thread)
+            for member in ((session,) if session is not None else sessions):
+                member.task_threads[:] = [item for item in member.task_threads if item.is_alive()]
+                member.task_threads.append(thread)
             return True
 
     def _on_launch_ready(self, args: list, device_info: str):
@@ -593,11 +617,26 @@ class RemotePanelScrcpy:
         self._frame._watchdog.start(500)
 
     def _on_launch_finished(self, worker):
-        if self._frame._launch_worker is not worker:
+        frame = self._frame
+        if isinstance(worker, QThread) and not isValid(worker):
+            return
+        if frame._launch_worker is not worker:
+            if isinstance(worker, QThread):
+                # 关闭路径已将旧 worker 移交给回收器；已入队的 finished 不再处置它。
+                if frame._closing or worker in frame._orphaned_launch_workers:
+                    return
+                if not worker.wait(0):
+                    frame._defer_launch_worker_delete(worker)
+                    return
             worker.deleteLater()
             return
-        if hasattr(self._frame, "_device_sessions"):
-            frame = self._frame
+        if not worker.wait(0):
+            # finished 比原生 join 早；下一批、销毁与关闭监督仍归原 worker。
+            QTimer.singleShot(50, frame, lambda: (
+                self._on_launch_finished(worker) if frame._launch_worker is worker else None
+            ))
+            return
+        if hasattr(frame, "_device_sessions"):
             frame._launch_worker = None
             worker.deleteLater()
             if getattr(frame, "_closing", False):
@@ -702,7 +741,9 @@ class RemotePanelScrcpy:
                     stopped = session.stop_requested or rc == 0
                     session.state = "stopped" if stopped else "failed"
                     if rc is not None and rc != 0:
-                        self._frame._log("WARNING", f"scrcpy exited with code {rc}")
+                        # 主动终止也可返回非零；资源已释放时只保留退出码诊断。
+                        level = "DEBUG" if session.stop_requested else "WARNING"
+                        self._frame._log(level, f"scrcpy exited with code {rc}")
             self._refresh_sessions()
             return
         processes = getattr(self._frame, "_processes", {})
@@ -864,63 +905,32 @@ class RemotePanelScrcpy:
         running = state == RemotePanel._SESSION_RUNNING
         self._frame._running = running
 
-        btn_start = getattr(self._frame, "btn_start", None)
         btn_stop = getattr(self._frame, "btn_stop", None)
-        try:
-            selected_devices = self._frame.selected_devices
-        except AttributeError:
-            selected_devices = None
-        can_start = (
-            not getattr(self._frame, "_closing", False)
-            and state != RemotePanel._SESSION_STOPPING
-            and (selected_devices is None or bool(selected_devices))
-        )
         sessions = getattr(self._frame, "_device_sessions", None)
-        if sessions is None:
-            can_start = can_start and state == RemotePanel._SESSION_IDLE
-        elif selected_devices is not None:
-            can_start = can_start and any(
-                device not in sessions or (
-                    sessions[device].state in {"failed", "stopped"}
-                    and not sessions[device].resource_owned
-                )
-                for device in selected_devices
-            )
-        self._frame._set_button_enabled(btn_start, can_start)
-        if sessions is not None and btn_start is not None:
-            btn_start.setText(tr("开始镜像"))
         self._frame._set_button_enabled(
             btn_stop,
             state in {RemotePanel._SESSION_STARTING, RemotePanel._SESSION_RUNNING},
         )
-        if selected_devices is None:
-            can_control = running
-        else:
-            can_control = bool(selected_devices)
-        can_control = can_control and not getattr(self._frame, "_closing", False)
-        controller_window = getattr(self._frame, "_standalone_remote", None)
-        if controller_window is not None:
-            controller_window.set_target_count(len(selected_devices or ()))
-        for button in getattr(self._frame, "_remote_control_buttons", ()):
-            self._frame._set_button_enabled(button, can_control)
         locked = state != RemotePanel._SESSION_IDLE
         for control in RemotePanel._startup_configuration_controls(self._frame):
             control.setEnabled(not locked)
         if sessions is not None:
-            self._refresh_session_rows()
+            self._refresh_encoding_status()
 
     def _scrcpy_config(self, exe: str, device: str) -> ScrcpyConfig:
         adb = ScrcpyService.require_client(self._frame._adb.path)
+        values = {key: dial.options[dial.value()][0]
+                  for key, dial in self._frame.parameter_dials.items()}
         return ScrcpyConfig(
             exe=exe,
             adb=adb,
             device=device,
-            maxsize=self._frame.maxsize.currentData(),
-            fps=self._frame.fps.currentData(),
-            bitrate=self._frame.bitrate.currentData(),
+            maxsize=values["maxsize"],
+            fps=values["fps"],
+            bitrate=values["bitrate"],
             codec="auto",
-            buffer=self._frame.buffer.currentData(),
-            orientation=self._frame.orientation.currentData(),
+            buffer=values["buffer"],
+            orientation=values["orientation"],
             prefer_text=True,
             window_title=self._frame._input_engine.window_title(device),
             fullscreen=self._frame.chk_fullscreen.isChecked(),
@@ -970,12 +980,13 @@ class RemotePanelScrcpy:
             remember_error(exc)
             running = True
 
-        waited = not running
         if running:
             try:
                 self._frame._request_launch_worker_interruption_once(worker)
             except Exception as exc:
                 remember_error(exc)
+        waited = not running
+        if running or isinstance(worker, QThread):
             try:
                 waited = bool(worker.wait(wait_ms))
             except Exception as exc:
@@ -990,6 +1001,8 @@ class RemotePanelScrcpy:
                 self._frame._defer_launch_worker_delete(worker)
         else:
             try:
+                if isinstance(worker, QThread):
+                    self._frame._retiring_launch_worker = weakref.ref(worker)
                 self._frame._defer_launch_worker_delete(worker)
             except Exception as exc:
                 remember_error(exc)

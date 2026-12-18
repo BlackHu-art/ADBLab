@@ -602,7 +602,45 @@ def test_picker_close_action_updates_and_hides_with_session_context(bar_window, 
     assert not picker.close_button.isVisible()
 
 
-def test_picker_close_action_supports_keyboard_and_collapses_after_completion(
+def test_only_checked_current_session_row_can_request_close(bar_window):
+    window, bar = bar_window
+    source = ComboBox(window)
+    for device in ("demo-a", "demo-b"):
+        source.addItem(device, userData=device)
+    close = PushButton("关闭文件管理", window)
+    bar.set_session_context(source, close)
+    bar.open_picker()
+    picker = bar._picker
+    requested = QSignalSpy(bar.close_session_requested)
+    assert picker._rows["demo-a"].isAncestorOf(picker.close_button)
+    assert picker.close_button.isVisible()
+
+    for selected, connected in (
+        ([], ["demo-a", "demo-b"]),
+        (["demo-b"], ["demo-a", "demo-b"]),
+        (["demo-a"], ["demo-b"]),
+    ):
+        bar.set_context(selected, connected, "ready")
+        assert not picker.close_button.isVisible()
+        picker.close_button.click()
+        picker.close_session_requested.emit()
+        assert requested.count() == 0
+
+    bar.set_session_context(source, None)
+    assert bar.is_selector_expanded
+    source.setCurrentIndex(1)
+    bar.set_context(["demo-b"], ["demo-b"], "ready")
+    bar.set_session_context(source, close)
+    assert picker._rows["demo-b"].isAncestorOf(picker.close_button)
+    assert picker.close_button.isVisible()
+    picker.close_button.click()
+    assert requested.count() == 1
+    bar.collapse_selector(animated=False)
+    bar.set_session_context(source, None)
+    assert not bar.is_selector_expanded and not picker.close_button.isVisible()
+
+
+def test_picker_close_action_supports_keyboard_and_preserves_expansion_after_completion(
     bar_window, qt_application,
 ):
     window, bar = bar_window
@@ -625,6 +663,13 @@ def test_picker_close_action_supports_keyboard_and_collapses_after_completion(
     assert not picker.close_button.isEnabled()
     QTest.keyClick(picker.close_button, Qt.Key.Key_Space)
     assert requested.count() == 1
+    bar.set_session_context(None, None)
+    assert bar.is_selector_expanded
+    assert bar._picker is picker and not picker.close_button.isVisible()
+    bar.set_session_context(source, close, single=False, close_scope="page")
+    picker.close_button.click()
+    assert requested.count() == 2
+    bar.collapse_selector(animated=False)
     bar.set_session_context(None, None)
     assert not bar.is_selector_expanded
     assert bar._picker is picker and bar._picker_flyout is None

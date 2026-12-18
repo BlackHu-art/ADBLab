@@ -10,6 +10,7 @@ from qfluentwidgets import (
     NavigationDisplayMode,
     NavigationInterface,
     NavigationItemPosition,
+    SwitchButton,
 )
 
 from core.settings_manager import AppSettings
@@ -26,6 +27,69 @@ from tests.test_main_window_layout import (
 from tests.ui_geometry_helpers import wait_until
 
 
+@pytest.mark.parametrize("initial,target", [("Light", "Dark"), ("Dark", "Light")])
+def test_theme_rebuild_uses_target_tokens_without_painting_partial_state(
+    qt_application, monkeypatch, initial, target,
+):
+    """Fluent 重建与应用回调只见目标 token，窗口等完整提交后恢复绘制。"""
+    from qfluentwidgets.common import style_sheet
+
+    BaseStyles.switch_theme(initial)
+    visible = QWidget()
+    disabled = QWidget()
+    visible.show()
+    disabled.setUpdatesEnabled(False)
+    observed = []
+    original = style_sheet.updateStyleSheet
+
+    def rebuild(*args, **kwargs):
+        observed.append((BaseStyles.resolved_theme(), visible.updatesEnabled()))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(style_sheet, "updateStyleSheet", rebuild)
+    try:
+        BaseStyles.switch_theme(target)
+        assert observed == [(target, False)]
+        assert visible.updatesEnabled()
+        assert not disabled.updatesEnabled()
+    finally:
+        monkeypatch.setattr(style_sheet, "updateStyleSheet", original)
+        visible.close()
+        disabled.close()
+        visible.deleteLater()
+        disabled.deleteLater()
+
+
+def test_theme_rebuild_failure_restores_window_updates(qt_application, monkeypatch):
+    """样式重建失败不能把窗口永久留在停止重绘状态。"""
+    from qfluentwidgets.common import style_sheet
+    from shiboken6.Shiboken import delete
+
+    BaseStyles.switch_theme("Light")
+    host = QWidget()
+    host.show()
+    doomed = QWidget()
+    doomed.show()
+    seen = []
+    original = style_sheet.updateStyleSheet
+
+    def fail(*_args, **_kwargs):
+        seen.append(host.updatesEnabled())
+        delete(doomed)
+        raise RuntimeError("synthetic style failure")
+
+    monkeypatch.setattr(style_sheet, "updateStyleSheet", fail)
+    try:
+        with pytest.raises(RuntimeError, match="synthetic style failure"):
+            BaseStyles.switch_theme("Dark")
+        assert seen == [False]
+        assert host.updatesEnabled()
+    finally:
+        monkeypatch.setattr(style_sheet, "updateStyleSheet", original)
+        host.close()
+        host.deleteLater()
+
+
 @pytest.mark.parametrize("compacted", [True, False])
 def test_theme_focus_keeps_fluent_background_without_outer_outline(qt_application, compacted):
     """明暗切换和键盘焦点都不为主题入口增加外围黑白框。"""
@@ -37,27 +101,26 @@ def test_theme_focus_keeps_fluent_background_without_outer_outline(qt_applicatio
     layout.addWidget(widget)
     widget.clicked.connect(BaseStyles.toggle_theme)
     BaseStyles.theme_changed.connect(widget.sync_theme)
-    target = widget if compacted else widget.switch.indicator
     try:
         host.show()
         host.activateWindow()
-        target.setFocus(Qt.FocusReason.TabFocusReason)
-        wait_until(qt_application, target.hasFocus)
+        widget.setFocus(Qt.FocusReason.TabFocusReason)
+        wait_until(qt_application, widget.hasFocus)
         for theme in ("Dark", "Light"):
-            QTest.mouseClick(target, Qt.MouseButton.LeftButton)
+            QTest.mouseClick(widget, Qt.MouseButton.LeftButton)
             qt_application.processEvents()
             assert BaseStyles.resolved_theme() == theme
-            assert target.hasFocus()
+            assert widget.hasFocus()
             focused = widget.grab().toImage()
-            target.clearFocus()
+            widget.clearFocus()
             qt_application.processEvents()
             unfocused = widget.grab().toImage()
             scale = focused.devicePixelRatio()
             edge_x = round(scale)
             edge_y = round(widget.height() * scale / 2)
             assert focused.pixelColor(edge_x, edge_y) == unfocused.pixelColor(edge_x, edge_y)
-            target.setFocus(Qt.FocusReason.TabFocusReason)
-            wait_until(qt_application, target.hasFocus)
+            widget.setFocus(Qt.FocusReason.TabFocusReason)
+            wait_until(qt_application, widget.hasFocus)
     finally:
         host.close()
 
@@ -74,7 +137,7 @@ def test_compact_theme_action_supports_keyboard_and_mouse(qt_application, key):
     assert calls.count() == 2
     QTest.mouseClick(widget, Qt.MouseButton.RightButton)
     assert calls.count() == 2
-    assert widget.switch.isHidden()
+    assert not widget.findChildren(SwitchButton)
     assert widget.focusPolicy() == Qt.FocusPolicy.StrongFocus
     assert not widget.isSelectable
 
@@ -93,11 +156,12 @@ def test_system_theme_sync_is_silent_and_toggle_uses_resolved_theme(
     widget.sync_theme()
     assert calls.count() == 0
     assert BaseStyles.current_theme() == "System"
-    assert widget.switch.isChecked() == (resolved == "Dark")
+    initial_icon = widget.icon().pixmap(16, 16).toImage()
     target = "Light" if resolved == "Dark" else "Dark"
     target_label = tr("浅色") if target == "Light" else tr("深色")
     assert widget.accessibleName() == tr("切换到{theme}主题").format(theme=target_label)
     assert widget.toolTip() == widget.accessibleName()
+    assert widget.text() == target_label
 
     widget.show()
     QTest.mouseClick(widget, Qt.MouseButton.LeftButton)
@@ -105,7 +169,8 @@ def test_system_theme_sync_is_silent_and_toggle_uses_resolved_theme(
     assert BaseStyles.current_theme() == target
     widget.sync_theme()
     assert calls.count() == 1
-    assert widget.switch.isChecked() == (target == "Dark")
+    assert widget.text() != target_label
+    assert widget.icon().pixmap(16, 16).toImage() != initial_icon
 
 
 def test_theme_switch_skips_redundant_accent_and_same_mode(
@@ -172,7 +237,7 @@ def test_switch_theme_repairs_stale_qfluentwidgets_state(qt_application, monkeyp
 
 
 @pytest.mark.parametrize("key", [Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter])
-def test_expanded_theme_switch_uses_native_checkable_control(qt_application, key):
+def test_expanded_theme_button_switches_once_for_mouse_and_keyboard(qt_application, key):
     BaseStyles.switch_theme("Light")
     widget = NavigationThemeToggle()
     widget.setCompacted(False)
@@ -181,21 +246,21 @@ def test_expanded_theme_switch_uses_native_checkable_control(qt_application, key
     widget.clicked.connect(BaseStyles.toggle_theme)
     BaseStyles.theme_changed.connect(widget.sync_theme)
 
-    QTest.mouseClick(widget.switch.indicator, Qt.MouseButton.LeftButton)
+    QTest.mouseClick(widget, Qt.MouseButton.LeftButton)
     assert BaseStyles.current_theme() == "Dark"
-    assert widget.switch.isChecked()
+    assert widget.text() == tr("浅色")
     assert calls.count() == 1
-    QTest.keyClick(widget.switch.indicator, key)
+    QTest.keyClick(widget, key)
     assert BaseStyles.current_theme() == "Light"
-    assert not widget.switch.isChecked()
+    assert widget.text() == tr("深色")
     assert calls.count() == 2
-    assert widget.focusPolicy() == Qt.FocusPolicy.NoFocus
-    assert widget.switch.indicator.focusPolicy() == Qt.FocusPolicy.StrongFocus
-    assert widget.switch.indicator.isCheckable()
-    assert widget.switch.indicator.accessibleName() == tr("深色")
+    assert widget.focusPolicy() == Qt.FocusPolicy.StrongFocus
+    assert not widget.findChildren(SwitchButton)
+    assert widget.toolTip() == widget.accessibleName()
 
 
 @pytest.mark.parametrize("compacted", [True, False])
+@pytest.mark.usefixtures("all_controls_tab_focus")
 def test_theme_action_remains_a_single_tab_stop_without_outer_outline(qt_application, compacted):
     """移除外围框后仍可经 Tab 到达唯一主题入口，并用 Space 激活一次。"""
     host = QWidget()
@@ -207,17 +272,16 @@ def test_theme_action_remains_a_single_tab_stop_without_outer_outline(qt_applica
     for widget in (before, theme, after):
         layout.addWidget(widget)
     calls = QSignalSpy(theme.clicked)
-    target = theme if compacted else theme.switch.indicator
     try:
         host.show()
         host.activateWindow()
         before.setFocus(Qt.FocusReason.TabFocusReason)
         wait_until(qt_application, before.hasFocus)
         QTest.keyClick(before, Qt.Key.Key_Tab)
-        assert target.hasFocus()
-        QTest.keyClick(target, Qt.Key.Key_Space)
+        assert theme.hasFocus()
+        QTest.keyClick(theme, Qt.Key.Key_Space)
         assert calls.count() == 1
-        QTest.keyClick(target, Qt.Key.Key_Tab)
+        QTest.keyClick(theme, Qt.Key.Key_Tab)
         assert after.hasFocus()
         assert calls.count() == 1
     finally:
@@ -225,7 +289,7 @@ def test_theme_action_remains_a_single_tab_stop_without_outer_outline(qt_applica
 
 
 @pytest.mark.parametrize("font_size", [12, 18])
-def test_expanded_theme_control_keeps_switch_and_text_separate(
+def test_theme_button_keeps_icon_and_label_across_navigation_modes(
     qt_application, font_size,
 ):
     widget = NavigationThemeToggle()
@@ -237,16 +301,17 @@ def test_expanded_theme_control_keeps_switch_and_text_separate(
     widget.show()
     qt_application.processEvents()
 
-    assert widget.switch.isVisibleTo(widget)
-    assert widget.rect().contains(widget.switch.geometry())
-    assert 44 + widget.fontMetrics().horizontalAdvance(widget.text()) < widget.switch.x() - 12
-    assert widget.switch.height() <= widget.height()
+    assert not widget.findChildren(SwitchButton)
+    assert not widget.isCompacted
+    assert not widget.icon().isNull()
+    caption = widget.text()
+    assert caption in (tr("深色"), tr("浅色"))
+    assert widget.fontMetrics().horizontalAdvance(caption) <= widget.width() - 57
     widget.setCompacted(True)
-    assert widget.switch.isHidden()
-    assert widget.width() == 40
+    assert widget.isCompacted and widget.width() == 40
     assert widget.focusProxy() is None
     widget.setCompacted(False)
-    assert widget.rect().contains(widget.switch.geometry())
+    assert not widget.isCompacted and widget.text() == caption
 
 
 def test_theme_navigation_item_is_above_settings_without_changing_selection(qt_application):
@@ -294,7 +359,7 @@ def test_main_window_theme_switch_preserves_route_session_and_persists_choice(
             and panel.expandAni.state() == QAbstractAnimation.State.Stopped,
         )
         location = frame._current_navigation_location
-        history = list(frame._navigation_history)
+        toggle = panel.returnButton
         selected = panel.currentItem()
         host = frame._workspace_feature_hosts["apps"]
         session = host.stack.currentWidget()
@@ -307,22 +372,19 @@ def test_main_window_theme_switch_preserves_route_session_and_persists_choice(
                     lambda: panel.displayMode == NavigationDisplayMode.COMPACT
                     and panel.expandAni.state() == QAbstractAnimation.State.Stopped,
                 )
-                target = widget
-            else:
-                target = widget.switch.indicator
-                assert widget.switch.isVisibleTo(frame)
+            assert widget.isVisibleTo(frame) and not widget.findChildren(SwitchButton)
             writes = len([write for write in settings.writes if "theme" in write])
-            QTest.mouseClick(target, Qt.MouseButton.LeftButton)
+            QTest.mouseClick(widget, Qt.MouseButton.LeftButton)
 
             assert BaseStyles.resolved_theme() == theme
             assert settings.values["theme"] == theme
             assert len([write for write in settings.writes if "theme" in write]) == writes + 1
-            assert widget.switch.isChecked() == (theme == "Dark")
+            assert widget.text() == (tr("浅色") if theme == "Dark" else tr("深色"))
             assert frame._settings_page.theme_card.combo_box.currentText() == (
                 frame._settings_page.THEME_LABELS[theme]
             )
             assert frame._current_navigation_location == location
-            assert frame._navigation_history == history
+            assert toggle.isVisible() and toggle.accessibleName() == tr("收起侧栏")
             assert panel.currentItem() is selected
             assert host.stack.currentWidget() is session
     finally:
