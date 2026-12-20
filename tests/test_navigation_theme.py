@@ -24,7 +24,7 @@ from tests.test_main_window_layout import (
     _MainFrameSettings,
     build_main_frame,
 )
-from tests.ui_geometry_helpers import wait_until
+from tests.ui_geometry_helpers import activate_test_window, wait_until
 
 
 @pytest.mark.parametrize("initial,target", [("Light", "Dark"), ("Dark", "Light")])
@@ -103,7 +103,7 @@ def test_theme_focus_keeps_fluent_background_without_outer_outline(qt_applicatio
     BaseStyles.theme_changed.connect(widget.sync_theme)
     try:
         host.show()
-        host.activateWindow()
+        activate_test_window(host)
         widget.setFocus(Qt.FocusReason.TabFocusReason)
         wait_until(qt_application, widget.hasFocus)
         for theme in ("Dark", "Light"):
@@ -274,7 +274,7 @@ def test_theme_action_remains_a_single_tab_stop_without_outer_outline(qt_applica
     calls = QSignalSpy(theme.clicked)
     try:
         host.show()
-        host.activateWindow()
+        activate_test_window(host)
         before.setFocus(Qt.FocusReason.TabFocusReason)
         wait_until(qt_application, before.hasFocus)
         QTest.keyClick(before, Qt.Key.Key_Tab)

@@ -562,7 +562,7 @@ def test_real_startup_controller_hands_splash_to_deferred_mainframe_once(
             )
         else:
             assert not splash.isVisible()
-            assert not splash._animation.isActive()
+            assert not any(timer.isActive() for timer in splash.findChildren(QTimer))
         assert coordinator.is_settled
         wait_until(qt_application, lambda: detection.call_count == 1)
         assert bootstrap.call_count == 1

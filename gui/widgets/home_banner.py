@@ -16,6 +16,8 @@ GALLERY_CARD_SPACING = 12
 GALLERY_CARD_ICON_SIZE = 36
 GALLERY_CARD_ICON_GAP = 14
 GALLERY_CARD_MIN_HEIGHT = 92
+# 卡片悬停时底板更透明，浅色主题降低图案的反差，避免遮住说明文字。
+LIGHT_BANNER_OPACITY = 0.20
 
 
 class BannerBackground(QWidget):
@@ -28,12 +30,16 @@ class BannerBackground(QWidget):
 
     def __init__(
         self, parent: QWidget | None = None, *, image_opacity: float = 1.0,
+        light_image_opacity: float | None = None,
     ) -> None:
         super().__init__(parent)
         self._top_left_radius = 0
         self._background = QPixmap(resource_path("resources/images/gallery_header.png"))
         self._custom_image = QPixmap()
         self._image_opacity = image_opacity
+        self._light_image_opacity = (
+            image_opacity if light_image_opacity is None else light_image_opacity
+        )
         self._builtin_layout: QLayout | None = None
         BaseStyles.theme_changed.connect(self._refresh_background)
         ensure_material_observer(self, lambda widget, _mica: widget.update())
@@ -108,9 +114,9 @@ class BannerBackground(QWidget):
             target.setHeight(self._builtin_height())
         if target.isEmpty():
             return
-        mica = is_mica_active(self)
-        if not mica:
-            dark = BaseStyles.resolved_theme() == "Dark"
+        dark = BaseStyles.resolved_theme() == "Dark"
+        opacity = self._image_opacity if dark else self._light_image_opacity
+        if not is_mica_active(self):
             wash = QLinearGradient(0, 0, 0, target.height())
             # 实色宿主沿用 Gallery 渐变；云母宿主直接透出共用内容面，避免重复盖底。
             top_color = (
@@ -125,7 +131,7 @@ class BannerBackground(QWidget):
 
         if image.isNull():
             # 内置图与渐变共享顶部横幅范围。窄窗下横幅可高过视口，由视口自然裁切。
-            painter.setOpacity(self._image_opacity)
+            painter.setOpacity(opacity)
             painter.drawPixmap(target, self._background, QRectF(self._background.rect()))
         else:
             # 用源图坐标居中取景。仅做一次设备像素采样，任意比例的照片均不拉伸。
@@ -134,8 +140,7 @@ class BannerBackground(QWidget):
             crop.setSize(target.size().scaled(full.size(), Qt.AspectRatioMode.KeepAspectRatio))
             crop.moveCenter(full.center())
             # 用户照片可能纯白或纯黑，与当前主题底色混合后仍能阅读其上的卡片。
-            photo_opacity = 0.28 if BaseStyles.resolved_theme() == "Dark" else 0.40
-            painter.setOpacity(min(self._image_opacity, photo_opacity))
+            painter.setOpacity(min(opacity, 0.28 if dark else 0.40))
             painter.drawPixmap(target, image, crop)
 
 
@@ -144,8 +149,11 @@ class HomeBanner(BannerBackground):
 
     def __init__(
         self, content: QWidget, parent: QWidget | None = None, *, image_opacity: float = 1.0,
+        light_image_opacity: float | None = None,
     ) -> None:
-        super().__init__(parent, image_opacity=image_opacity)
+        super().__init__(
+            parent, image_opacity=image_opacity, light_image_opacity=light_image_opacity,
+        )
         self.setObjectName("homeBanner")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         layout = QVBoxLayout(self)

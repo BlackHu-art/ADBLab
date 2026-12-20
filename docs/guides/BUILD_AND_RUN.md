@@ -305,7 +305,8 @@ Android 11+ 手机按[连接流程](../project-knowledge/BUSINESS_FLOW.md#2-连�
 字体和字号修改即时生效；自动字号与不同屏幕的处理见[字体更新](../project-knowledge/UI_IMPLEMENTATION.md#字体更新)。
 
 设置页的“语言”支持跟随系统、简体中文、繁體中文和 English，保存后重启生效。
-在“个性化”中，Windows 11 可即时切换云母效果，macOS 可即时切换标题栏和导航的窗口磨砂。
+在“个性化”中，Windows 11 可即时切换云母效果，macOS 可即时切换窗口磨砂。
+两者都只改变主窗口的标题栏和导航，正文保持主题实色。
 不支持原生材质的平台使用主题实色。平台材质和系统辅助功能的行为见[材质与颜色](../project-knowledge/UI_IMPLEMENTATION.md#材质与颜色)。
 
 应用翻译源文件在 `resources/i18n/`；历史页面混用中文和英文源文案，简中、繁中、英文均安装

@@ -27,6 +27,7 @@ from gui.pages.fluent_pages import ActionCard, ActionCardView, HomePage
 from gui.styles import BaseStyles
 from gui.widgets.home_banner import HomeBanner
 from models.device_store import DeviceStore
+from tests.test_accessibility_contract import _contrast_ratio
 from tests.test_main_window_layout import (
     _FakeScreen,
     _FakeScreenAdapter,
@@ -551,6 +552,37 @@ def test_home_standalone_device_context_retains_inner_spacing_and_actions(
     assert page.widget().width() - mapped_rect(page.device_context, page.widget()).right() - 1 == 20
     page.device_context.manage_button.click()
     frame._on_nav_requested.assert_called_once_with("devices")
+
+
+def test_light_home_banner_softens_dark_images_and_restores_dark_theme(
+    qt_application, home_settings, tmp_path, monkeypatch,
+):
+    """用全黑背景覆盖极端情况，浅色时仍能阅读，深色时保留原图。"""
+    image = QImage(32, 32, QImage.Format.Format_RGB32)
+    image.fill(Qt.GlobalColor.black)
+    path = tmp_path / "background.png"
+    assert image.save(str(path))
+    monkeypatch.setattr("gui.widgets.home_banner.resource_path", lambda _: str(path))
+    page = HomePage(_frame())
+    page.resize(860, 700)
+    page.show()
+    try:
+        wait_for_stable_geometry(qt_application, (page, page.banner))
+        for theme in ("Light", "Dark", "Light"):
+            BaseStyles.switch_theme(theme)
+            qt_application.processEvents()
+            rendered = page.banner.grab().toImage()
+            # 左边距没有卡片覆盖，文字只依赖背景本身也须清晰。
+            background = rendered.pixelColor(round(10 * rendered.devicePixelRatio()), 2)
+            if theme == "Dark":
+                assert background == QColor("black")
+            else:
+                text = BaseStyles.color("TEXT_SECONDARY")
+                assert _contrast_ratio(text, background.name()) >= 4.5
+                assert background.lightness() < BaseStyles.get_color("CONTENT_BG").lightness()
+    finally:
+        page.close()
+        page.deleteLater()
 
 
 def test_home_banner_repaints_for_theme_preserves_image_colors_and_survives_destruction(

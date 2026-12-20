@@ -384,6 +384,18 @@ def without_cocoa_glass(monkeypatch):
 
 
 @pytest.fixture
+def isolate_layout_directory_transactions(monkeypatch):
+    """布局页保留真实目录线程和结果信号，只把设备事务替换为合成快照。"""
+    from services.file_explorer import DirectoryListing
+
+    def read_directory(*_args, cancelled, publish, **_kwargs):
+        if not cancelled():
+            publish(DirectoryListing((), {}), False)
+
+    monkeypatch.setattr("services.file_operations.read_directory", read_directory)
+
+
+@pytest.fixture
 def isolated_settings_client_detection(monkeypatch, qt_application):
     """仅显式选用的 UI 测试封闭探测，补丁持续到延迟事件与后台任务收口。"""
     from PySide6.QtCore import QThreadPool

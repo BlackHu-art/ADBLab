@@ -1,9 +1,23 @@
-"""集中判断原生窗口材质的系统支持范围。"""
+"""集中判断原生窗口与材质的系统支持范围。"""
 
 import ctypes
 import sys
 from ctypes import wintypes
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from PySide6.QtGui import QColor
+
+
+def require_frameless_window_platform() -> None:
+    """macOS 无边框库直接解引用 NSView，必须在构造前拒绝离屏插件的模拟句柄。"""
+    if sys.platform == "darwin":
+        from PySide6.QtGui import QGuiApplication
+
+        if QGuiApplication.instance() is None or QGuiApplication.platformName() != "cocoa":
+            raise RuntimeError(
+                "macOS 无边框窗口需要 Cocoa，请设置 QT_QPA_PLATFORM=cocoa 后重新启动进程。"
+            )
 
 
 def macos_native_api() -> tuple[Any, Any] | None:
@@ -44,6 +58,15 @@ def set_dwm_attribute(hwnd: int, attribute: int, value: int) -> bool:
     setter.restype = ctypes.c_long
     data = ctypes.c_int(value)
     return setter(hwnd, attribute, ctypes.byref(data), ctypes.sizeof(data)) == 0
+
+
+def sync_window_border(hwnd: int, color: "QColor") -> bool:
+    """Windows 11 使用主题边框色，系统继续管理圆角、阴影和最大化形状。"""
+    if not is_mica_supported():
+        return False
+    # DWMWA_BORDER_COLOR 接受 COLORREF，低字节为红色，不能直接传 Qt 的 ARGB。
+    colorref = color.red() | (color.green() << 8) | (color.blue() << 16)
+    return set_dwm_attribute(hwnd, 34, colorref)
 
 
 def sync_mica_backdrop(hwnd: int, enabled: bool) -> bool:

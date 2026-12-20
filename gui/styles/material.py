@@ -12,11 +12,20 @@ from shiboken6 import isValid
 from gui.styles.theme import ThemeMixin
 
 
-def is_mica_active(widget: QWidget) -> bool:
-    """仅查询当前顶层宿主；普通独立窗口不继承父窗口的云母设置。"""
-    window = widget.window() or widget
+def _has_native_mica(window: QWidget) -> bool:
     query = getattr(window, "isMicaEffectEnabled", None)
     return bool(query()) if callable(query) else False
+
+
+def is_window_mica_active(widget: QWidget) -> bool:
+    """查询实际窗口的原生云母状态，供独立弹出菜单选择材质。"""
+    return _has_native_mica(widget.window() or widget)
+
+
+def is_mica_active(widget: QWidget) -> bool:
+    """内容只有在宿主允许透出云母时才使用半透明配色，独立窗口按自身状态判断。"""
+    window = widget.window() or widget
+    return not getattr(window, "mica_chrome_only", False) and _has_native_mica(window)
 
 
 class MaterialObserver(QObject):

@@ -92,6 +92,41 @@ def test_device_cleanup_confirmation_does_not_clear_page(page, monkeypatch):
     assert not page.entries and dispatch.call_count == 1
 
 
+def test_save_captures_filter_before_dialog_eviction(page, qt_application, monkeypatch, tmp_path):
+    """保存框的嵌套事件循环仍能推进采集；保留点击时命中且尚未绘制的记录。"""
+    destination = tmp_path / "filtered.txt"
+    page.keyword_input.setText("needle")
+    page._on_line("needle 1", "I")
+    page._flush_pending_lines()
+    page._on_line("needle 2", "I")
+
+    def choose(*_args):
+        for _ in range(page.MAX_BUFFER):
+            page._on_line("background", "I")
+        assert not page._stream_controller.visible_lines()
+        return str(destination), ""
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", choose)
+    page.export_btn.click()
+    wait_until(qt_application, lambda: page._stream_controller._export_worker is None)
+    assert destination.read_text(encoding="utf-8") == "needle 1\nneedle 2"
+
+
+def test_export_empty_selection_preserves_existing_file(
+    page, qt_application, monkeypatch, tmp_path,
+):
+    """没有匹配记录时，即便保存请求到达工作线程也不能覆盖有效文件。"""
+    destination = tmp_path / "existing.txt"
+    destination.write_text("keep", encoding="utf-8")
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(destination), ""))
+    error = Mock()
+    monkeypatch.setattr("gui.features.logcat.stream.FluentMessageBox.critical", error)
+    page._export()
+    wait_until(qt_application, lambda: page._stream_controller._export_worker is None)
+    assert destination.read_text(encoding="utf-8") == "keep"
+    error.assert_called_once()
+
+
 def test_ios_reports_revalidate_target_after_dialog(ios_page, monkeypatch, tmp_path):
     page = ios_page
     assert [b.action().data() for b in page.report_buttons] == ["history", "crash"]

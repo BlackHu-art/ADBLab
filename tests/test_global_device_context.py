@@ -34,7 +34,6 @@ from gui.styles import BaseStyles
 from gui.widgets.device_context_bar import DeviceConnectionForm, DeviceContextBar, DevicePicker
 from models.device_store import DeviceStore
 from tests.test_main_window_layout import _FakeScreen, _FakeScreenAdapter, build_main_frame
-from tests.test_navigation_rendering import _native_content_color
 from tests.ui_geometry_helpers import (
     assert_scroll_target_reachable,
     mapped_rect,
@@ -1173,7 +1172,7 @@ def test_device_selector_and_legacy_connection_follow_fonts(
 @pytest.mark.parametrize("theme", ["Light", "Dark"])
 def test_main_window_device_bar_surface_tracks_theme_switch(frame, qt_application, theme):
     """从整窗取像素，防止原生窗口继承旧调色板导致白条或白色按钮。"""
-    # 关闭云母仍保留原生内容层，设备栏必须透出同一层而非重复刷根背景。
+    # 设备栏位于工作区内，需与正文共用底色。
     frame.setMicaEffectEnabled(False)
     frame.show()
     BaseStyles.switch_theme("Dark" if theme == "Light" else "Light")
@@ -1183,7 +1182,7 @@ def test_main_window_device_bar_surface_tracks_theme_switch(frame, qt_applicatio
     bar = frame._global_device_bar
     assert bar.isVisible()
     assert bar.palette().color(QPalette.ColorRole.Window) == QColor(BaseStyles.color("WINDOW_BG"))
-    background = _native_content_color(frame.backgroundColor)
+    background = QColor(BaseStyles.color("CONTENT_BG"))
     rendered = frame.grab().toImage()
     point = bar._surface.mapTo(frame, QPoint(2, 2))
     scale = rendered.devicePixelRatio()

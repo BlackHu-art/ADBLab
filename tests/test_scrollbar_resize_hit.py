@@ -11,6 +11,7 @@ from qfluentwidgets import ScrollArea
 from shiboken6 import isValid
 
 from gui.widgets.frameless_resize import FramelessResizeController
+from tests.ui_geometry_helpers import wait_until
 
 pytestmark = pytest.mark.ui
 
@@ -196,19 +197,24 @@ def test_outer_edge_and_corner_still_start_native_resize(qt_application, monkeyp
 
 @pytest.mark.parametrize("state", [Qt.WindowState.WindowMaximized, Qt.WindowState.WindowFullScreen])
 def test_non_normal_window_has_no_resize_hits(qt_application, monkeypatch, state):
-    window, controller, scroll, _, _, native_resize = _window_with_scroll(
+    window, controller, scroll, content, _, native_resize = _window_with_scroll(
         qt_application, monkeypatch
     )
+    # 高分屏最大化后视口可能超过原有内容，必须保证实际存在可拖动的滑块。
+    content.setMinimumHeight(max(content.minimumHeight(), window.screen().size().height() + 600))
     window.setWindowState(state)
+    wait_until(qt_application, lambda: bool(window.windowState() & state))
     qt_application.processEvents()
     controller.update_geometry()
     assert all(zone.isHidden() for zone in controller.zones)
+    assert scroll.scrollDelagate.vScrollBar.isVisible()
     hit, point = _hit(window, scroll.scrollDelagate.vScrollBar.handle)
     assert hit is scroll.scrollDelagate.vScrollBar.handle
     QTest.mouseClick(hit, Qt.MouseButton.LeftButton, pos=point)
     native_resize.assert_not_called()
 
     window.showNormal()
+    wait_until(qt_application, lambda: not (window.windowState() & state))
     qt_application.processEvents()
     qt_application.processEvents()
     hit, _ = _hit(window, scroll.scrollDelagate.vScrollBar.handle)

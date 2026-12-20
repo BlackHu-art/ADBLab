@@ -49,7 +49,7 @@ from gui.styles.theme import normalise_accent_color
 from gui.styles.tokens import WORKSPACE_INSET
 from gui.widgets.adb_client_card import AdbClientSettingCard, AdbEnvironmentSettingCard
 from gui.widgets.banner_image_setting import BannerImageSettingCard
-from gui.widgets.home_banner import BannerBackground, BannerScrollArea
+from gui.widgets.home_banner import LIGHT_BANNER_OPACITY, BannerBackground, BannerScrollArea
 from gui.widgets.setting_card_layout import (
     SettingsCardPresentation as _SettingsCardPresentation,
 )
@@ -383,7 +383,9 @@ class SettingsPage(BannerScrollArea):
         self.setWidget(view)
         # 背景与内容是视口下的同级控件；只有受滚动区管理的 view 随滚动移动。
         view.setAutoFillBackground(False)
-        self.banner = BannerBackground(self.viewport(), image_opacity=0.30)
+        self.banner = BannerBackground(
+            self.viewport(), image_opacity=0.30, light_image_opacity=LIGHT_BANNER_OPACITY,
+        )
         self.banner.setObjectName("settingsBackground")
         self.banner.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.banner.setGeometry(self.viewport().rect())

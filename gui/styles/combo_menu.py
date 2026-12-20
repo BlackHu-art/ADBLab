@@ -17,7 +17,7 @@ from qfluentwidgets.components.widgets.menu import (
     RoundMenu,
 )
 
-from gui.styles.material import is_mica_active
+from gui.styles.material import is_window_mica_active
 from gui.widgets.combo_menu_motion import configure_combo_menu_motion
 from gui.widgets.transient_menu import TransientMenuFocusGuard
 
@@ -95,7 +95,7 @@ def configure_combo_menu(widget: _WidgetT) -> _WidgetT:
     def create_menu():
         menu = (
             _MaterialComboBoxMenu(widget)
-            if is_mica_active(widget) and acrylic_label.isAcrylicAvailable
+            if is_window_mica_active(widget) and acrylic_label.isAcrylicAvailable
             else original_factory()
         )
         if not menu.findChildren(TransientMenuFocusGuard):

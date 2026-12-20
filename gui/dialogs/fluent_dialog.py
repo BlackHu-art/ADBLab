@@ -15,6 +15,7 @@ from qfluentwidgets import (
     BodyLabel,
     FluentTitleBar,
     LineEdit,
+    MessageBox,
     MessageBoxBase,
     SubtitleLabel,
     setCustomStyleSheet,
@@ -27,6 +28,7 @@ from gui.styles import BaseStyles
 from gui.styles.fluent import font_qss as _font_rule
 from gui.styles.theme import apply_dark_title_bar
 from gui.styles.typography import FontRole
+from gui.window_effects import require_frameless_window_platform
 
 
 class FluentDialog(FramelessDialog):
@@ -47,6 +49,7 @@ class FluentDialog(FramelessDialog):
             super().setSystemTitleBarButtonVisible(isVisible)
 
     def __init__(self, parent: QWidget | None = None, *, standalone: bool = False):
+        require_frameless_window_platform()
         super().__init__(parent)
         self._standalone = bool(standalone)
         self._fluent_content_margin_applied = False
@@ -182,6 +185,43 @@ def _apply_role_font(widget: QWidget, role: FontRole) -> None:
     # 它不会响应 custom QSS 动态属性，只能在控件自身补上同一字体规则。
     if not widget.styleSheet().strip():
         widget.setStyleSheet(rule)
+
+
+def confirm_action(
+    parent: QWidget, title: str, content: str, *, accept_text: str, cancel_text: str,
+) -> bool:
+    """需要明确选择的操作使用模态确认框，默认聚焦取消，退出嵌套事件循环后释放。"""
+    dialog = MessageBox(title, content, parent)
+    dialog.contentLabel.setTextFormat(Qt.TextFormat.PlainText)
+    dialog.yesButton.setText(accept_text)
+    dialog.cancelButton.setText(cancel_text)
+    for widget in (
+        dialog.titleLabel, dialog.contentLabel, dialog.yesButton, dialog.cancelButton,
+    ):
+        _apply_role_font(widget, FontRole.UI)
+        widget.ensurePolished()
+    # 第三方 MessageBox 在构造时固定尺寸；按最终项目字号重新度量正文和操作区。
+    width = max(300, min(560, parent.width() - 64))
+    dialog.contentLabel.setText(content)
+    for label in (dialog.titleLabel, dialog.contentLabel):
+        label.setWordWrap(True)
+        label.setFixedWidth(width - 48)
+        label.setFixedHeight(max(
+            label.fontMetrics().height(), label.heightForWidth(width - 48),
+        ))
+    for button in (dialog.yesButton, dialog.cancelButton):
+        button.setFixedHeight(max(32, button.fontMetrics().height() + 16))
+    dialog.buttonGroup.setFixedHeight(dialog.yesButton.height() + 48)
+    dialog.widget.setFixedSize(
+        width,
+        dialog.titleLabel.height() + dialog.contentLabel.height()
+        + dialog.buttonGroup.height() + 60,
+    )
+    dialog.cancelButton.setFocus(Qt.FocusReason.OtherFocusReason)
+    try:
+        return bool(dialog.exec())
+    finally:
+        dialog.deleteLater()
 
 
 class FluentMessageBox:

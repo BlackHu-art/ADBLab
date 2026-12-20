@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, QTimer, Signal
@@ -278,6 +279,7 @@ class WorkspaceFeatureHost(QWidget):
         self._navigation_order: list[str] = ["overview"]
         self._default_context = DeviceContextSnapshot((), (), "empty")
         self._additional_contexts: dict[str, DeviceContextSnapshot] = {}
+        self._device_update_depth = 0
         self._current_feature = "overview"
         self._active_device_id = ""
         self._active_device_explicit = False
@@ -603,6 +605,17 @@ class WorkspaceFeatureHost(QWidget):
             self._additional_contexts[feature] = context
             self._refresh_device_context(feature)
 
+    @contextmanager
+    def batch_device_updates(self) -> Iterator[None]:
+        """跨平台选择可能同步发出多次通知，只用最终勾选恢复待选路由和更新会话。"""
+        self._device_update_depth += 1
+        try:
+            yield
+        finally:
+            self._device_update_depth -= 1
+        if not self._device_update_depth:
+            self._refresh_device_context()
+
     def accepts_device(self, feature: str, device_id: str) -> bool:
         """苹果目标只有在功能显式接入且为在线设备或原有会话时才可打开。"""
         if not is_ios_device_key(device_id):
@@ -627,6 +640,8 @@ class WorkspaceFeatureHost(QWidget):
         self._refresh_device_context()
 
     def _refresh_device_context(self, feature: str = "") -> None:
+        if self._device_update_depth:
+            return
         for key in self.registry.keys():
             if not feature or key.feature == feature:
                 self._sync_page_device_context(self.registry.get(key), key)
@@ -1357,8 +1372,9 @@ class WorkspaceFeatureHost(QWidget):
         self._current_feature = route.feature
         self._sync_feature_selector(route.feature)
         self.no_device_page.set_feature_label(current_definition.label)
+        context = self.device_context(route.feature)
         self.no_device_page.set_candidates_available(
-            bool(self.device_context(route.feature).connected_devices)
+            any(selectable(context, device) for device in context.connected_devices)
         )
         self.stack.setCurrentWidget(self.no_device_page)
         self._sync_feature_controls(current_definition)

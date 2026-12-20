@@ -34,6 +34,7 @@ from shiboken6 import invalidate, isValid
 from core.settings_manager import DEFAULTS, AppSettings
 from gui import window_layout
 from gui.main_frame import MainFrame
+from gui.pages.home import ActionCard
 from gui.pages.workspace_features import WorkspaceRoute
 from gui.screen_adapter import QtScreenAdapter
 from gui.styles import BaseStyles
@@ -48,23 +49,9 @@ from tests.ui_geometry_helpers import (
     wait_until,
 )
 
-
-@pytest.fixture(autouse=True)
-def isolate_settings_client_detection(isolated_settings_client_detection):
-    """布局事件可能兑现 Settings 延迟检测；本模块不启动任何本地 ADB 探针。"""
-    return isolated_settings_client_detection
-
-
-@pytest.fixture(autouse=True)
-def isolate_layout_directory_transactions(monkeypatch):
-    """布局页保留真实目录线程和结果信号，只把设备事务替换为合成快照。"""
-    from services.file_explorer import DirectoryListing
-
-    def read_directory(*_args, cancelled, publish, **_kwargs):
-        if not cancelled():
-            publish(DirectoryListing((), {}), False)
-
-    monkeypatch.setattr("services.file_operations.read_directory", read_directory)
+pytestmark = pytest.mark.usefixtures(
+    "isolated_settings_client_detection", "isolate_layout_directory_transactions",
+)
 
 
 @dataclass
@@ -308,6 +295,9 @@ def test_main_title_bar_keeps_brand_size_and_window_metadata(
                 assert native_button is not None and not native_button.isHidden()
         else:
             assert all(button.isVisibleTo(frame) for button in buttons)
+            if sys.platform == "win32":
+                for button in buttons:
+                    assert abs(button.geometry().center().y() - bar.rect().center().y()) <= 1
         frame._bind_window_screen()
         for notification in (
             frame._screen_adapter.emit_logical_dpi_changed,
@@ -463,11 +453,13 @@ def test_supported_minimum_home_keeps_every_action_keyboard_reachable(
         frame.show()
         frame.resize(860, 500)
         frame._on_nav_requested("home")
-        cards = tuple(frame._home_page.tool_cards.values())
+        cards = frame._home_page.findChildren(ActionCard)
         wait_until(qt_application, lambda: frame._home_page.viewport().width() > 0)
 
         assert not hasattr(frame, "_toolbar")
-        assert len(cards) == 7
+        # 包括未单独登记到 tool_cards 的设备列表、应用与诊断、系统工具。
+        assert len(cards) == 9
+        assert all(card.isVisibleTo(frame) for card in cards)
         assert all(card.focusPolicy() & Qt.FocusPolicy.TabFocus for card in cards)
         assert frame._home_page.horizontalScrollBar().maximum() == 0
     finally:
@@ -796,8 +788,8 @@ def test_theme_switch_keeps_mica_content_stack_edges_borderless(qt_application, 
 
     try:
         frame.show()
-        # 首页滚动区有独立原生边框；用无边框设置页隔离内容栈边缘的绘制。
-        frame._on_nav_requested("settings")
+        # 首页和设置页覆盖有渐变横幅，使用任务中心的留白检查共用边框。
+        frame._on_nav_requested("tasks")
         wait_until(
             qt_application,
             lambda: frame._page_transition.animation.state() == QAbstractAnimation.State.Stopped,
@@ -1561,7 +1553,8 @@ def test_screenshot_batch_updates_inline_media_without_stealing_navigation(
         frame.show()
         top_levels = set(qt_application.topLevelWidgets())
         current_page = frame.stackedWidget.currentWidget()
-        finish_batch(image_paths[:2])
+        first_request = finish_batch(image_paths[:2])
+        assert not frame._task_feedback.drawer.opened
 
         host = frame._workspace_feature_hosts["apps"]
         page = next(
@@ -1580,21 +1573,25 @@ def test_screenshot_batch_updates_inline_media_without_stealing_navigation(
         assert page.image_paths == tuple(image_paths)
         assert frame.stackedWidget.currentWidget() is current_page
         assert page_notices == []
-        assert len(notices) == 2
-        args, options = notices[-1]
-        assert args[:2] == (frame, "截图")
-        assert "成功 1 台" in args[2]
-        assert options["level"] == "success"
-        assert options["action_text"] == "查看任务"
-        options["on_action"]()
-        assert frame.stackedWidget.currentWidget() is frame._tasks_page
+        assert notices == []
+        assert not frame._task_feedback.drawer.opened
+        assert first_request != latest_request
+        for request in (first_request, latest_request):
+            assert frame._task_page.detail_row(f"action:{request}").state == "成功"
+        frame._action_feedback.open_task(latest_request)
+        assert frame._task_feedback.drawer.opened
+        assert frame._task_feedback.drawer.selected_key == f"action:{latest_request}"
+        assert frame.stackedWidget.currentWidget() is current_page
         assert frame._task_page.action_results._selected == latest_request
         assert frame._task_page.action_results.artifacts.count() == 2
+        frame._task_feedback.dismiss()
         assert frame._open_workspace_feature("apps", "media")
         assert host.stack.currentWidget() is page
         frame._on_screenshot_batch_ready(image_paths)
         assert page.image_paths == tuple(image_paths)
-        assert len(notices) == 2
+        assert notices == []
+        assert page_notices == []
+        assert not frame._task_feedback.drawer.opened
     finally:
         controller.action_results.close()
         frame._unbind_window_screen()
@@ -2070,10 +2067,10 @@ def test_narrow_home_wraps_cards_without_horizontal_overflow(
         frame.show()
         frame._on_nav_requested("home")
         wait_until(qt_application, lambda: frame._home_page.viewport().width() > 0)
-        cards = tuple(frame._home_page.tool_cards.values())
+        cards = frame._home_page.findChildren(ActionCard)
 
-        assert len(cards) == 7
-        assert len({id(card) for card in cards}) == 7
+        assert len(cards) == 9
+        assert len({card.accessibleName() for card in cards}) == 9
         assert frame._home_page.horizontalScrollBar().maximum() == 0
         assert all(card.focusPolicy() & Qt.FocusPolicy.TabFocus for card in cards)
     finally:

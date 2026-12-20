@@ -116,8 +116,11 @@ def current_ios_app(
                 if app:
                     return app
     try:
-        info = wda_request(udid, "GET", "/wda/activeAppInfo", None, time.monotonic() + 2,
-                           lambda: _check(udid, cancelled)).get("value")
+        # USBMux 按规范化身份绑定句柄，后续应用清单查询仍需工具枚举的原始标识。
+        info = wda_request(
+            normalize_udid(udid), "GET", "/wda/activeAppInfo", None, time.monotonic() + 2,
+            lambda: _check(udid, cancelled),
+        ).get("value")
     except TouchError:
         _check(udid, cancelled)
         raise IOSAppQueryError("frontmost_unavailable") from None

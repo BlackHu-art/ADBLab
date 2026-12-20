@@ -11,6 +11,7 @@ from qfluentwidgets import setCustomStyleSheet
 from shiboken6 import isValid
 
 from gui.dialogs.lifecycle import safe_disconnect
+from gui.styles.material import is_mica_active
 from gui.styles.theme import ThemeMixin
 
 _Reader = QPlainTextEdit | QTextEdit
@@ -67,8 +68,7 @@ class ReadingSurfaceMaterial(QObject):
             self._window_ref = weakref.ref(window)
             if window not in (owner, output):
                 window.installEventFilter(self)
-        mica_query = getattr(window, "isMicaEffectEnabled", None)
-        mica = bool(mica_query()) if callable(mica_query) else False
+        mica = is_mica_active(window)
         readonly = output.isReadOnly()
         signature = (id(window), mica, readonly, ThemeMixin.resolved_theme())
         if not force and signature == self._signature:

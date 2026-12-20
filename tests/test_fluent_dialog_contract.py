@@ -91,8 +91,10 @@ def test_inline_about_panel_keeps_qr_preview_compact(qt_application):
     panel = AboutPanel()
     try:
         assert panel.support_qr.size() == panel.support_qr.minimumSize()
-        assert panel.support_qr.size().width() == 132
-        assert panel.support_qr.size().height() == 132
+        # 41 个码元加每边 4 个码元的白边，每格 4 个逻辑像素。
+        assert panel.support_qr.width() == panel.support_qr.height() == 196
+        assert not panel.support_qr.image.isNull()
+        assert not panel.support_qr.isVisibleTo(panel)
         assert not hasattr(panel, "titleBar")
     finally:
         panel.close()

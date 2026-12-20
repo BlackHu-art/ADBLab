@@ -66,8 +66,8 @@ def test_settings_and_about_cards_follow_actual_host_material(
         if material_support != "native":
             assert mica is (requested and material_support == "supported")
         background = _expected_content_color(frame)
-        # 请求开启不代表平台已应用；macOS、旧 Windows 或 DWM 拒绝时使用原生填充。
-        alpha = 13 if theme == "Dark" else (64 if mica else 170)
+        # 主窗口的原生材质只覆盖外壳，浅色和深色的设置卡均保持 Fluent 填充。
+        alpha = 13 if theme == "Dark" else 170
         expected = _over(background, alpha)
         mismatches = []
         for card in cards:

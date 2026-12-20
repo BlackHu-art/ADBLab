@@ -201,15 +201,18 @@ def select_operation_devices(frame: MainFrame, devices: list[str]) -> None:
         if target and not selectable(host.device_context("logcat"), target):
             frame._sync_global_session_controls()
             return
-        if is_ios_device_key(target):
+        if is_ios_device_key(target) or (not target and is_ios_device_key(host.current_device_id)):
             frame._ios_log_target = target
             frame._sync_log_device_context()
+        else:
+            # 先清空苹果日志目标会让旧 ADB 勾选短暂成为唯一候选，反过来也一样。
+            with host.batch_device_updates():
+                frame._ios_log_target = ""
+                frame._sync_log_device_context()
+                frame.left_panel.set_selected_devices(devices)
+        if target:
             frame._choose_global_session(target)
-            return
-        frame._ios_log_target = ""
-        frame._sync_log_device_context()
-        if not devices and is_ios_device_key(host.current_device_id):
-            return
+        return
     frame.left_panel.set_selected_devices(devices)
     if host is not None and devices:
         if single or (host.current_feature == "performance"

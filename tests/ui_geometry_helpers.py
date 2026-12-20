@@ -9,6 +9,19 @@ from PySide6.QtCore import QCoreApplication, QDeadlineTimer, QEvent, QEventLoop,
 from PySide6.QtWidgets import QApplication, QScrollArea, QWidget
 
 
+def activate_test_window(window: QWidget) -> None:
+    """等待窗口真正获得焦点，命令行启动的 Cocoa 测试进程可能仍在后台。"""
+    from PySide6.QtTest import QTest
+
+    if QApplication.platformName() == "cocoa":
+        import AppKit
+
+        AppKit.NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+        window.raise_()
+    window.activateWindow()
+    assert QTest.qWaitForWindowActive(window)
+
+
 def mapped_rect(widget: QWidget, ancestor: QWidget) -> QRect:
     """返回控件映射到指定祖先坐标系后的实际矩形。"""
 

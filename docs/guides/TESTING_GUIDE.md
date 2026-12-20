@@ -4,11 +4,13 @@
 
 - 使用 pytest；`pyproject.toml` 把项目根加入 `pythonpath`。
 - 使用仓库 `.venv`，诊断导入问题时核实 `sys.executable`、PySide6 和 pytest 的实际来源。
+- `tests/test_ci_contracts.py` 的发布标签保留测试会执行工作流中的 `mapfile`。
+  macOS 自带 Bash 3.2 缺少该命令，运行这组测试时应让 `PATH` 优先找到 Bash 4 或更高版本。
 - `tests/conftest.py` 按 `ui` marker 或显式 Qt 夹具依赖链，首次需要时创建 session 级 QApplication；
   Qt 用例结束后恢复主题、字体、Timer 和顶层窗口状态。纯逻辑用例不会因全局夹具提前创建 Qt 应用。
 - Windows 离屏测试夹具注册系统中已有的中文及常用字体，即使平台能枚举部分字体也补齐，确保
   中文字形和实际字体尺寸参与布局验证；生产应用仍使用正常的 Qt 字体发现机制。
-- macOS 的真实 MainFrame / FluentWindow 测试使用 Cocoa：
+- macOS 的真实 MainFrame、FluentWindow 和 FluentDialog 测试使用 Cocoa，包括应用管理的预设弹窗：
   `QT_QPA_PLATFORM=cocoa .venv/bin/python -m pytest -q <测试节点>`。
   无边框适配会把原生窗口句柄作为 NSView 访问，不能使用 offscreen 的模拟句柄；仅普通 QWidget
   的测试仍可显式选择 offscreen。

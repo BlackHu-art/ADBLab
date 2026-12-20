@@ -27,7 +27,6 @@ from qfluentwidgets import (
     CardWidget,
     FluentTitleBar,
     FluentWindow,
-    MessageBox,
     NavigationDisplayMode,
     NavigationPanel,
     setCustomStyleSheet,
@@ -51,7 +50,7 @@ from gui.adapters.apk_file_picker import QtApkFilePicker
 from gui.adapters.device_connection_lifecycle import QtDeviceConnectionLifecycle
 from gui.adapters.installer_handoff import QtInstallerHandoff
 from gui.close_controller import CloseController
-from gui.dialogs.fluent_dialog import _apply_role_font as apply_dialog_font_role
+from gui.dialogs.fluent_dialog import confirm_action
 from gui.i18n import tr
 from gui.macos_window_material import MacWindowMaterial
 from gui.main_frame_actions import MainFrameActions
@@ -67,7 +66,11 @@ from gui.widgets.frameless_resize import FramelessResizeController
 from gui.widgets.layout_settle import settle_responsive_layout
 from gui.widgets.responsive_controller import ReflowReason
 from gui.widgets.task_navigation import TaskNavigationButton
-from gui.window_effects import is_macos_glass_supported
+from gui.window_effects import (
+    is_macos_glass_supported,
+    require_frameless_window_platform,
+    sync_window_border,
+)
 from gui.window_layout import (
     DEFAULT_WINDOW_SIZE,
     MINIMUM_WINDOW_SIZE,
@@ -171,6 +174,8 @@ class MainFrame(FluentWindow):
     BRAND_FONT_SIZE = 12
     NAVIGATION_LAYOUT_DEBOUNCE_MS = 60
     _CONTENT_CORNER_RADIUS = 10
+    # 系统材质只覆盖标题栏和导航。正文中的懒加载控件也必须沿用实色主题。
+    mica_chrome_only = True
 
     def _initFrameless(self) -> None:
         # 上游在此钩子中首次取 winId；之后再申请 alpha 无法改变原生窗口的绘图表面。
@@ -187,6 +192,7 @@ class MainFrame(FluentWindow):
         device_history_loaded: bool = False,
         handoff: "InstallerHandoff | None" = None,
     ):
+        require_frameless_window_platform()
         super().__init__()
         self._mac_material: MacWindowMaterial | None = None
         self._mac_glass_active = False
@@ -1693,11 +1699,11 @@ class MainFrame(FluentWindow):
             self._refresh_window_chrome_theme()
 
     def _has_translucent_chrome(self) -> bool:
-        """窗口外壳可透出原生材质；正文的云母状态另由 Windows 提供。"""
+        """窗口外壳只在系统已启用云母或磨砂时透出原生材质。"""
         return self.isMicaEffectEnabled() or getattr(self, "_mac_glass_active", False)
 
     def _normalBackgroundColor(self):
-        if getattr(self, "_mac_glass_active", False):
+        if self._has_translucent_chrome():
             tint = QColor(BaseStyles.color("CONTENT_BG"))
             tint.setAlphaF(0.65)
             return tint
@@ -1724,12 +1730,11 @@ class MainFrame(FluentWindow):
         self._refresh_window_chrome_theme()
 
     def _sync_material_surface_styles(self) -> None:
-        """保持原生内容层次，由根窗口决定云母或实色背景。"""
+        """标题和导航共用窗后材质，内容区固定使用主题底色，避免壁纸染色。"""
 
         transition = getattr(self, "_page_transition", None)
         if transition is not None:
             transition.cancel()
-        mica = self.isMicaEffectEnabled()
         # 云母只改变材质，页面形状保持一致；横幅滚动视口与内容壳共用左上圆角。
         corner_radius = self._CONTENT_CORNER_RADIUS
         for page in (getattr(self, "_home_page", None), getattr(self, "_settings_page", None)):
@@ -1739,12 +1744,11 @@ class MainFrame(FluentWindow):
         dark = BaseStyles.color_for("Dark", "WINDOW_BG")
         content_surface = getattr(self, "_content_surface", None)
         if content_surface is not None:
-            key = "CONTENT_MICA_BG" if mica else "CONTENT_BG"
             surface_rule = "QWidget#workspaceSurface {{ background-color: {}; border: none; }}"
             setCustomStyleSheet(
                 content_surface,
-                surface_rule.format(BaseStyles.color_for("Light", key)),
-                surface_rule.format(BaseStyles.color_for("Dark", key)),
+                surface_rule.format(BaseStyles.color_for("Light", "CONTENT_BG")),
+                surface_rule.format(BaseStyles.color_for("Dark", "CONTENT_BG")),
             )
         # 内容壳承接原生 FluentWindow 的表面；内层栈保持透明，避免重复叠色。
         for surface, selector, light_color, dark_color, border in (
@@ -1784,6 +1788,15 @@ class MainFrame(FluentWindow):
         self.setBackgroundColor(self._normalBackgroundColor())
         self._sync_plain_container_palettes()
         apply_dark_title_bar(self)
+        self._sync_window_border()
+
+    def _sync_window_border(self) -> None:
+        """仅更新已显示主窗的原生外边框，关闭及重建句柄期间不创建新窗口。"""
+        if sys.platform != "win32" or getattr(self, "_closing", False) or not self.isVisible():
+            return
+        handle = self.effectiveWinId()
+        if handle:
+            sync_window_border(int(handle), BaseStyles.get_color("BORDER_COLOR"))
 
     def _onThemeChangedFinished(self) -> None:
         """沿用 Gallery 的延后同步，覆盖 Windows 主题消息晚于 Qt 样式提交的情况。"""
@@ -1897,7 +1910,8 @@ class MainFrame(FluentWindow):
 
     def _sync_title_bar_typography(self) -> None:
         """品牌固定使用 12pt，字体家族、主题颜色及系统显示缩放仍跟随界面。"""
-        label = cast(FluentTitleBar, self.titleBar).titleLabel
+        bar = cast(FluentTitleBar, self.titleBar)
+        label = bar.titleLabel
         apply_label_role(label, FontRole.UI)
         font = BaseStyles.font_for_role(FontRole.UI, self.BRAND_FONT_SIZE)
         label.setFont(font)
@@ -1905,7 +1919,8 @@ class MainFrame(FluentWindow):
         label.adjustSize()
         toggle = self._sidebar_toggle
         height = max(toggle.height(), label.fontMetrics().height() + 4)
-        self.titleBar.setFixedHeight(height)
+        bar.setFixedHeight(height)
+        self._sync_caption_button_position()
         panel = self.navigationInterface.panel
         toggle.move(
             (self.NAVIGATION_COMPACT_WIDTH - toggle.width()) // 2,
@@ -1913,6 +1928,16 @@ class MainFrame(FluentWindow):
         )
         panel.vBoxLayout.setContentsMargins(0, height + panel.topLayout.spacing(), 0, 5)
         self.widgetLayout.setContentsMargins(0, height, 0, 0)
+
+    def _sync_caption_button_position(self) -> None:
+        """普通窗口将整组按键居中，最大化时保留屏幕顶边和右上角的点击区域。"""
+        bar = getattr(self, "titleBar", None)
+        if sys.platform != "win32" or not isinstance(bar, FluentTitleBar):
+            return
+        top = 0
+        if not self.isMaximized() and not self.isFullScreen():
+            top = max(0, (bar.height() - bar.closeBtn.height()) // 2)
+        bar.buttonLayout.setContentsMargins(0, top, 0, 0)
 
     def _sync_navigation_typography(self) -> None:
         """同步导航显式字体及文字空间，保留原有控件、路由和选中状态。
@@ -2512,7 +2537,11 @@ class MainFrame(FluentWindow):
 
     def changeEvent(self, event):
         super().changeEvent(event)
+        if sys.platform == "win32" and event.type() == QEvent.Type.ActivationChange:
+            # 无边框库在原生焦点消息内重设系统强调色，消息返回后恢复应用边框。
+            QTimer.singleShot(0, self, self._sync_window_border)
         if event.type() == QEvent.Type.WindowStateChange:
+            self._sync_caption_button_position()
             if (sys.platform == "darwin"
                     and (event.oldState() ^ self.windowState()) & Qt.WindowState.WindowMinimized):
                 from gui.macos_dock_icon import update_minimized_dock_icon
@@ -2564,6 +2593,7 @@ class MainFrame(FluentWindow):
             # QApplication 先向平台窗口分发，再调用对象过滤器。Qt 6.8 在前一步
             # 会清除无边框窗口的 DWM 深色属性；云母也使用它，必须在此处重申。
             apply_dark_title_bar(self)
+            self._sync_window_border()
         return super().eventFilter(watched, event)
 
     def _wire_installer_update(self) -> None:
@@ -2653,37 +2683,10 @@ class MainFrame(FluentWindow):
         )
         if names:
             content += "\n" + tr("当前任务：{tasks}").format(tasks="、".join(names))
-        dialog = MessageBox(tr("退出并安装更新？"), content, self)
-        dialog.contentLabel.setTextFormat(Qt.TextFormat.PlainText)
-        dialog.yesButton.setText(tr("退出并安装"))
-        dialog.cancelButton.setText(tr("继续使用"))
-        for widget in (
-            dialog.titleLabel, dialog.contentLabel, dialog.yesButton, dialog.cancelButton,
-        ):
-            apply_dialog_font_role(widget, FontRole.UI)
-            widget.ensurePolished()
-        # 第三方 MessageBox 在构造时固定尺寸；按最终项目字号重新度量正文和操作区。
-        width = max(300, min(560, self.width() - 64))
-        dialog.contentLabel.setText(content)
-        for label in (dialog.titleLabel, dialog.contentLabel):
-            label.setWordWrap(True)
-            label.setFixedWidth(width - 48)
-            label.setFixedHeight(max(
-                label.fontMetrics().height(), label.heightForWidth(width - 48),
-            ))
-        for button in (dialog.yesButton, dialog.cancelButton):
-            button.setFixedHeight(max(32, button.fontMetrics().height() + 16))
-        dialog.buttonGroup.setFixedHeight(dialog.yesButton.height() + 48)
-        dialog.widget.setFixedSize(
-            width,
-            dialog.titleLabel.height() + dialog.contentLabel.height()
-            + dialog.buttonGroup.height() + 60,
+        return confirm_action(
+            self, tr("退出并安装更新？"), content,
+            accept_text=tr("退出并安装"), cancel_text=tr("继续使用"),
         )
-        dialog.cancelButton.setFocus(Qt.FocusReason.OtherFocusReason)
-        try:
-            return bool(dialog.exec())
-        finally:
-            dialog.deleteLater()
 
     def _on_installer_handoff_ready(self) -> None:
         """只接受当前意图的 READY；真正执行授权由关闭结果与根入口共同控制。"""

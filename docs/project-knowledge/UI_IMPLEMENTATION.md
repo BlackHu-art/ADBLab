@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-18
+last_verified: 2026-12-20
 related: [ARCHITECTURE.md, MODULE_MAP.md, BUSINESS_FLOW.md, RISKS_AND_DEBT.md, ../guides/OPERATION_RESULTS.md, ../guides/TESTING_GUIDE.md]
 ---
 
@@ -118,20 +118,18 @@ enabled 状态，也不拦截后台记录、选择或正文更新；独立使用
 - [window_effects](../../gui/window_effects.py) 管 Windows 窗口材质；
   [material](../../gui/styles/material.py) 根据实际宿主同步控件材质，覆盖延迟创建和重挂。
   设置中启用云母不等于每个平台、每个窗口都已启用原生云母。
-- macOS 主窗口在「设置 → 个性化 → 窗口磨砂」开启时，用[原生窗后材质](../../gui/macos_window_material.py)
-  模糊标题栏和导航后方的桌面或其他窗口，再叠加 65% 正文色。原生窗框跟随应用的深浅主题；
-  系统开启「减少透明度」或用户关闭磨砂时，标题栏和导航使用实色。
-- 实色正文浅色为 `#FFFFFF`，深色为 `#181818`。[内容区边缘](../../gui/widgets/workspace_edge.py)
+- [主窗口](../../gui/main_frame.py)只在标题栏和导航显示系统材质。Windows 11 使用云母，
+  macOS 使用[原生窗后磨砂](../../gui/macos_window_material.py)，两者都叠加 65% 正文色。
+  关闭或无法应用材质时使用窗口实色。macOS 遵循系统「减少透明度」设置。
+  Windows 11 外边框跟随应用主题，标题栏按键在普通窗口居中，最大化或全屏时贴顶。
+- 主窗口设备栏、页面和任务抽屉共用实色 `CONTENT_BG`，浅色为 `#F3F5F8`，深色为 `#181818`。
+  浅色窗口底色略深，面板和输入框略亮。普通按钮和未聚焦的可编辑单行输入框使用浅色交互底色，
+  强调色、危险操作、键盘焦点和禁用反馈各自保留。[内容区边缘](../../gui/widgets/workspace_edge.py)
   在页面与任务抽屉上方绘制左下、左上、右上三个等半径圆弧，用半逻辑像素的细线连接顶部和左侧边缘，滚动时轮廓固定。
-- 主窗口内容面使用 `CONTENT_MICA_BG`：浅色叠加约 25% 白色，深色沿用 8/255 白色，
-  避免在系统染色上重复提亮；关闭或不支持云母时仍使用 `CONTENT_BG` 实色回退。
-  [MaterialCard / 设置卡适配](../../gui/widgets/material_card.py) 通过 `CARD_MICA_*` 跟随实际宿主；
-  浅色正常态使用约 25% 白色，并保留悬停、按压、键盘和焦点反馈。覆盖首页、会话关闭提示、
-  文件预览和独立页头、设置、关于及 ADB 展开卡；展开正文只绘一层，非云母沿用原生绘制。
-  [HomeBanner](../../gui/widgets/home_banner.py) 在云母下跳过不透明渐变，原图保持自身颜色与
-  透明度；关闭云母时保留原渐变。横幅内快捷卡与下方工作流卡共用 `CARD_MICA_*`，深浅主题
-  的正常、悬停与按压态保持一致，不再叠加图片专用黑白底板。卡片不独立申请 DWM 背景，也不对横幅
-  进行截图模糊；主题和材质热切换不重建卡片或修改操作目标。
+- [普通卡片和设置卡](../../gui/widgets/material_card.py)在主窗口沿用 Fluent 的原生底板和交互态。
+  仅允许正文透出材质的独立云母窗口使用 `CARD_MICA_*`。独立菜单按宿主的原生云母状态判断。
+  [首页横幅](../../gui/widgets/home_banner.py)和设置页在浅色主题以 20% 不透明度绘制背景图，
+  包括用户自选图。深色主题保留原有绘制强度。主题切换时复用原图和卡片，保留焦点与操作目标。
 - 文件管理、应用管理、实时日志和性能采集的未选设备空态共用
   [\_NoDevicePage](../../gui/pages/workspace_features.py)，以透明容器直接承接共享内容面，不再叠加
   卡片底色和边框。居中的操作按钮按在线候选显示“选择设备”或“前往设备列表”，与提示文字一起保留在功能页内。
@@ -158,8 +156,8 @@ enabled 状态，也不拦截后台记录、选择或正文更新；独立使用
 - [ContentSection](../../gui/widgets/content_section.py) 保留 HeaderCardWidget 的布局接口，
   绕过结构卡片底板和边框绘制，使用标题与留白组织内容。它不要求子按钮、输入框也全部透明，
   也不替代需要常驻边界的交互卡片；章节之间的分割线由消费页面布局决定。
-- [reading_surface](../../gui/styles/reading_surface.py) 管只读正文和详情：实际宿主有云母时
-  透出内容层，无云母时恢复普通 Fluent 表面；切换材质不重建文档、选区或阅读位置。可编辑输入
+- [reading_surface](../../gui/styles/reading_surface.py) 管只读正文和详情。文档模式或允许正文
+  透出云母的宿主使用透明底板，其他场景沿用普通 Fluent 表面。切换材质保留选区和阅读位置。可编辑输入
   保留输入底板。应用主列表和 Logcat 另有局部材质控制器，不宜用整页 QSS 覆盖它们。
 - [combo_menu](../../gui/styles/combo_menu.py) 只在适用宿主给普通参数下拉选项使用 Acrylic 底板；
   能力不足时使用原菜单，背景处理失败时同一菜单回退为可操作的实色底板。设备选择使用页内

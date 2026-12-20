@@ -1,9 +1,13 @@
-"""公共 MainFrame 构造入口须在接触原生窗口前诊断平台前提。"""
+"""主窗口与无边框对话框须在接触原生窗口前诊断平台前提。"""
 
 from types import SimpleNamespace
 
 import pytest
+from PySide6.QtGui import QGuiApplication
 
+from gui import window_effects
+from gui.dialogs.fluent_dialog import FluentDialog
+from gui.main_frame import MainFrame
 from tests import test_main_window_layout as layout_tests
 
 pytestmark = pytest.mark.ui
@@ -11,6 +15,22 @@ pytestmark = pytest.mark.ui
 
 class _ConstructorReached(Exception):
     pass
+
+
+@pytest.mark.parametrize("window", [MainFrame, FluentDialog])
+@pytest.mark.parametrize("platform_name", ["offscreen", "minimal"])
+def test_frameless_window_rejects_mock_handles_before_native_init(
+    qt_application, monkeypatch, window, platform_name,
+):
+    """即使绕过测试工厂，也不能把模拟窗口编号当作 NSView 传给无边框库。"""
+    def forbid_native_init(*_args, **_kwargs):
+        pytest.fail("不应进入无边框库的原生初始化")
+
+    monkeypatch.setattr(window_effects, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(QGuiApplication, "platformName", lambda: platform_name)
+    monkeypatch.setattr(window.__base__, "__init__", forbid_native_init)
+    with pytest.raises(RuntimeError, match="QT_QPA_PLATFORM=cocoa"):
+        window()
 
 
 @pytest.fixture

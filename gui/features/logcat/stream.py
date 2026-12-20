@@ -35,8 +35,11 @@ from .worker import (
 class LogcatExportWorker(DeviceLogExportWorker):
     """筛选文本与设备报告共用取消及原子写入协议。"""
 
-    def __init__(self, text: str, path: str, parent=None):
-        super().__init__(ExportRequest("visible", visible=(text,)), path, parent)
+    def __init__(self, text: str | tuple[str, ...], path: str, parent=None):
+        # 兼容既有整段文本调用；空结果交给导出服务拒绝，避免把空串误算为一条日志。
+        if isinstance(text, str):
+            text = (text,) if text else ()
+        super().__init__(ExportRequest("visible", visible=text), path, parent)
 
 
 class LiveLogcatStream(QObject):
@@ -677,6 +680,8 @@ class LiveLogcatStream(QObject):
 
         if not self._can_export():
             return
+        # 文件选择期间仍会收到采集批次，先冻结匹配行，避免旧记录被挤出缓存。
+        lines = self.visible_lines()
         save_dir = AppSettings.instance().save_directory
         source = "ios_syslog" if self._frame.ios_udid is not None else "logcat"
         name = f"{source}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
@@ -688,8 +693,7 @@ class LiveLogcatStream(QObject):
         )
         if not fp or not self._can_export():
             return
-        text = "\n".join(self.visible_lines())
-        self.launch_export(LogcatExportWorker(text, fp, self._frame), fp)
+        self.launch_export(LogcatExportWorker(lines, fp, self._frame), fp)
 
     def launch_export(self, worker, fp: str) -> None:
         """所有文件写入共用单任务准入、线程回收和应用关闭屏障。"""

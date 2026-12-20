@@ -4,11 +4,22 @@ import pytest
 from PySide6.QtCore import QPoint, QRectF
 from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QHBoxLayout, QWidget
-from qfluentwidgets import FluentIcon, PrimaryPushButton, PushButton, SettingCard
+from qfluentwidgets import (
+    FluentIcon,
+    LineEdit,
+    PrimaryPushButton,
+    PushButton,
+    SearchLineEdit,
+    SettingCard,
+)
 
 from gui.features.about import AboutPanel
 from gui.styles import BaseStyles
-from gui.styles.fluent import configure_button, refresh_fluent_widget_style
+from gui.styles.fluent import (
+    configure_button,
+    configure_fluent_control,
+    refresh_fluent_widget_style,
+)
 
 pytestmark = pytest.mark.ui
 
@@ -40,6 +51,35 @@ def samples(app, host, button):
     return colors
 
 
+@pytest.mark.parametrize("control", [PushButton, LineEdit, SearchLineEdit])
+def test_light_neutral_control_fill_survives_theme_round_trip(qt_application, control):
+    """只取控件留白，验证明暗切换后普通按钮和输入框的实际底色。"""
+    host = QWidget()
+    widget = control(host)
+    if control is PushButton:
+        configure_button(widget, text="查看", tooltip="查看内容")
+        token = "BUTTON_BG"
+    else:
+        configure_fluent_control(widget)
+        token = "INPUT_BG"
+    widget.setFixedSize(240, 44)
+    try:
+        for theme in ("Light", "Dark", "Light"):
+            BaseStyles.switch_theme(theme)
+            refresh_fluent_widget_style(widget)
+            rendered = widget.grab().toImage()
+            x = round(18 * rendered.devicePixelRatio())
+            pixel = rendered.pixelColor(x, rendered.height() // 2)
+            expected = QColor(BaseStyles.color_for("Light", token))
+            if theme == "Light":
+                assert pixel == expected
+            else:
+                assert pixel.lightness() < expected.lightness()
+    finally:
+        host.close()
+        host.deleteLater()
+
+
 @pytest.mark.parametrize("theme", ["Light", "Dark"])
 @pytest.mark.parametrize("danger", [False, True])
 def test_disabled_button_material_tracks_host_and_restores_plain_mode(
@@ -63,6 +103,11 @@ def test_disabled_button_material_tracks_host_and_restores_plain_mode(
         assert samples(qt_application, host, button) == original
         host.mica = True
         assert samples(qt_application, host, button)[0] != original[0]
+        # 主窗口只在标题栏和导航显示材质，正文中的禁用按钮应与普通底板一致。
+        host.mica_chrome_only = True
+        assert samples(qt_application, host, button) == original
+        host.mica_chrome_only = False
+        assert samples(qt_application, host, button) == colors
         plain = MaterialHost()
         plain_layout = QHBoxLayout(plain)
         plain_layout.addWidget(button)

@@ -78,16 +78,22 @@ def test_developer_helper_uses_stdin_and_does_not_guess_on_home_screen(monkeypat
     wda.assert_not_called()
 
 
-def test_existing_wda_only_reads_and_maps_verified_bundle(monkeypatch):
+@pytest.mark.parametrize("raw, identity", [
+    (DEVICE, DEVICE),
+    ("A" * 8 + "-" + "B" * 16, "a" * 8 + "b" * 16),
+])
+def test_existing_wda_only_reads_and_maps_verified_bundle(monkeypatch, raw, identity):
     monkeypatch.setattr(ios_apps, "developer_worker_command", lambda: None)
     request = Mock(return_value={"value": {"bundleId": APP.bundle_id, "name": "显示名不同"}})
     monkeypatch.setattr(ios_apps, "wda_request", request)
-    monkeypatch.setattr(ios_apps, "list_ios_apps", lambda udid, cancelled: (APP,))
-    assert ios_apps.current_ios_app(DEVICE) == APP
-    assert request.call_args.args[:4] == (DEVICE, "GET", "/wda/activeAppInfo", None)
+    catalog = Mock(return_value=(APP,))
+    monkeypatch.setattr(ios_apps, "list_ios_apps", catalog)
+    assert ios_apps.current_ios_app(raw) == APP
+    assert request.call_args.args[:4] == (identity, "GET", "/wda/activeAppInfo", None)
+    assert catalog.call_args.args[0] == raw
     request.return_value = {"value": {"bundleId": "com.apple.springboard"}}
     with pytest.raises(ios_apps.IOSAppQueryError, match="no_foreground"):
-        ios_apps.current_ios_app(DEVICE)
+        ios_apps.current_ios_app(raw)
     request.return_value = {"value": {"bundleId": "com.example.other"}}
     with pytest.raises(ios_apps.IOSAppQueryError, match="frontmost_unavailable"):
-        ios_apps.current_ios_app(DEVICE)
+        ios_apps.current_ios_app(raw)

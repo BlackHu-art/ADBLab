@@ -44,6 +44,12 @@ def test_theme_text_tokens_keep_readable_contrast():
     light = THEMES["Light"]
     dark = THEMES["Dark"]
 
+    for surface in ("WINDOW_BG", "CONTENT_BG", "PANEL_BG", "BUTTON_BG", "BUTTON_PRESSED"):
+        for token in ("TEXT_PRIMARY", "TEXT_SECONDARY"):
+            assert _contrast_ratio(light[token], light[surface]) >= 4.5
+        assert _contrast_ratio(light["BORDER_FOCUS"], light[surface]) >= 3
+    assert _contrast_ratio(light["SELECTION_TEXT"], light["SELECTION_BG"]) >= 4.5
+    assert _contrast_ratio(light["TEXT_PLACEHOLDER"], light["INPUT_BG_HOVER"]) >= 4.5
     for token in (
         "LOG_TEXT_COLOR", "LOG_DEBUG", "LOG_INFO", "LOG_SUCCESS", "LOG_WARNING",
         "LOG_ERROR", "LOG_CRITICAL", "LOG_TIMESTAMP",

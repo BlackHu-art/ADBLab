@@ -21,9 +21,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from qfluentwidgets import (
+    LineEdit,
     PrimaryPushButton,
     PushButton,
     RoundMenu,
+    SearchLineEdit,
     SmoothMode,
     ToolButton,
     setCustomStyleSheet,
@@ -280,9 +282,20 @@ def apply_focus_indicator(
         focus_selector += '[adblabKeyboardFocus="true"]'
         # 预留相同边宽，鼠标与键盘切换不能改变文字位置或挤动相邻按钮。
         base = f"{name} {{ border: 2px solid transparent; border-radius: {radius}px; }}"
+    light_fill = ""
+    if type(widget) in (LineEdit, SearchLineEdit):
+        # 只调整普通输入框的静止和悬停底色。编辑焦点及只读状态沿用 Fluent。
+        field = f"{name}:enabled:!focus:!read-only"
+        normal = ThemeMixin.color_for("Light", "INPUT_BG")
+        hover = ThemeMixin.color_for("Light", "INPUT_BG_HOVER")
+        light_fill = (
+            f"{field} {{ background-color: {normal}; }}"
+            f"{field}:hover {{ background-color: {hover}; }}"
+        )
     setCustomStyleSheet(
         widget,
-        base + f"{focus_selector}:focus {{ border: 2px solid {light}; border-radius: {radius}px; }}"
+        light_fill + base
+        + f"{focus_selector}:focus {{ border: 2px solid {light}; border-radius: {radius}px; }}"
         + str(widget.property("adblabFontQss") or "")
         + str(widget.property("adblabContentQss") or ""),
         base + f"{focus_selector}:focus {{ border: 2px solid {dark}; border-radius: {radius}px; }}"
@@ -325,6 +338,17 @@ def _apply_button_custom_style(button: QAbstractButton, *, danger: bool) -> None
     font_rule = str(button.property("adblabFontQss") or "")
 
     def finish(style: str, theme: str) -> str:
+        if theme == "Light" and type(button) is PushButton and not danger:
+            # 不覆盖主操作、危险操作或带选中态的按钮，也不改变键盘焦点描边。
+            neutral = f"{selector}:enabled:!checked"
+            normal = ThemeMixin.color_for(theme, "BUTTON_BG")
+            hover = ThemeMixin.color_for(theme, "BUTTON_HOVER")
+            pressed = ThemeMixin.color_for(theme, "BUTTON_PRESSED")
+            style += (
+                f"{neutral} {{ background-color: {normal}; }}"
+                f"{neutral}:hover {{ background-color: {hover}; }}"
+                f"{neutral}:pressed {{ background-color: {pressed}; }}"
+            )
         if is_mica_active(button) and (isinstance(button, PrimaryPushButton) or danger):
             dark = theme == "Dark"
             background = "rgba(255, 255, 255, 0.0419)" if dark else "rgba(249, 249, 249, 0.3)"

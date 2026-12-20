@@ -4,16 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEvent, QPoint, QPointF, QSize, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPalette, QPen
+from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QWidget
-from qfluentwidgets import (
-    FluentStyleSheet,
-    FluentWindow,
-    NavigationDisplayMode,
-    setCustomStyleSheet,
-)
-from qfluentwidgets.window.stacked_widget import StackedWidget
+from qfluentwidgets import FluentWindow, NavigationDisplayMode
 
 from core.exec import CommandResult, CommandRunner
 from core.settings_manager import AppSettings
@@ -41,15 +35,9 @@ def _navigation_background_pixel(frame, panel_point=None):
 @pytest.mark.parametrize("theme_name", ["Light", "Dark"])
 @pytest.mark.parametrize("mica", [False, True])
 def test_navigation_menu_keeps_readable_theme_surface_without_duplicate_acrylic(
-    qt_application, monkeypatch, theme_probe_frame, without_cocoa_glass, theme_name, mica,
+    qt_application, monkeypatch, theme_probe_frame, controlled_mica_backend, theme_name, mica,
 ):
     """常驻侧栏沿用外框材质，云母和主题切换都不能重开截图模糊。"""
-    # 仅替换原生 DWM 边界，让离屏及不支持 Mica 的平台也能检查两种 Qt 材质状态。
-    def set_native_mica(window, enabled):
-        window._isMicaEnabled = enabled
-        window.setBackgroundColor(window._normalBackgroundColor())
-
-    monkeypatch.setattr(FluentWindow, "setMicaEffectEnabled", set_native_mica)
     monkeypatch.setattr(
         "gui.widgets.adb_client_card.AdbClientSettingCard.start_detection", lambda _self: None,
     )
@@ -409,39 +397,16 @@ def theme_probe_frame(qt_application, monkeypatch):
 
     yield build
     for frame in frames:
+        # 探针绕过正常关窗协调，须等懒加载页面的目录线程等资源全部释放。
+        hosts = tuple(frame._workspace_feature_hosts.values())
+        for host in hosts:
+            host.shutdown()
+        wait_until(qt_application, lambda: all(not host.registry.keys() for host in hosts))
         frame._unbind_window_screen()
         frame._close_ready = True
         frame.close()
         frame.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-
-
-def _native_content_image(background, *, surface_color=None):
-    """复用原生边框绘制；可指定设计表面颜色，不复制项目圆角遮罩。"""
-    root = QWidget()
-    root.resize(80, 80)
-    palette = root.palette()
-    palette.setColor(QPalette.ColorRole.Window, background)
-    root.setPalette(palette)
-    root.setAutoFillBackground(True)
-    stack = StackedWidget(root)
-    stack.setGeometry(root.rect())
-    FluentStyleSheet.FLUENT_WINDOW.apply(stack)
-    if surface_color is not None:
-        style = f"StackedWidget {{ background-color: {surface_color}; }}"
-        setCustomStyleSheet(stack, style, style)
-    root.show()
-    QApplication.processEvents()
-    image = root.grab().toImage()
-    root.close()
-    root.deleteLater()
-    return image
-
-
-def _native_content_color(background):
-    image = _native_content_image(background)
-    scale = image.devicePixelRatio()
-    return image.pixelColor(round(20 * scale), round(3 * scale))
 
 
 def _mica_content_color(background, theme_name):
@@ -454,14 +419,13 @@ def _mica_content_color(background, theme_name):
     return image.pixelColor(0, 0)
 
 
-def _expected_content_color(frame):
-    if frame.isMicaEffectEnabled():
-        return _mica_content_color(frame.backgroundColor, BaseStyles.resolved_theme())
+def _expected_content_color(_frame):
+    """主窗两种原生材质都只作用于外壳，正文不应混入任何桌面色。"""
     return QColor(BaseStyles.color("CONTENT_BG"))
 
 
 @pytest.mark.parametrize(("theme_name", "shell", "content"), [
-    ("Light", "#F6F6F6", "#FFFFFF"), ("Dark", "#141414", "#181818"),
+    ("Light", "#EAEDF1", "#F3F5F8"), ("Dark", "#141414", "#181818"),
 ])
 def test_solid_window_and_content_use_neutral_theme(theme_probe_frame, theme_name, shell, content):
     frame = theme_probe_frame(theme_name, False)
@@ -527,35 +491,42 @@ def test_cocoa_frosted_chrome_preference_only_affects_the_window_shell(
 
 
 def _assert_stack_gap_matches_surface(frame, context):
-    """整窗合成取顶部空白行，避开文字、控件和圆角的抗锯齿。"""
+    """整窗合成取材质空白区，避开横幅、控件和圆角的抗锯齿。"""
     image = frame.grab().toImage()
     scale = image.devicePixelRatio()
     expected = _expected_content_color(frame)
+    page = frame.stackedWidget.currentWidget()
     for fraction in (0.25, 0.5, 0.75):
-        point = frame.stackedWidget.mapTo(
-            frame, QPoint(round(frame.stackedWidget.width() * fraction), 2)
-        )
+        if page is frame._settings_page:
+            # 设置页顶部现在有渐变横幅，改取横幅下方左侧的内容边距。
+            top = page.banner._builtin_height()
+            viewport = page.viewport()
+            assert top < viewport.height()
+            gap = QPoint(2, round(top + (viewport.height() - top) * fraction))
+            assert page.widget().childAt(page.widget().mapFrom(viewport, gap)) is None
+            point = viewport.mapTo(frame, gap)
+        else:
+            point = frame.stackedWidget.mapTo(
+                frame, QPoint(round(frame.stackedWidget.width() * fraction), 2)
+            )
         actual = image.pixelColor(round(point.x() * scale), round(point.y() * scale))
         assert actual == expected, (context, point, actual.name(), actual.alpha(), expected.name())
 
 
 @pytest.mark.parametrize("theme_name", ["Light", "Dark"])
 def test_mica_toggle_reveals_backdrop_and_restores_opaque_surfaces(
-    monkeypatch, theme_probe_frame, without_cocoa_glass, theme_name,
+    theme_probe_frame, controlled_mica_backend, theme_name,
 ):
-    """用可控根背景代替 DWM，验证材质没有被 Qt 的页面与导航实色遮挡。"""
+    """用可控根背景代替 DWM，验证系统材质只影响标题和导航。"""
     frame = theme_probe_frame(theme_name, False)
-
-    def set_native_mica(window, enabled):
-        window._isMicaEnabled = enabled
-        window.setBackgroundColor(window._normalBackgroundColor())
-
-    monkeypatch.setattr(FluentWindow, "setMicaEffectEnabled", set_native_mica)
     frame._on_nav_requested("tasks")
     animation = frame._page_transition.animation
     animation.setCurrentTime(animation.duration())
     backdrop = QColor("#315879")
     frame.setMicaEffectEnabled(True)
+    tint = QColor(BaseStyles.color("CONTENT_BG"))
+    tint.setAlphaF(0.65)
+    assert frame.backgroundColor == tint
     frame.setBackgroundColor(backdrop)
 
     assert frame.isMicaEffectEnabled()
@@ -571,7 +542,7 @@ def test_mica_toggle_reveals_backdrop_and_restores_opaque_surfaces(
     content_color = image.pixelColor(round(point.x() * scale), round(point.y() * scale))
     assert content_color != QColor(BaseStyles.color("WINDOW_BG"))
     assert content_color != backdrop
-    assert content_color.blue() > content_color.red()
+    assert content_color == QColor(BaseStyles.color("CONTENT_BG"))
 
     frame.setMicaEffectEnabled(False)
     assert not frame.isMicaEffectEnabled()
@@ -590,13 +561,15 @@ def controlled_mica_backend(monkeypatch, without_cocoa_glass):
         window.setBackgroundColor(window._normalBackgroundColor())
 
     monkeypatch.setattr(FluentWindow, "setMicaEffectEnabled", set_native_mica)
+    monkeypatch.setattr(window_effects, "sync_mica_backdrop", lambda *_args: True)
 
 
-def test_light_mica_limits_white_tint_and_keeps_text_readable_for_different_backdrops(
-    qt_application, monkeypatch, theme_probe_frame, controlled_mica_backend,
+@pytest.mark.parametrize("theme", ["Light", "Dark"])
+def test_mica_keeps_content_neutral_and_readable_for_different_backdrops(
+    qt_application, monkeypatch, theme_probe_frame, controlled_mica_backend, theme,
 ):
-    """浅色云母只覆盖一层低白色染色，保留冷暖底色并验证正文及次要文字对比度。"""
-    frame = theme_probe_frame("Light", True)
+    """改变云母底色时正文保持与 macOS 一致，主要文字和次要文字都有足够对比度。"""
+    frame = theme_probe_frame(theme, True)
     assert frame.isMicaEffectEnabled()
     frame._on_nav_requested("tasks")
     animation = frame._page_transition.animation
@@ -610,8 +583,8 @@ def test_light_mica_limits_white_tint_and_keeps_text_readable_for_different_back
         rendered = frame.grab().toImage()
         scale = rendered.devicePixelRatio()
         sample = rendered.pixelColor(round(point.x() * scale), round(point.y() * scale))
-        assert sample == _mica_content_color(source, "Light")
-        assert sample.lightnessF() < _native_content_color(source).lightnessF()
+        assert sample == QColor("#F3F5F8" if theme == "Light" else "#181818")
+        assert sample.alpha() == 255
         assert _navigation_background_pixel(frame) == source
         for token in ("TEXT_PRIMARY", "TEXT_SECONDARY"):
             assert _contrast_ratio(BaseStyles.color(token), sample.name()) >= 4.5
@@ -793,10 +766,7 @@ def test_shared_content_keeps_round_corner_when_material_changes(
 
         for x, y in ((0, 0), (surface.width() - 1, 0), (0, surface.height() - 1)):
             assert sample(image, x, y) == backdrop
-        # 关闭云母后是固定不透明内容层，不能继续与透明原生层在蓝色底上的合成色比较。
-        fill = _mica_content_color(backdrop, theme_name) if enabled else QColor(
-            BaseStyles.color("CONTENT_BG")
-        )
+        fill = QColor(BaseStyles.color("CONTENT_BG"))
         edge = QImage(round(32 * scale), round(32 * scale), QImage.Format.Format_RGB32)
         edge.setDevicePixelRatio(scale)
         edge.fill(fill)
@@ -850,6 +820,37 @@ def test_home_corner_mask_is_stable_across_mica_changes_and_navigation(
                 home.verticalScrollBar().setValue(scroll)
                 qt_application.processEvents()
                 assert viewport.mask() == mask
+
+
+def test_windows_maximized_caption_buttons_reach_the_screen_edge(
+    qt_application, theme_probe_frame,
+):
+    """普通窗口按键居中，最大化后鼠标移到右上角仍能关闭。"""
+    if qt_application.platformName() != "windows":
+        pytest.skip("需要 Windows 原生标题栏按键")
+    frame = theme_probe_frame("Light", False)
+    bar = frame.titleBar
+    frame.showMaximized()
+    wait_until(qt_application, lambda: frame.isMaximized() and bar.closeBtn.y() == 0)
+    assert bar.childAt(bar.rect().topRight()) is bar.closeBtn
+    frame.showNormal()
+    wait_until(qt_application, lambda: (
+        not frame.isMaximized()
+        and abs(bar.closeBtn.geometry().center().y() - bar.rect().center().y()) <= 1
+    ))
+
+
+@pytest.mark.parametrize("supported", [True, False])
+def test_window_border_uses_theme_color_only_when_supported(monkeypatch, supported):
+    """主题色按 Windows COLORREF 排列，旧系统不接收边框请求。"""
+    requests = []
+    monkeypatch.setattr(window_effects, "is_mica_supported", lambda: supported)
+    monkeypatch.setattr(
+        window_effects, "set_dwm_attribute",
+        lambda *args: requests.append(args) or True,
+    )
+    assert window_effects.sync_window_border(123, QColor("#123456")) is supported
+    assert requests == ([(123, 34, 0x563412)] if supported else [])
 
 
 @pytest.mark.parametrize("build, attribute, off_value", [(22000, 1029, 0), (26200, 38, 1)])
@@ -1067,4 +1068,6 @@ def test_menu_collapse_style_reset_frame_preserves_current_material(
     assert _navigation_background_pixel(frame) == expected
 
 
-pytestmark = pytest.mark.usefixtures("isolated_settings_client_detection")
+pytestmark = pytest.mark.usefixtures(
+    "isolated_settings_client_detection", "isolate_layout_directory_transactions",
+)

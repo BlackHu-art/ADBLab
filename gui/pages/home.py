@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
@@ -33,6 +34,7 @@ from gui.widgets.home_banner import (
     GALLERY_CARD_ICON_SIZE,
     GALLERY_CARD_MIN_HEIGHT,
     GALLERY_CARD_SPACING,
+    LIGHT_BANNER_OPACITY,
     BannerScrollArea,
     HomeBanner,
 )
@@ -69,6 +71,11 @@ class ActionCard(MaterialCard):
         content_label = CaptionLabel(content, self)
         self.title_label = title_label
         self.content_label = content_label
+        # 深色横幅上保留明亮说明文字，浅色卡片用次级文字区分标题和说明。
+        content_label.setTextColor(
+            QColor(BaseStyles.color_for("Light", "TEXT_SECONDARY")),
+            QColor(BaseStyles.color_for("Dark", "TEXT_PRIMARY")),
+        )
         title_label.setWordWrap(True)
         content_label.setWordWrap(True)
         for label in (title_label, content_label):
@@ -94,7 +101,7 @@ class ActionCard(MaterialCard):
         """快捷卡片跟随界面字体，并重新测量标题与说明的换行高度。"""
 
         apply_label_role(self.title_label, FontRole.UI, bold=True)
-        apply_label_role(self.content_label, FontRole.UI_SMALL)
+        apply_font_role(self.content_label, FontRole.UI_SMALL)
         self.updateGeometry()
 
     def set_preferred_width(self, width: int) -> None:
@@ -457,7 +464,7 @@ class HomePage(BannerScrollArea):
             ),
         ):
             self.tool_cards[key] = tools.add_card(icon, title, content, callback)
-        self.banner = HomeBanner(tools, view)
+        self.banner = HomeBanner(tools, view, light_image_opacity=LIGHT_BANNER_OPACITY)
         layout.addWidget(self.banner)
         layout.addWidget(context_host)
 

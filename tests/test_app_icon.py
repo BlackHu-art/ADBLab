@@ -79,10 +79,12 @@ def test_gui_entry_supplies_large_application_icon(qt_application, monkeypatch):
     with pytest.raises(IconAssigned):
         main._run_gui_session(SimpleNamespace(record=lambda *_args, **_kwargs: None))
 
-    pixmap = icons[0].pixmap(QSize(512, 512))
-    assert pixmap.size() == QSize(512, 512)
     expected = QIcon(resource_path("resources/app-icons/sunset.png"))
-    assert pixmap.toImage() == expected.pixmap(QSize(512, 512)).toImage()
+    for dpr in (1.0, 2.0):
+        pixmap = icons[0].pixmap(QSize(512, 512), dpr)
+        assert pixmap.size() == QSize(512, 512) * dpr
+        assert pixmap.devicePixelRatio() == dpr
+        assert pixmap.toImage() == expected.pixmap(QSize(512, 512), dpr).toImage()
 
 
 @pytest.mark.ui
@@ -102,7 +104,10 @@ def test_mainframe_supplies_large_window_icon(qt_application):
     with pytest.raises(IconAssigned):
         MainFrame._setup_window(window)
 
-    assert window.windowIcon().pixmap(QSize(512, 512)).size() == QSize(512, 512)
+    for dpr in (1.0, 2.0):
+        pixmap = window.windowIcon().pixmap(QSize(512, 512), dpr)
+        assert pixmap.size() == QSize(512, 512) * dpr
+        assert pixmap.devicePixelRatio() == dpr
 
 
 @pytest.mark.ui
@@ -153,10 +158,11 @@ def test_source_window_minimizes_with_current_preview_and_application_badge(
 
     import AppKit
     import objc
-    from PySide6.QtGui import QImage
+    from PySide6.QtGui import QColor, QImage
+    from PySide6.QtTest import QTest
 
     from tests.test_main_window_layout import build_main_frame
-    from tests.ui_geometry_helpers import wait_until
+    from tests.ui_geometry_helpers import activate_test_window, wait_until
 
     monkeypatch.setattr("gui.main_frame.MainFrame._start_startup_services", lambda _self: None)
     frame = build_main_frame()
@@ -169,11 +175,19 @@ def test_source_window_minimizes_with_current_preview_and_application_badge(
     tile = native.dockTile()
     try:
         for background in ("red", "green"):
+            activate_test_window(frame)
+            assert QTest.qWaitForWindowExposed(frame)
             cover.setStyleSheet(f"#dockPreviewMarker {{ background: {background}; }}")
+            cover.setGeometry(frame.rect())
             cover.raise_()
-            qt_application.processEvents()
+            # 原生恢复和 Qt 曝光不同步；先验证当前内容已经绘制再触发下一次最小化。
+            def marker_visible():
+                image = frame.grab().toImage()
+                return image.pixelColor(image.rect().center()) == QColor(background)
+
+            wait_until(qt_application, marker_visible)
             frame.showMinimized()
-            wait_until(qt_application, native.isMiniaturized)
+            wait_until(qt_application, lambda: native.isMiniaturized() and not native.isVisible())
             view = tile.contentView()
             assert view is not None
             assert not tile.showsApplicationBadge()
@@ -186,7 +200,7 @@ def test_source_window_minimizes_with_current_preview_and_application_badge(
             corner = (preview.pixelColor(x, y) for y in range(24, 48) for x in range(24, 48))
             assert any(color.alpha() > 128 and color.blue() > color.red() + 40 for color in corner)
             frame.showNormal()
-            wait_until(qt_application, lambda: not native.isMiniaturized())
+            wait_until(qt_application, lambda: native.isVisible() and not native.isMiniaturized())
             assert tile.contentView() is None
             assert tile.showsApplicationBadge()
     finally:

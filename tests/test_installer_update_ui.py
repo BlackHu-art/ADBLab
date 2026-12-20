@@ -582,7 +582,8 @@ def test_install_confirmation_respects_large_text_and_parent_bounds(qt_applicati
     from PySide6.QtGui import QFont
     from PySide6.QtWidgets import QWidget
 
-    from gui.main_frame import MainFrame, MessageBox
+    from gui.dialogs.fluent_dialog import MessageBox
+    from gui.main_frame import MainFrame
     from gui.styles import BaseStyles
 
     parent = QWidget()
@@ -597,7 +598,7 @@ def test_install_confirmation_respects_large_text_and_parent_bounds(qt_applicati
 
     def inspect_dialog(dialog):
         dialog.show()
-        qt_application.processEvents()
+        wait_until(qt_application, dialog.cancelButton.hasFocus)
         observations.append((
             dialog.contentLabel.font().pointSizeF(),
             dialog.widget.width(),
