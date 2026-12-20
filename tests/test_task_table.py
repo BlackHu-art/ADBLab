@@ -1,11 +1,11 @@
-"""任务表共享列宽、行内详情和响应式布局的可观察契约。"""
+"""时间线卡片排版、行内详情和响应式布局的可观察契约。"""
 
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import QWidget
 
 from core.settings_manager import DEFAULTS, AppSettings
@@ -26,7 +26,7 @@ def _records():
 
 @pytest.mark.parametrize("theme", ["Light", "Dark"])
 @pytest.mark.parametrize("width", [300, 540, 1000])
-def test_headers_and_record_columns_align_and_fit(qt_application, width, theme):
+def test_card_fields_do_not_overlap_and_fit(qt_application, width, theme):
     BaseStyles.switch_theme(theme)
     table = TaskTable()
     table.set_rows(_records())
@@ -36,15 +36,74 @@ def test_headers_and_record_columns_align_and_fit(qt_application, width, theme):
     try:
         view = table.view
         for row in table.rows.values():
-            for header, cell in zip(table.header_cells, row.cells):
-                assert cell.isVisibleTo(table)
-                assert cell.mapTo(table, QPoint()).x() == header.mapTo(table, QPoint()).x()
-                assert cell.width() == header.width()
-            title_y = row.title.mapTo(table, row.title.rect().center()).y()
-            status_y = row.status.mapTo(table, row.status.rect().center()).y()
-            assert abs(title_y - status_y) <= 2
-        if width == 300:
-            assert view.horizontalScrollBar().maximum() > 0
+            widgets = (row.title, row.target, row.status, row.time, row.scope)
+            for index, widget in enumerate(widgets):
+                assert widget.isVisibleTo(table)
+                assert row.header.rect().contains(widget.geometry())
+                for other in widgets[:index]:
+                    assert not widget.geometry().intersects(other.geometry())
+            if width >= 540:
+                assert row.time.x() > row.title.geometry().right()
+                midline = row.title.geometry().center().y()
+                assert abs(row.time.geometry().center().y() - midline) <= 1
+        assert view.horizontalScrollBar().maximum() == 0
+    finally:
+        table.close()
+
+
+@pytest.mark.parametrize("theme", ["Light", "Dark"])
+@pytest.mark.parametrize("size", [11, 13, 16, 22])
+@pytest.mark.parametrize("reset_margins", [False, True])
+def test_refresh_status_keeps_its_icon_gap_and_legible_weight(
+    qt_application, monkeypatch, theme, size, reset_margins,
+):
+    """样式重设控件边距后，图标和文字仍应有各自的绘制区域。"""
+    values = dict(DEFAULTS, ui_font_size=size, font_family="")
+    monkeypatch.setattr(
+        AppSettings, "instance", classmethod(lambda _cls: SimpleNamespace(get=values.get)),
+    )
+    BaseStyles.reload_from_settings()
+    table = TaskTable()
+    table.set_rows((TaskRowData(
+        "refresh", "刷新设备", "设备列表", "本机", "成功", "success", "13:53:44", "",
+        day="今天",
+    ),))
+    table.resize(778, 340)
+    table.show()
+    try:
+        BaseStyles.switch_theme(theme)
+        qt_application.processEvents()
+        row = table.rows["refresh"]
+        status = row.status
+        if reset_margins:
+            status.setContentsMargins(0, 0, 0, 0)
+            table.resize(740, 340)
+            qt_application.processEvents()
+        assert status.text() == "成功"
+        image = status.grab().toImage()
+        scale = image.devicePixelRatio()
+        ink = status.palette().color(status.foregroundRole())
+        # 低倍率下 1px 的线条没有纯色像素，从背景到前景的实际差值识别抗锯齿覆盖。
+        background = image.pixelColor(0, 0)
+
+        def distance(color):
+            return sum(abs(a - b) for a, b in zip(color.getRgb(), background.getRgb()))
+
+        threshold = distance(ink) * 0.4
+        columns = [
+            x / scale for x in range(image.width())
+            if any(distance(image.pixelColor(x, y)) > threshold for y in range(image.height()))
+        ]
+        icon = [x for x in columns if x < 16]
+        text = [x for x in columns if x >= 16]
+        assert icon and text
+        assert 5 <= min(text) - max(icon) <= 11
+        assert ink == QColor("#70d8bc" if theme == "Dark" else "#12705d")
+        assert row.title.font().weight() <= QFont.Weight.DemiBold
+        assert row.target.font().weight() < status.font().weight() < row.title.font().weight()
+        assert abs(status.geometry().center().y() - row.header.rect().center().y()) <= 1
+        assert abs(row.title.geometry().center().y() - row.time.geometry().center().y()) <= 1
+        assert row.target.y() >= row.title.geometry().bottom()
     finally:
         table.close()
 
@@ -65,6 +124,8 @@ def test_refresh_reuses_rows_and_inline_detail_stays_below_its_task(qt_applicati
         assert table.rows["first"] is first
         assert table.isAncestorOf(detail)
         assert detail.isVisibleTo(table)
+        assert first.header.mapTo(first, QPoint()).x() >= 30
+        assert detail.mapTo(first, QPoint()).x() == first.target.mapTo(first, QPoint()).x()
         assert (
             detail.mapTo(table.view.viewport(), QPoint()).y()
             >= first.header.mapTo(table.view.viewport(), first.header.rect().bottomLeft()).y()
@@ -104,10 +165,10 @@ def test_font_round_trip_reelides_capped_target_without_replacing_row(
             BaseStyles.reload_from_settings()
             qt_application.processEvents()
             assert table.rows[record.key] is row
-            assert row.target.width() == 180
+            assert row.target.width() > table.width() // 2
             for widget, full_text, padding in (
-                (row.title, record.title, 16),
-                (row.target, record.target, 0),
+                (row.title, record.title, 6),
+                (row.target, f"{record.target} · {record.kind}", 0),
             ):
                 expected = widget.fontMetrics().elidedText(
                     full_text,
@@ -137,9 +198,9 @@ def test_font_width_change_reelides_text_without_a_resize(qt_application, column
         qt_application.processEvents()
         assert control.size() == before
         expected = control.fontMetrics().elidedText(
-            getattr(record, column),
+            control.toolTip(),
             Qt.TextElideMode.ElideRight,
-            max(0, control.contentsRect().width() - (16 if column == "title" else 0)),
+            max(0, control.contentsRect().width() - (6 if column == "title" else 0)),
         )
         assert control.text() == expected
     finally:

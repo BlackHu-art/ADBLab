@@ -1,4 +1,4 @@
-"""任务类型筛选沿真实操作目录分类，不遗漏正在执行的 Monkey 操作。"""
+"""任务类型搜索沿真实操作目录分类，不遗漏正在执行的 Monkey 操作。"""
 
 import pytest
 
@@ -23,7 +23,7 @@ pytestmark = pytest.mark.ui
     ids=["monkey-start", "monkey-batch", "monkey-stop", "monkey-stop-batch",
          "shell-query", "package-query", "unknown-extension"],
 )
-def test_catalog_action_remains_visible_under_its_task_type_filter(
+def test_catalog_action_remains_visible_under_its_task_type_search(
     qt_application, spec, kind, label,
 ):
     page = TaskCenterPage()
@@ -33,7 +33,7 @@ def test_catalog_action_remains_visible_under_its_task_type_filter(
         qt_application.processEvents()
         assert page.table.rows["action:request"].isVisibleTo(page)
 
-        page.kind_combo.setCurrentIndex(page.kind_combo.findData(kind))
+        page.search_edit.setText(label)
         qt_application.processEvents()
 
         assert set(page.table.rows) == {"action:request"}
@@ -42,8 +42,10 @@ def test_catalog_action_remains_visible_under_its_task_type_filter(
         assert row.data.kind == label
         assert row.data.state == "运行中"
 
+        page.search_edit.setText(kind)
+        assert set(page.table.rows) == {"action:request"}
         excluded_kind = "shell" if kind != "shell" else "monkey"
-        page.kind_combo.setCurrentIndex(page.kind_combo.findData(excluded_kind))
+        page.search_edit.setText(excluded_kind)
         assert not page.table.rows
         assert page.empty_label.isVisibleTo(page)
     finally:

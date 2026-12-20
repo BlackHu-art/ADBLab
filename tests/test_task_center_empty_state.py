@@ -51,12 +51,13 @@ def test_title_and_empty_state_follow_workspace_geometry(
     page.resize(width, 650)
     page.show()
     try:
-        wait_for_stable_geometry(qt_application, (page, page.filters, page.empty_state))
+        wait_for_stable_geometry(qt_application, (page, page.page_header, page.empty_state))
         assert page.title_label.isVisibleTo(page)
         assert page.title_label.text() == tr("任务中心")
         assert page.title_label.font() == reference.page_title.font()
-        assert page.title_label.mapTo(page, QPoint()) == QPoint(32, 12)
-        assert page.filters.mapTo(page._scroll.viewport(), QPoint()) == QPoint(32, 8)
+        assert page.title_label.mapTo(page, QPoint()) == QPoint(20, 8)
+        assert page.empty_state.mapTo(page._scroll.viewport(), QPoint()) == QPoint(20, 8)
+        assert page.page_header.rect().contains(page.search_edit.geometry())
         assert_text_fits(page.title_label)
         assert page.empty_state.isVisibleTo(page)
         assert page.empty_title.text() == tr("暂无任务")
@@ -100,7 +101,6 @@ def test_no_matches_can_clear_all_filters_without_changing_tasks(qt_application)
         assert len(keys) == 2
         assert page.empty_state.isHidden()
         page.search_edit.setText("no-such-task")
-        page.kind_combo.setCurrentIndex(page.kind_combo.findData("file"))
         qt_application.processEvents()
         assert page.empty_title.text() == tr("没有匹配的任务")
         assert page.empty_state.isVisibleTo(page)
@@ -108,7 +108,7 @@ def test_no_matches_can_clear_all_filters_without_changing_tasks(qt_application)
         assert page.clear_filters_button.isVisibleTo(page)
         QTest.mouseClick(page.clear_filters_button, Qt.MouseButton.LeftButton)
         assert page.search_edit.text() == ""
-        assert page.kind_combo.currentData() == ""
+        assert not hasattr(page, "kind_combo")
         assert set(page.table.rows) == keys
         assert page.table.isVisibleTo(page)
         assert page.empty_state.isHidden()
@@ -120,11 +120,11 @@ def test_no_matches_can_clear_all_filters_without_changing_tasks(qt_application)
 
 
 @pytest.mark.parametrize("language,title,description,clear", [
-    ("zh_CN", "暂无任务", "执行操作或完成测试后，任务进度与结果会显示在这里。", "清除筛选"),
-    ("zh_HK", "暫無任務", "執行操作或完成測試後，任務進度與結果會顯示在這裡。", "清除篩選"),
+    ("zh_CN", "暂无任务", "执行操作或完成测试后，任务进度与结果会显示在这里。", "清除搜索"),
+    ("zh_HK", "暫無任務", "執行操作或完成測試後，任務進度與結果會顯示在這裡。", "清除搜尋"),
     (
         "en_US", "No tasks yet",
-        "Run an action or finish a test to see its progress and results here.", "Clear filters",
+        "Run an action or finish a test to see its progress and results here.", "Clear search",
     ),
 ])
 def test_empty_state_uses_bundled_translations(

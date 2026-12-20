@@ -288,6 +288,7 @@ _UI_TEST_FILES = frozenset(
         "test_task_filter_sizing.py",
         "test_task_inline_readers.py",
         "test_task_table.py",
+        "test_task_timeline.py",
         "test_task_detail_drawer.py",
         "test_task_feedback.py",
         "test_task_feedback_review.py",

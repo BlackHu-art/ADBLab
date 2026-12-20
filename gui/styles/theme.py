@@ -33,6 +33,13 @@ THEMES = {
         # 从窗口到工作区、面板依次提亮，让浅色卡片在实色工作区上仍有边界。
         "WINDOW_BG": "#EAEDF1",
         "PANEL_BG": "#F8F9FB",
+        # 时间线小号状态文字单独取色，卡片底色沿用首页材质。
+        "TASK_SECONDARY": "#5D6979",
+        "TASK_LINE": "#DCE1E8",
+        "TASK_SUCCESS": "#12705D",
+        "TASK_WARNING": "#935205",
+        "TASK_ERROR": "#B73338",
+        "TASK_RUNNING": "#0865B6",
         "CONTENT_BG": "#F3F5F8",
         # 保留独立窗口的半透明色。主窗只在标题栏和侧栏透出系统材质。
         "CONTENT_MICA_BG": "#40FFFFFF",
@@ -76,6 +83,12 @@ THEMES = {
     "Dark": {
         "WINDOW_BG": "#141414",
         "PANEL_BG": "#2B2B2B",
+        "TASK_SECONDARY": "#B2B6C1",
+        "TASK_LINE": "#3A3C42",
+        "TASK_SUCCESS": "#70D8BC",
+        "TASK_WARNING": "#FFC071",
+        "TASK_ERROR": "#FF9399",
+        "TASK_RUNNING": "#84C2FF",
         "CONTENT_BG": "#181818",
         "CONTENT_MICA_BG": "#08FFFFFF",
         "CARD_MICA_BG": "#0DFFFFFF",

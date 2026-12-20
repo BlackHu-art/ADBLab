@@ -37,19 +37,15 @@ def test_task_header_aligns_with_workspace_without_clipping(
     try:
         wait_for_stable_geometry(
             qt_application,
-            (page, page.filters, page.table, reference_page, device_hub.toolbar),
+            (page, page.page_header, page.table, reference_page, device_hub.toolbar),
         )
-        filters_origin = page.filters.mapTo(page._scroll.viewport(), QPoint())
+        table_origin = page.table.mapTo(page._scroll.viewport(), QPoint())
         toolbar_origin = device_hub.toolbar.mapTo(reference_page, QPoint())
-        assert filters_origin == toolbar_origin == QPoint(32, 8)
-        filters_bottom = page.filters.mapTo(page, page.filters.rect().bottomLeft()).y()
-        count_top = page.count_label.mapTo(page, QPoint()).y()
-        count_bottom = page.count_label.mapTo(page, page.count_label.rect().bottomLeft()).y()
-        table_top = page.table.mapTo(page, QPoint()).y()
-        assert 0 < count_top - filters_bottom <= 9
-        assert 0 < table_top - count_bottom <= 9
-        for control in (page.search_edit, page.kind_combo):
-            assert page.filters.rect().contains(control.geometry())
+        assert table_origin == toolbar_origin == QPoint(20, 8)
+        assert page.title_label.mapTo(page, QPoint()).x() == table_origin.x()
+        assert page.count_label.isHidden()
+        for control in (page.search_edit, page.title_label):
+            assert page.page_header.rect().contains(control.geometry())
             assert control.height() >= control.fontMetrics().height()
         assert page._scroll.horizontalScrollBar().maximum() == 0
     finally:

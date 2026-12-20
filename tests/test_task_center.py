@@ -15,12 +15,12 @@ from services.task_history import TaskHistoryStore
 from services.tasks.operations import OperationManager
 
 
-def _assert_table_control_reachable(page, key, column, control):
+def _assert_table_control_reachable(page, key, control):
     from PySide6.QtCore import QCoreApplication, QRect
 
     view = page.table.view
     assert key in page.table.record_keys
-    assert page.table.rows[key].cells[column].isAncestorOf(control)
+    assert page.table.rows[key].header.isAncestorOf(control)
     view.ensureWidgetVisible(control, 0, 4)
     QCoreApplication.processEvents()
     assert (
@@ -62,7 +62,7 @@ def test_task_route_shows_one_title_without_device_controls(
         frame.show()
         frame._on_nav_requested("tasks")
         page = frame._task_page
-        wait_for_stable_geometry(qt_application, (page, page.title_label, page.filters))
+        wait_for_stable_geometry(qt_application, (page, page.title_label, page.page_header))
         assert frame.stackedWidget.currentWidget() is frame._tasks_page
         assert page.title_label.text() == tr("任务中心")
         assert page.title_label.isVisibleTo(frame)
@@ -118,10 +118,10 @@ def test_existing_task_rows_follow_font_round_trip_without_rebuilding(
                 (row.title, FontRole.UI),
                 (row.status, FontRole.UI_SMALL),
                 (page.count_label, FontRole.UI_SMALL),
-                (page.table.header_cells[0], FontRole.UI_SMALL),
+                (row.time, FontRole.UI_SMALL),
             ):
                 assert widget.font().pointSizeF() == BaseStyles.font_for_role(role).pointSizeF()
-            _assert_table_control_reachable(page, key, 3, cancel)
+            _assert_table_control_reachable(page, key, cancel)
             assert_text_fits(cancel)
         QTest.mouseClick(cancel, Qt.MouseButton.LeftButton)
         assert manager.get(operation.operation_id).cancel_requested
@@ -135,8 +135,6 @@ def test_existing_task_rows_follow_font_round_trip_without_rebuilding(
 def test_large_font_active_task_cancel_remains_reachable_in_main_frame(
     qt_application, monkeypatch, width, language,
 ):
-    from PySide6.QtCore import QAbstractAnimation
-
     from core.settings_manager import AppSettings
     from gui.i18n import install_translators, tr
     from services.tasks.action_results import ActionResults, ActionSpec, capture_action_job
@@ -147,7 +145,6 @@ def test_large_font_active_task_cancel_remains_reachable_in_main_frame(
         build_main_frame,
     )
     from tests.ui_geometry_helpers import (
-        assert_contained,
         assert_scroll_target_reachable,
         assert_text_fits,
         wait_for_stable_geometry,
@@ -191,7 +188,7 @@ def test_large_font_active_task_cancel_remains_reachable_in_main_frame(
         for operation in operations:
             button = page.table.rows[f"operation:{operation.operation_id}"].cancel
             assert button.accessibleName() == tr("取消任务")
-            _assert_table_control_reachable(page, f"operation:{operation.operation_id}", 3, button)
+            _assert_table_control_reachable(page, f"operation:{operation.operation_id}", button)
             assert_text_fits(button)
             QTest.mouseClick(button, Qt.MouseButton.LeftButton)
             assert manager.get(operation.operation_id).cancel_requested
@@ -200,28 +197,25 @@ def test_large_font_active_task_cancel_remains_reachable_in_main_frame(
         running_row = page.table.rows[f"action:{job.request_id}"]
         assert running_row.title.toolTip() == tr("查询")
         assert running_row.title.accessibleName() == tr("查询")
-        _assert_table_control_reachable(page, f"action:{job.request_id}", 0, running_row.title)
+        _assert_table_control_reachable(page, f"action:{job.request_id}", running_row.title)
         assert_text_fits(running_row.title)
         reader = page.action_results
         clicked = QSignalSpy(running_row.title.clicked)
         QTest.mouseClick(running_row.title, Qt.MouseButton.LeftButton)
         assert clicked.count() == 1
         key = f"action:{job.request_id}"
-        drawer = frame._task_feedback.drawer
-        assert page.selected_key == key
-        assert drawer.opened and drawer.selected_key == key
-        wait_until(qt_application, lambda: (
-            drawer.isVisibleTo(frame)
-            and drawer.animation.state() == QAbstractAnimation.State.Stopped
-        ))
-        assert drawer.parentWidget() is frame._content_surface
-        assert_contained(drawer, frame._content_surface)
-        assert drawer.isAncestorOf(page.detail)
+        assert page.selected_key == page.table.expanded_key == key
+        wait_until(qt_application, lambda: reader.isVisibleTo(frame))
+        assert running_row.detail_host.isAncestorOf(page.detail)
         assert page.action_results is reader
-        assert drawer.isAncestorOf(reader)
+        assert running_row.isAncestorOf(reader)
         assert reader._selected == job.request_id
         assert reader.isVisibleTo(frame)
-        assert_scroll_target_reachable(drawer.scroll_area, reader.summary)
+        assert reader.search.isHidden()
+        assert_scroll_target_reachable(page.table.view, reader.find_button)
+        QTest.mouseClick(reader.find_button, Qt.MouseButton.LeftButton)
+        wait_until(qt_application, lambda: reader.search.isVisibleTo(frame))
+        assert_scroll_target_reachable(page.table.view, reader.search)
     finally:
         results.close()
         page.shutdown()

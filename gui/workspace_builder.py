@@ -379,7 +379,6 @@ def _build_support_pages(frame: MainFrame) -> Iterator[int]:
         history_store=frame._task_history,
         stop_hook=frame._stop_operation_from_task_center,
         run_library=frame.run_library,
-        external_details=True,
         parent=frame,
     )
     assert frame._task_page.run_results is not None
@@ -408,7 +407,6 @@ def _build_support_pages(frame: MainFrame) -> Iterator[int]:
         is_task_center=lambda: frame.stackedWidget.currentWidget() is frame._tasks_page,
         parent=frame,
     )
-    frame._task_feedback.drawer.installEventFilter(frame._workspace_edge)
     yield WindowStartupStage.TASKS_PAGE
 
     frame._settings_page = SettingsPage(frame, frame, defer_startup_detection=True)

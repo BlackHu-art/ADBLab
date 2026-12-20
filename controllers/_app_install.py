@@ -622,6 +622,8 @@ class ADBAppInstallMixin(_ADBControllerBase):
                     terminal.kind,
                     terminal.state is OperationState.SUCCEEDED,
                     message,
+                    # 逐项结果已有独立归属，批次统计不应变成最后一台的错误或重复正文。
+                    record_action=False,
                 ),
             ),
             (

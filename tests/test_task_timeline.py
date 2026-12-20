@@ -1,0 +1,470 @@
+"""主窗口任务时间线的日期、结果和失败提示交互。"""
+
+from dataclasses import replace
+from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QImage
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QWidget
+
+from gui.pages.tasks_page import TaskCenterPage
+from gui.run_library import RunLibraryController
+from gui.session_tasks import SessionTaskSnapshot
+from gui.task_feedback import TaskFeedbackCoordinator
+from gui.widgets.task_detail_drawer import TaskDetailDrawer
+from services.run_library import RunLibrary, RunRecord
+from services.tasks.action_results import ActionItem, ActionResult, ActionSpec
+from tests.ui_geometry_helpers import (
+    activate_test_window,
+    assert_contained,
+    wait_for_stable_geometry,
+    wait_until,
+)
+
+pytestmark = pytest.mark.ui
+
+
+@pytest.fixture
+def timeline(qt_application, monkeypatch):
+    now = datetime(2026, 12, 20, 10, 30).timestamp()
+    clock = Mock(return_value=now)
+    monkeypatch.setattr("gui.pages.tasks_page.time", SimpleNamespace(time=clock))
+    host = QWidget()
+    host.resize(840, 520)
+    page = TaskCenterPage(parent=host, poll_interval_ms=60000)
+    page.setGeometry(host.rect())
+    show = Mock(side_effect=page.show)
+    feedback = TaskFeedbackCoordinator(
+        page, host, show_task_center=show, is_task_center=page.isVisible, open_source=Mock(),
+    )
+    feedback.navigation_button.hide()
+    host.show()
+    qt_application.processEvents()
+    assert not host.findChildren(TaskDetailDrawer)
+    yield page, feedback, show, clock
+    feedback.shutdown()
+    page.shutdown()
+    host.close()
+    host.deleteLater()
+
+
+def _result(key, timestamp, state="succeeded"):
+    return ActionResult(
+        key, ActionSpec("install", "apps.packages", "安装应用"), (), timestamp - 1,
+        state=state, finished_at=timestamp, message="示例结果",
+    )
+
+
+def test_action_card_shows_clock_once_and_adds_duration_on_completion(timeline, qt_application):
+    page, _, _, clock = timeline
+    running = replace(
+        _result("quick", clock(), "running"), started_at=clock(), finished_at=None,
+    )
+    page.present_action_result(running)
+    assert page.select_request("quick")
+    row = page.table.rows["action:quick"]
+    assert row.time.text() == "10:30:00"
+    assert page.detail_meta.text() == "本次会话"
+    assert page.meta_icon.isHidden()
+
+    page.present_action_result(replace(running, state="succeeded", finished_at=clock() + 0.3))
+    wait_for_stable_geometry(qt_application, (row, page.detail))
+    assert row.time.text() == "10:30:00"
+    assert row.time.toolTip().count("10:30:00") == 1
+    assert row.time.text() not in page.detail_meta.text()
+    assert "耗时 0.3 秒" in page.detail_meta.text() and page.meta_icon.isVisible()
+    assert "本次会话" in page.detail_meta.text()
+
+
+def test_short_output_keeps_compact_gaps_without_resizing_header(timeline, qt_application):
+    page, _, _, clock = timeline
+    page.present_action_result(replace(_result("quick", clock()), message="完成"))
+    row = page.table.rows["action:quick"]
+    wait_for_stable_geometry(qt_application, (row, row.header))
+    collapsed = row.header.size()
+    assert page.select_request("quick")
+    reader = page.action_results
+    wait_for_stable_geometry(
+        qt_application, (row, page.detail, reader.console, page.session_source),
+    )
+    assert row.header.size() == collapsed
+    previous_bottom = row.header.height()
+    for control in (page.detail_meta, reader.copy_button, reader.console, page.session_source):
+        assert control.isVisible()
+        top = control.mapTo(row.card, QPoint()).y()
+        assert 0 <= top - previous_bottom <= 8
+        previous_bottom = top + control.height()
+    assert 0 <= row.card.height() - previous_bottom <= 8
+    assert reader.output.verticalScrollBar().maximum() == 0
+    assert reader.copy_button.height() >= reader.search.minimumHeight()
+    page.close_detail()
+    wait_for_stable_geometry(qt_application, (row, row.header))
+    assert row.card.height() == collapsed.height()
+
+
+def test_action_clock_exposes_cross_day_range_on_hover(timeline, qt_application):
+    page, _, _, _ = timeline
+    start = datetime(2026, 12, 19, 23, 59, 58).timestamp()
+    page.present_action_result(replace(_result("late", start + 5, "failed"), started_at=start))
+    assert page.select_request("late")
+    row = page.table.rows["action:late"]
+    wait_for_stable_geometry(qt_application, (row, page.detail))
+    assert row.time.text() == "00:00:03"
+    assert "23:59:58" not in page.detail_meta.text()
+    assert "耗时 5.0 秒" in page.detail_meta.text()
+    assert "2026-12-19 23:59:58" in row.time.toolTip()
+    assert "2026-12-20 00:00:03" in row.time.toolTip()
+    point = row.time.mapTo(page, row.time.rect().center())
+    assert page.childAt(point) is row.time
+    QTest.mouseClick(page.window().windowHandle(), Qt.MouseButton.LeftButton,
+                     pos=page.mapTo(page.window(), point))
+    assert not page.selected_key
+    page.search_edit.setText("23:59:58")
+    assert page.table.record_keys == ("action:late",)
+
+
+@pytest.mark.parametrize("external", [False, True])
+def test_archive_clock_is_only_omitted_inside_a_timeline_card(qt_application, tmp_path, external):
+    source = RunLibrary(tmp_path / "runs.json")
+    start = datetime(2026, 12, 20, 10, 29).timestamp()
+    source.record_run(RunRecord(
+        "saved", "performance", "com.example", start, start + 60, "succeeded",
+        {"frequency": 5}, message="采集结束",
+    ))
+    library = RunLibraryController(source)
+    page = TaskCenterPage(run_library=library, external_details=external)
+    page.enable_full_results()
+    try:
+        wait_until(qt_application, lambda: "run:saved" in page.table.record_keys)
+        assert page.select_entry("run:saved")
+        row = page.table.rows["run:saved"]
+        assert row.time.text() == "10:30:00"
+        summary = page.run_results.summary_edit.toPlainText()
+        assert "耗时 00:01:00" in summary and "采集结束" in summary
+        for stamp in ("10:29:00", "10:30:00"):
+            assert (stamp in summary) is external
+            if not external:
+                assert stamp in row.time.toolTip()
+    finally:
+        page.shutdown()
+        page.close()
+        page.deleteLater()
+        assert library.shutdown(3)
+
+
+def test_short_archive_content_shrinks_and_long_parameters_still_scroll(qt_application, tmp_path):
+    source = RunLibrary(tmp_path / "runs.json")
+    short = RunRecord("short", "performance", "com.example", 1, 61, "succeeded", {"frequency": 5})
+    source.record_run(short)
+    source.record_run(replace(
+        short, run_id="long", message="说明\n" * 12, parameters={"samples": list(range(40))},
+    ))
+    library = RunLibraryController(source)
+    page = TaskCenterPage(run_library=library)
+    page.enable_full_results()
+    page.resize(800, 620)
+    page.show()
+    try:
+        wait_until(qt_application, lambda: len(page.table.record_keys) == 2)
+        editors = (page.run_results.summary_edit, page.run_results.parameters_edit)
+        assert page.select_entry("run:long")
+        wait_for_stable_geometry(qt_application, editors)
+        heights = [editor.height() for editor in editors]
+        assert all(editor.verticalScrollBar().maximum() > 0 for editor in editors)
+        assert page.select_entry("run:short")
+        wait_for_stable_geometry(qt_application, editors)
+        for editor, maximum in zip(editors, heights, strict=True):
+            assert editor.height() < maximum
+            assert editor.verticalScrollBar().maximum() == 0
+    finally:
+        page.shutdown()
+        page.close()
+        page.deleteLater()
+        assert library.shutdown(3)
+
+
+def test_date_groups_survive_live_insertion_and_preserve_reading_position(timeline, qt_application):
+    page, _, _, clock = timeline
+    now = clock()
+    for i in range(7):
+        page.present_action_result(_result(str(i), now - 86400 - i))
+    page.present_action_result(_result("today", now))
+    assert page.select_request("4")
+    table = page.table
+    row = table.rows["action:4"]
+    viewport = table.view.viewport()
+    wait_for_stable_geometry(qt_application, (row, viewport, page.detail))
+    top = row.header.mapTo(viewport, QPoint()).y()
+    assert 0 <= top < viewport.height()
+    page.present_action_result(_result("new", now + 15))
+    wait_for_stable_geometry(qt_application, (row, viewport, page.detail))
+    headings = [table.rows[key].date_label.text() for key in table.record_keys
+                if table.rows[key].date_label.isVisible()]
+    assert headings == ["今天", "昨天"]
+    assert row.header.mapTo(viewport, QPoint()).y() == top
+    assert row.detail_host.isAncestorOf(page.detail)
+    page.close_detail()
+    assert table.record_keys[:2] == ("action:new", "action:today")
+    assert table.rows["action:new"].time.text() == "10:30:15"
+    page.search_edit.setText("2026-12-19")
+    assert len(table.rows) == 7
+    assert table.rows["action:0"].date_label.isVisible()
+
+
+def test_session_time_changes_only_on_revision_or_release(timeline, qt_application):
+    page, feedback, _, clock = timeline
+    session = SessionTaskSnapshot(
+        "screen", "first", "remote", "running", True, True, ("示例",), detail="已连接",
+    )
+    page.set_session_snapshots((session,))
+    key = "session:screen"
+    page.select_entry(key)
+    wait_for_stable_geometry(qt_application, (page.detail, page.operation_output))
+    assert page.operation_output.isVisible()
+    assert page.operation_output.height() < 3 * page.operation_output.fontMetrics().lineSpacing()
+    clock.return_value += 90
+    page.refresh()
+    assert page.detail_row(key).time_text == "10:30:00"
+    assert "屏幕镜像 · 运行中" in feedback.navigation_button.toolTip()
+    assert not feedback.navigation_button._animation_timer.isActive()
+    page.set_session_snapshots((replace(session, state="cancelled", resource_owned=False),))
+    assert page.detail_row(key).time_text == "10:31:30"
+    clock.return_value += 60
+    page.set_session_snapshots((replace(session, revision="second"),))
+    assert page.detail_row(key).time_text == "10:32:30"
+
+
+def test_batch_prefers_failure_after_incremental_results_and_keeps_manual_choice(
+    timeline, qt_application,
+):
+    page, _, _, clock = timeline
+    ok = ActionItem("a", "one", "设备一", "succeeded", "已安装")
+    failed = ActionItem("b", "two", "设备二", "failed", "空间不足")
+    result = replace(_result("batch", clock(), "partial"), targets=("one", "two"),
+                     items=(ok, failed), target_labels=("设备一", "设备二"))
+    page.present_action_result(replace(result, state="running", items=(ok,), finished_at=None))
+    page.present_action_result(result)
+    reader = page.action_results
+    page.table.rows["action:batch"].title.click()
+    assert reader.targets.currentData() == "b"
+    assert reader.output.toPlainText() == "空间不足"
+    wait_for_stable_geometry(qt_application, (page.detail, reader))
+    assert reader.targets.isHidden()
+    cards = reader.device_results
+    assert cards is not None and cards.isVisible()
+    failure, success = cards.buttons
+    assert failure.isChecked() and "空间不足" in failure.accessibleDescription()
+    assert "设备一" in success.accessibleName()
+    assert failure.y() == success.y() and failure.x() < success.x()
+    QTest.mouseClick(success, Qt.MouseButton.LeftButton)
+    page.present_action_result(replace(result, message="已结束"))
+    assert reader.targets.currentData() == "a"
+    assert reader.output.toPlainText() == "已安装"
+    assert success.isChecked() and not failure.isChecked()
+    page.resize(365, 500)
+    wait_for_stable_geometry(qt_application, (page.detail, reader, cards))
+    assert success.y() >= failure.y() + failure.height()
+    assert failure.height() >= 2 * failure.fontMetrics().height()
+    assert success.fontMetrics().height() < success.height() < failure.height()
+    assert page.table.view.horizontalScrollBar().maximum() == 0
+
+
+def test_card_find_is_on_demand_and_does_not_filter_tasks(timeline, qt_application):
+    page, _, _, clock = timeline
+    page.present_action_result(_result("other", clock()))
+    result = replace(_result("shell", clock()), message="one two one")
+    page.present_action_result(result)
+    assert page.select_request("shell")
+    activate_test_window(page.window())
+    reader = page.action_results
+    wait_for_stable_geometry(qt_application, (page.detail, reader))
+    assert reader.search.isHidden()
+    assert reader.output_heading.text() == "执行输出"
+    assert reader.output_heading.isVisible() and reader.find_button.isVisible()
+    assert "1.0" in page.detail_meta.text()
+    QTest.mouseClick(reader.find_button, Qt.MouseButton.LeftButton)
+    qt_application.processEvents()
+    assert reader.search.hasFocus()
+    reader.search.setText("one")
+    for start in (0, 8, 0):
+        QTest.keyClick(reader.search, Qt.Key.Key_Return)
+        assert reader.output.textCursor().selectionStart() == start
+        assert reader.output.textCursor().selectedText() == "one"
+    assert len(page.table.rows) == 2 and not page.search_edit.text()
+    # 窗口切换焦点期间到达输入框的回车也只能查找，不能再触发外层卡片开关。
+    page.search_edit.setFocus()
+    qt_application.processEvents()
+    QTest.keyClick(reader.search, Qt.Key.Key_Return)
+    assert page.selected_key == "action:shell"
+    assert reader.output.textCursor().selectionStart() == 8
+    reader.search.setFocus()
+    QTest.keyClick(reader.search, Qt.Key.Key_Escape)
+    assert reader.search.isHidden() and reader.find_button.hasFocus()
+    assert page.selected_key == "action:shell"
+    QTest.mouseClick(reader.find_button, Qt.MouseButton.LeftButton)
+    reader.search.setText("two")
+    assert page.select_request("other")
+    assert reader.search.isHidden() and not reader.search.text()
+    assert reader.output.toPlainText() == "示例结果"
+
+
+def test_card_source_link_follows_original_request(timeline, qt_application):
+    page, feedback, _, clock = timeline
+    page.present_action_result(_result("install", clock()))
+    assert page.select_request("install")
+    wait_for_stable_geometry(qt_application, (page.detail, page.session_source))
+    assert page.session_source.isVisible()
+    assert "应用与诊断" in page.session_source.text()
+    assert page.session_source.y() >= page.action_results.geometry().bottom()
+    QTest.mouseClick(page.session_source, Qt.MouseButton.LeftButton)
+    feedback._open_source.assert_called_once_with("apps.packages")
+
+
+def test_screenshot_caption_omits_device_prefix_but_keeps_artifact(timeline):
+    page, _, _, clock = timeline
+    path = "/example/demo_device_20261220_100005_2.png"
+    item = ActionItem("job", "demo-device", "示例设备", "succeeded", artifacts=(path,))
+    page.present_action_result(replace(
+        _result("shot", clock()), spec=ActionSpec("take_screenshot", "apps.media", "截图"),
+        targets=(item.target,), target_labels=(item.label,), items=(item,),
+    ))
+    assert page.select_request("shot")
+    summary = page.table.rows["action:shot"].target.accessibleName()
+    assert summary == "示例设备 · 20261220_100005_2.png"
+    assert page.action_results.artifacts.currentText() == "20261220_100005_2.png"
+    assert page.action_results.artifacts.currentData() == path
+
+
+def test_card_preview_only_reads_the_visible_screenshot_and_ignores_old_images(
+    qt_application, tmp_path,
+):
+    library = RunLibraryController(RunLibrary(tmp_path / "test.json"))
+    page = TaskCenterPage(run_library=library)
+    page.enable_full_results()
+    page.resize(800, 610)
+    page.show()
+    try:
+        path = str(tmp_path / "capture.png")
+        image = QImage(640, 960, QImage.Format.Format_RGB32)
+        image.fill(Qt.GlobalColor.cyan)
+        assert image.save(path)
+        item = ActionItem("job", "a", "示例", "succeeded", artifacts=(path,))
+        shot = replace(
+            _result("shot", 1), spec=ActionSpec("take_screenshot", "apps.media", "截图"),
+            targets=("a",), items=(item,),
+        )
+        ready = []
+        library.screenshot_ready.connect(ready.append)
+        page.present_action_result(shot)
+        page.present_action_result(_result("other", 2))
+        qt_application.processEvents()
+        assert not ready
+        assert page.select_request("shot")
+        preview = page.action_results.screenshot
+        wait_until(qt_application, lambda: preview.isVisible() and bool(ready))
+        assert "640 × 960" in preview.accessibleName()
+        assert preview.image.pixmap().height() <= 192
+        assert not page.action_results.artifacts.isVisible()
+        assert not page.action_results.output.isVisible()
+        assert page.action_results.open_button.isVisible()
+        assert page.select_request("other")
+        assert preview.isHidden()
+        assert page.action_results.output.isVisible()
+        missing = replace(item, artifacts=(str(tmp_path / "missing.png"),))
+        page.present_action_result(replace(shot, request_id="lost", items=(missing,)))
+        assert page.select_request("lost")
+        library.screenshot_ready.emit(ready[0])
+        qt_application.processEvents()
+        assert preview.isHidden()
+        assert page.action_results.open_button.isVisible()
+    finally:
+        page.shutdown()
+        page.close()
+        page.deleteLater()
+        assert library.shutdown(3)
+
+
+def test_find_in_normal_output_keeps_surrounding_text(timeline, qt_application):
+    page, _, _, clock = timeline
+    message = "start\n" + "value\n" * 500 + "end"
+    page.present_action_result(replace(_result("log", clock()), message=message))
+    assert page.select_request("log")
+    reader = page.action_results
+    wait_for_stable_geometry(qt_application, (page.detail, reader))
+    QTest.mouseClick(reader.find_button, Qt.MouseButton.LeftButton)
+    reader.search.setText("end")
+    QTest.keyClick(reader.search, Qt.Key.Key_Return)
+    assert reader.output.textCursor().selectedText() == "end"
+    assert reader.output.toPlainText() == message
+
+
+def test_notice_does_not_take_focus_or_select_and_only_latest_links_to_card(
+    timeline, qt_application,
+):
+    page, feedback, show, clock = timeline
+    page.hide()
+    page.search_edit.setText("找不到的任务")
+    for i, state in enumerate(("running", "succeeded", "cancelled", "warning", "failed", "failed")):
+        result = _result(str(i), clock() + i, state)
+        page.present_action_result(result)
+        assert feedback.open_request(str(i), automatic=True) is (state == "failed")
+    assert page.search_edit.text() == "找不到的任务"
+    assert page.selected_key == ""
+    assert page.navigation_snapshot().unread_count == 3
+    assert not show.called
+    assert len(page.window()._adblab_toast_stack.notices) == 1
+    notice = feedback.notice
+    assert notice and notice.action_button
+    QTest.mouseClick(notice.action_button, Qt.MouseButton.LeftButton)
+    qt_application.processEvents()
+    show.assert_called_once_with()
+    assert feedback.notice is None
+    assert page.search_edit.text() == ""
+    assert page.selected_key == "action:5"
+    assert page.navigation_snapshot().unread_count == 2
+    assert not feedback.open_request("5", automatic=True)
+    page.action_results.output.selectAll()
+    assert feedback.open_request("4", automatic=True)
+    assert page.selected_key == "action:5"
+    assert page.action_results.output.textCursor().selectedText() == "示例结果"
+    feedback.dismiss()
+    assert feedback.notice is None and page.selected_key == "action:5"
+    feedback.shutdown()
+    assert not feedback.open_request("4")
+
+
+def test_opening_card_directly_dismisses_only_its_own_notice(timeline):
+    page, feedback, _, clock = timeline
+    page.present_action_result(_result("failed", clock(), "failed"))
+    page.present_action_result(_result("ok", clock()))
+    assert feedback.open_request("failed", automatic=True)
+    page.table.rows["action:ok"].title.click()
+    assert feedback.notice is not None
+    page.table.rows["action:failed"].title.click()
+    assert feedback.notice is None
+
+
+def test_last_card_click_reveals_result_and_escape_returns_focus(timeline, qt_application):
+    page, _, _, clock = timeline
+    for i in range(12):
+        page.present_action_result(_result(str(i), clock() - i))
+    table = page.table
+    row = table.rows["action:11"]
+    bar = table.view.verticalScrollBar()
+    viewport = table.view.viewport()
+    wait_for_stable_geometry(qt_application, (row, viewport))
+    bar.setValue(bar.maximum())
+    QTest.mouseClick(row.title, Qt.MouseButton.LeftButton)
+    wait_for_stable_geometry(qt_application, (row, page.detail))
+    assert_contained(row.header, viewport)
+    assert_contained(page.action_results.output, viewport)
+    page.window().activateWindow()
+    page.action_results.find_button.setFocus()
+    qt_application.processEvents()
+    QTest.keyClick(page.action_results.find_button, Qt.Key.Key_Escape)
+    assert page.selected_key == ""
+    assert row.title.hasFocus()

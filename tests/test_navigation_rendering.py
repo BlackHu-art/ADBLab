@@ -782,9 +782,14 @@ def test_shared_content_keeps_round_corner_when_material_changes(
         for point in ((20, 0), (0, 20)):
             assert sample(image, *point) == edge.pixelColor(*(round(v * scale) for v in point))
 
-    drawer = frame._task_feedback.drawer
-    for _ in range(2):
-        drawer.open_drawer(animated=False)
+    from services.tasks.action_results import ActionResult, ActionSpec
+    page = frame._task_page
+    page.present_action_result(ActionResult(
+        "corner", ActionSpec("refresh", "devices", "刷新"), (), 1,
+    ))
+    for expanded in (True, False):
+        page.table.rows["action:corner"].title.click()
+        assert bool(page.table.expanded_key) == expanded
         qt_application.processEvents()
         image = frame.grab().toImage()
         assert sample(image, surface.width() - 1, 0) == backdrop

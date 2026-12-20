@@ -27,6 +27,8 @@ class TaskNavigationSnapshot:
     unread_count: int = 0
     success_event_id: str | None = None
     busy_count: int | None = None
+    active_labels: tuple[str, ...] = ()
+    has_failed: bool = False
 
 
 class _TaskStatusIcon(QIconEngine):
@@ -131,6 +133,8 @@ class TaskNavigationButton(NavigationPushButton):
         if self._success_visible:
             parts.append(tr("已完成"))
         text = " · ".join(parts)
+        if self._snapshot.active_count and self._snapshot.active_labels:
+            text += "\n" + "\n".join(self._snapshot.active_labels[:4])
         self.setAccessibleName(text)
         self.setToolTip(text)
 
@@ -173,15 +177,22 @@ class TaskNavigationButton(NavigationPushButton):
     def _draw_status(self, painter, rect: QRectF) -> None:
         painter.save()
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        warning = QColor(BaseStyles.color("LOG_WARNING"))
+        warning = QColor(BaseStyles.color(
+            "LOG_ERROR" if self._snapshot.has_failed else "LOG_WARNING"
+        ))
         if self._snapshot.active_count > 0:
             # 固定逻辑像素保持紧凑入口可读，字体族沿用界面设置，DPI 由 Qt 缩放。
             blue = QColor(BaseStyles.color("BUTTON_ACCENT"))
             ring = rect.adjusted(-2, -2, 2, 2)
+            if not self._is_busy():
+                tint = QColor(blue)
+                tint.setAlpha(28)
+                painter.setBrush(tint)
             faint = QColor(blue)
             faint.setAlpha(55)
             painter.setPen(QPen(faint, 2))
             painter.drawEllipse(ring)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(blue, 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             if self._is_busy():
                 painter.drawArc(ring, -self._angle * 16, 245 * 16)
@@ -193,11 +204,12 @@ class TaskNavigationButton(NavigationPushButton):
             font.setPixelSize(8 if len(count) > 2 else 10)
             font.setBold(True)
             painter.setFont(font)
+            painter.setPen(QColor(BaseStyles.color("TEXT_PRIMARY")))
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, count)
             if self._snapshot.unread_count > 0:
                 painter.setPen(QPen(QColor(BaseStyles.color("PANEL_BG")), 1.5))
                 painter.setBrush(warning)
-                painter.drawEllipse(QRectF(rect.right() - 1, rect.top() - 3, 6, 6))
+                painter.drawEllipse(QRectF(rect.right() - 2, rect.top() - 3, 7, 7))
         elif self._snapshot.unread_count > 0:
             painter.setPen(QPen(warning, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             painter.drawEllipse(rect)

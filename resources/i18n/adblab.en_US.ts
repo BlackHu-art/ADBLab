@@ -8039,6 +8039,22 @@ If shutdown or saving fails, the installer will not run. The downloaded installe
             <translation>Archived · Available after closing the app</translation>
         </message>
         <message>
+            <source>今天</source>
+            <translation>Today</translation>
+        </message>
+        <message>
+            <source>昨天</source>
+            <translation>Yesterday</translation>
+        </message>
+        <message>
+            <source>清除搜索</source>
+            <translation>Clear search</translation>
+        </message>
+        <message>
+            <source>试试其他任务名称、设备或日期。</source>
+            <translation>Try another task, device or date.</translation>
+        </message>
+        <message>
             <source>搜索任务</source>
             <translation>Search tasks</translation>
         </message>
@@ -8897,6 +8913,54 @@ If shutdown or saving fails, the installer will not run. The downloaded installe
         <message>
             <source>请确认清理</source>
             <translation>Confirm clear</translation>
+        </message>
+        <message>
+            <source>查找输出</source>
+            <translation>Find in output</translation>
+        </message>
+        <message>
+            <source>结束查找</source>
+            <translation>Close find</translation>
+        </message>
+        <message>
+            <source>设备结果</source>
+            <translation>Device results</translation>
+        </message>
+        <message>
+            <source>执行输出</source>
+            <translation>Output</translation>
+        </message>
+        <message>
+            <source>前往{page}</source>
+            <translation>Go to {page}</translation>
+        </message>
+        <message>
+            <source>{seconds} 秒</source>
+            <translation>{seconds} s</translation>
+        </message>
+        <message>
+            <source>本次会话</source>
+            <translation>This session</translation>
+        </message>
+        <message>
+            <source>仅重试失败项</source>
+            <translation>Retry failed items</translation>
+        </message>
+        <message>
+            <source>已成功的安装项不会重复执行。</source>
+            <translation>Successful installs will be skipped.</translation>
+        </message>
+        <message>
+            <source>确认重试</source>
+            <translation>Retry now</translation>
+        </message>
+        <message>
+            <source>请确认重试以下安装项</source>
+            <translation>Retry these installs?</translation>
+        </message>
+        <message>
+            <source>重试安装</source>
+            <translation>Retry installation</translation>
         </message>
     </context>
 </TS>

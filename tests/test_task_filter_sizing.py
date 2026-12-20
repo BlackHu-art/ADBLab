@@ -1,9 +1,9 @@
-"""任务筛选按全部选项稳定排布，弹层内容与按钮同宽。"""
+"""任务中心只保留文字搜索，页头响应语言和字号变化。"""
 
 import pytest
-from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEvent, QPoint
+from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtTest import QSignalSpy
-from shiboken6 import isValid
+from qfluentwidgets import ComboBox, SearchLineEdit
 
 from core.settings_manager import AppSettings
 from gui.i18n import install_translators
@@ -28,7 +28,7 @@ def make_filter_page(qt_application, monkeypatch):
         page.show()
         page.activateWindow()
         wait_until(qt_application, page.isActiveWindow)
-        wait_for_stable_geometry(qt_application, (page, page.filters))
+        wait_for_stable_geometry(qt_application, (page, page.page_header))
         return page
 
     yield create
@@ -43,109 +43,72 @@ def make_filter_page(qt_application, monkeypatch):
 
 @pytest.mark.parametrize("language", ["zh_CN", "zh_HK", "en_US"])
 @pytest.mark.parametrize("font_size", [12, 22])
-def test_selection_keeps_filter_and_search_geometry_stable(
-    qt_application,
-    make_filter_page,
-    language,
-    font_size,
+def test_typing_keeps_header_and_search_geometry_stable(
+    qt_application, make_filter_page, language, font_size,
 ):
     page = make_filter_page(language, font_size)
-    geometry = tuple(widget.geometry() for widget in (page.search_edit, page.kind_combo))
-    for combo in (page.kind_combo,):
-        for index in range(combo.count()):
-            combo.setCurrentIndex(index)
-            wait_for_stable_geometry(qt_application, (page.filters, combo))
-            assert (
-                tuple(
-                    widget.geometry()
-                    for widget in (
-                        page.search_edit,
-                        page.kind_combo,
-                    )
-                )
-                == geometry
-            )
-            assert combo.text() == combo.currentText()
-            assert_text_fits(combo)
+    controls = (page.title_label, page.search_edit)
+    geometry = tuple(widget.geometry() for widget in controls)
+    for query in ("Shell", "Pixel", "2026-11-04", ""):
+        page.search_edit.setText(query)
+        wait_for_stable_geometry(qt_application, (page.page_header, *controls))
+        assert tuple(widget.geometry() for widget in controls) == geometry
+        assert page.search_edit.text() == query
+        assert_text_fits(page.title_label)
 
 
 @pytest.mark.parametrize("language", ["zh_CN", "zh_HK", "en_US"])
-def test_popup_visual_panel_matches_filter_button(qt_application, make_filter_page, language):
+def test_header_only_offers_one_text_search(make_filter_page, language):
     page = make_filter_page(language)
-    for combo in (page.kind_combo,):
-        combo._showComboMenu()
-        menu = combo.dropMenu
-        try:
-            wait_until(
-                qt_application,
-                lambda: menu.aniManager.ani.state() == QAbstractAnimation.State.Stopped,
-            )
-            # 外层包含阴影留白，实际内容面板才与按钮对齐。
-            assert abs(menu.view.width() - combo.width()) <= 1
-            panel_left = menu.view.mapToGlobal(QPoint()).x()
-            button_left = combo.mapToGlobal(QPoint()).x()
-            assert abs(panel_left - button_left) <= 1
-        finally:
-            if isValid(menu):
-                menu.close()
-            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert not page.page_header.findChildren(ComboBox)
+    assert page.page_header.findChildren(SearchLineEdit) == [page.search_edit]
+    assert page.search_edit.accessibleName()
+    assert page.search_edit.toolTip() == page.search_edit.placeholderText()
 
 
 @pytest.mark.parametrize("width", [220, 360, 700])
-def test_filter_resize_preserves_values_and_fits_current_viewport(
-    qt_application,
-    make_filter_page,
-    width,
-):
+def test_resize_preserves_query_and_fits_current_viewport(qt_application, make_filter_page, width):
     page = make_filter_page("en_US", 22)
-    page.kind_combo.setCurrentIndex(page.kind_combo.findData("performance"))
-    kind_changed = QSignalSpy(page.kind_combo.currentIndexChanged)
+    page.search_edit.setText("performance")
+    changed = QSignalSpy(page.search_edit.textChanged)
     page.resize(width, 650)
-    wait_for_stable_geometry(qt_application, (page, page.filters, page.kind_combo))
-    for combo in (page.kind_combo,):
-        assert page.filters.rect().contains(combo.geometry())
-        assert_text_fits(combo)
-    assert page.kind_combo.currentData() == "performance"
-    assert kind_changed.count() == 0
+    wait_for_stable_geometry(qt_application, (page, page.page_header, page.search_edit))
+    assert page.page_header.rect().contains(page.search_edit.geometry())
+    assert not page.search_edit.geometry().intersects(page.title_label.geometry())
+    assert page.search_edit.text() == "performance"
+    assert changed.count() == 0
     assert page._scroll.horizontalScrollBar().maximum() == 0
 
 
-def test_filter_font_round_trip_keeps_values_and_restores_compact_size(
-    qt_application,
-    make_filter_page,
-):
+def test_font_round_trip_keeps_query_and_restores_compact_size(qt_application, make_filter_page):
     page = make_filter_page()
-    page.kind_combo.setCurrentIndex(page.kind_combo.findData("shell"))
-    controls = (page.search_edit, page.kind_combo)
+    page.search_edit.setText("shell")
+    controls = (page.search_edit, page.title_label)
     initial = tuple(control.size() for control in controls)
     settings = AppSettings.instance()
     for size in (22, 12):
         settings["ui_font_size"] = size
         BaseStyles.reload_from_settings()
-        wait_for_stable_geometry(qt_application, (page, page.filters))
-        assert len({control.height() for control in controls}) == 1
-        assert page.kind_combo.currentData() == "shell"
+        wait_for_stable_geometry(qt_application, (page, page.page_header))
+        assert page.search_edit.text() == "shell"
+        assert page.search_edit.hasFocus()
         if size == 12:
             assert tuple(control.size() for control in controls) == initial
 
 
 @pytest.mark.parametrize("language", ["zh_CN", "zh_HK", "en_US"])
 @pytest.mark.parametrize("font_size,width", [(12, 360), (22, 360), (22, 700)])
-def test_search_and_type_fit_without_status_controls(
-    qt_application,
-    make_filter_page,
-    language,
-    font_size,
-    width,
+def test_search_fits_without_status_controls(
+    qt_application, make_filter_page, language, font_size, width,
 ):
     page = make_filter_page(language, font_size, width)
-    page.kind_combo.setCurrentIndex(page.kind_combo.findData("shell"))
     page.search_edit.setText("synthetic")
-    wait_for_stable_geometry(qt_application, (page, page.filters, page.kind_combo))
-    for control in (page.search_edit, page.kind_combo):
-        assert page.filters.rect().contains(control.geometry())
-        assert_text_fits(control)
-    assert page.kind_combo.currentData() == "shell"
+    wait_for_stable_geometry(qt_application, (page, page.page_header, page.search_edit))
+    for control in (page.search_edit, page.title_label):
+        assert page.page_header.rect().contains(control.geometry())
+        assert control.height() >= control.fontMetrics().height()
+    if width == 360:
+        assert page.search_edit.y() > page.title_label.geometry().bottom()
     assert page.search_edit.text() == "synthetic"
-    assert len(page.filters.findChildren(type(page.kind_combo))) == 1
+    assert not hasattr(page, "state_combo")
     assert page._scroll.horizontalScrollBar().maximum() == 0

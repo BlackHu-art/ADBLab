@@ -38,8 +38,10 @@ from gui.styles.fluent import (
     configure_fluent_control,
     use_smooth_scroll,
 )
+from gui.styles.tokens import spacing
 from gui.widgets.collapsible_tools import CollapsibleTools
 from gui.widgets.reader_interaction import ReaderInteraction
+from gui.widgets.task_card_results import fit_result_output
 from services.run_library import RunRecord
 
 
@@ -69,11 +71,12 @@ class RunResultsWidget(QWidget):
 
     def __init__(
         self, library: RunLibraryController, parent: QWidget | None = None, *,
-        detail_only: bool = False,
+        detail_only: bool = False, card: bool = False,
     ):
         super().__init__(parent)
         self._library = library
         self._detail_only = detail_only
+        self._card = card
         self._hosted_full_results = False
         self._interaction_guard: Callable[[], bool] | None = None
         self._visible_records: tuple[RunRecord, ...] = ()
@@ -147,7 +150,7 @@ class RunResultsWidget(QWidget):
         self.details = QWidget(self)
         detail_layout = QVBoxLayout(self.details)
         detail_layout.setContentsMargins(0, 0, 0, 0)
-        detail_layout.setSpacing(8)
+        detail_layout.setSpacing(spacing("sm" if card else "md"))
         self.summary_edit = PlainTextEdit(self.details)
         self.summary_edit.setReadOnly(True)
         self._interaction.watch_editor(self.summary_edit)
@@ -239,6 +242,11 @@ class RunResultsWidget(QWidget):
         if detail_only:
             for widget in (self.filters, self.count_label, self.empty_label, self.table):
                 widget.hide()
+        if self._card:
+            for editor in (self.summary_edit, self.parameters_edit):
+                editor.document().documentLayout().documentSizeChanged.connect(
+                    self._fit_editors, Qt.ConnectionType.QueuedConnection,
+                )
         self._apply_fonts()
         self.refresh()
 
@@ -370,15 +378,14 @@ class RunResultsWidget(QWidget):
             self._update_artifact_actions()
             return
         record = self._selected
-        summary = [
-            record.package_name or tr("未指定应用"),
-            " · ".join(_record_context(record)),
-            tr("{started} 至 {finished} · {state}").format(
+        summary = [record.package_name or tr("未指定应用"), " · ".join(_record_context(record))]
+        # 任务卡片的标题已呈现时间和状态，独立报告与外部阅读器仍需完整区间。
+        if not self._card:
+            summary.append(tr("{started} 至 {finished} · {state}").format(
                 started=_date_text(record.started_at),
                 finished=_date_text(record.finished_at),
                 state=self._state_label(record.state),
-            ),
-        ]
+            ))
         if record.message:
             summary.append(record.message)
         summary_text = "\n".join(summary)
@@ -387,6 +394,8 @@ class RunResultsWidget(QWidget):
         parameters_text = json.dumps(record.parameters, ensure_ascii=False, indent=2)
         if self.parameters_edit.toPlainText() != parameters_text:
             self.parameters_edit.setPlainText(parameters_text)
+        if self._card:
+            self._fit_editors()
         self._update_artifact_actions()
 
     def _update_artifact_actions(self, *_args) -> None:
@@ -496,13 +505,21 @@ class RunResultsWidget(QWidget):
             6 * row_height + self.table.horizontalHeader().minimumHeight() + 8
         )
         self.summary_edit.setFont(font)
-        self.summary_edit.setFixedHeight(4 * self.fontMetrics().lineSpacing() + 24)
         self.parameters_edit.setFont(BaseStyles.font_for_role(FontRole.MONO))
-        self.parameters_edit.setFixedHeight(
-            5 * self.parameters_edit.fontMetrics().lineSpacing() + 24
-        )
+        self._fit_editors()
         self._layout_mode = None
         self._reflow()
+
+    @Slot()
+    def _fit_editors(self) -> None:
+        """卡片按实际行高收紧短摘要和参数，长文与独立报告保留原视口上限。"""
+        for editor, rows in ((self.summary_edit, 4), (self.parameters_edit, 5)):
+            maximum = rows * editor.fontMetrics().lineSpacing() + 24
+            if self._card:
+                # 原生阅读框保留边框和内边距，比卡内透明的执行输出多留空间。
+                fit_result_output(editor, maximum, padding=20)
+            else:
+                editor.setFixedHeight(maximum)
 
     def _refresh_control_styles(self, *_args) -> None:
         """借出后的控件独立跟随主题及强调色，不重置正文、选区或附件选择。"""

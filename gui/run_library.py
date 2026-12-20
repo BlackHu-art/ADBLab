@@ -10,8 +10,8 @@ from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QObject, QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QImage, QImageReader
 
 from gui.dialogs.lifecycle import alive_signal_emitter
 from gui.i18n import tr
@@ -21,18 +21,37 @@ from utils.user_data import user_data_root
 _WRITE_METHODS = frozenset({"record_run", "save_preset", "delete_preset", "write_diagnostics"})
 
 
+def _screenshot_preview(path: str) -> tuple[QSize, QImage] | None:
+    """仅解码本机截图 PNG，返回原始尺寸与有界预览。文件失效时保留原附件操作。"""
+    target = Path(path)
+    if (not target.is_absolute() or target.is_symlink() or not target.is_file()
+            or target.stat().st_size > 64 * 1024 * 1024):
+        return None
+    reader = QImageReader(path, b"png")
+    reader.setAutoDetectImageFormat(False)
+    size = reader.size()
+    if (size.isEmpty() or max(size.width(), size.height()) > 16384
+            or size.width() * size.height() > 32_000_000):
+        return None
+    if max(size.width(), size.height()) > 192:
+        reader.setScaledSize(size.scaled(QSize(192, 192), Qt.AspectRatioMode.KeepAspectRatio))
+    image = reader.read()
+    return None if image.isNull() else (size, image)
+
+
 class _LibraryQueue:
     """队列空闲即退出线程；关闭只等待已提交的有界本地写入。"""
 
     def __init__(
         self, library: RunLibrary, publish: Callable, report: Callable, open_ready: Callable,
-        exported: Callable | None = None,
+        exported: Callable | None = None, screenshot_ready: Callable | None = None,
     ):
         self.library = library
         self._publish = publish
         self._report = report
         self._open_ready = open_ready
         self._exported = exported
+        self._screenshot_ready = screenshot_ready
         self._lock = threading.Lock()
         self._jobs: deque[tuple[str, tuple]] = deque()
         self._thread: threading.Thread | None = None
@@ -43,8 +62,8 @@ class _LibraryQueue:
         with self._lock:
             if self._closed:
                 return False
-            if method == "write_diagnostics":
-                # 连续异常只需保存最新有界快照，避免磁盘较慢时累积重复写入。
+            if method in ("write_diagnostics", "screenshot_preview"):
+                # 只需处理最新诊断或当前卡片，避免快速切换时堆积已失去阅读目标的请求。
                 self._jobs = deque(job for job in self._jobs if job[0] != method)
             self._jobs.append((method, copy.deepcopy(args)))
             if self._thread is None:
@@ -62,6 +81,17 @@ class _LibraryQueue:
                     return
                 method, args = self._jobs.popleft()
             try:
+                if method == "screenshot_preview":
+                    token, path = args
+                    if self._screenshot_ready is not None:
+                        try:
+                            preview = _screenshot_preview(path)
+                        except OSError:
+                            # 清理相册或移走文件时，缺失预览不影响原记录及文件操作。
+                            preview = None
+                        if preview is not None:
+                            self._screenshot_ready((token, *preview))
+                    continue
                 if method == "open_artifact":
                     path, folder = args
                     target = Path(path)
@@ -125,6 +155,7 @@ class RunLibraryController(QObject):
     changed = Signal()
     error = Signal(str)
     exported = Signal(str)
+    screenshot_ready = Signal(object)
     _snapshot_ready = Signal(object)
     _write_failed = Signal(str)
     _open_ready = Signal(str)
@@ -142,6 +173,7 @@ class RunLibraryController(QObject):
             alive_signal_emitter(self, "_write_failed"),
             alive_signal_emitter(self, "_open_ready"),
             alive_signal_emitter(self, "exported"),
+            alive_signal_emitter(self, "screenshot_ready"),
         )
         queue = self._queue
         self.destroyed.connect(lambda: queue.close(0))
@@ -181,6 +213,10 @@ class RunLibraryController(QObject):
     def _open_local_path(self, path: str) -> None:
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
             self.error.emit(tr("无法打开结果文件，请检查系统是否安装了对应程序。"))
+
+    def preview_screenshot(self, token: str, path: str) -> None:
+        """提交可见卡片的预览请求，结果只交给仍持有相同阅读身份的控件。"""
+        self._queue.submit("screenshot_preview", token, path)
 
     def open_artifact(self, path: str, folder: bool = False) -> None:
         """后台检查单个本地附件；回到 GUI 线程后调用系统关联程序。"""

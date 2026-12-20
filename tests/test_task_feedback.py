@@ -237,10 +237,10 @@ def test_shutdown_stops_background_refresh_and_rejects_late_requests(task_feedba
     assert not coordinator.open_request("fixture")
 
 
-def test_native_mainframe_uses_one_overlay_without_navigating_or_resizing_content(
+def test_native_mainframe_only_opens_card_on_explicit_failure_notice_click(
     qt_application, monkeypatch,
 ):
-    """主窗共享阅读器覆盖正文，打开详情不能改路由或把正文挤窄。"""
+    """失败不自动改路由或挤窄正文，点击提示才进入原请求的卡片。"""
     from tests.test_main_window_layout import build_main_frame
     from tests.ui_geometry_helpers import wait_for_stable_geometry
     from tests.ui_lifecycle_helpers import cleanup_ui_windows
@@ -253,19 +253,29 @@ def test_native_mainframe_uses_one_overlay_without_navigating_or_resizing_conten
         frame.show()
         wait_for_stable_geometry(qt_application, (frame, frame._content_surface))
         coordinator = getattr(frame, "_task_feedback", None)
-        assert coordinator is not None, "主窗口尚未安装共享任务抽屉"
+        assert coordinator is not None, "主窗口尚未安装任务反馈"
         before_page = frame.stackedWidget.currentWidget()
         before_geometry = frame.stackedWidget.geometry()
         frame._task_page.present_action_result(_result(state="failed"))
-        frame._action_feedback.open_task("fixture")
-        assert coordinator.drawer.opened
-        assert coordinator.drawer.parentWidget() is frame._content_surface
-        assert coordinator.drawer.isAncestorOf(frame._task_page.detail)
+        from gui.widgets.task_detail_drawer import TaskDetailDrawer
+        assert not frame.findChildren(TaskDetailDrawer)
+        assert coordinator.open_request("fixture", automatic=True)
+        notice = coordinator.notice
+        assert notice.isVisible() and notice.action_button.text() == "查看详情"
         assert frame.stackedWidget.currentWidget() is before_page
         assert frame.stackedWidget.geometry() == before_geometry
-        coordinator.dismiss()
-        wait_until(qt_application, lambda: not coordinator.drawer.isVisible())
         assert frame._task_page.selected_key == ""
+        assert frame._task_page.navigation_snapshot().unread_count == 1
+        notice.action_button.click()
+        page = frame._task_page
+        wait_until(qt_application, lambda: page.isVisibleTo(frame))
+        assert frame.stackedWidget.currentWidget() is frame._tasks_page
+        assert coordinator.notice is None
+        assert page.selected_key == page.table.expanded_key == "action:fixture"
+        assert page.table.rows[page.selected_key].detail_host.isAncestorOf(page.detail)
+        assert page.navigation_snapshot().unread_count == 0
+        page.table.rows[page.selected_key].title.click()
+        assert page.selected_key == "" and page.detail.isHidden()
         assert frame.stackedWidget.geometry() == before_geometry
     finally:
         assert not cleanup_ui_windows((frame,), cleanup_records={})

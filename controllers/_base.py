@@ -21,7 +21,7 @@ from core.perf_trace import (
 from core.settings_manager import AppSettings
 from models.device_store import DeviceStore
 from services.apps.apk_selection import ApkFilePicker
-from services.apps.install_batch import InstallBatchUseCase
+from services.apps.install_batch import InstallBatchOutcome, InstallBatchUseCase
 from services.devices.device_batch import DeviceBatchUseCase
 from services.devices.device_connection_lifecycle import DeviceConnectionLifecycle
 from services.monkey_batch import MonkeyBatchCoordinator
@@ -247,6 +247,9 @@ class _ADBControllerBase:
                 if item.unit_id == _metadata.unit_id
             ), None)
             payload = dict(payload) if isinstance(payload, dict) else {}
+            if unit is None:
+                # 身份校验失败或晚到的结果不能给任务卡片补写安装包名。
+                payload.pop("apk_name", None)
             terminal_cancelled = (
                 snapshot is not None and snapshot.state is OperationState.CANCELLED
             )
@@ -264,6 +267,8 @@ class _ADBControllerBase:
                     payload["error"] = snapshot.message or "操作已取消"
                 else:
                     payload["error"] = "操作结果未通过身份校验或任务已结束"
+        if isinstance(terminal, InstallBatchOutcome):
+            self.action_results.remember_install_outcome(job, terminal)
         self.action_results.complete(job, payload)
 
     def _handle_async_response(self, method_name: str, result):

@@ -8039,6 +8039,22 @@ Android 设备管理、应用操作与诊断工作台</translation>
             <translation>已归档 · 关闭应用后仍可查看</translation>
         </message>
         <message>
+            <source>今天</source>
+            <translation>今天</translation>
+        </message>
+        <message>
+            <source>昨天</source>
+            <translation>昨天</translation>
+        </message>
+        <message>
+            <source>清除搜索</source>
+            <translation>清除搜索</translation>
+        </message>
+        <message>
+            <source>试试其他任务名称、设备或日期。</source>
+            <translation>试试其他任务名称、设备或日期。</translation>
+        </message>
+        <message>
             <source>搜索任务</source>
             <translation>搜索任务</translation>
         </message>
@@ -8897,6 +8913,54 @@ Android 设备管理、应用操作与诊断工作台</translation>
         <message>
             <source>请确认清理</source>
             <translation>请确认清理</translation>
+        </message>
+        <message>
+            <source>查找输出</source>
+            <translation>查找输出</translation>
+        </message>
+        <message>
+            <source>结束查找</source>
+            <translation>结束查找</translation>
+        </message>
+        <message>
+            <source>设备结果</source>
+            <translation>设备结果</translation>
+        </message>
+        <message>
+            <source>执行输出</source>
+            <translation>执行输出</translation>
+        </message>
+        <message>
+            <source>前往{page}</source>
+            <translation>前往{page}</translation>
+        </message>
+        <message>
+            <source>{seconds} 秒</source>
+            <translation>{seconds} 秒</translation>
+        </message>
+        <message>
+            <source>本次会话</source>
+            <translation>本次会话</translation>
+        </message>
+        <message>
+            <source>仅重试失败项</source>
+            <translation>仅重试失败项</translation>
+        </message>
+        <message>
+            <source>已成功的安装项不会重复执行。</source>
+            <translation>已成功的安装项不会重复执行。</translation>
+        </message>
+        <message>
+            <source>确认重试</source>
+            <translation>确认重试</translation>
+        </message>
+        <message>
+            <source>请确认重试以下安装项</source>
+            <translation>请确认重试以下安装项</translation>
+        </message>
+        <message>
+            <source>重试安装</source>
+            <translation>重试安装</translation>
         </message>
     </context>
 </TS>

@@ -8039,6 +8039,22 @@ Android 裝置管理、應用程式操作與診斷工作台</translation>
             <translation>已封存 · 關閉應用後仍可查看</translation>
         </message>
         <message>
+            <source>今天</source>
+            <translation>今天</translation>
+        </message>
+        <message>
+            <source>昨天</source>
+            <translation>昨天</translation>
+        </message>
+        <message>
+            <source>清除搜索</source>
+            <translation>清除搜尋</translation>
+        </message>
+        <message>
+            <source>试试其他任务名称、设备或日期。</source>
+            <translation>試試其他任務名稱、裝置或日期。</translation>
+        </message>
+        <message>
             <source>搜索任务</source>
             <translation>搜尋任務</translation>
         </message>
@@ -8897,6 +8913,54 @@ Android 裝置管理、應用程式操作與診斷工作台</translation>
         <message>
             <source>请确认清理</source>
             <translation>請確認清理</translation>
+        </message>
+        <message>
+            <source>查找输出</source>
+            <translation>尋找輸出</translation>
+        </message>
+        <message>
+            <source>结束查找</source>
+            <translation>結束尋找</translation>
+        </message>
+        <message>
+            <source>设备结果</source>
+            <translation>裝置結果</translation>
+        </message>
+        <message>
+            <source>执行输出</source>
+            <translation>執行輸出</translation>
+        </message>
+        <message>
+            <source>前往{page}</source>
+            <translation>前往{page}</translation>
+        </message>
+        <message>
+            <source>{seconds} 秒</source>
+            <translation>{seconds} 秒</translation>
+        </message>
+        <message>
+            <source>本次会话</source>
+            <translation>本次工作階段</translation>
+        </message>
+        <message>
+            <source>仅重试失败项</source>
+            <translation>只重試失敗項目</translation>
+        </message>
+        <message>
+            <source>已成功的安装项不会重复执行。</source>
+            <translation>已成功的安裝項目不會重複執行。</translation>
+        </message>
+        <message>
+            <source>确认重试</source>
+            <translation>確認重試</translation>
+        </message>
+        <message>
+            <source>请确认重试以下安装项</source>
+            <translation>請確認重試以下安裝項目</translation>
+        </message>
+        <message>
+            <source>重试安装</source>
+            <translation>重試安裝</translation>
         </message>
     </context>
 </TS>

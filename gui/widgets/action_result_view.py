@@ -6,10 +6,18 @@ import re
 from collections import Counter, OrderedDict
 from collections.abc import Callable
 from datetime import datetime
-from math import ceil
 
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal, Slot
-from PySide6.QtGui import QIcon, QResizeEvent, QTextCursor, QTextLayout, QTextOption
+from PySide6.QtGui import (
+    QIcon,
+    QKeyEvent,
+    QKeySequence,
+    QResizeEvent,
+    QShortcut,
+    QTextCursor,
+    QTextLayout,
+    QTextOption,
+)
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
@@ -18,6 +26,7 @@ from qfluentwidgets import (
     PlainTextEdit,
     PushButton,
     SearchLineEdit,
+    TransparentToolButton,
 )
 
 from gui.i18n import tr
@@ -32,14 +41,22 @@ from gui.styles.fluent import (
     set_function_tooltip,
 )
 from gui.styles.reading_surface import ensure_reading_surface
+from gui.styles.tokens import spacing
 from gui.widgets.collapsible_tools import CollapsibleTools, ContentReveal
 from gui.widgets.eliding_combo_box import ElidingComboBox
 from gui.widgets.reader_interaction import ReaderInteraction
+from gui.widgets.task_card_results import (
+    DeviceResults,
+    InstallRetry,
+    ScreenshotPreview,
+    TaskConsole,
+    fit_result_output,
+)
 from services.tasks.action_results import (
     ActionResult,
     ActionResults,
-    artifact_name,
     expired_action_results,
+    task_artifact_name,
 )
 
 STATE_LABELS = {
@@ -87,7 +104,9 @@ class ActionResultView(QWidget):
     _output_fit_requested = Signal()
     TEXT_BUDGET = 16 * 1024 * 1024
 
-    def __init__(self, parent=None, *, diagnostic: bool = False, inline: bool = False):
+    def __init__(
+        self, parent=None, *, diagnostic: bool = False, inline: bool = False, card: bool = False,
+    ):
         super().__init__(parent)
         self.setObjectName("actionResultView")
         self._records: OrderedDict[str, ActionResult] = OrderedDict()
@@ -98,6 +117,7 @@ class ActionResultView(QWidget):
         self._search_offset = 0
         self._diagnostic = diagnostic
         self._inline = inline
+        self._card = card
         self._hosted_compact = False
         self._hosted_full_results = False
         self._fitting_output = False
@@ -109,10 +129,10 @@ class ActionResultView(QWidget):
         self._latest_started = 0.0
         self._history_signature: tuple[tuple[str, str], ...] = ()
         self._target_signature: tuple[tuple[str, str], ...] = ()
-        self._artifact_signature: tuple[str, ...] = ()
+        self._artifact_signature: tuple[tuple[str, str], ...] = ()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0 if inline else 12, 0, 0 if inline else 4)
-        layout.setSpacing(8)
+        layout.setSpacing(spacing("sm" if card else "md"))
         self.summary = apply_label_role(BodyLabel(), FontRole.UI)
         self.summary.setWordWrap(True)
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
@@ -132,6 +152,19 @@ class ActionResultView(QWidget):
             control.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             row.addWidget(control, 1)
         layout.addLayout(row)
+        self._retry_labels: Callable[[str], tuple[str, ...]] | None = None
+        self.device_results = DeviceResults(self) if card else None
+        self.screenshot = ScreenshotPreview(self) if card else None
+        if self.device_results is not None:
+            layout.addWidget(self.device_results)
+            self.device_results.selected.connect(self._select_device)
+            self.retry = InstallRetry(self)
+            layout.addWidget(self.retry)
+            self._interaction.bind_button(self.retry.ask, self.retry.confirm)
+            self._interaction.bind_button(self.retry.cancel, self.retry.reset)
+            self._interaction.bind_button(self.retry.submit, self.retry.accept)
+        if self.screenshot is not None:
+            layout.addWidget(self.screenshot)
         self.detail_toggle = PushButton(tr("查看详情"))
         set_function_tooltip(self.detail_toggle, "展开或收起本次操作的完整结果")
         self.detail_toggle.setCheckable(True)
@@ -139,6 +172,9 @@ class ActionResultView(QWidget):
         self.detail_host = QWidget()
         detail_layout = QVBoxLayout(self.detail_host)
         detail_layout.setContentsMargins(0, 0, 0, 0)
+        if card:
+            # 工具按钮本身已有上下留白，避免平台默认布局间距再隔开输出正文。
+            detail_layout.setSpacing(spacing("xs"))
         self.search = SearchLineEdit()
         self._default_search_margins = self.search.textMargins()
         self.search.setPlaceholderText(tr("查找结果，按 Enter 查找下一处"))
@@ -146,7 +182,24 @@ class ActionResultView(QWidget):
         self._search_row = QHBoxLayout()
         self._search_row.setContentsMargins(0, 0, 0, 0)
         self._search_row.setSpacing(4)
+        if card:
+            self.output_heading = apply_label_role(BodyLabel(tr("执行输出")), bold=True)
+            self.output_heading.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            self._search_row.addWidget(self.output_heading, 1)
+            self.search.hide()
+            self.search.setMinimumWidth(0)
+            self.search.installEventFilter(self)
+            self.find_button = TransparentToolButton(FluentIcon.SEARCH, self)
+            self.find_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.find_button.setAccessibleName(tr("查找输出"))
+            set_function_tooltip(self.find_button, "查找输出")
+            self._interaction.bind_button(self.find_button, self._toggle_find)
+            self._find_shortcut = QShortcut(QKeySequence.StandardKey.Find, self)
+            self._find_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            self._find_shortcut.activated.connect(self._open_find)
         self._search_row.addWidget(self.search, 1)
+        if card:
+            self._search_row.addWidget(self.find_button)
         detail_layout.addLayout(self._search_row)
         self.output = PlainTextEdit()
         self.output.setReadOnly(True)
@@ -164,7 +217,11 @@ class ActionResultView(QWidget):
         self._output_fit_requested.connect(
             self._fit_hosted_output, Qt.ConnectionType.QueuedConnection,
         )
-        detail_layout.addWidget(self.output)
+        if card:
+            self.console = TaskConsole(self.output, self)
+            detail_layout.addWidget(self.console)
+        else:
+            detail_layout.addWidget(self.output)
         self.preview_notice = apply_label_role(BodyLabel(), FontRole.UI_SMALL)
         self.preview_notice.setWordWrap(True)
         detail_layout.addWidget(self.preview_notice)
@@ -208,7 +265,7 @@ class ActionResultView(QWidget):
             files = QWidget(self)
             files_layout = QVBoxLayout(files)
             files_layout.setContentsMargins(0, 0, 0, 0)
-            files_layout.setSpacing(8)
+            files_layout.setSpacing(spacing("sm" if card else "md"))
             files_layout.addWidget(self.artifact_heading)
             for widget in (self.artifacts, self.artifact_actions):
                 layout.removeWidget(widget)
@@ -254,13 +311,14 @@ class ActionResultView(QWidget):
         self._render()
 
     def set_hosted_full_results(self, enabled: bool) -> None:
-        """仅显式抽屉宿主直接呈现原正文和附件；默认行内及诊断契约保持不变。"""
+        """任务卡和抽屉直接呈现原正文和附件，独立阅读器保留默认交互。"""
         if self._hosted_full_results == enabled:
             return
         self._hosted_full_results = enabled
         ensure_reading_surface(self.output).set_document_mode(enabled)
         search_hint = tr("查找结果，按 Enter 查找下一处")
-        self.search.setPlaceholderText(tr("搜索") if enabled else search_hint)
+        hint = tr("查找输出") if self._card else tr("搜索")
+        self.search.setPlaceholderText(hint if enabled else search_hint)
         self.search.setToolTip(search_hint if enabled else "")
         for button, icon, caption in ((self.copy_button, FluentIcon.COPY, "复制完整结果"),
                                       (self.export_button, FluentIcon.SAVE_AS, "导出结果")):
@@ -281,7 +339,11 @@ class ActionResultView(QWidget):
                 apply_focus_indicator(button, content_qss="")
                 self._commands.addWidget(button)
         if enabled:
-            QWidget.setTabOrder(self.search, self.copy_button)
+            if self._card:
+                QWidget.setTabOrder(self.search, self.find_button)
+                QWidget.setTabOrder(self.find_button, self.copy_button)
+            else:
+                QWidget.setTabOrder(self.search, self.copy_button)
             QWidget.setTabOrder(self.copy_button, self.export_button)
             QWidget.setTabOrder(self.export_button, self.output)
             self._fit_search_margins()
@@ -334,6 +396,8 @@ class ActionResultView(QWidget):
     def revoke_interactions(self) -> None:
         """宿主撤销一次呈现时清除未完成激活和旧正文菜单，保留完整数据。"""
         self._interaction.revoke()
+        if self._card:
+            self.retry.reset()
 
     def _allows_user_action(self) -> bool:
         return self._interaction_guard is None or self._interaction_guard()
@@ -365,6 +429,15 @@ class ActionResultView(QWidget):
                     f"_ResultButton:hover {{ background: {BaseStyles.color('BUTTON_HOVER')}; }}"
                     f"_ResultButton:pressed {{ background: {BaseStyles.color('BUTTON_PRESSED')}; }}"
                 ))
+        if self._card:
+            apply_label_role(self.output_heading, FontRole.UI, bold=True)
+            if self.screenshot is not None:
+                apply_label_role(self.screenshot.caption, FontRole.UI_SMALL)
+            self.find_button.setFixedSize(32, self.search.minimumHeight())
+            apply_focus_indicator(self.find_button, keyboard_only=True)
+            if self.device_results is not None:
+                self.device_results.refresh_style()
+                self.retry.refresh_style()
         self._refresh_message()
         self.output.setFont(BaseStyles.font_for_role(FontRole.LOG))
         self._fit_hosted_output()
@@ -432,6 +505,25 @@ class ActionResultView(QWidget):
         command = header[len(prefix):-2]
         return command if "`" not in command and command.splitlines() == [command] else ""
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._sync_screenshot()
+
+    def hideEvent(self, event) -> None:
+        if self.screenshot is not None:
+            self.screenshot.present("")
+        super().hideEvent(event)
+
+    def _sync_screenshot(self) -> None:
+        if self.screenshot is None:
+            return
+        result = self._records.get(self._selected)
+        if (self.isVisible() and result is not None and result.spec.key == "take_screenshot"
+                and self._artifact_signature):
+            self.screenshot.present(*self._artifact_signature[0])
+        else:
+            self.screenshot.present("")
+
     def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802
         super().resizeEvent(event)
         if self._hosted_full_results and event.size().width() != event.oldSize().width():
@@ -439,7 +531,7 @@ class ActionResultView(QWidget):
 
     @Slot()
     def _fit_hosted_output(self, *_args) -> None:
-        """抽屉短正文按自然行数收紧，长正文仍使用有界视口及独立文本滚动。"""
+        """短正文按自然行数收紧，长正文仍使用有界视口及独立文本滚动。"""
         if not self._hosted_full_results:
             self.output.setMinimumHeight(160)
             self.output.setMaximumHeight(320)
@@ -448,21 +540,19 @@ class ActionResultView(QWidget):
             return
         self._fitting_output = True
         try:
-            document = self.output.document()
-            text_layout = document.documentLayout()
-            block = document.begin()
-            height = 0.0
-            # Qt 段落布局包含实际换行及回退字形度量；达到视口上限后无需布局后续段落。
-            while block.isValid() and height < 320:
-                height += text_layout.blockBoundingRect(block).height()
-                block = block.next()
-            self.output.setFixedHeight(ceil(min(
-                320, max(self.output.fontMetrics().lineSpacing(), height) + 8,
-            )))
+            fit_result_output(self.output)
         finally:
             self._fitting_output = False
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if (self._card and watched is self.search and isinstance(event, QKeyEvent)
+                and event.key() == Qt.Key.Key_Escape
+                and event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress)):
+            event.accept()
+            if event.type() == QEvent.Type.KeyPress:
+                self._close_find()
+                self.find_button.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            return True
         if (watched is self.output.viewport() and event.type() == QEvent.Type.Resize
                 and isinstance(event, QResizeEvent)
                 and event.size().width() != event.oldSize().width()
@@ -541,13 +631,21 @@ class ActionResultView(QWidget):
         self._selected = str(self.history.currentData() or "")
         self._render()
 
-    def select_request(self, request_id: str) -> bool:
+    def select_request(self, request_id: str, *, prefer_failure: bool = False) -> bool:
         """显式打开通知所指的结果，不能借用当前下拉框中的较新请求。"""
         index = self.history.findData(request_id)
         if index < 0:
             return False
         previous = self._selected
         self.history.setCurrentIndex(index)
+        if prefer_failure:
+            # 逐台结果可能先成功后失败。仅首次打开卡片时定位，刷新保留手动选择。
+            result = self._records[request_id]
+            if result.spec.presentation != "notes":
+                for i, item in enumerate(result.items):
+                    if item.state == "failed":
+                        self.targets.setCurrentIndex(i)
+                        break
         if self._selected != previous:
             self.selection_changed.emit(self._selected)
         return True
@@ -579,6 +677,7 @@ class ActionResultView(QWidget):
         self.summary.setText(title)
         self.summary.setToolTip(result.message)
         previous = self.targets.currentData()
+        names: dict[str, str] = {}
         target_entries = []
         for item in result.items:
             label = ActionResults.target_label(result, item.target)
@@ -588,6 +687,9 @@ class ActionResultView(QWidget):
                 index = result.targets.index(item.target)
                 if index < len(result.target_names) and result.target_names[index]:
                     label += " · " + result.target_names[index]
+            if self._card and item.package_file and len(result.items) > len(result.targets):
+                label += f" · {item.package_file}"
+            names[item.job_id] = label
             target_entries.append((item.job_id, f"{label} · {tr(STATE_LABELS[item.state])}"))
         if self._hosted_full_results and len(target_entries) > 1:
             counts = Counter(label for _, label in target_entries)
@@ -596,6 +698,7 @@ class ActionResultView(QWidget):
                 if counts[label] > 1:
                     seen[label] += 1
                     target_entries[i] = (job_id, f"{label} · {seen[label]}")
+                    names[job_id] += f" · {seen[label]}"
         blocker = QSignalBlocker(self.targets)
         if tuple(target_entries) != self._target_signature:
             self.targets.clear()
@@ -607,13 +710,35 @@ class ActionResultView(QWidget):
             self.targets.setCurrentIndex(index)
         del blocker
         self.targets.setEnabled(bool(result.items))
-        selectable = (len(result.items) > 1 if self._hosted_full_results
+        selectable = (len(result.items) > 1 if self._hosted_full_results or self._card
                       else not self.compact_success(result))
-        self.targets.setVisible(result.spec.presentation != "notes" and selectable)
+        selectable = result.spec.presentation != "notes" and selectable
+        self.targets.setVisible(selectable and not self._card)
+        if self.device_results is not None:
+            entries = []
+            if selectable:
+                for item in sorted(result.items, key=lambda entry: entry.state != "failed"):
+                    state = tr(STATE_LABELS[item.state])
+                    name = names[item.job_id]
+                    tone = {"failed": "danger", "succeeded": "success",
+                            "warning": "warning"}.get(item.state, "")
+                    issue = ""
+                    if item.state == "failed":
+                        excerpt = item.detail[:160].strip()
+                        if result.spec.key == "batch_install_apk":
+                            excerpt = excerpt.rsplit("\n\n", 1)[-1]
+                        issue = " ".join(excerpt.split())
+                    entries.append((item.job_id, name, state, tone, issue))
+            self.device_results.present(entries)
+            self.refresh_install_retry()
         self._render_detail()
 
     def _render_detail(self, *_args) -> None:
         context = self._selected, self.targets.currentData()
+        if self.device_results is not None:
+            self.device_results.select(context[1])
+            if context != self._action_context:
+                self._close_find()
         if context != self._action_context:
             self.revoke_interactions()
             self._action_context = context
@@ -629,6 +754,16 @@ class ActionResultView(QWidget):
                 f"[{tr(STATE_LABELS[note.state])}] {note.detail}" for note in result.items
             )
         self._refresh_message()
+        paths = tuple(item.artifacts if item else ())
+        screenshot = (
+            self._card and self._hosted_full_results and result.spec.key == "take_screenshot"
+            and len(paths) == 1 and item is not None and item.state == "succeeded"
+        )
+        if self._card:
+            # 单张截图直接显示预览和打开动作，无正文时不为占位说明提供查找和复制。
+            self.detail_reveal.setVisible(not screenshot or bool(self._detail))
+            self._find_shortcut.setEnabled(not self.detail_reveal.isHidden())
+            self.artifact_heading.setVisible(self._hosted_full_results and not screenshot)
         if not self._detail:
             self._detail = (
                 tr("正在执行，请等待结果。")
@@ -639,20 +774,16 @@ class ActionResultView(QWidget):
             self.output.setPlainText(self._detail[:64000])
             self._last_detail = self._detail
             self._search_offset = 0
-        self.preview_notice.setText(
-            tr("正文较长，当前为预览；复制或导出可获取完整结果。")
-            if len(self._detail) > 64000
-            else ""
-        )
-        self.preview_notice.setVisible(len(self._detail) > 64000)
+        self._update_preview_notice()
         self._fit_hosted_output()
-        paths = tuple(item.artifacts if item else ())
-        if paths != self._artifact_signature:
+        entries = tuple((path, task_artifact_name(result, path)) for path in paths)
+        if entries != self._artifact_signature:
             self.artifacts.clear()
-            for path in paths:
-                self.artifacts.addItem(artifact_name(path), userData=path)
-            self._artifact_signature = paths
-        self.artifacts.setVisible(bool(paths) and not self._diagnostic)
+            for path, name in entries:
+                self.artifacts.addItem(name, userData=path)
+            self._artifact_signature = entries
+        self._sync_screenshot()
+        self.artifacts.setVisible(bool(paths) and not self._diagnostic and not screenshot)
         self.artifact_actions.setVisible(bool(paths) and not self._diagnostic)
         if self.artifact_section is not None:
             self.artifact_section.setVisible(bool(paths))
@@ -660,6 +791,73 @@ class ActionResultView(QWidget):
             result.state in ("failed", "partial") or (item and item.state == "failed")
         ):
             self.detail_toggle.setChecked(True)
+
+    def _update_preview_notice(self) -> None:
+        self.preview_notice.setText(
+            tr("正文较长，当前为预览；复制或导出可获取完整结果。")
+            if len(self._detail) > 64000
+            else ""
+        )
+        self.preview_notice.setVisible(len(self._detail) > 64000)
+
+    def bind_install_retry(
+        self, labels: Callable[[str], tuple[str, ...]], submit: Callable[[str], None],
+    ) -> None:
+        """仅任务卡连接当前结果库的批次准入，阅读器不保存路径、控制器或设备选择。"""
+        if self._card:
+            self._retry_labels = labels
+            self.retry.confirmed.connect(submit)
+
+    def refresh_install_retry(self) -> None:
+        if self._retry_labels is not None:
+            self.retry.present(self._selected, self._retry_labels(self._selected))
+
+    def _select_device(self, job_id: str) -> None:
+        index = self.targets.findData(job_id)
+        if index >= 0 and self._allows_user_action():
+            self.targets.setCurrentIndex(index)
+
+    def reset_card_tools(self) -> None:
+        """切换或收起任务时结束卡内查找，不改变独立阅读器的查找状态。"""
+        if self._card:
+            self._close_find()
+
+    def _toggle_find(self) -> None:
+        if self.search.isHidden():
+            self._open_find()
+        else:
+            self._close_find()
+            self.find_button.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _open_find(self) -> None:
+        if not self._allows_user_action():
+            return
+        self.output_heading.hide()
+        self.search.show()
+        self.find_button.setIcon(FluentIcon.CLOSE)
+        self.find_button.setAccessibleName(tr("结束查找"))
+        set_function_tooltip(self.find_button, "结束查找")
+        self.search.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.search.selectAll()
+
+    def _close_find(self) -> None:
+        if self.search.isHidden():
+            return
+        self.search.hide()
+        self.search.clear()
+        self._search_query = ""
+        self._search_offset = 0
+        self.output_heading.show()
+        self.find_button.setIcon(FluentIcon.SEARCH)
+        self.find_button.setAccessibleName(tr("查找输出"))
+        set_function_tooltip(self.find_button, "查找输出")
+        # 超长结果可能已定位到中间片段，结束查找时还原最初预览。
+        if self.output.toPlainText() != self._detail[:64000]:
+            self.output.setPlainText(self._detail[:64000])
+        cursor = self.output.textCursor()
+        cursor.clearSelection()
+        self.output.setTextCursor(cursor)
+        self._update_preview_notice()
 
     def _find(self) -> None:
         """搜索完整正文并按命中位置加载有界片段，避免超长 Qt 文档阻塞界面。"""
@@ -676,10 +874,11 @@ class ActionResultView(QWidget):
             self.preview_notice.show()
             return
         self._search_offset = match.end()
-        start = max(0, match.start() - 2048)
-        preview = self._detail[start : start + 64000]
-        self.output.setPlainText(preview)
-        self._fit_hosted_output()
+        start = 0
+        if len(self._detail) > 64000:
+            start = max(0, match.start() - 2048)
+            self.output.setPlainText(self._detail[start : start + 64000])
+            self._fit_hosted_output()
         cursor = self.output.textCursor()
         # QTextCursor 使用 UTF-16 位置；Python 字符索引遇到 emoji 时不能直接传入。
         begin = len(self._detail[start : match.start()].encode("utf-16-le")) // 2
@@ -688,6 +887,9 @@ class ActionResultView(QWidget):
         cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
         self.output.setTextCursor(cursor)
         self.output.ensureCursorVisible()
+        if self._card and len(self._detail) <= 64000:
+            self.preview_notice.hide()
+            return
         self.preview_notice.setText(tr("已搜索完整结果，当前显示匹配位置附近的内容。"))
         self.preview_notice.show()
 

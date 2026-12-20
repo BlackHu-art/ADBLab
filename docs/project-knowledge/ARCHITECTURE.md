@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-18
+last_verified: 2026-12-20
 related: [MODULE_MAP.md, BUSINESS_FLOW.md, DATA_FLOW.md, DEPENDENCY_MAP.md, UI_IMPLEMENTATION.md]
 ---
 
@@ -405,12 +405,12 @@ QObject 树释放，不把 Qt 网络对象交给后台等待线程操作。
 - UI 的绘制状态不替代任务状态。切页停用各页面约定的瞬态工作，保留仍在运行的任务与资源；
   局部动画只负责视觉过渡，业务取消、晚到结果拦截与资源释放仍走原生命周期。
 - 通用操作由 `ActionResults` 管理请求身份与不可变结果，`ActionEnvelope` 穿过原异步模型边界；
-  `ActionFeedbackPresenter` 订阅 `action_result_changed` 并将快照投影到任务中心“本次操作”，
-  同时驱动共享右侧任务抽屉、报告文件入口及诊断正文阅读器，
+  `ActionFeedbackPresenter` 订阅 `action_result_changed` 并将快照投影到任务中心时间线，
+  同时驱动失败提示、报告文件入口及诊断正文阅读器，
   不把过程日志解释为终态；普通功能页不设置通用操作结果面板。
   资源与取消仍由既有 OperationManager、use case 和 supervisor 管理，详见
   [操作结果](../guides/OPERATION_RESULTS.md)。
-- `TaskFeedbackCoordinator` 由主窗口拥有，组合任务页的固定阅读器、右侧覆盖抽屉及导航状态控件。
+- `TaskFeedbackCoordinator` 由主窗口拥有，组合卡片内阅读器、失败提示和导航状态控件。
   隐藏任务页仍以 UI 线程节拍读取内存快照；可见页保留自身轮询。图标只消费不可变活动／未读／
   实时成功事件投影，不读取 Controller 或操作资源；应用关闭先停止这些呈现时钟，再走原资源屏障。
 - 持续会话通过 `gui/session_tasks.py` 的不可变快照与弱路由纳入任务中心。性能、Logcat、RemotePanel
@@ -421,7 +421,7 @@ QObject 树释放，不把 Qt 网络对象交给后台等待线程操作。
   隐藏或失选不迁移资源所有权；仅显示元数据进入内存，不复制日志或新增持久化格式。
   镜像快照只读原面板的进程归属和服务的编码器登记；准备线程交还的客户端由既有后台队列
   核对退出，展示与停止前的版本复核均不访问原生进程。性能页承担所有代次尚未交付并退出的归档。
-- 主窗口向任务中心注入 `RunLibraryController`，由“测试结果”显示持久化测试记录。
+- 主窗口向任务中心注入 `RunLibraryController`，在归档卡片内显示持久化测试记录。
   `TaskHistoryStore` 与旧历史卡保留为兼容入口；主窗口中的旧历史卡隐藏，不是通用操作正文的存储源。
 - `LogService` 跨线程缓冲技术日志；警告/错误进入有界 `DiagnosticJournal`，设置页显示摘要，
   文件队列在后台保存并在关闭时排空。运行时环境检测经对象所属 GUI 线程的专用入口记录 INFO，

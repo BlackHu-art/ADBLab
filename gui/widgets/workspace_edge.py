@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QRectF, Qt
+from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QRegion
 from PySide6.QtWidgets import QWidget
 
@@ -34,12 +34,6 @@ class WorkspaceEdge(QWidget):
             | corner.translated(width - side, 0)
             | corner.translated(0, height - side)
         )
-
-    def eventFilter(self, watched, event) -> bool:
-        # 任务抽屉重复打开时会主动置顶，贴边的抽屉背景也应收在同一条圆弧内。
-        if event.type() in (QEvent.Type.Show, QEvent.Type.ZOrderChange):
-            self.raise_()
-        return super().eventFilter(watched, event)
 
     @staticmethod
     def _edge_path(rect: QRectF, radius: float) -> QPainterPath:

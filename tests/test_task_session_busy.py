@@ -351,5 +351,6 @@ def test_static_failed_activity_does_not_claim_running_in_accessibility(page, na
     assert page.select_entry("session:remote")
     navigation.set_snapshot(page.navigation_snapshot())
     expected = f"{tr('任务中心')} · {tr('进行中 {count} 项').format(count=1)}"
+    expected += f"\n{tr('屏幕镜像')} · {tr('失败')}"
     assert navigation.accessibleName() == navigation.toolTip() == expected
     assert not navigation._animation_timer.isActive()

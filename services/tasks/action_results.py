@@ -6,16 +6,20 @@ ContextVar 只在同步提交或回调作用域内生效，worker 必须携带�
 
 from __future__ import annotations
 
+import re
 import sys
 import time
 import uuid
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
+
+from services.apps.install_batch import InstallBatchOutcome
+from services.tasks.operations import OperationState
 
 
 @dataclass(frozen=True)
@@ -38,6 +42,7 @@ class ActionItem:
     state: str
     detail: str = ""
     artifacts: tuple[str, ...] = ()
+    package_file: str = ""
 
 
 @dataclass(frozen=True)
@@ -112,6 +117,7 @@ class _Request:
     result: ActionResult
     jobs: dict[str, ActionJob] = field(default_factory=dict)
     sealed: bool = False
+    install_outcome: InstallBatchOutcome | None = field(default=None, repr=False)
 
 
 _scope: ContextVar[tuple[ActionResults, str, ActionJob | None] | None] = ContextVar(
@@ -259,6 +265,67 @@ class ActionResults:
             and all(item.job_id != job.job_id for item in request.result.items)
         )
 
+    def remember_install_outcome(self, job: ActionJob, outcome: InstallBatchOutcome) -> None:
+        """只保留已校验、完整收口的安装批次，随原请求淘汰，不在界面快照携带路径。"""
+        if not self.accepts(job):
+            return
+        request = self._requests[job.request_id]
+        result = request.result
+        snapshot = outcome.snapshot
+        if (result.spec.key == "batch_install_apk" and job.method == "install_apk"
+                and snapshot.kind == "batch_install"
+                and result.operation_ids == (snapshot.operation_id,)
+                and snapshot.state in (OperationState.PARTIAL, OperationState.FAILED)
+                and not snapshot.cancel_requested
+                and len(snapshot.unit_results) == len(outcome.units) == len(request.jobs)
+                and all(unit.request.device_id in result.targets for unit in outcome.units)
+                and outcome.failed_units):
+            request.install_outcome = outcome
+
+    def _retryable_install(self, request_id: str) -> InstallBatchOutcome | None:
+        request = self._requests.get(request_id)
+        if self._closed or request is None or request.install_outcome is None:
+            return None
+        result = request.result
+        if result.state not in ("partial", "failed") or any(
+            item.result.state == "running" and item.result.spec.key == result.spec.key
+            for item in self._requests.values()
+        ):
+            return None
+        failed = Counter(item.target for item in result.items if item.state == "failed")
+        units = request.install_outcome.failed_units
+        if failed != Counter(unit.request.device_id for unit in units):
+            return None
+        return request.install_outcome
+
+    def install_retry_labels(self, request_id: str) -> tuple[str, ...]:
+        """返回本次确认所需的设备显示名和文件名，不暴露安装路径或原始目标。"""
+        outcome = self._retryable_install(request_id)
+        if outcome is None:
+            return ()
+        result = self._requests[request_id].result
+        return tuple(
+            f"{self.target_label(result, unit.request.device_id)} · "
+            f"{self.safe_text(result, Path(unit.request.apk_name).name)}"
+            for unit in outcome.failed_units
+        )
+
+    def retry_install(
+        self, request_id: str, submit: Callable[[InstallBatchOutcome], str | None],
+    ) -> str | None:
+        """确认后重验身份，先消费旧入口再发布子请求，避免同步回调或重复点击重发。"""
+        outcome = self._retryable_install(request_id)
+        if outcome is None:
+            return None
+        request = self._requests[request_id]
+        result = request.result
+        targets = tuple(dict.fromkeys(unit.request.device_id for unit in outcome.failed_units))
+        request.install_outcome = None
+        return self.run(
+            replace(result.spec, title="重试安装"), targets, lambda: submit(outcome),
+            target_labels=tuple(self.target_label(result, target) for target in targets),
+        )
+
     def message(
         self,
         request_id: str,
@@ -318,7 +385,11 @@ class ActionResults:
                 )
             )
         )
-        item = ActionItem(job.job_id, job.target, label, state, detail, artifacts)
+        package_file = ""
+        if (job.method == "install_apk" and data.get("_validated_unit")
+                and isinstance(data.get("apk_name"), str)):
+            package_file = self.safe_text(request.result, Path(data["apk_name"]).name)
+        item = ActionItem(job.job_id, job.target, label, state, detail, artifacts, package_file)
         request.result = replace(request.result, items=(*request.result.items, item))
         self._settle(job.request_id)
 
@@ -476,3 +547,14 @@ class ActionResults:
 def artifact_name(path: str) -> str:
     """展示产物文件名，避免在摘要中暴露不必要的本机绝对路径。"""
     return Path(path).name or path
+
+
+def task_artifact_name(result: ActionResult, path: str) -> str:
+    """截图文件名前缀含设备标识，卡片仅展示时间和同秒序号，打开时仍使用原路径。"""
+    name = artifact_name(path)
+    if result.spec.key == "take_screenshot":
+        match = re.fullmatch(r".+_(\d{8}_\d{6}(?:_\d+)?\.png)", name)
+        if match:
+            return match.group(1)
+        return ActionResults.safe_text(result, name)
+    return name

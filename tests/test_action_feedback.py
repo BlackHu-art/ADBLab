@@ -1,4 +1,4 @@
-"""验证全部入口的共享任务抽屉、导航反馈与专用业务结果阅读。"""
+"""验证全部入口的任务卡片、导航反馈与专用业务结果阅读。"""
 
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -43,25 +43,37 @@ def result_frame(qt_application, monkeypatch):
     frame.close()
 
 
-def _assert_drawer_request(frame, result):
-    """共享阅读器必须呈现原请求，不能只让核心存储通过断言。"""
+def _assert_card_request(frame, result):
+    """核对卡片、选中身份和结果正文始终指向原请求。"""
     page = frame._task_page
-    drawer = frame._task_feedback.drawer
     key = f"action:{result.request_id}"
-    assert drawer.opened
-    assert drawer.selected_key == key
-    assert page.selected_key == key
+    assert frame.stackedWidget.currentWidget() is frame._tasks_page
+    assert page.table.expanded_key == page.selected_key == key
     assert page.action_results._selected == result.request_id
-    assert drawer.isAncestorOf(page.detail)
+    card = page.table.rows[key]
+    assert card.detail_host.isAncestorOf(page.detail)
     assert page.action_results.isVisibleTo(frame)
     assert page.detail_source(key) == result.spec.section
-    assert drawer.target_label.text() == page.detail_row(key).target
+    assert card.data.target in card.target.toolTip()
+    assert not page.action_results.detail_toggle.isVisibleTo(frame)
     return page.action_results
 
 
-def _drawer_output(frame, result):
-    view = _assert_drawer_request(frame, result)
-    view.detail_toggle.setChecked(True)
+def _follow_notice(frame, result):
+    """必须由用户点击提示才允许进入任务中心、消费原请求异常。"""
+    notice = frame._task_feedback.notice
+    assert notice is not None and notice.isVisibleTo(frame)
+    assert notice.title == result.spec.title
+    assert notice.action_button is not None
+    assert frame._task_page.detail_row(f"action:{result.request_id}").unread
+    notice.action_button.click()
+    assert frame._task_feedback.notice is None
+    assert not frame._task_page.detail_row(f"action:{result.request_id}").unread
+    return _assert_card_request(frame, result)
+
+
+def _card_output(frame, result):
+    view = _assert_card_request(frame, result)
     assert view.output.isVisibleTo(frame)
     return view.output.toPlainText()
 
@@ -300,7 +312,7 @@ def test_runtime_info_preserves_warning_summary_without_repeating_warning_toast(
     assert "新的保存失败" in frame._settings_page.diagnostics_card.contentLabel.text()
 
 
-def test_all_declared_actions_record_tasks_in_drawer_without_changing_page(
+def test_declared_actions_stay_on_original_page_until_notice_click(
     result_frame, monkeypatch,
 ):
     frame = result_frame
@@ -309,7 +321,8 @@ def test_all_declared_actions_record_tasks_in_drawer_without_changing_page(
     notices = []
     monkeypatch.setattr("gui.action_feedback.show_toast", lambda *a, **kw: notices.append(kw))
     for spec in ACTION_SIGNALS.values():
-        frame._task_feedback.drawer.close_drawer(animated=False)
+        frame._task_page.close_detail()
+        frame._on_nav_requested("home")
         jobs = []
         frame._action_feedback.dispatch(
             spec,
@@ -333,13 +346,14 @@ def test_all_declared_actions_record_tasks_in_drawer_without_changing_page(
         assert view._records[snapshot.request_id] is snapshot
         assert row.data.state == "部分成功", spec
         assert row.data.unread, spec
-        assert _assert_drawer_request(frame, snapshot) is view
-        assert frame._task_feedback.drawer.status_label.text() == "部分成功", spec
-        assert "设备暂不可用，请重试" in _drawer_output(frame, snapshot), spec
+        assert frame.stackedWidget.currentWidget() is original_page
+        assert _follow_notice(frame, snapshot) is view
+        assert frame._task_page.detail_row(key).state == "部分成功", spec
+        assert "设备暂不可用，请重试" in _card_output(frame, snapshot), spec
         view.targets.setCurrentIndex(1)
         assert view.output.toPlainText() == "second target answer", spec
         assert snapshot.targets == ("synthetic-a", "synthetic-b"), spec
-        assert frame.stackedWidget.currentWidget() is original_page
+        assert frame.stackedWidget.currentWidget() is frame._tasks_page
     assert notices == []
     assert not hasattr(frame.left_panel._apps_tab, "action_result_views")
     assert not hasattr(frame.left_panel._advanced_tab, "action_result_views")
@@ -358,7 +372,7 @@ def test_feedback_compaction_keeps_running_request_quiet_and_terminal_notice_ide
     notices = []
     monkeypatch.setattr("gui.action_feedback.show_toast", lambda *a, **kw: notices.append(kw))
     present = frame._task_page.present_action_result
-    # 小请求只用于触发去重集合压缩；长请求仍经过真实页面和抽屉阅读器。
+    # 小请求只用于触发去重集合压缩；长请求仍经过真实页面和卡内阅读器。
     monkeypatch.setattr(frame._task_page, "present_action_result", lambda result: (
         present(result) if result.spec.key == "long" else None
     ))
@@ -371,33 +385,34 @@ def test_feedback_compaction_keeps_running_request_quiet_and_terminal_notice_ide
                          lambda: capture_action_job("query_async"))
 
     long_job = start("long")
-    assert not frame._task_feedback.drawer.opened
+    assert frame._task_feedback.notice is None
     for _ in range(161):
         store.complete(start("short"), {"success": True})
     store.progress(long_job, "still running")
-    assert not frame._task_feedback.drawer.opened
+    assert frame._task_feedback.notice is None
     snapshot = next(result for result in store.recent()
                     if result.request_id == long_job.request_id)
     assert snapshot.state == "running"
     assert frame._task_page.detail_row(f"action:{long_job.request_id}") is not None
+    assert frame.stackedWidget.currentWidget() is original_page
     frame._action_feedback.open_task(long_job.request_id)
-    _assert_drawer_request(frame, snapshot)
+    _assert_card_request(frame, snapshot)
     assert frame._task_page.selected_key == f"action:{long_job.request_id}"
-    frame._task_feedback.drawer.close_drawer(animated=False)
+    frame._task_page.close_detail()
     store.complete(long_job, payload)
     snapshot = next(result for result in store.recent()
                     if result.request_id == long_job.request_id)
     calls_after_terminal = open_request.call_count
     frame._action_feedback.present(snapshot)
     assert open_request.call_count == calls_after_terminal
-    assert not frame._task_feedback.drawer.opened
+    assert (frame._task_feedback.notice is not None) == (state == "failed")
     assert snapshot.state == state
     row = frame._task_page.detail_row(f"action:{snapshot.request_id}")
     assert row.unread == (state == "failed")
     frame._action_feedback.open_task(snapshot.request_id)
-    _assert_drawer_request(frame, snapshot)
+    _assert_card_request(frame, snapshot)
     assert frame._task_page.navigation_snapshot().unread_count == 0
-    assert frame.stackedWidget.currentWidget() is original_page
+    assert frame.stackedWidget.currentWidget() is frame._tasks_page
     assert notices == []
 
 
@@ -424,7 +439,7 @@ def test_slow_screenshot_stays_quiet_until_failure_and_success_updates_media(
     assert page.navigation_snapshot().active_count == 1
     success_before = page.navigation_snapshot().success_event_id
     QTest.qWait(650)
-    assert not frame._task_feedback.drawer.opened
+    assert frame._task_feedback.notice is None
     assert page.selected_key == ""
     assert frame.stackedWidget.currentWidget() is original_page
     if succeeded:
@@ -437,7 +452,7 @@ def test_slow_screenshot_stays_quiet_until_failure_and_success_updates_media(
     result = frame.adb_controller.action_results.recent()[0]
     assert result.request_id == jobs[0].request_id
     assert page.detail_row(key).state == ("成功" if succeeded else "失败")
-    assert frame._task_feedback.drawer.opened is (not succeeded)
+    assert (frame._task_feedback.notice is not None) is (not succeeded)
     assert page.navigation_snapshot().active_count == 0
     assert page.navigation_snapshot().unread_count == int(not succeeded)
     assert (page.navigation_snapshot().success_event_id != success_before) is succeeded
@@ -449,7 +464,7 @@ def test_slow_screenshot_stays_quiet_until_failure_and_success_updates_media(
         assert media.image_paths == (str(path),)
         assert result.items[0].artifacts == (str(path),)
     frame._action_feedback.open_task(result.request_id)
-    _assert_drawer_request(frame, result)
+    _assert_card_request(frame, result)
     assert page.navigation_snapshot().unread_count == 0
 
 
@@ -474,10 +489,10 @@ def test_notice_only_new_notifying_failure_opens_and_preserves_unread(
     result = result_frame.adb_controller.action_results.recent()[0]
     assert len(result.items) == (2 if history else 1)
     assert result.items[-1].detail == "当前事件"
-    assert result_frame._task_feedback.drawer.opened is opens
+    assert (result_frame._task_feedback.notice is not None) is opens
     assert result_frame._task_page.navigation_snapshot().unread_count == unread
     presenter.open_task(result.request_id)
-    _assert_drawer_request(result_frame, result)
+    _assert_card_request(result_frame, result)
     assert result_frame._task_page.navigation_snapshot().unread_count == 0
 
 
@@ -735,7 +750,7 @@ def test_diagnostic_history_receives_old_terminal_without_reviving_running_recor
         view.close()
 
 
-def test_settings_adb_restart_opens_exact_drawer_without_navigation(result_frame, monkeypatch):
+def test_settings_restart_links_to_exact_card_on_request(result_frame, monkeypatch):
     frame = result_frame
     frame._on_nav_requested("settings")
     jobs, notices = [], []
@@ -750,15 +765,16 @@ def test_settings_adb_restart_opens_exact_drawer_without_navigation(result_frame
     result = store.recent()[0]
     assert result.spec.section == "settings.maintenance"
     assert notices == []
-    assert frame._task_feedback.drawer.source_label.text() == "设置"
-    assert frame._task_feedback.drawer.status_label.text() == "失败"
+    assert frame._task_page.detail_row(f"action:{result.request_id}").context == "设置"
+    assert frame._task_page.detail_row(f"action:{result.request_id}").state == "失败"
     assert frame._task_page.navigation_snapshot().unread_count == 1
-    assert "请重新检测 ADB 环境" in _drawer_output(frame, result)
     assert frame.stackedWidget.currentWidget() is frame._settings_page
+    _follow_notice(frame, result)
+    assert "请重新检测 ADB 环境" in _card_output(frame, result)
     frame._action_feedback.open_task(result.request_id)
-    _assert_drawer_request(frame, result)
+    _assert_card_request(frame, result)
     assert frame._task_page.navigation_snapshot().unread_count == 0
-    assert frame.stackedWidget.currentWidget() is frame._settings_page
+    assert frame.stackedWidget.currentWidget() is frame._tasks_page
 
 
 @pytest.fixture
@@ -895,10 +911,10 @@ def test_task_center_exposes_running_plain_commands_without_native_operation(
     assert row.data.state == "运行中"
     assert "1 项进行中" in page.count_label.text()
     assert row.cancel.isHidden()
-    assert not frame._task_feedback.drawer.opened
+    assert frame._task_feedback.notice is None
     row.title.click()
     result = frame.adb_controller.action_results.recent()[0]
-    _assert_drawer_request(frame, result)
+    _assert_card_request(frame, result)
     assert page.selected_key == key
     assert frame.stackedWidget.currentWidget() is original_page
     frame.adb_controller.action_results.complete(jobs[0], {"success": False, "error": "生成失败"})
@@ -908,7 +924,7 @@ def test_task_center_exposes_running_plain_commands_without_native_operation(
     assert "失败" in page.action_results.summary.text()
 
 
-def test_remote_feedback_records_in_drawer_without_exposing_device_id(result_frame, monkeypatch):
+def test_remote_feedback_records_in_card_without_exposing_device_id(result_frame, monkeypatch):
     notices = []
     monkeypatch.setattr("gui.action_feedback.show_toast", lambda *a, **kw: notices.append(kw))
     original_page = result_frame.stackedWidget.currentWidget()
@@ -918,15 +934,18 @@ def test_remote_feedback_records_in_drawer_without_exposing_device_id(result_fra
     assert not hasattr(remote._form_controller, "feedback")
     result = result_frame.adb_controller.action_results.recent()[0]
     assert result.spec.section == "remote"
-    assert "远程启动失败，请检查连接" in _drawer_output(result_frame, result)
-    assert "synthetic-a" not in result.items[-1].detail
-    assert result_frame._task_feedback.drawer.status_label.text() == "失败"
-    assert result_frame._task_page.navigation_snapshot().unread_count == 1
     assert result_frame.stackedWidget.currentWidget() is original_page
+    assert result_frame._task_page.navigation_snapshot().unread_count == 1
+    _follow_notice(result_frame, result)
+    assert "远程启动失败，请检查连接" in _card_output(result_frame, result)
+    assert "synthetic-a" not in result.items[-1].detail
+    assert result_frame._task_page.detail_row(f"action:{result.request_id}").state == "失败"
+    assert result_frame._task_page.navigation_snapshot().unread_count == 0
+    assert result_frame.stackedWidget.currentWidget() is result_frame._tasks_page
     assert notices == []
 
 
-def test_drawer_counts_devices_and_task_labels_survive_new_selection(result_frame, monkeypatch):
+def test_card_counts_devices_and_task_labels_survive_new_selection(result_frame, monkeypatch):
     frame = result_frame
     frame._on_devices_updated(["demo-a", "demo-b", "demo-c"])
     frame._global_device_bar.set_device_labels({"demo-c": "Phone"})
@@ -944,12 +963,12 @@ def test_drawer_counts_devices_and_task_labels_survive_new_selection(result_fram
     result = frame.adb_controller.action_results.recent()[0]
     assert result.items[0].label == "设备 3 · Phone"
     assert result.targets == ("demo-c", "demo-a")
-    _assert_drawer_request(frame, result)
+    _follow_notice(frame, result)
     assert frame._task_page.device_summary.isVisibleTo(frame)
     assert "成功 1 台 · 失败 1 台" in frame._task_page.device_summary.text()
     assert "0 台" not in frame._task_page.device_summary.text()
-    assert frame._task_feedback.drawer.status_label.text() == "部分成功"
-    assert "设备 3 · Phone" in frame._task_feedback.drawer.target_label.text()
+    assert frame._task_page.detail_row(f"action:{result.request_id}").state == "部分成功"
+    assert "设备 3 · Phone" in frame._task_page.detail_row(f"action:{result.request_id}").target
     assert frame.left_panel.selected_devices == ["demo-b"]
     assert notices == []
     assert "设备 3 · Phone" in frame.left_panel._apps_tab.diagnostic_results.targets.itemText(0)
@@ -960,7 +979,7 @@ def test_drawer_counts_devices_and_task_labels_survive_new_selection(result_fram
     ({"success": False, "error": "adb: transport error"}, "failed", "失败 2 台"),
     ({"success": False, "cancelled": True}, "cancelled", "未完成 2 台"),
 ])
-def test_terminal_drawer_reports_only_relevant_device_counts(
+def test_terminal_card_reports_only_relevant_device_counts(
     result_frame, monkeypatch, payload, state, summary,
 ):
     frame = result_frame
@@ -979,21 +998,22 @@ def test_terminal_drawer_reports_only_relevant_device_counts(
         frame.adb_controller.action_results.complete(job, payload)
     result = frame.adb_controller.action_results.recent()[0]
     assert result.state == state
-    assert frame._task_feedback.drawer.opened == (state == "failed")
+    assert (frame._task_feedback.notice is not None) == (state == "failed")
     snapshot = frame._task_page.navigation_snapshot()
     assert snapshot.active_count == 0
     assert snapshot.unread_count == int(state == "failed")
     assert (snapshot.success_event_id != success_before) == (state == "succeeded")
+    assert frame.stackedWidget.currentWidget() is original_page
     frame._action_feedback.open_task(result.request_id)
-    _assert_drawer_request(frame, result)
+    _assert_card_request(frame, result)
     message = frame._task_page.device_summary.text()
     assert frame._task_page.device_summary.isVisibleTo(frame)
     assert summary in message
     assert "0 台" not in message
     assert "adb: transport error" not in message
     if state == "failed":
-        assert "adb: transport error" in _drawer_output(frame, result)
-    assert frame.stackedWidget.currentWidget() is original_page
+        assert "adb: transport error" in _card_output(frame, result)
+    assert frame.stackedWidget.currentWidget() is frame._tasks_page
     assert notices == []
 
 
@@ -1047,16 +1067,17 @@ def test_intent_signal_uses_result_routing_duplicate_guard_and_close_boundary(
     pending = store.recent()[0]
     assert pending.targets == ("demo-a", "demo-b")
     assert len(store.recent()) == 1
-    assert not frame._task_feedback.drawer.opened
+    assert frame._task_feedback.notice is None
     assert frame._task_page.selected_key == ""
-    frame._action_feedback.open_task(pending.request_id)
-    _assert_drawer_request(frame, pending)
     assert frame.stackedWidget.currentWidget() is original_page
+    frame._action_feedback.open_task(pending.request_id)
+    _assert_card_request(frame, pending)
+    assert frame.stackedWidget.currentWidget() is frame._tasks_page
     for job in jobs:
         store.complete(job, payload)
     assert store.recent()[0].state == state
     assert frame._task_page.action_results._records[jobs[0].request_id].state == state
-    _assert_drawer_request(frame, store.recent()[0])
+    _assert_card_request(frame, store.recent()[0])
     assert frame._task_page.navigation_snapshot().unread_count == int(state == "failed")
     assert notices == []
 
@@ -1080,12 +1101,13 @@ def test_request_level_failure_does_not_claim_all_devices_succeeded(result_frame
     store.run(ActionSpec("probe", "system.shell", "查询"), ("demo-a",), submit)
     assert store.recent()[0].state == "partial"
     result = store.recent()[0]
-    _assert_drawer_request(result_frame, result)
+    assert result_frame._task_page.navigation_snapshot().unread_count == 1
+    _follow_notice(result_frame, result)
     assert result_frame._task_page.device_summary.isVisibleTo(result_frame)
     assert "成功 1 台" not in result_frame._task_page.device_summary.text()
     assert "部分操作失败" in result_frame._task_page.device_summary.text()
     assert "收尾未完成" in result_frame._task_page.action_results.message_label.text()
-    assert result_frame._task_page.navigation_snapshot().unread_count == 1
+    assert result_frame._task_page.navigation_snapshot().unread_count == 0
     assert notices == []
 
 
@@ -1101,7 +1123,7 @@ def test_app_manager_records_process_silently_and_notifies_explicit_result(
     try:
         page.log("正在读取应用列表")
         assert not notices
-        assert not result_frame._task_feedback.drawer.opened
+        assert result_frame._task_feedback.notice is None
         process = result_frame.adb_controller.action_results.recent()[0]
         assert process.spec.section == "apps.manager"
         assert "正在读取应用列表" in process.items[-1].detail
@@ -1110,9 +1132,11 @@ def test_app_manager_records_process_silently_and_notifies_explicit_result(
         result = result_frame.adb_controller.action_results.recent()[0]
         assert result.spec.section == "apps.manager"
         assert result.request_id == process.request_id
-        assert "设备连接已断开，请重试" in _drawer_output(result_frame, result)
-        assert result_frame._task_feedback.drawer.status_label.text() == "失败"
         assert result_frame._task_page.navigation_snapshot().unread_count == 1
+        _follow_notice(result_frame, result)
+        assert "设备连接已断开，请重试" in _card_output(result_frame, result)
+        assert result_frame._task_page.detail_row(f"action:{result.request_id}").state == "失败"
+        assert result_frame._task_page.navigation_snapshot().unread_count == 0
         assert notices == []
     finally:
         page.close()
@@ -1199,16 +1223,19 @@ def test_file_result_records_task_notifies_and_refreshes_only_remote_changes(
         result = result_frame.adb_controller.action_results.recent()[0]
         assert result.spec.section == "devices.files"
         assert result.items[-1].state == ("failed" if failed else "succeeded")
-        assert result_frame._task_feedback.drawer.opened is failed
-        if not failed:
+        assert (result_frame._task_feedback.notice is not None) is failed
+        assert result_frame._task_page.navigation_snapshot().unread_count == int(failed)
+        if failed:
+            _follow_notice(result_frame, result)
+        else:
             result_frame._action_feedback.open_task(result.request_id)
-        assert ("Permission denied" if failed else "文件已传输") in _drawer_output(
+        assert ("Permission denied" if failed else "文件已传输") in _card_output(
             result_frame, result,
         )
-        assert result_frame._task_feedback.drawer.status_label.text() == (
+        assert result_frame._task_page.detail_row(f"action:{result.request_id}").state == (
             "失败" if failed else "记录"
         )
-        assert result_frame._task_page.navigation_snapshot().unread_count == int(failed)
+        assert result_frame._task_page.navigation_snapshot().unread_count == 0
         assert notices == []
         assert page._refresh.call_count == int(handler == "_on_file_op_done" and not failed)
     finally:
@@ -1253,22 +1280,25 @@ def test_later_success_does_not_replace_an_independent_failure_reader(result_fra
     presenter.record_notice("probe.failure", "操作", "first item failed", "error", notify=True)
     store = result_frame.adb_controller.action_results
     failure = store.recent()[0]
-    assert "first item failed" in _drawer_output(result_frame, failure)
+    assert result_frame.stackedWidget.currentWidget() is original_page
+    assert result_frame._task_page.navigation_snapshot().unread_count == 1
+    _follow_notice(result_frame, failure)
+    assert "first item failed" in _card_output(result_frame, failure)
     presenter.record_notice(
         "probe.success", "操作", "second item succeeded", "success", notify=True,
     )
     success = store.recent()[0]
     assert success.request_id != failure.request_id
     assert len(store.recent()) == 2
-    assert "first item failed" in _drawer_output(result_frame, failure)
-    assert result_frame._task_page.navigation_snapshot().unread_count == 1
-    presenter.open_task(success.request_id)
-    assert "second item succeeded" in _drawer_output(result_frame, success)
-    assert result_frame._task_page.navigation_snapshot().unread_count == 1
-    presenter.open_task(failure.request_id)
-    assert "first item failed" in _drawer_output(result_frame, failure)
+    assert "first item failed" in _card_output(result_frame, failure)
     assert result_frame._task_page.navigation_snapshot().unread_count == 0
-    assert result_frame.stackedWidget.currentWidget() is original_page
+    presenter.open_task(success.request_id)
+    assert "second item succeeded" in _card_output(result_frame, success)
+    assert result_frame._task_page.navigation_snapshot().unread_count == 0
+    presenter.open_task(failure.request_id)
+    assert "first item failed" in _card_output(result_frame, failure)
+    assert result_frame._task_page.navigation_snapshot().unread_count == 0
+    assert result_frame.stackedWidget.currentWidget() is result_frame._tasks_page
     assert notices == []
 
 
@@ -1280,7 +1310,7 @@ def test_later_success_does_not_replace_an_independent_failure_reader(result_fra
     "x" * 161,
     "ADB 执行失败\nPermission denied",
 ])
-def test_page_notice_keeps_complete_guidance_in_exact_drawer(
+def test_page_notice_keeps_complete_guidance_in_exact_card(
     result_frame, monkeypatch, content,
 ):
     notices = []
@@ -1292,17 +1322,88 @@ def test_page_notice_keeps_complete_guidance_in_exact_drawer(
 
     result = result_frame.adb_controller.action_results.recent()[0]
     assert content.strip() == result.items[-1].detail.strip()
-    assert not result_frame._task_feedback.drawer.opened
+    assert result_frame.stackedWidget.currentWidget() is original_page
+    assert result_frame._task_feedback.notice is None
     assert result_frame._task_page.navigation_snapshot().unread_count == 1
     result_frame._action_feedback.open_task(result.request_id)
-    assert "[注意] " + content in _drawer_output(result_frame, result)
-    assert result_frame._task_feedback.drawer.title_label.text() == "应用操作"
-    assert result_frame._task_feedback.drawer.status_label.text() == "注意"
+    assert "[注意] " + content in _card_output(result_frame, result)
+    assert result_frame._task_page.detail_row(f"action:{result.request_id}").title == "应用操作"
+    assert result_frame._task_page.detail_row(f"action:{result.request_id}").state == "注意"
     assert result_frame._task_page.navigation_snapshot().unread_count == 0
-    assert result_frame.stackedWidget.currentWidget() is original_page
+    assert result_frame.stackedWidget.currentWidget() is result_frame._tasks_page
     assert notices == []
 
     result_frame._action_feedback.open_task(result.request_id)
-    _assert_drawer_request(result_frame, result)
+    _assert_card_request(result_frame, result)
     assert result_frame._task_page.navigation_snapshot().unread_count == 0
-    assert result_frame.stackedWidget.currentWidget() is original_page
+    assert result_frame.stackedWidget.currentWidget() is result_frame._tasks_page
+
+
+def test_install_card_retry_confirms_only_original_failed_units(result_frame, qt_application):
+    """使用已校验的原操作，通过真实主窗口核对取消、切换卡片和重复提交。"""
+    from services.tasks.envelope import OperationEnvelope
+    from tests.test_phase2_install_batch_gate import (
+        _full_controller,
+        _metadata,
+        _result,
+        _submitted,
+    )
+
+    frame = result_frame
+    controller = _full_controller()
+    page = frame._task_page
+    presenter = frame._action_feedback
+    # 复用主窗已连接的结果发布器，仅用合成批次替换模型和安装提交。
+    store = frame.adb_controller.action_results
+    controller.action_results = store
+    jobs = []
+
+    def capture(device, *_args, **kwargs):
+        jobs.append(capture_action_job(
+            "install_apk_async", device, operation_id=kwargs["_operation_id"],
+        ))
+
+    controller.app_model.install_apk_async.side_effect = capture
+    retry_method = frame.adb_controller.retry_failed_install_batch
+    retry_method.side_effect = controller.retry_failed_install_batch
+    controller.apk_picker.select_many.return_value = ("first.apk",)
+    targets = ("demo-a", "demo-b")
+    store.run(
+        ACTION_SIGNALS["batch_install_requested"], targets,
+        lambda: controller.batch_install_apk(list(targets)),
+        target_labels=("测试设备一", "测试设备二"),
+    )
+
+    for i, call in enumerate(_submitted(controller)[-2:]):
+        envelope = OperationEnvelope(_result(call, success=i == 0), _metadata(call))
+        controller._handle_async_response("install_apk_async", ActionEnvelope(envelope, jobs[i]))
+    original = store.recent()[0]
+    presenter.open_task(original.request_id)
+    retry = page.action_results.retry
+    qt_application.processEvents()
+    assert "first.apk" in page.table.rows[page.selected_key].target.text()
+    assert page.action_results.message_label.isHidden()
+    assert retry.ask.isVisible()
+    retry.ask.click()
+    assert retry.submit.isVisible() and "测试设备二 · first.apk" in retry.hint.text()
+    assert "demo-b" not in retry.hint.text()
+    retry.cancel.click()
+    frame.adb_controller.retry_failed_install_batch.assert_not_called()
+    retry.ask.click()
+    page.close_detail()
+    presenter.open_task(original.request_id)
+    assert retry.submit.isHidden() and retry.ask.isVisible()
+    retry.ask.click()
+    retry.submit.click()
+    qt_application.processEvents()
+    frame.adb_controller.retry_failed_install_batch.assert_called_once()
+    child = store.recent()[0]
+    assert child.request_id != original.request_id and child.targets == ("demo-b",)
+    assert child.spec.title == "重试安装" and retry.isHidden()
+    assert page.selected_key == f"action:{original.request_id}"
+    assert _submitted(controller)[-1].args[:3] == ("demo-b", "first.apk", "first.apk")
+    call = _submitted(controller)[-1]
+    envelope = OperationEnvelope(_result(call), _metadata(call))
+    controller._handle_async_response("install_apk_async", ActionEnvelope(envelope, jobs[-1]))
+    assert store.recent()[0].state == "succeeded"
+    assert retry.isHidden()

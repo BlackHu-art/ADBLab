@@ -30,6 +30,9 @@ class ActionFeedbackPresenter(QObject):
             view.artifact_requested.connect(frame.run_library.open_artifact)
             view.export_requested.connect(self.export_result)
             view.reveal_requested.connect(self._reveal)
+        frame._task_page.action_results.bind_install_retry(
+            frame.adb_controller.action_results.install_retry_labels, self._retry_install,
+        )
         frame.adb_controller.signals.action_result_changed.connect(self.present)
         frame.run_library.exported.connect(self._exported)
         frame.log_service.diagnostics_changed.connect(self._diagnostics_changed)
@@ -91,6 +94,23 @@ class ActionFeedbackPresenter(QObject):
         except Exception as exc:
             self.frame.log_service.log("ERROR", f"Action submission failed: {type(exc).__name__}")
 
+    def _retry_install(self, request_id: str) -> None:
+        """仅确认中的原卡片可提交；重试沿用安装控制器和原有操作结果通道。"""
+        page = self.frame._task_page
+        if (self.frame._closing or page.selected_key != f"action:{request_id}"
+                or not page.detail.isVisibleTo(self.frame)):
+            return
+        controller = self.frame.adb_controller
+        try:
+            controller.action_results.retry_install(
+                request_id, controller.retry_failed_install_batch,
+            )
+        except Exception as exc:
+            # 提交异常已由结果库发布到新的任务记录，日志不记录安装路径。
+            self.frame.log_service.log("ERROR", f"Install retry failed: {type(exc).__name__}")
+        finally:
+            page.action_results.refresh_install_retry()
+
     def _exported(self, path: str) -> None:
         """文件队列确认原子写入成功后才显示完成提示。"""
         if not self.frame._closing:
@@ -137,6 +157,7 @@ class ActionFeedbackPresenter(QObject):
         if self.frame._closing:
             return
         self.frame._task_page.present_action_result(result)
+        self.frame._task_page.action_results.refresh_install_retry()
         if result.spec.presentation == "notes":
             return
         if result.spec.section == "apps.diagnostics":

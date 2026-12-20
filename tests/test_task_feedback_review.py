@@ -395,7 +395,7 @@ def _install_owner(frame, device, *, kind="logcat"):
     return host, key, owner
 
 
-def test_native_hidden_disposal_preserves_foreground_task_then_front_route_dismisses(
+def test_native_hidden_disposal_keeps_card_and_front_route_dismisses_notice(
     native_frame, qt_application,
 ):
     frame = native_frame
@@ -407,15 +407,18 @@ def test_native_hidden_disposal_preserves_foreground_task_then_front_route_dismi
     frame._task_feedback.open_request("fixture")
     owner.dispose_ready.emit(key)
     qt_application.processEvents()
-    assert frame._task_feedback.drawer.opened
-    assert frame._task_page.selected_key == "action:fixture"
+    page = frame._task_page
+    assert page.detail.isVisibleTo(frame)
+    assert page.selected_key == "action:fixture"
     frame._open_workspace_feature("apps", "overview")
-    assert not frame._task_feedback.drawer.opened
-    frame._task_feedback.open_request("fixture")
+    assert not page.detail.isVisibleTo(frame)
+    page.present_action_result(_result("error", state="failed"))
+    assert frame._task_feedback.open_request("error", automatic=True)
     frame._open_workspace_feature("apps", "overview")
-    assert frame._task_feedback.drawer.opened
+    assert frame._task_feedback.notice is not None
     frame._open_workspace_feature("apps", "packages")
-    assert not frame._task_feedback.drawer.opened
+    assert frame._task_feedback.notice is None
+    assert page.selected_key == "action:fixture"
 
 
 @pytest.mark.parametrize("kind", ["logcat", "performance"])
@@ -433,7 +436,7 @@ def test_native_session_source_opens_original_existing_owner_and_never_replaces_
     before = host.registry.keys()
     task_key = "session:" + owner_a.snapshot.key
     coordinator.open_entry(task_key)
-    coordinator.drawer.source_requested.emit(task_key)
+    frame._task_page.session_source.click()
     assert host.stack.currentWidget() is owner_a
     assert host.registry.keys() == before
     assert tuple(frame.left_panel.selected_devices) == selection
@@ -441,7 +444,7 @@ def test_native_session_source_opens_original_existing_owner_and_never_replaces_
     frame._on_nav_requested("tasks")
     coordinator.open_entry(task_key)
     host.registry.remove(key_a)
-    coordinator.drawer.source_requested.emit(task_key)
+    frame._task_page.session_source.click()
     qt_application.processEvents()
     assert host.stack.currentWidget() is owner_b
     assert key_a not in host.registry.keys()
@@ -492,8 +495,8 @@ def test_native_remote_projection_keeps_global_labels_for_single_and_batch_after
             assert frame._task_page.detail_row(task_key).target == label
         frame._on_nav_requested("tasks")
         coordinator.open_entry(key)
-        coordinator.drawer.source_requested.emit(key)
-        assert frame._workspace_feature_hosts["devices"].current_feature == "remote"
+        frame._task_page.session_source.click()
+        assert frame._workspace_feature_hosts["devices"].current_feature == "overview"
         assert frame.left_panel.remote_panel is remote
         assert tuple(frame.left_panel.selected_devices) == ()
     finally:

@@ -104,7 +104,7 @@ def test_action_results_belong_to_section_and_survive_navigation(frame, qt_appli
     assert frame._task_page.select_request(result.request_id)
     view = frame._task_page.action_results
     assert view.isVisibleTo(frame._tasks_page)
-    view.detail_toggle.click()
+    assert view.detail_toggle.isHidden() and view.output.isVisibleTo(frame._tasks_page)
     assert "示例操作失败" in view.output.toPlainText()
     row = frame._task_page.table.rows[f"action:{result.request_id}"]
     row.title.click()

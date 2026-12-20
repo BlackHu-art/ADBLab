@@ -1554,7 +1554,7 @@ def test_screenshot_batch_updates_inline_media_without_stealing_navigation(
         top_levels = set(qt_application.topLevelWidgets())
         current_page = frame.stackedWidget.currentWidget()
         first_request = finish_batch(image_paths[:2])
-        assert not frame._task_feedback.drawer.opened
+        assert frame._task_feedback.notice is None
 
         host = frame._workspace_feature_hosts["apps"]
         page = next(
@@ -1574,14 +1574,14 @@ def test_screenshot_batch_updates_inline_media_without_stealing_navigation(
         assert frame.stackedWidget.currentWidget() is current_page
         assert page_notices == []
         assert notices == []
-        assert not frame._task_feedback.drawer.opened
+        assert frame._task_feedback.notice is None
         assert first_request != latest_request
         for request in (first_request, latest_request):
             assert frame._task_page.detail_row(f"action:{request}").state == "成功"
         frame._action_feedback.open_task(latest_request)
-        assert frame._task_feedback.drawer.opened
-        assert frame._task_feedback.drawer.selected_key == f"action:{latest_request}"
-        assert frame.stackedWidget.currentWidget() is current_page
+        assert frame._task_page.table.expanded_key == f"action:{latest_request}"
+        assert frame._task_page.selected_key == f"action:{latest_request}"
+        assert frame.stackedWidget.currentWidget() is frame._tasks_page
         assert frame._task_page.action_results._selected == latest_request
         assert frame._task_page.action_results.artifacts.count() == 2
         frame._task_feedback.dismiss()
@@ -1591,7 +1591,7 @@ def test_screenshot_batch_updates_inline_media_without_stealing_navigation(
         assert page.image_paths == tuple(image_paths)
         assert notices == []
         assert page_notices == []
-        assert not frame._task_feedback.drawer.opened
+        assert frame._task_feedback.notice is None
     finally:
         controller.action_results.close()
         frame._unbind_window_screen()
@@ -3392,8 +3392,8 @@ def test_minimum_window_keeps_task_result_reachable_with_large_font(
         frame._action_feedback.present(result)
         assert frame._task_page.table.expanded_key == ""
         assert frame._task_page.select_request(result.request_id)
-        frame._task_page.action_results.detail_toggle.click()
-        scroll = frame._task_page._scroll
+        assert frame._task_page.action_results.detail_toggle.isHidden()
+        scroll = frame._task_page.table.view
         output = frame._task_page.action_results.output
         wait_until(
             qt_application,

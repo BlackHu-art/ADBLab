@@ -1,4 +1,4 @@
-"""任务记录保留表格视觉，并使用真实行控件与搜索、类型筛选。"""
+"""时间线卡片保留可访问的任务操作，使用文本搜索。"""
 
 from dataclasses import replace
 from types import SimpleNamespace
@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QAbstractItemView, QApplication
 from shiboken6 import isValid
 
 from core.settings_manager import DEFAULTS, AppSettings
+from gui.pages.home import ActionCard
 from gui.pages.tasks_page import TaskCenterPage
 from gui.styles import BaseStyles, FontRole
 from gui.widgets.task_table import TaskRowData, TaskTable
@@ -39,7 +40,9 @@ def test_records_expose_real_accessible_controls_without_item_view_interfaces(qt
             assert interface is not None and interface.isValid()
             assert interface.role() == QAccessible.Role.Button
             assert interface.text(QAccessible.Text.Name) == control.accessibleName()
-        assert row.cells == (row.task_cell, row.kind, row.target, row.status_cell, row.time)
+        for control in (row.title, row.target, row.status, row.time, row.scope, row.cancel):
+            assert row.header.isAncestorOf(control)
+            assert row.header.rect().contains(control.geometry())
         assert row.title.accessibleName() == record.title
         assert row.status.accessibleName() == record.status_text
         requested = QSignalSpy(table.detail_requested)
@@ -79,11 +82,13 @@ def test_removed_row_releases_controls_but_returns_shared_reader(qt_application)
         table.close()
 
 
-def test_alternation_selection_and_hover_have_visible_row_feedback(qt_application):
+def test_card_selection_and_hover_have_visible_row_feedback(qt_application):
     table = TaskTable(external_details=True)
     record = TaskRowData("one", "任务", "Shell", "本机", "成功", "success", "", "本次")
     table.set_rows((record, replace(record, key="other"), replace(record, key="third")))
-    table.resize(1100, 320)
+    table.resize(1100, 380)
+    reference = ActionCard("", "首页", "对照卡片", lambda: None, table)
+    reference.setGeometry(400, 262, 330, 100)
     table.show()
     table.activateWindow()
     try:
@@ -103,31 +108,73 @@ def test_alternation_selection_and_hover_have_visible_row_feedback(qt_applicatio
             viewport = table.view.viewport()
             # 由窗口按坐标命中子控件；移动系统指针后，Cocoa 可能尚未投递进入事件。
             QTest.mouseMove(window, viewport.mapTo(table, QPoint(20, viewport.height() - 12)))
-            header_point = table.header_clip.mapTo(table, QPoint(24, 12))
-            QTest.mouseMove(window, header_point)
-            wait_until(qt_application, table.header_clip.underMouse)
+            outside = viewport.mapTo(table, QPoint(24, viewport.height() - 12))
+            QTest.mouseMove(window, outside)
+            wait_until(qt_application, lambda: not table.rows["other"].underMouse())
             first, second = table.rows["one"], table.rows["other"]
             assert not second.underMouse()
 
-            def background(row):
+            def card_fill(row):
+                # 对比直边与内侧底色，圆角之外的直边在所有交互态都不应出现描边。
                 image = table.grab().toImage()
                 scale = image.devicePixelRatio()
-                point = row.mapTo(table, QPoint(row.width() - 6, 20))
+                point = row.header.mapTo(table, QPoint(row.header.width(), 20))
+                right, y = round(point.x() * scale), round(point.y() * scale)
+                fill = image.pixelColor(right - round(6 * scale), y)
+                for offset in range(1, round(3 * scale) + 1):
+                    assert image.pixelColor(right - offset, y) == fill
+                return fill
+
+            def node(row):
+                image = row.grab().toImage()
+                scale = image.devicePixelRatio()
+                y = row.title.mapTo(row, row.title.rect().center()).y()
+                return image.copy(round(scale), round((y - 12) * scale),
+                                  round(24 * scale), round(24 * scale))
+
+            def home_fill():
+                image = table.grab().toImage()
+                scale = image.devicePixelRatio()
+                point = reference.mapTo(table, QPoint(10, 20))
                 return image.pixelColor(round(point.x() * scale), round(point.y() * scale))
 
-            plain = background(second)
-            assert background(first) != plain
+            def assert_separate_timeline(row):
+                image = table.grab().toImage()
+                scale = image.devicePixelRatio()
+                top = row.header.mapTo(table, QPoint(0, 20))
+                offset = top.x() - row.mapTo(table, QPoint()).x()
+                assert offset >= 30
+                gap = image.pixelColor(round((top.x() - 4) * scale), round(top.y() * scale))
+                assert gap == QColor(BaseStyles.color("WINDOW_BG"))
+                assert gap != card_fill(row)
+
+            wait_until(qt_application, lambda: reference.backgroundColor ==
+                       reference._normalBackgroundColor())
+            plain = card_fill(second)
+            assert plain == home_fill()
+            assert card_fill(first) == card_fill(table.rows["third"]) == plain
+            assert_separate_timeline(second)
+            initial_node = node(second)
+            selected_node = node(table.rows["third"])
+            assert selected_node != initial_node
+            QTest.mouseMove(window, reference.mapTo(table, QPoint(20, 20)))
+            wait_until(qt_application, lambda: reference.isHover and
+                       reference.backgroundColor == reference._hoverBackgroundColor())
+            hover = home_fill()
+            assert hover != plain
+            over_card = second.header.mapTo(table, QPoint(12, 20))
+            QTest.mouseMove(window, over_card)
+            wait_until(qt_application, lambda: second.underMouse() and card_fill(second) == hover)
+            assert_separate_timeline(second)
             table.select_row("other")
             qt_application.processEvents()
-            selected = background(second)
-            assert selected != plain
-            QTest.mouseMove(window, second.header.mapTo(table, QPoint(12, 20)))
-            wait_until(qt_application, second.underMouse)
-            assert background(second) != selected
-            QTest.mouseMove(window, header_point)
-            wait_until(qt_application, table.header_clip.underMouse)
+            assert card_fill(table.rows["third"]) == card_fill(second) == plain
+            assert node(second) == selected_node
+            QTest.mouseMove(window, outside)
+            wait_until(qt_application, lambda: not table.rows["other"].underMouse())
             assert not second.underMouse()
-            assert background(second) == selected
+            assert card_fill(second) == plain
+            assert node(second) == selected_node
     finally:
         table.close()
 
@@ -179,9 +226,9 @@ def test_rendered_header_font_and_height_follow_live_font_round_trip(
     ),))
     table.resize(1100, 320)
     table.show()
-    header = table.header
-    item = table.header_cells[0]
     row = table.rows["one"]
+    header = row.header
+    item = row.target
     observed = []
     try:
         for size in (12, 22, 12):
@@ -204,7 +251,7 @@ def test_rendered_header_font_and_height_follow_live_font_round_trip(
         table.close()
 
 
-def test_records_keep_headers_selection_and_both_axis_scrolling(qt_application):
+def test_records_keep_selection_and_scroll_only_vertically(qt_application):
     table = TaskTable(external_details=True)
     record = TaskRowData(
         "one", "执行 Shell", "Shell", "测试手机", "失败", "danger", "10:10", "本次"
@@ -214,31 +261,26 @@ def test_records_keep_headers_selection_and_both_axis_scrolling(qt_application):
     table.show()
     try:
         view = table.view
-        assert [cell.text() for cell in table.header_cells] == [
-            "任务", "类型", "目标", "状态", "时间",
-        ]
         assert table.record_keys == (record.key,)
         qt_application.processEvents()
-        assert view.horizontalScrollBar().maximum() > 0
-        view.horizontalScrollBar().setValue(view.horizontalScrollBar().maximum())
-        qt_application.processEvents()
-        for header, cell in zip(table.header_cells, table.rows[record.key].cells):
-            assert cell.isVisibleTo(table)
-            assert cell.mapTo(table, QPoint()).x() == header.mapTo(table, QPoint()).x()
-            assert cell.width() == header.width()
+        assert view.horizontalScrollBar().maximum() == 0
+        row = table.rows[record.key]
+        for widget in (row.title, row.target, row.status, row.time, row.scope):
+            assert widget.isVisibleTo(table)
+            assert row.header.rect().contains(widget.geometry())
         requested = QSignalSpy(table.detail_requested)
         view.setFocus()
         QTest.keyClick(view, Qt.Key.Key_Down)
         QTest.keyClick(table.rows[record.key], Qt.Key.Key_Return)
         assert table.selected_key == record.key
         assert requested.count() == 1 and requested.at(0) == [record.key]
-        header_top = table.header_clip.mapTo(table, QPoint())
+        header_top = view.viewport().mapTo(table, QPoint())
         table.set_rows(tuple(replace(record, key=f"record:{i}") for i in range(12)))
         qt_application.processEvents()
         assert view.verticalScrollBar().maximum() > 0
         view.verticalScrollBar().setValue(view.verticalScrollBar().maximum())
         qt_application.processEvents()
-        assert table.header_clip.mapTo(table, QPoint()) == header_top
+        assert view.viewport().mapTo(table, QPoint()) == header_top
         QTest.keyClick(view, Qt.Key.Key_End)
         assert table.selected_key == "record:11"
         QTest.keyClick(table.rows["record:11"], Qt.Key.Key_Up)
@@ -262,9 +304,8 @@ def test_status_is_row_information_and_navigation_survives_type_search(qt_applic
                     state=state,
                 )
             )
-        assert {
-            widget.accessibleName() for widget in page.filters.findChildren(type(page.kind_combo))
-        } == {"任务类型"}
+        assert not hasattr(page, "kind_combo")
+        assert not hasattr(page, "filters")
         assert not page.findChildren(type(page.clear_filters_button), "taskStateFilter")
         assert not hasattr(page, "state_combo")
         assert not hasattr(page, "quick_filter_buttons")
@@ -303,14 +344,14 @@ def test_session_title_stays_identifiable_without_unbounded_column_growth(
         row = table.rows[record.key]
         assert row.title.text().startswith("远程")
         assert row.title.toolTip() == row.title.accessibleName() == record.title
-        width = row.task_cell.width()
+        width = row.header.width()
         assert width >= 200
         table.set_rows((replace(record, title=record.title * 1000),))
         wait_for_stable_geometry(qt_application, (table, table.view))
         assert table.rows[record.key] is row
-        assert row.task_cell.width() == width
+        assert row.header.width() == width
         assert row.title.text().startswith("远程")
-        assert table.view.horizontalScrollBar().maximum() > 0
+        assert table.view.horizontalScrollBar().maximum() == 0
     finally:
         table.close()
 

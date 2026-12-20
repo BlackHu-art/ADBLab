@@ -1,4 +1,4 @@
-"""组合共享任务投影、右侧阅读器和导航状态，不拥有执行资源。"""
+"""组合共享任务投影、失败提示和导航状态，不拥有执行资源。"""
 
 from __future__ import annotations
 
@@ -11,28 +11,11 @@ from PySide6.QtWidgets import QApplication, QWidget
 from shiboken6 import isValid
 
 from gui.i18n import tr
+from gui.notifications import ToastNotification, show_toast
 from gui.pages.tasks_page import POLL_INTERVAL_MS, TaskCenterPage
 from gui.session_tasks import SessionTaskRegistry
 from gui.widgets.task_detail_drawer import TaskDetailDrawer
 from gui.widgets.task_navigation import TaskNavigationButton
-
-_SOURCE_LABELS = {
-    "devices": "设备列表",
-    "devices.files": "文件管理",
-    "devices.remote": "屏幕镜像",
-    "remote": "屏幕镜像",
-    "apps": "应用与诊断",
-    "apps.manager": "应用管理",
-    "apps.packages": "应用与诊断",
-    "apps.media": "截图与屏幕",
-    "apps.reports": "应用与诊断",
-    "apps.diagnostics": "应用与诊断",
-    "apps.monkey": "应用与诊断",
-    "system": "系统工具",
-    "system.logcat": "实时日志",
-    "system.performance": "性能采集",
-    "settings.maintenance": "设置",
-}
 
 
 class _OutsideDismissObserver(QObject):
@@ -223,7 +206,7 @@ class _OutsideDismissObserver(QObject):
 
 
 class TaskFeedbackCoordinator(QObject):
-    """由主窗口拥有；自动提示不抢阅读目标，关闭意图立即屏蔽同任务晚到提示。"""
+    """由主窗口拥有，自动提示不切页、不抢阅读目标或消费未读状态。"""
 
     def __init__(
         self,
@@ -241,8 +224,8 @@ class TaskFeedbackCoordinator(QObject):
         super().__init__(parent or surface)
         self.page = page
         self._closed = False
-        self.drawer = TaskDetailDrawer(surface)
-        self.drawer.set_content(page.reader_for_drawer(interaction_guard=self._reader_interaction_allowed))
+        self.notice: ToastNotification | None = None
+        self._notice_key = ""
         self.navigation_button = TaskNavigationButton(navigation_parent or surface)
         self._show_task_center = show_task_center
         self._open_source = open_source
@@ -253,22 +236,17 @@ class TaskFeedbackCoordinator(QObject):
         self._origin: QWidget | None = None
         self._dismissed: set[str] = set()
         self._window_ref = weakref.ref(surface.window())
-        self._outside = _OutsideDismissObserver(self, surface, navigation_parent or surface)
         self.refresh_timer = QTimer(self)
         self.refresh_timer.setInterval(POLL_INTERVAL_MS)
         self.refresh_timer.timeout.connect(self._refresh_hidden_page)
         page.session_stop_requested.connect(self._stop_session)
-        page.detail_requested.connect(self._on_detail_requested)
-        page.detail_changed.connect(self._on_detail_changed)
-        page.detail_closed.connect(self._on_page_detail_closed)
         page.navigation_snapshot_changed.connect(self.navigation_button.set_snapshot)
-        self.drawer.task_requested.connect(self.open_entry)
-        self.drawer.cancel_requested.connect(page.cancel_entry)
-        self.drawer.stop_requested.connect(page.request_session_stop)
-        self.drawer.source_requested.connect(self._return_to_source)
-        self.drawer.locate_requested.connect(self._locate_in_task_center)
-        self.drawer.opened_changed.connect(self._on_opened_changed)
-        self.drawer.closed.connect(self._on_drawer_closed)
+        if page.external_details:
+            self._connect_external_reader(surface, navigation_parent or surface)
+        else:
+            page.enable_full_results(interaction_guard=self._reader_interaction_allowed)
+            page.session_source_requested.connect(self._return_to_source)
+            page.detail_requested.connect(self._on_card_opened)
         self.navigation_button.set_snapshot(page.navigation_snapshot())
         window = self._window_ref()
         if window is not None:
@@ -279,15 +257,37 @@ class TaskFeedbackCoordinator(QObject):
             if window.isVisible() and not window.isMinimized():
                 self.refresh_timer.start()
 
+    def _connect_external_reader(self, surface: QWidget, navigation: QWidget) -> None:
+        """兼容显式指定外部阅读器的独立宿主，主窗口不创建抽屉或安装外侧手势拦截。"""
+        self._outside = _OutsideDismissObserver(self, surface, navigation)
+        self.drawer = TaskDetailDrawer(surface)
+        page = self.page
+        self.drawer.set_content(page.reader_for_drawer(
+            interaction_guard=self._reader_interaction_allowed,
+        ))
+        page.detail_requested.connect(self._on_detail_requested)
+        page.detail_changed.connect(self._on_detail_changed)
+        page.detail_closed.connect(self._on_page_detail_closed)
+        self.drawer.task_requested.connect(self.open_entry)
+        self.drawer.cancel_requested.connect(page.cancel_entry)
+        self.drawer.stop_requested.connect(page.request_session_stop)
+        self.drawer.source_requested.connect(self._return_to_source)
+        self.drawer.locate_requested.connect(self._locate_in_task_center)
+        self.drawer.opened_changed.connect(self._on_opened_changed)
+        self.drawer.closed.connect(self._on_drawer_closed)
+
     def _reader_interaction_allowed(self) -> bool:
         """阅读保护延续到末帧，但新的用户动作只在当前正文实际打开时允许。"""
+        if not self.page.external_details:
+            return (not self._closed and self._is_task_center() and self.page.detail.isVisible()
+                    and bool(self.page.selected_key))
         return (not self._closed and self.drawer.accepts_user_actions()
                 and self.page.selected_key == self.drawer.selected_key)
 
     def open_request(
         self, request_id: str, *, automatic: bool = False, origin: QWidget | None = None,
     ) -> bool:
-        """按提交时请求定位；不导航、不重新读取表单，也不执行或改向设备。"""
+        """按原请求定位，只有用户主动查看才跳转，不重新执行设备操作。"""
         return self.open_entry(f"action:{request_id}", automatic=automatic, origin=origin)
 
     def open_entry(
@@ -296,6 +296,8 @@ class TaskFeedbackCoordinator(QObject):
         """显式查看消费已读；自动打开不抢其他任务或把可见误当作用户已经查看。"""
         if self._closed or not isValid(self.page):
             return False
+        if not self.page.external_details:
+            return self._present_inline(key, automatic)
         if automatic:
             window = self._window_ref()
             if (
@@ -316,15 +318,50 @@ class TaskFeedbackCoordinator(QObject):
             self._automatic = False
             self._origin = None
 
+    def _present_inline(self, key: str, automatic: bool) -> bool:
+        """失败只提示，点击后才按稳定身份定位。已淘汰的通知不能打开别的任务。"""
+        row = self.page.detail_row(key)
+        if row is None:
+            return False
+        if not automatic:
+            self.dismiss()
+            if not self._is_task_center():
+                self._show_task_center()
+            return self.page.select_entry(key, clear_filters=True)
+        window = self._window_ref()
+        if (not self.page.allows_automatic_details(key)
+                or window is None or not isValid(window)
+                or not window.isVisible() or window.isMinimized()
+                or self._is_task_center() and self.page.selected_key == key):
+            return False
+        self.notice = show_toast(
+            window, row.title, row.status_text,
+            level="warning" if row.tone == "warning" else "error",
+            action_text=tr("查看详情"), on_action=lambda: self.open_entry(key),
+            key="task-failure",
+        )
+        if self.notice is None:
+            return False
+        self._notice_key = key
+        self.notice.closedSignal.connect(self._clear_notice)
+        return True
+
+    def _on_card_opened(self, key: str) -> None:
+        if self._notice_key == key:
+            self.dismiss()
+
+    def _clear_notice(self) -> None:
+        self.notice = None
+        self._notice_key = ""
+
     def _present(self, key: str) -> bool:
         row = self.page.detail_row(key)
         if row is None:
             return False
         source = self.page.detail_source(key)
-        source_label = _SOURCE_LABELS.get(source, _SOURCE_LABELS.get(source.split(".")[0], ""))
         self.drawer.present(
             row,
-            source_label=tr(source_label) if source_label else "",
+            source_label=self.page.source_label(source),
             archived=row.scope == tr("已归档"),
         )
         return True
@@ -363,7 +400,9 @@ class TaskFeedbackCoordinator(QObject):
 
     def dismiss(self, *_args) -> None:
         """切页或用户收起只结束呈现；任务、停止屏障和结果存储均保持原归属。"""
-        if not self._closed:
+        if self.notice is not None and isValid(self.notice):
+            self.notice.close()
+        if not self._closed and self.page.external_details:
             self.drawer.close_drawer()
 
     def _return_to_source(self, key: str) -> None:
@@ -391,8 +430,8 @@ class TaskFeedbackCoordinator(QObject):
             self.page.set_session_snapshots(self._sessions.collect())
         if not self.page.isVisible():
             self.page.refresh()
-        retained = {row.key for row in self.page.recent_rows()}
-        self._dismissed.intersection_update(retained)
+        if self.page.external_details:
+            self._dismissed.intersection_update(row.key for row in self.page.recent_rows())
 
     def _stop_session(self, key: str, revision: str) -> None:
         """停止前由登记表复核原 owner 和运行版本；受理后立即重新读取真实资源状态。"""
@@ -408,17 +447,22 @@ class TaskFeedbackCoordinator(QObject):
         window = self._window_ref()
         if not self._closed and window is not None and isValid(window) and watched is window:
             if window.isVisible() and not window.isMinimized():
-                self._outside.refresh()
+                if self.page.external_details:
+                    self._outside.refresh()
                 self.page.revoke_reader_interactions()
                 # 恢复时先在关门状态消费后台终态，再仅恢复当前活动图标。
                 self._refresh_hidden_page()
                 self.navigation_button.set_presentation_enabled(True)
                 self.refresh_timer.start()
             else:
-                self._outside.reset()
+                if self.page.external_details:
+                    self._outside.reset()
                 self.navigation_button.set_presentation_enabled(False)
                 self.refresh_timer.stop()
-                self.drawer.close_drawer(animated=False)
+                if self.page.external_details:
+                    self.drawer.close_drawer(animated=False)
+                else:
+                    self.dismiss()
         return super().eventFilter(watched, event)
 
     def shutdown(self) -> None:
@@ -426,12 +470,15 @@ class TaskFeedbackCoordinator(QObject):
         if self._closed:
             return
         self._closed = True
-        self._outside.shutdown()
+        self.dismiss()
+        if self.page.external_details:
+            self._outside.shutdown()
         self.page.revoke_reader_interactions()
         self.refresh_timer.stop()
         if self._sessions is not None:
             self._sessions.shutdown()
         self.navigation_button.shutdown()
-        self.drawer.shutdown()
+        if self.page.external_details:
+            self.drawer.shutdown()
         self._origin = None
         self._dismissed.clear()

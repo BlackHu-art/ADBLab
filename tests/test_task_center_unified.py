@@ -46,7 +46,7 @@ def test_sources_share_one_table_and_filters_apply_to_both(qt_application, tmp_p
         page.search_edit.setText("com.example")
         assert set(page.table.rows) == {"run:run"}
         page.search_edit.clear()
-        page.kind_combo.setCurrentIndex(page.kind_combo.findData("shell"))
+        page.search_edit.setText("Shell")
         assert set(page.table.rows) == {"action:query"}
         assert not hasattr(page, "history_views")
     finally:
@@ -223,7 +223,7 @@ def test_device_summary_preserves_actual_item_state(qt_application, state, label
 
 
 @pytest.mark.parametrize("language", ["zh_CN", "zh_HK", "en_US"])
-def test_type_filter_fits_narrow_page_at_large_font(qt_application, monkeypatch, language):
+def test_search_and_count_fit_at_large_font(qt_application, monkeypatch, language):
     from core.settings_manager import AppSettings
     from gui.i18n import install_translators
     from gui.styles import BaseStyles
@@ -237,8 +237,11 @@ def test_type_filter_fits_narrow_page_at_large_font(qt_application, monkeypatch,
     page.resize(360, 600)
     page.show()
     try:
-        wait_for_stable_geometry(qt_application, (page, page.filters, page.kind_combo))
-        assert page.filters.rect().contains(page.kind_combo.geometry())
+        page.present_action_result(_result(state="failed"))
+        page.search_edit.setText("Shell")
+        wait_for_stable_geometry(qt_application, (page, page.page_header, page.count_label))
+        assert page.count_label.isVisible()
+        assert page.page_header.rect().contains(page.search_edit.geometry())
         assert page._scroll.horizontalScrollBar().maximum() == 0
         count_rect = page.count_label.contentsRect()
         needed = page.count_label.fontMetrics().boundingRect(

@@ -1586,3 +1586,77 @@ def test_old_screenshot_protocol_failure_cannot_finish_reused_install_generation
     assert controller.operation_manager.get(operation_id) == current
     assert current.kind == "batch_install"
     controller.signals.operation_completed.emit.assert_not_called()
+
+
+def _record_install_results(*, capacity=4, invalid=False):
+    """沿用实际的安装提交和结果信封，替身仅截获发往设备的调用。"""
+    from controllers.action_catalog import ACTION_SIGNALS
+    from services.tasks.action_results import ActionEnvelope, capture_action_job
+    from services.tasks.envelope import OperationEnvelope
+
+    controller = _full_controller()
+    store = controller.action_results = ActionResults(lambda _result: None, capacity=capacity)
+    jobs = []
+
+    def capture(device, *_args, **kwargs):
+        jobs.append(capture_action_job(
+            "install_apk_async", device, operation_id=kwargs["_operation_id"],
+        ))
+
+    controller.app_model.install_apk_async.side_effect = capture
+    controller.apk_picker.select_many.return_value = ("example/first.apk", "example/second.apk")
+    targets = ("demo-a", "demo-b")
+    store.run(
+        ACTION_SIGNALS["batch_install_requested"], targets,
+        lambda: controller.batch_install_apk(list(targets)),
+        target_labels=("测试设备一", "测试设备二"),
+    )
+    for i, call in enumerate(_submitted(controller)):
+        payload = _result(call, success=i != 1)
+        if invalid and i == 1:
+            payload["apk_name"] = "wrong.apk"
+        controller._handle_async_response(
+            "install_apk_async",
+            ActionEnvelope(OperationEnvelope(payload, _metadata(call)), jobs[i]),
+        )
+    return controller, store.recent()[0]
+
+
+def test_card_retry_uses_only_verified_failed_install_units_and_keeps_original_labels():
+    controller, original = _record_install_results()
+    store = controller.action_results
+    assert original.state == "partial"
+    assert store.install_retry_labels(original.request_id) == ("测试设备二 · first.apk",)
+    store.set_target_labels({"demo-b": "新名称"})
+    child_id = store.retry_install(original.request_id, controller.retry_failed_install_batch)
+    assert child_id and child_id != original.operation_ids[0]
+    child_snapshot = controller.operation_manager.get(child_id)
+    assert child_snapshot.parent_operation_id == original.operation_ids[0]
+    child_calls = _submitted(controller, child_id)
+    assert len(child_calls) == 1
+    assert child_calls[0].args[:3] == ("demo-b", "example/first.apk", "first.apk")
+    child = store.recent()[0]
+    assert child.request_id != original.request_id and child.spec.title == "重试安装"
+    assert child.targets == ("demo-b",) and child.target_labels == ("测试设备二",)
+    assert not store.install_retry_labels(original.request_id)
+    assert store.retry_install(original.request_id, controller.retry_failed_install_batch) is None
+    assert len(_submitted(controller)) == 5
+
+
+@pytest.mark.parametrize("invalidate", ["mismatch", "eviction", "closed", "busy"])
+def test_card_retry_rejects_unavailable_or_conflicting_install(invalidate):
+    from services.tasks.action_results import capture_action_job
+
+    controller, original = _record_install_results(capacity=1, invalid=invalidate == "mismatch")
+    store = controller.action_results
+    if invalidate == "mismatch":
+        assert not any(item.package_file == "wrong.apk" for item in original.items)
+    if invalidate == "eviction":
+        store.run(original.spec, (), lambda: None)
+    if invalidate == "closed":
+        store.close()
+    if invalidate == "busy":
+        store.run(original.spec, ("other",), lambda: capture_action_job("install_apk", "other"))
+    assert not store.install_retry_labels(original.request_id)
+    assert store.retry_install(original.request_id, controller.retry_failed_install_batch) is None
+    assert len(_submitted(controller)) == 4

@@ -170,8 +170,8 @@ def test_artifact_actions_fit_narrow_main_window_after_font_changes(
     ))
     view = page.action_results
     assert view.artifact_section is not None
-    drawer = frame._task_feedback.drawer
-    scroll = drawer.scroll_area
+    card = page.table.rows["action:artifact"]
+    scroll = page.table.view
     opened = QSignalSpy(view.artifact_requested)
     try:
         frame.show()
@@ -179,26 +179,25 @@ def test_artifact_actions_fit_narrow_main_window_after_font_changes(
         frame._on_nav_requested("tasks")
         original_page = frame.stackedWidget.currentWidget()
         assert frame._task_feedback.open_request("artifact")
-        drawer.animation.setCurrentTime(drawer.animation.duration())
-        wait_until(qt_application, lambda: drawer.isVisibleTo(frame))
-        assert drawer.selected_key == "action:artifact"
-        assert drawer.isAncestorOf(view)
+        wait_until(qt_application, lambda: card.isVisibleTo(frame))
+        assert page.selected_key == "action:artifact"
+        assert card.isAncestorOf(view)
         assert scroll.widget().isAncestorOf(view)
         assert view.detail_toggle.isHidden()
-        assert view.output.isVisibleTo(drawer)
+        assert view.output.isVisibleTo(card)
         assert view.artifact_section.toggle_button.isHidden()
-        assert view.artifacts.isVisibleTo(drawer)
+        assert view.artifacts.isVisibleTo(card)
         for size in (12, 22, 12):
             settings.values["ui_font_size"] = size
             BaseStyles.reload_from_settings()
             view.detail_reveal.finish()
             view.artifact_section.reveal.finish()
-            wait_for_stable_geometry(qt_application, (frame, drawer, view, view.folder_button))
+            wait_for_stable_geometry(qt_application, (frame, card, view, view.folder_button))
             assert frame.width() == 452
-            assert drawer.opened
-            assert drawer.selected_key == "action:artifact"
+            assert page.table.expanded_key == "action:artifact"
+            assert page.selected_key == "action:artifact"
             assert frame.stackedWidget.currentWidget() is original_page
-            assert view.isVisibleTo(drawer)
+            assert view.isVisibleTo(card)
             assert scroll.horizontalScrollBar().maximum() == 0
             assert scroll.widget().width() <= scroll.viewport().width()
             assert view.artifacts.currentData() == "/tmp/narrow-result.txt"

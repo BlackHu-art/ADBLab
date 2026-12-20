@@ -1,19 +1,17 @@
-"""任务中心的表格视觉；真实行控件管理展示与选择，不拥有执行资源。"""
+"""任务中心的时间线；真实卡片管理展示与选择，不拥有执行资源。"""
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 
-from PySide6.QtCore import QEvent, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QKeyEvent, QKeySequence, QPainter, QShortcut
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, QPointF, QRect, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QKeyEvent, QKeySequence, QPainter, QPen, QShortcut
+from PySide6.QtWidgets import QFrame, QGridLayout, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
-    FluentIcon,
     SmoothScrollArea,
     TransparentPushButton,
-    TransparentToolButton,
-    isDarkTheme,
 )
 
 from gui.i18n import tr
@@ -24,8 +22,12 @@ from gui.styles.fluent import (
     apply_label_role,
     use_smooth_scroll,
 )
+from gui.styles.tokens import spacing
+from gui.styles.typography import system_ui_font_family
 from gui.widgets.collapsible_tools import ContentReveal
+from gui.widgets.material_card import MaterialCard
 from gui.widgets.task_action_gesture import TaskActionGesture
+from gui.widgets.task_card_results import paint_task_status, task_status_color
 
 
 @dataclass(frozen=True)
@@ -46,11 +48,21 @@ class TaskRowData:
     progress: int | None = None
     stop_action: bool = False
     stop_revision: str = ""
+    day: str = ""
+    timestamp: float | None = None
+    context: str = ""
+    time_hint: str = ""
 
     @property
     def status_text(self) -> str:
         """百分比仅来自 Operation 快照，不为普通命令估算进度。"""
         return self.state if self.progress is None else f"{self.state} {self.progress}%"
+
+
+def _set_weight(widget: QWidget, weight: QFont.Weight) -> None:
+    font = widget.font()
+    font.setWeight(weight)
+    widget.setFont(font)
 
 
 class _ElidingLabel(BodyLabel):
@@ -67,12 +79,15 @@ class _ElidingLabel(BodyLabel):
         self.setAccessibleName(text)
         self._elide()
 
+    def _text_rect(self) -> QRect:
+        return self.contentsRect()
+
     def _elide(self) -> None:
         super().setText(
             self.fontMetrics().elidedText(
                 self._full_text,
                 Qt.TextElideMode.ElideRight,
-                max(0, self.contentsRect().width()),
+                max(0, self._text_rect().width()),
             )
         )
 
@@ -85,6 +100,38 @@ class _ElidingLabel(BodyLabel):
         # 列宽与行高不变时，字体字宽仍可能变化，不能等待下一次 resize 才省略。
         if event.type() == QEvent.Type.FontChange:
             self._elide()
+
+
+class _TaskStatus(_ElidingLabel):
+    """图标和文字各自占用固定区域，不依赖标签样式是否保留左边距。"""
+
+    _ICON_WIDTH = 15
+    _TEXT_LEFT = _ICON_WIDTH + 5
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.tone = ""
+
+    def _text_rect(self) -> QRect:
+        return self.rect().adjusted(self._TEXT_LEFT, 0, 0, 0)
+
+    def required_width(self) -> int:
+        text_width = self.fontMetrics().horizontalAdvance(self._full_text)
+        return self._TEXT_LEFT + text_width + 2
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        color = self.palette().color(self.foregroundRole())
+        paint_task_status(
+            painter, self._ICON_WIDTH / 2, self.height() / 2, self.tone, color, scale=0.73,
+        )
+        rect = self._text_rect()
+        if not rect.isEmpty():
+            painter.setClipRect(rect)
+            painter.setPen(color)
+            painter.drawText(rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                             self.text())
 
 
 class _TaskTitle(TransparentPushButton):
@@ -111,7 +158,7 @@ class _TaskTitle(TransparentPushButton):
             self.fontMetrics().elidedText(
                 self.full_text,
                 Qt.TextElideMode.ElideRight,
-                max(0, self.width() - 16),
+                max(0, self.width() - 6),
             )
         )
 
@@ -125,9 +172,24 @@ class _TaskTitle(TransparentPushButton):
             self._elide()
 
 
+class _TaskCard(MaterialCard):
+    """沿用首页卡片材质与悬停动画，选中仅提示左侧节点，卡片始终无描边。"""
+
+    selected = False
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(self._normalBackgroundColor() if self.selected else self.backgroundColor)
+        radius = self.getBorderRadius()
+        painter.drawRoundedRect(self.rect(), radius, radius)
+
+
 class TaskRow(QWidget):
     """保留同身份行、真实按钮和阅读器宿主；刷新不重建已聚焦的控件。"""
 
+    _TIMELINE_WIDTH = 34
     activated = Signal(str)
     selected = Signal(str)
     navigate_requested = Signal(str, int)
@@ -137,78 +199,55 @@ class TaskRow(QWidget):
     def __init__(self, data: TaskRowData, parent=None):
         super().__init__(parent)
         self.data = data
-        self._selected = False
-        self._alternate = False
-        self._hovered = False
+        self._last = False
         self._pointer_pressed = False
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout = QGridLayout(self)
+        layout.setContentsMargins(0, 0, 0, 9)
         layout.setSpacing(0)
-        self.header = QWidget(self)
-        self.columns = QHBoxLayout(self.header)
-        self.columns.setContentsMargins(0, 0, 0, 0)
-        self.columns.setSpacing(0)
-        self.task_cell = QWidget(self.header)
-        name_layout = QVBoxLayout(self.task_cell)
-        name_layout.setContentsMargins(8, 5, 8, 5)
-        name_layout.setSpacing(0)
-        title_line = QHBoxLayout()
-        title_line.setContentsMargins(0, 0, 0, 0)
-        title_line.setSpacing(4)
-        self.title = _TaskTitle(self.task_cell)
-        self.unread = BodyLabel("•", self.task_cell)
+        layout.setColumnMinimumWidth(0, self._TIMELINE_WIDTH)
+        layout.setColumnStretch(1, 1)
+        self.date_label = BodyLabel(self)
+        self.date_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.date_label.setContentsMargins(0, 6, 0, 12)
+        self.date_label.hide()
+        layout.addWidget(self.date_label, 0, 0, 1, 2)
+        self.card = _TaskCard(self)
+        self.card.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        layout.addWidget(self.card, 1, 1)
+        card_layout = QVBoxLayout(self.card)
+        card_layout.setContentsMargins(0, 0, 0, 0)
+        card_layout.setSpacing(0)
+        self.header = QWidget(self.card)
+        self.header.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.title = _TaskTitle(self.header)
+        self.unread = BodyLabel("•", self.header)
         self.unread.setAccessibleName(tr("有未查看的异常"))
-        self.scope = BodyLabel(self.task_cell)
-        self.scope.setTextFormat(Qt.TextFormat.PlainText)
-        title_line.addWidget(self.title, 1)
-        title_line.addWidget(self.unread)
-        title_line.addWidget(self.scope)
-        name_layout.addLayout(title_line)
-        self.subtitle = _ElidingLabel(self.task_cell)
-        self.subtitle.hide()
-        name_layout.addWidget(self.subtitle)
-        self.kind = _ElidingLabel(self.header)
         self.target = _ElidingLabel(self.header)
-        self.status_cell = QWidget(self.header)
-        status_layout = QHBoxLayout(self.status_cell)
-        status_layout.setContentsMargins(8, 5, 8, 5)
-        status_layout.setSpacing(4)
-        self.status = _ElidingLabel(self.status_cell)
-        self.cancel = TransparentToolButton(FluentIcon.CLOSE, self.status_cell)
-        self.cancel.setAccessibleName(tr("取消任务"))
-        apply_focus_indicator(self.cancel, keyboard_only=True)
-        status_layout.addWidget(self.status, 1)
-        status_layout.addWidget(self.cancel)
+        self.status = _TaskStatus(self.header)
         self.time = _ElidingLabel(self.header)
-        self.cells = (
-            self.task_cell,
-            self.kind,
-            self.target,
-            self.status_cell,
-            self.time,
-        )
-        for cell in self.cells:
-            cell.setMinimumWidth(0)
-            self.columns.addWidget(cell)
-        for label in (self.kind, self.target, self.time):
-            label.setContentsMargins(8, 0, 8, 0)
-        for label in (self.unread, self.scope, self.kind, self.target, self.status, self.time):
+        self.scope = _ElidingLabel(self.header)
+        self.cancel = TransparentPushButton(self.header)
+        apply_focus_indicator(self.cancel, keyboard_only=True)
+        # 时间标签需接收悬停提示，普通点击仍由卡片处理。
+        for label in (self.unread, self.scope, self.target, self.status):
             label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        layout.addWidget(self.header)
-        self.detail_host = QWidget(self)
+        card_layout.addWidget(self.header)
+        self.detail_host = QWidget(self.card)
+        self.detail_host.installEventFilter(self)
+        self.detail_host.setMinimumWidth(0)
+        self.detail_host.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.detail_layout = QVBoxLayout(self.detail_host)
-        self.detail_layout.setContentsMargins(8, 12, 12, 16)
-        self.detail_layout.setSpacing(8)
-        self.reveal = ContentReveal(self.detail_host, self.title, self)
-        layout.addWidget(self.reveal)
+        self.detail_layout.setContentsMargins(14, 0, 16, spacing("md"))
+        self.reveal = ContentReveal(self.detail_host, self.title, self.card)
+        card_layout.addWidget(self.reveal)
         # 视口负责裁切移出窗口的行，安全区不能再次压缩这些内容布局。
         for surface in (
             self,
+            self.card,
             self.header,
-            self.task_cell,
-            self.status_cell,
+            self.date_label,
             self.detail_host,
             self.reveal,
         ):
@@ -238,11 +277,17 @@ class TaskRow(QWidget):
         self.title.setText(data.title)
         self.unread.setVisible(data.unread)
         self.scope.setText(data.scope)
-        self.kind.setText(data.kind)
-        self.target.setText(data.target)
-        self.subtitle.setText(f"{data.scope} · {data.target}")
+        self.scope.setVisible(bool(data.scope))
+        secondary = data.context or data.kind
+        self.target.setText(" · ".join(dict.fromkeys(filter(None, (data.target, secondary)))))
+        self.date_label.setText(data.day)
+        self.status.tone = "" if data.cancelling else data.tone
         self.status.setText(data.status_text)
         self.time.setText(data.time_text)
+        self.time.setToolTip(data.time_hint or data.time_text)
+        self.time.setAccessibleDescription(data.time_hint)
+        if data.cancellable:
+            self.cancel.setText(tr("停止") if data.stop_action else tr("取消"))
         self.cancel.setVisible(data.cancellable)
         self.cancel.setEnabled(data.cancellable and not data.cancelling)
         self.cancel.setAccessibleName(tr("停止会话") if data.stop_action else tr("取消任务"))
@@ -251,45 +296,131 @@ class TaskRow(QWidget):
             if data.stop_action
             else (tr("正在取消") if data.cancelling else tr("取消 {task}").format(task=data.title))
         )
-        self.setAccessibleName(f"{data.title} · {data.scope} · {data.target} · {data.state}")
+        self.setAccessibleName(" · ".join(filter(None, (
+            data.title, data.day, data.time_text, data.scope, self.target.toolTip(),
+            data.status_text, tr("有未查看的异常") if data.unread else "",
+        ))))
         self.sync_style()
 
     def sync_style(self) -> None:
-        apply_font_role(self.title, FontRole.UI, ensure_height=True)
-        apply_label_role(self.unread, FontRole.UI, color_key="LOG_ERROR")
-        for label in (self.kind, self.target, self.time, self.subtitle, self.scope):
-            apply_label_role(label, FontRole.UI_SMALL, color_key="TEXT_SECONDARY")
-        key = {
-            "success": "LOG_SUCCESS",
-            "warning": "LOG_WARNING",
-            "danger": "LOG_ERROR",
-            "accent": "BORDER_FOCUS",
-        }.get(self.data.tone, "TEXT_SECONDARY")
-        apply_label_role(self.status, FontRole.UI_SMALL, color_key=key)
-        side = max(28, self.title.fontMetrics().height() + 8)
-        self.cancel.setFixedSize(side, side)
-        # 行高统一由表格根据字体预算，长内容保留全文提示与辅助技术名称。
-        first_line_height = self.title.minimumHeight()
-        self.status_cell.setMinimumHeight(first_line_height)
-        for label in (self.kind, self.target, self.time):
-            label.setMinimumHeight(first_line_height)
+        apply_font_role(self.title, FontRole.UI)
+        # macOS 常用字号的系统字形偏重。按整行统一降一档，避免标题和小字跨过阈值后同样粗。
+        font = self.title.font()
+        if (
+            sys.platform == "darwin"
+            and font.family() == system_ui_font_family()
+            and 12 <= font.pointSizeF() <= 15
+        ):
+            title, status, secondary = (
+                QFont.Weight.Medium, QFont.Weight.Normal, QFont.Weight.Light,
+            )
+        else:
+            title, status, secondary = (
+                QFont.Weight.DemiBold, QFont.Weight.Medium, QFont.Weight.Normal,
+            )
+        _set_weight(self.title, title)
+        apply_label_role(self.date_label, FontRole.UI_SMALL)
+        _set_weight(self.date_label, status)
+        apply_label_role(self.unread, FontRole.UI_SMALL, color_key="LOG_ERROR")
+        apply_font_role(self.cancel, FontRole.UI_SMALL)
+        for label in (self.target, self.time, self.scope):
+            apply_label_role(label, FontRole.UI_SMALL, color_key="TASK_SECONDARY")
+            _set_weight(label, secondary)
+        apply_label_role(
+            self.status, FontRole.UI_SMALL, color_key=task_status_color(self.data.tone),
+        )
+        _set_weight(self.status, status)
+        side = max(30, self.title.fontMetrics().height() + 8)
+        self.cancel.setFixedSize(max(side, self.cancel.sizeHint().width()), side)
         self.update()
 
-    def set_presentation(self, *, selected: bool, alternate: bool) -> None:
-        """选择与交替背景只影响本行绘制，不改变任务数据或按钮准入。"""
-        if (selected, alternate) != (self._selected, self._alternate):
-            self._selected, self._alternate = selected, alternate
+    def set_presentation(self, *, selected: bool, last: bool | None = None) -> None:
+        """同日卡片之间延续事件线，跨日或末项在卡片底部截止。"""
+        if last is None:
+            last = self._last
+        if (selected, last) != (self.card.selected, self._last):
+            self.card.selected, self._last = selected, last
+            self.card.update()
             self.update()
 
-    def enterEvent(self, event) -> None:
-        self._hovered = True
-        self.update()
-        super().enterEvent(event)
+    def arrange(self, width: int) -> None:
+        """优先保留标题与时间，窄窗将状态移至下一行，操作按钮始终单独命中。"""
+        fm = self.time.fontMetrics()
+        text_h = fm.height() + 4
+        title_fm = self.title.fontMetrics()
+        line_h = max(22, title_fm.height() + 5, text_h + 2)
+        left, right = (12, 12) if width < 400 else (14, 16)
+        end = max(left, width - self._TIMELINE_WIDTH - right)
+        cancel_w = self.cancel.width() + 6 if self.data.cancellable else 0
+        badge_w = self.status.required_width()
+        time_w = fm.horizontalAdvance(self.data.time_text) + 4 if self.data.time_text else 0
+        unread_w = self.unread.sizeHint().width() + 4 if self.data.unread else 0
+        title_w = title_fm.horizontalAdvance(self.data.title) + 10
+        natural = min(title_w, title_fm.horizontalAdvance(tr("任务名称")) + 12)
+        room = max(0, end - left)
+        separate = room < natural + unread_w + time_w + badge_w + cancel_w + 26
+        top = 10
+        badge_y = top
+        first_end = end if separate else end - cancel_w - badge_w - 12
+        stacked_time = first_end - left < natural + time_w + unread_w + 6
+        reserved = 0 if stacked_time or not time_w else time_w + 6
+        name_w = min(title_w, max(0, first_end - left - reserved - unread_w))
+        # 标题按钮的透明键盘焦点边距为 2，文字起点与下方设备说明对齐。
+        self.title.setGeometry(left - 2, top, name_w, line_h)
+        x = left + name_w
+        self.unread.setGeometry(x, top, unread_w, line_h)
+        x += unread_w
+        y = top + line_h
+        if stacked_time and time_w:
+            self.time.setGeometry(left, y, min(room, time_w), text_h)
+            y += text_h
+        else:
+            self.time.setGeometry(x + 6, top, time_w, line_h)
+        self.time.setVisible(bool(time_w))
+        scope_w = fm.horizontalAdvance(self.data.scope) + 4 if self.data.scope else 0
+        if separate:
+            badge_y = y + text_h + 6
+            self.target.setGeometry(left, y, room, text_h)
+            y = badge_y + line_h
+        else:
+            if not scope_w:
+                badge_y += text_h // 2
+            trailing = scope_w or (badge_w + cancel_w)
+            self.target.setGeometry(left, y, max(0, room - trailing - 12), text_h)
+            y += text_h
+        if cancel_w and room < badge_w + cancel_w:
+            self.cancel.move(end - self.cancel.width(), y + 3)
+            y += self.cancel.height() + 4
+            cancel_w = 0
+        badge_w = min(badge_w, max(0, room - cancel_w))
+        badge_x = end - cancel_w - badge_w
+        self.status.setGeometry(badge_x, badge_y, badge_w, line_h)
+        if cancel_w:
+            self.cancel.move(end - self.cancel.width(),
+                             badge_y + (line_h - self.cancel.height()) // 2)
+        self.scope.setAlignment(Qt.AlignmentFlag.AlignVCenter | (
+            Qt.AlignmentFlag.AlignLeft if separate else Qt.AlignmentFlag.AlignRight
+        ))
+        if separate and scope_w:
+            scope_room = max(0, badge_x - left - 6)
+            if scope_room < scope_w:
+                self.scope.setGeometry(left, badge_y + line_h, max(0, room - (
+                    self.cancel.width() + 4 if not cancel_w and self.data.cancellable else 0
+                )), text_h)
+                y = max(y, badge_y + line_h + text_h)
+            else:
+                self.scope.setGeometry(left, badge_y, scope_room, line_h)
+        else:
+            self.scope.setGeometry(end - scope_w, y - text_h, scope_w, text_h)
+        self.header.setFixedHeight(y + top)
+        # 卡头下方已有留白，展开正文只补底部间距，避免两个布局叠加。
+        if self.detail_layout.contentsMargins().left() != left:
+            self.detail_layout.setContentsMargins(left, 0, right, spacing("md"))
+        date_h = 0 if self.date_label.isHidden() else self.date_label.sizeHint().height()
+        self.setFixedHeight(date_h + self.header.height() + self.reveal.height() + 9)
 
     def leaveEvent(self, event) -> None:
-        self._hovered = False
         self._pointer_pressed = False
-        self.update()
         super().leaveEvent(event)
 
     def focusInEvent(self, event) -> None:
@@ -297,8 +428,8 @@ class TaskRow(QWidget):
         super().focusInEvent(event)
 
     def mousePressEvent(self, event) -> None:
-        if event.button() == Qt.MouseButton.LeftButton and self.header.geometry().contains(
-            event.position().toPoint()
+        if event.button() == Qt.MouseButton.LeftButton and self.header.rect().contains(
+            self.header.mapFrom(self, event.position().toPoint())
         ):
             self._pointer_pressed = True
             self.setFocus(Qt.FocusReason.MouseFocusReason)
@@ -312,7 +443,7 @@ class TaskRow(QWidget):
         if (
             pressed
             and event.button() == Qt.MouseButton.LeftButton
-            and self.header.geometry().contains(event.position().toPoint())
+            and self.header.rect().contains(self.header.mapFrom(self, event.position().toPoint()))
         ):
             self.activated.emit(self.data.key)
             event.accept()
@@ -320,6 +451,14 @@ class TaskRow(QWidget):
         super().mouseReleaseEvent(event)
 
     def eventFilter(self, watched, event) -> bool:
+        # 正文输入框处理回车后仍可能上传事件。切换窗口时焦点不可靠，按来源隔离卡片快捷键。
+        if (watched is self.detail_host and isinstance(event, QKeyEvent)
+                and event.type() == QEvent.Type.KeyPress and event.key() in (
+                    Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space, Qt.Key.Key_Up,
+                    Qt.Key.Key_Down, Qt.Key.Key_Home, Qt.Key.Key_End,
+                )):
+            event.accept()
+            return True
         if (
             isinstance(event, QKeyEvent)
             and event.type() == QEvent.Type.KeyPress
@@ -343,60 +482,20 @@ class TaskRow(QWidget):
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        alpha = 17 if self._selected else 5 if self._alternate else 0
-        if self._hovered:
-            alpha = 25 if self._selected else 12
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(
-            QColor(
-                255 if isDarkTheme() else 0,
-                255 if isDarkTheme() else 0,
-                255 if isDarkTheme() else 0,
-                alpha,
-            )
-        )
-        painter.drawRoundedRect(QRectF(self.header.rect()).adjusted(4, 2, -4, -2), 5, 5)
-        if self._selected:
-            painter.setBrush(QColor(BaseStyles.color("BORDER_FOCUS")))
-            height = self.header.height()
-            painter.drawRoundedRect(QRectF(4, height * 0.257, 3, height * 0.486), 1.5, 1.5)
-
-
-class _TaskHeader(QWidget):
-    """真实标签组成表头，和记录使用相同列预算及项目字体。"""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        self.cells = tuple(_ElidingLabel(self) for _ in range(5))
-        for cell, text in zip(self.cells, ("任务", "类型", "目标", "状态", "时间")):
-            cell.setText(tr(text))
-            cell.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            cell.setContentsMargins(5, 0, 5, 0)
-            layout.addWidget(cell)
-        self.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)
-        painter = QPainter(self)
-        line = QColor(
-            255 if isDarkTheme() else 0,
-            255 if isDarkTheme() else 0,
-            255 if isDarkTheme() else 0,
-            15,
-        )
-        painter.setPen(line)
-        painter.drawLine(0, 0, self.width(), 0)
-        painter.drawLine(0, self.height() - 1, self.width(), self.height() - 1)
-        for cell in self.cells[:-1]:
-            right = cell.geometry().right()
-            painter.drawLine(right, 0, right, self.height() - 1)
+        # 时间线独占卡片左侧，展开时延伸到详情底部，跨日不穿过日期标题。
+        x = 12.5
+        y = self.title.mapTo(self, self.title.rect().center()).y() + 0.5
+        top = self.card.y()
+        bottom = top + self.card.height() if self._last else self.height()
+        painter.setPen(QPen(QColor(BaseStyles.color("TASK_LINE")), 1))
+        painter.drawLine(QPointF(x, top), QPointF(x, y - 11))
+        painter.drawLine(QPointF(x, y + 11), QPointF(x, bottom))
+        color = self.status.palette().color(self.status.foregroundRole())
+        paint_task_status(painter, x, y, self.status.tone, color, selected=self.card.selected)
 
 
 class TaskTable(QWidget):
-    """真实行控件复用表格视觉；不创建 item view 的临时辅助行列对象。"""
+    """按日期分组的单列时间线，保留可访问按钮和原有的阅读、停止信号。"""
 
     expanded_changed = Signal(str)
     detail_requested = Signal(str)
@@ -418,13 +517,9 @@ class TaskTable(QWidget):
         self._layout = QVBoxLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(0)
-        self.header_clip = QWidget(self)
-        self.header_clip.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
-        self.header = _TaskHeader(self.header_clip)
-        self.header_cells = self.header.cells
-        self._layout.addWidget(self.header_clip)
         self.view = use_smooth_scroll(SmoothScrollArea(self))
-        self.view.setObjectName("taskRecordsTable")
+        self.view.setObjectName("taskTimeline")
+        self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.view.setAccessibleName(tr("任务中心"))
         self.view.setFrameShape(QFrame.Shape.NoFrame)
         self.view.setWidgetResizable(True)
@@ -434,7 +529,7 @@ class TaskTable(QWidget):
         self.view.setStyleSheet("QScrollArea { border: none; background: transparent; }")
         self.content = QWidget()
         self.content.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
-        self.content.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.content.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._rows_layout = QVBoxLayout(self.content)
         self._rows_layout.setContentsMargins(0, 0, 0, 0)
         self._rows_layout.setSpacing(0)
@@ -445,14 +540,14 @@ class TaskTable(QWidget):
         self.view.viewport().setAutoFillBackground(False)
         self.view.installEventFilter(self)
         self.view.viewport().installEventFilter(self)
-        self.view.horizontalScrollBar().valueChanged.connect(self._sync_header_offset)
         self._layout.addWidget(self.view, 1)
         self._escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
         self._escape.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        self._escape.setEnabled(not external_details)
+        self._escape.setEnabled(False)
         self._escape.activated.connect(lambda: self.set_expanded("", None))
         BaseStyles.ui_font_changed.connect(self._sync_theme_state)
         BaseStyles.theme_changed.connect(self._sync_theme_state)
+        BaseStyles.accent_color_changed.connect(self._sync_theme_state)
         self._sync_theme_state()
 
     @property
@@ -467,7 +562,14 @@ class TaskTable(QWidget):
 
     def set_rows(self, records: tuple[TaskRowData, ...]) -> None:
         """按身份原位更新与移动；移除行前先归还共享阅读器，再延迟销毁行。"""
+        if (tuple(record.key for record in records) == self._order
+                and all(self.rows[record.key].data == record for record in records)):
+            return
         keys = {record.key for record in records}
+        # 跨日期插入、移除上方卡片时保持正在阅读的卡头在视口中的纵向位置。
+        anchor = self.rows.get(self.expanded_key) if self.expanded_key in keys else None
+        viewport = self.view.viewport()
+        old_y = anchor.header.mapTo(viewport, anchor.header.rect().topLeft()).y() if anchor else 0
         if self.expanded_key and self.expanded_key not in keys:
             self.set_expanded("", None)
         for key in self.rows.keys() - keys:
@@ -496,12 +598,21 @@ class TaskTable(QWidget):
                 row.update_data(record)
             if self._rows_layout.indexOf(row) != index:
                 self._rows_layout.insertWidget(index, row)
+            row.date_label.setVisible(
+                bool(record.day) and (index == 0 or record.day != records[index - 1].day)
+            )
             row.set_presentation(
-                selected=record.key == self._selected_key, alternate=index % 2 == 0
+                selected=record.key == self._selected_key,
+                last=index + 1 == len(records) or records[index + 1].day != record.day,
             )
             row.show()
         self._order = tuple(record.key for record in records)
         self._reflow()
+        if anchor is not None:
+            bar = self.view.verticalScrollBar()
+            offset = anchor.header.mapTo(viewport, anchor.header.rect().topLeft()).y() - old_y
+            if offset:
+                bar.setValue(bar.value() + offset)
         # 原生 Tab 顺序跟随当前行顺序，真实按钮仍由 Qt 提供可访问操作。
         controls = [
             button
@@ -519,8 +630,8 @@ class TaskTable(QWidget):
         if key not in self.rows:
             return
         self._selected_key = key
-        for index, name in enumerate(self._order):
-            self.rows[name].set_presentation(selected=name == key, alternate=index % 2 == 0)
+        for name in self._order:
+            self.rows[name].set_presentation(selected=name == key)
         if focus:
             row = self.rows[key]
             row.setFocus(Qt.FocusReason.OtherFocusReason)
@@ -542,10 +653,13 @@ class TaskTable(QWidget):
 
     def _toggle(self, key: str) -> None:
         self.select_row(key)
+        if key == self.expanded_key:
+            self.set_expanded("")
+            return
         if self._external_details:
             self.detail_requested.emit(key)
             return
-        self.set_expanded("" if self.expanded_key == key else key, None)
+        self.set_expanded(key)
 
     def set_expanded(self, key: str, detail: QWidget | None = None) -> None:
         """在原行挂载既有阅读器；收起或筛掉记录只归还控件，不取消任务。"""
@@ -556,6 +670,7 @@ class TaskTable(QWidget):
             old = self.rows[self.expanded_key]
             old.reveal.set_expanded(False, animated=False)
             old.title.setChecked(False)
+            old.title.setCheckable(not self._external_details)
             old.title.setAccessibleDescription(tr("展开任务详情"))
             if self._detail is not None:
                 old.detail_layout.removeWidget(self._detail)
@@ -563,11 +678,13 @@ class TaskTable(QWidget):
                 self._detail.setParent(self)
                 self._detail = None
         self.expanded_key = key
+        self._escape.setEnabled(bool(key))
         if key:
             row = self.rows[key]
+            row.title.setCheckable(True)
             row.title.setChecked(True)
             row.title.setAccessibleDescription(tr("收起任务详情"))
-            if detail is not None:
+            if detail is not None and detail is not self._detail:
                 self._detail = detail
                 row.detail_layout.addWidget(detail)
                 detail.show()
@@ -598,74 +715,19 @@ class TaskTable(QWidget):
         self._reflow()
 
     def _sync_theme_state(self, *_args) -> None:
-        self.header.setFont(BaseStyles.font_for_role(FontRole.UI_SMALL))
-        for cell in self.header_cells:
-            apply_label_role(cell, FontRole.UI_SMALL, color_key="TEXT_SECONDARY")
-        height = max(35, self.header.fontMetrics().height() + 14)
-        self.header_clip.setFixedHeight(height)
-        self.header.setFixedHeight(height)
         for row in self.rows.values():
             row.sync_style()
-        self.header.update()
         self._reflow()
-
-    def _sync_header_offset(self, *_args) -> None:
-        self.header.move(self.view.viewport().x() - self.view.horizontalScrollBar().value(), 0)
 
     def _reflow(self) -> None:
         if not hasattr(self, "view") or self._reflowing:
             return
         self._reflowing = True
         try:
-            fm = self.header.fontMetrics()
-            side = max((row.cancel.width() for row in self.rows.values()), default=28)
-            kind = max(
-                80,
-                min(
-                    144,
-                    max(
-                        (fm.horizontalAdvance(r.data.kind) + 24 for r in self.rows.values()),
-                        default=80,
-                    ),
-                ),
-            )
-            state = max(
-                100,
-                max(
-                    (
-                        fm.horizontalAdvance(r.data.status_text)
-                        + 28
-                        + (side + 4 if r.data.cancellable else 0)
-                        for r in self.rows.values()
-                    ),
-                    default=100,
-                ),
-            )
-            widths = [0, kind, 180, state, fm.horizontalAdvance("11-07 10:10") + 24]
-            # 按固定短语保留任务名可辨预算，不随任意长名称无限拉宽；名称区另有
-            # 左右 16px 留白、4px 标签间距，未读标记出现时再计入它的实际宽度。
-            task_minimum = max(200, max((
-                row.title.fontMetrics().horizontalAdvance(tr("任务名称")) + 36
-                + row.scope.sizeHint().width() + 20
-                + (row.unread.sizeHint().width() + 4 if row.data.unread else 0)
-                for row in self.rows.values()
-            ), default=200))
-            widths[0] = max(task_minimum, self.view.viewport().width() - sum(widths))
-            total = sum(widths)
-            self.content.setMinimumWidth(total)
-            self.header.setFixedWidth(total)
-            for cell, width in zip(self.header_cells, widths):
-                cell.setFixedWidth(width)
-            height = 0
+            width = self.view.viewport().width()
             for row in self.rows.values():
-                for cell, width in zip(row.cells, widths):
-                    cell.setFixedWidth(width)
-                row_height = max(40, row.title.minimumHeight() + 10, side + 10)
-                row.header.setFixedHeight(row_height)
-                row.setFixedHeight(row_height + row.reveal.height())
-                height += row.height()
-            self.content.setMinimumHeight(height)
+                row.arrange(width)
+            self.content.setMinimumHeight(sum(row.height() for row in self.rows.values()))
             self._rows_layout.activate()
-            self._sync_header_offset()
         finally:
             self._reflowing = False

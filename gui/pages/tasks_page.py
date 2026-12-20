@@ -3,34 +3,33 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections import Counter, deque
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import date, datetime
 from typing import cast
 
-from PySide6.QtCore import QEvent, QPoint, QSignalBlocker, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QHideEvent, QPalette, QResizeEvent, QShowEvent
+from PySide6.QtCore import QPoint, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QHideEvent, QPalette, QResizeEvent, QShowEvent
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QSizePolicy,
-    QStyle,
-    QStyleOptionButton,
     QVBoxLayout,
     QWidget,
 )
 from qfluentwidgets import (
     BodyLabel,
     FluentIcon,
+    HyperlinkButton,
     IconWidget,
     PlainTextEdit,
     PushButton,
     SearchLineEdit,
     SmoothScrollArea,
     StrongBodyLabel,
-    getFont,
 )
 
 from gui.i18n import tr
@@ -38,22 +37,25 @@ from gui.run_library import RunLibraryController
 from gui.session_tasks import SessionTaskSnapshot
 from gui.styles import BaseStyles, FontRole
 from gui.styles.fluent import (
+    apply_focus_indicator,
+    apply_font_role,
     apply_label_role,
     apply_reading_surface,
     configure_fluent_control,
     use_smooth_scroll,
 )
-from gui.styles.tokens import WORKSPACE_INSET
+from gui.styles.reading_surface import ensure_reading_surface
+from gui.styles.tokens import WORKSPACE_INSET, spacing
 from gui.widgets.action_result_view import STATE_LABELS as ITEM_STATE_LABELS
 from gui.widgets.action_result_view import ActionResultView, result_target_caption
-from gui.widgets.eliding_combo_box import ElidingComboBox
 from gui.widgets.reader_interaction import ReaderInteraction
 from gui.widgets.run_results import RunResultsWidget
+from gui.widgets.task_card_results import TaskConsole, fit_result_output
 from gui.widgets.task_navigation import TaskNavigationSnapshot
 from gui.widgets.task_table import TaskRowData, TaskTable
 from services.run_library import RunRecord
 from services.task_history import TaskHistoryEntry, TaskHistoryStore
-from services.tasks.action_results import ActionResult, ActionResults
+from services.tasks.action_results import ActionResult, ActionResults, task_artifact_name
 from services.tasks.operations import OperationManager, OperationSnapshot
 
 POLL_INTERVAL_MS = 1000
@@ -74,6 +76,8 @@ _STATE_LABELS = {
 }
 _STATE_TONES = {
     "running": "accent",
+    "starting": "accent",
+    "stopping": "neutral",
     "queued": "neutral",
     "finalizing": "accent",
     "succeeded": "success",
@@ -183,9 +187,10 @@ class _Entry:
 
 
 class TaskCenterPage(QWidget):
-    """统一列表与共享阅读器；外部宿主固定挂载详情，独立使用时保留行内入口。"""
+    """按事件时间展示卡片，主窗口在选中卡片内复用详情阅读器。"""
 
     session_stop_requested = Signal(str, str)
+    session_source_requested = Signal(str)
     detail_requested = Signal(str)
     detail_changed = Signal(str)
     detail_closed = Signal()
@@ -232,16 +237,23 @@ class TaskCenterPage(QWidget):
         self._session_read_versions: dict[str, tuple] = {}
         self._closed = False
         self._rendering = False
-        self._layout_mode: tuple[bool, bool] | None = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         # 任务页不显示设备栏，自有页头沿用设备任务标题的字体与阅读边界。
         self.page_header = QWidget(self)
-        header_layout = QVBoxLayout(self.page_header)
+        self._header_layout = QGridLayout(self.page_header)
+        header_layout = self._header_layout
         header_layout.setContentsMargins(WORKSPACE_INSET, 8, WORKSPACE_INSET, 0)
         self.title_label = StrongBodyLabel(tr("任务中心"), self.page_header)
-        header_layout.addWidget(self.title_label)
+        header_layout.setSpacing(8)
+        header_layout.addWidget(self.title_label, 0, 0)
+        self.search_edit = SearchLineEdit(self.page_header)
+        self.search_edit.setMinimumWidth(0)
+        self.search_edit.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.search_edit.setPlaceholderText(tr("搜索任务、设备、应用或日期"))
+        self.search_edit.setAccessibleName(tr("搜索任务"))
+        self._stacked_search: bool | None = None
         layout.addWidget(self.page_header)
         self._scroll = use_smooth_scroll(SmoothScrollArea(self))
         self._scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -252,33 +264,8 @@ class TaskCenterPage(QWidget):
         content.setMinimumWidth(0)
         content.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         content_layout = QVBoxLayout(content)
-        content_layout.setContentsMargins(WORKSPACE_INSET, 8, WORKSPACE_INSET, 24)
+        content_layout.setContentsMargins(WORKSPACE_INSET, 8, WORKSPACE_INSET, 8)
         content_layout.setSpacing(6)
-        self.filters = QWidget(content)
-        self.filters.installEventFilter(self)
-        self.filters.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self._filter_layout = QGridLayout(self.filters)
-        self._filter_layout.setContentsMargins(0, 0, 0, 0)
-        self._filter_layout.setSpacing(8)
-        self.search_edit = SearchLineEdit(self.filters)
-        self.search_edit.setMinimumWidth(0)
-        self.search_edit.setPlaceholderText(tr("搜索任务、设备、应用或日期"))
-        self.search_edit.setAccessibleName(tr("搜索任务"))
-        self.kind_combo = ElidingComboBox(self.filters)
-        self.kind_combo.setAccessibleName(tr("任务类型"))
-        for label, value in (
-            ("全部类型", ""),
-            ("设备", "device"),
-            ("应用", "app"),
-            ("Shell", "shell"),
-            ("文件", "file"),
-            ("系统", "system"),
-            ("Monkey", "monkey"),
-            ("性能", "performance"),
-            ("其他", "other"),
-        ):
-            self.kind_combo.addItem(tr(label), userData=value)
-        content_layout.addWidget(self.filters)
         self.count_label = apply_label_role(
             BodyLabel(content), FontRole.UI_SMALL, color_key="TEXT_SECONDARY"
         )
@@ -318,7 +305,7 @@ class TaskCenterPage(QWidget):
             label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             label.setTextFormat(Qt.TextFormat.PlainText)
             text_layout.addWidget(label)
-        self.clear_filters_button = PushButton(tr("清除筛选"), self.empty_content)
+        self.clear_filters_button = PushButton(tr("清除搜索"), self.empty_content)
         self.clear_filters_button.clicked.connect(self._clear_filters)
         text_layout.addWidget(self.clear_filters_button, 0, Qt.AlignmentFlag.AlignHCenter)
         empty_layout.addStretch(1)
@@ -330,21 +317,45 @@ class TaskCenterPage(QWidget):
         self.detail.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         detail_layout = QVBoxLayout(self.detail)
         detail_layout.setContentsMargins(0, 0, 0, 0)
-        detail_layout.setSpacing(10)
+        detail_layout.setSpacing(10 if external_details else spacing("sm"))
         self.detail_meta = apply_label_role(
             BodyLabel(self.detail), FontRole.UI_SMALL, color_key="TEXT_SECONDARY"
         )
         self.detail_meta.setWordWrap(True)
         self.detail_meta.setTextFormat(Qt.TextFormat.PlainText)
-        detail_layout.addWidget(self.detail_meta)
+        self.meta_icon = IconWidget(FluentIcon.STOP_WATCH, self.detail)
+        self.meta_icon.setFixedSize(15, 15)
+        self.meta_icon.hide()
+        meta_layout = QHBoxLayout()
+        meta_layout.addWidget(self.meta_icon)
+        meta_layout.addWidget(self.detail_meta, 1)
+        self.session_source = HyperlinkButton(self.detail)
+        self.session_source.setIcon(FluentIcon.LINK)
+        self.session_source.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        apply_focus_indicator(self.session_source, keyboard_only=True)
+        self.session_source.setAccessibleName(tr("返回来源页面"))
+        self.session_source.setToolTip(tr("返回来源页面"))
+        self.session_source.hide()
+        detail_layout.addLayout(meta_layout)
         self.device_summary = apply_label_role(BodyLabel(self.detail), FontRole.UI_SMALL)
         self.device_summary.setWordWrap(True)
         self.device_summary.setTextFormat(Qt.TextFormat.PlainText)
-        detail_layout.addWidget(self.device_summary)
-        self.action_results = ActionResultView(self.detail, inline=True)
+        self.device_heading = apply_label_role(BodyLabel(tr("设备结果"), self.detail), bold=True)
+        self.device_heading.hide()
+        device_line = QHBoxLayout()
+        device_line.addWidget(self.device_heading)
+        device_line.addWidget(self.device_summary, 1)
+        detail_layout.addLayout(device_line)
+        self.action_results = ActionResultView(self.detail, inline=True, card=not external_details)
+        preview = self.action_results.screenshot
+        if run_library is not None and preview is not None:
+            preview.requested.connect(run_library.preview_screenshot)
+            run_library.screenshot_ready.connect(
+                preview.receive, Qt.ConnectionType.QueuedConnection,
+            )
         detail_layout.addWidget(self.action_results)
         self.run_results = (
-            RunResultsWidget(run_library, self.detail, detail_only=True)
+            RunResultsWidget(run_library, self.detail, detail_only=True, card=not external_details)
             if run_library is not None
             else None
         )
@@ -360,16 +371,27 @@ class TaskCenterPage(QWidget):
             lambda: self.selected_key,
         )
         self._operation_interaction.watch_editor(self.operation_output)
+        self._operation_interaction.bind_button(
+            self.session_source, lambda: self.session_source_requested.emit(self.selected_key),
+        )
         self.operation_output.setMinimumHeight(120)
         self.operation_output.setMaximumHeight(200)
         apply_reading_surface(self.operation_output)
-        detail_layout.addWidget(self.operation_output)
+        if external_details:
+            detail_layout.addWidget(self.operation_output)
+        else:
+            ensure_reading_surface(self.operation_output).set_document_mode(True)
+            self.operation_console = TaskConsole(self.operation_output, self.detail)
+            detail_layout.addWidget(self.operation_console)
+            self.operation_output.document().documentLayout().documentSizeChanged.connect(
+                self._fit_operation_output, Qt.ConnectionType.QueuedConnection,
+            )
+        detail_layout.addWidget(self.session_source, 0, Qt.AlignmentFlag.AlignLeft)
         self.detail.hide()
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(max(0, int(poll_interval_ms)))
         self._poll_timer.timeout.connect(self.refresh)
         self.search_edit.textChanged.connect(self._render)
-        self.kind_combo.currentIndexChanged.connect(self._render)
         self.table.expanded_changed.connect(self._expanded)
         self.table.detail_requested.connect(self.select_entry)
         self.table.cancel_requested.connect(self._cancel_entry)
@@ -382,9 +404,14 @@ class TaskCenterPage(QWidget):
         self.refresh()
 
     @property
+    def external_details(self) -> bool:
+        """页面与时间线共用构造时指定的阅读模式，运行时不切换宿主。"""
+        return self._external_details
+
+    @property
     def selected_key(self) -> str:
         """返回阅读身份；外部详情不依赖筛选后是否仍有对应记录行。"""
-        return self._selected_key if self._external_details else self.table.expanded_key
+        return self._selected_key if self.external_details else self.table.expanded_key
 
     def detail_row(self, key: str) -> TaskRowData | None:
         """读取未筛选记录的已脱敏元数据，不改变选择与阅读状态。"""
@@ -424,7 +451,12 @@ class TaskCenterPage(QWidget):
         return entry.state == "failed"
 
     def reader_for_drawer(self, *, interaction_guard: Callable[[], bool] | None = None) -> QWidget:
-        """固定挂载单例正文；宿主可约束用户动作，页面继续拥有身份与后台内容。"""
+        """保留独立外部宿主接口，主窗口使用卡内阅读。"""
+        self.enable_full_results(interaction_guard=interaction_guard)
+        return self.detail
+
+    def enable_full_results(self, *, interaction_guard: Callable[[], bool] | None = None) -> None:
+        """启用共享正文；宿主可约束用户动作，页面继续拥有身份与后台内容。"""
         self._reader_hosted = True
         self._reader_interaction_guard = interaction_guard
         self.action_results.set_hosted_full_results(True)
@@ -439,7 +471,6 @@ class TaskCenterPage(QWidget):
                 (lambda: interaction_guard() and reader.isVisible())
                 if interaction_guard is not None else None
             )
-        return self.detail
 
     def revoke_reader_interactions(self) -> None:
         """关闭或宿主撤销呈现时停止未完用户动作，正文仍由既有末帧协议持有。"""
@@ -479,15 +510,16 @@ class TaskCenterPage(QWidget):
             return False
         if clear_filters:
             self._reset_filters()
-        if not self._external_details and key not in self.table.rows:
+        if not self.external_details and key not in self.table.rows:
             return False
-        if self._external_details:
+        if self.external_details:
             self._selected_key = key
             self._frozen_order = self._ordered_keys
         else:
             # 行点击默认消费已读；公共选择入口单独按 mark_read 提交，避免同步信号抢先确认。
             self._selecting_entry = True
             try:
+                self.table.select_row(key)
                 self.table.set_expanded(key)
             finally:
                 self._selecting_entry = False
@@ -495,19 +527,30 @@ class TaskCenterPage(QWidget):
         if mark_read:
             self._mark_read(key)
         self.detail_requested.emit(key)
-        if not self._external_details and key in self.table.rows:
-            header = self.table.rows[key].header
-            # 两层视口依次定位，在行头下方留出一行阅读空间。
-            for area in (self.table.view, self._scroll):
-                anchor = header.mapTo(area.widget(), QPoint(0, header.height()))
-                area.ensureVisible(anchor.x(), anchor.y(), 0, header.height())
+        self._reveal_card(key)
         return True
 
+    def _reveal_card(self, key: str) -> None:
+        """仅在用户打开时滚动最小距离，优先保留标题，再展示能容纳的正文。"""
+        row = self.table.rows.get(key)
+        if row is None or self.table.expanded_key != key:
+            return
+        for area in (self.table.view, self._scroll):
+            height = area.viewport().height()
+            if height <= 0:
+                continue
+            top = row.header.mapTo(area.viewport(), QPoint()).y()
+            visible = min(height, row.header.height() + row.reveal.height() + 4)
+            shift = top if top < 0 else max(0, top + visible - height)
+            if shift:
+                bar = area.verticalScrollBar()
+                bar.setValue(bar.value() + shift)
+
     def close_detail(self) -> None:
-        """立即释放失效或收起的身份；已挂载的正文随抽屉末帧一起隐藏。"""
+        """释放失效或收起的身份，不改变原任务的执行状态。"""
         if not self.selected_key:
             return
-        if not self._external_details:
+        if not self.external_details:
             self.table.set_expanded("")
             return
         self._selected_key = ""
@@ -516,7 +559,7 @@ class TaskCenterPage(QWidget):
         if not self._reader_hosted:
             self.detail.hide()
         self.detail_closed.emit()
-        if not self._closed:
+        if not self._closed and not self._rendering:
             self.refresh()
 
     def cancel_entry(self, key: str) -> None:
@@ -610,9 +653,21 @@ class TaskCenterPage(QWidget):
             active_result = result.state == "running" or bool(snapshots)
             state_text = tr("正在取消") if cancelling else tr(_STATE_LABELS.get(state, state))
             target = " · ".join(
-                ActionResults.target_label(result, target) for target in result.targets
+                result_target_caption(result, target) for target in result.targets
             ) or tr("本机")
             kind, kind_label = self._kind(result.spec.key, result.spec.section)
+            context = self.source_label(result.spec.section)
+            if result.spec.key == "batch_install_apk":
+                files = dict.fromkeys(
+                    item.package_file for item in result.items if item.package_file
+                )
+                context = " · ".join(files) or context
+            elif result.spec.key == "take_screenshot":
+                files = dict.fromkeys(
+                    task_artifact_name(result, path)
+                    for item in result.items for path in item.artifacts
+                )
+                context = " · ".join(files) or context
             row = TaskRowData(
                 f"action:{result.request_id}",
                 tr(result.spec.title),
@@ -620,13 +675,17 @@ class TaskCenterPage(QWidget):
                 target,
                 state_text,
                 _STATE_TONES.get(state, "neutral"),
-                self._date(result.finished_at or result.started_at),
+                "",
                 tr("本次"),
                 bool(operation_ids) or cancelling,
                 cancelling,
                 state in ("failed", "partial", "warning")
                 and self._read_versions.get(result.request_id) != self._version(result),
                 round(sum(op.progress for op in snapshots) / len(snapshots)) if snapshots else None,
+                timestamp=(
+                    result.finished_at if result.finished_at is not None else result.started_at
+                ),
+                context=context,
             )
             entries.append(
                 _Entry(
@@ -636,8 +695,7 @@ class TaskCenterPage(QWidget):
                     kind,
                     active_result,
                     operation_ids,
-                    f"{row.title} {target} {row.time_text} "
-                    f"{self._date(result.started_at, full=True)}",
+                    row.title,
                 )
             )
         for op in active:
@@ -653,7 +711,7 @@ class TaskCenterPage(QWidget):
                 tr("任务提交时的目标"),
                 tr("正在取消") if cancelling else tr(_STATE_LABELS[state]),
                 _STATE_TONES.get(state, "neutral"),
-                tr("进行中"),
+                "",
                 tr("本次"),
                 True,
                 cancelling,
@@ -670,7 +728,7 @@ class TaskCenterPage(QWidget):
                 target, tr("已停止") if session.state == "cancelled"
                 else tr(_STATE_LABELS.get(session.state, session.state)),
                 _STATE_TONES.get(session.state, "accent" if session.resource_owned else "neutral"),
-                tr("进行中") if session.resource_owned else tr("已结束"), tr("持续会话"),
+                "", tr("持续会话"),
                 cancellable=session.resource_owned
                 and (session.stop_enabled or session.state == "stopping"),
                 cancelling=session.resource_owned and session.state == "stopping"
@@ -679,11 +737,14 @@ class TaskCenterPage(QWidget):
                 and self._session_read_versions.get(session.key) != self._session_version(session),
                 stop_action=True,
                 stop_revision=session.revision,
+                context={
+                    "remote": tr("设备列表"), "logcat": "Logcat", "performance": "MobilePerf",
+                }.get(session.kind, ""),
             )
             entries.append(_Entry(
                 row, session, session.state,
                 "performance" if session.kind == "performance" else "system",
-                session.resource_owned, search_text=f"{title} {target}",
+                session.resource_owned, search_text=title,
             ))
         if self._library is not None:
             for record in self._library.records_view:
@@ -699,8 +760,10 @@ class TaskCenterPage(QWidget):
                     if record.state == "partial"
                     else tr(_STATE_LABELS.get(record.state, record.state)),
                     _STATE_TONES.get(record.state, "neutral"),
-                    self._date(record.finished_at),
+                    "",
                     tr("已归档"),
+                    timestamp=record.finished_at,
+                    context=record.package_name,
                 )
                 entries.append(
                     _Entry(
@@ -709,8 +772,7 @@ class TaskCenterPage(QWidget):
                         record.state,
                         record.kind,
                         False,
-                        search_text=f"{title} {target} {record.package_name} "
-                        f"{self._date(record.finished_at, full=True)}",
+                        search_text=title,
                     )
                 )
         else:
@@ -724,15 +786,18 @@ class TaskCenterPage(QWidget):
                     tr("任务提交时的目标"),
                     tr(_STATE_LABELS.get(state, state)),
                     _STATE_TONES.get(state, "neutral"),
-                    self._date(entry.finished_at),
+                    "",
                     tr("本次"),
+                    timestamp=entry.finished_at,
                 )
                 entries.append(
                     _Entry(
-                        row, entry, state, kind, False, search_text=f"{row.title} {row.time_text}"
+                        row, entry, state, kind, False, search_text=row.title
                     )
                 )
-        entries = self._order_entries(entries)
+        now = time.time()
+        today = datetime.fromtimestamp(now).date()
+        entries = self._order_entries([self._dated(item, now, today) for item in entries])
         previous = self._entries
         self._entries = {entry.row.key: entry for entry in entries}
         # 消失、旧归档和说明更新不代表成功；只消费明确观察到的业务终态。
@@ -753,20 +818,26 @@ class TaskCenterPage(QWidget):
         self._read_versions = {
             key: version for key, version in self._read_versions.items() if key in retained
         }
-        natural = tuple(self._entries)
-        self._ordered_keys = (
-            tuple(key for key in self._frozen_order if key in self._entries)
-            + tuple(key for key in natural if key not in self._frozen_order)
-            if self._frozen_order
-            else natural
-        )
+        # 对外的最近记录仍按事件先后排列，卡片按显示时间分组。
+        natural = tuple(sorted(
+            self._entries, key=lambda k: self._entries[k].row.timestamp or 0, reverse=True,
+        ))
+        if self._frozen_order:
+            # 阅读期间保持每天内部的原顺序，新记录追加到所属日期，避免重复日期标题。
+            groups: dict[str, list[str]] = {self._entries[k].row.day: [] for k in natural}
+            for key in dict.fromkeys((*self._frozen_order, *natural)):
+                if key in self._entries:
+                    groups[self._entries[key].row.day].append(key)
+            self._ordered_keys = tuple(k for group in groups.values() for k in group)
+        else:
+            self._ordered_keys = natural
         self._render()
         if self.selected_key:
             if self.selected_key not in self._entries:
                 self.close_detail()
             else:
                 self._show_detail(self.selected_key)
-                if self._external_details:
+                if self.external_details:
                     self.detail_changed.emit(self.selected_key)
         # 同线程订阅者会立即查询页面；排序、行数据和失效选择必须先完成本代提交。
         self._publish_navigation()
@@ -775,6 +846,13 @@ class TaskCenterPage(QWidget):
         """筛选与阅读状态只影响展示；全局统计始终使用合并后的逻辑任务。"""
         snapshot = TaskNavigationSnapshot(
             active_count=sum(entry.active for entry in self._entries.values()),
+            active_labels=tuple(dict.fromkeys(
+                f"{entry.row.title} · {entry.row.status_text}"
+                for entry in self._entries.values() if entry.active
+            )),
+            has_failed=any(
+                entry.row.unread and entry.state == "failed" for entry in self._entries.values()
+            ),
             busy_count=sum(
                 entry.active and (
                     not isinstance(entry.payload, SessionTaskSnapshot)
@@ -798,13 +876,14 @@ class TaskCenterPage(QWidget):
         self._rendering = True
         try:
             query = self.search_edit.text().strip().casefold()
-            kind = self.kind_combo.currentData()
             rows = tuple(
                 self._entries[key].row
                 for key in self._ordered_keys
-                if (not kind or self._entries[key].kind == kind)
-                and (not query or query in self._entries[key].search_text.casefold())
+                if not query or query in self._entries[key].search_text.casefold()
             )
+            if self._reader_hosted and not self.external_details:
+                # 卡片详情已标明记录来源，折叠时右侧只显示状态与可用动作。
+                rows = tuple(replace(row, scope="") for row in rows)
             self.table.set_rows(rows)
             self.count_label.setText(
                 tr("{visible} / {total} 条记录 · {active} 项进行中 · {unread} 项异常待查看").format(
@@ -814,13 +893,15 @@ class TaskCenterPage(QWidget):
                     unread=sum(entry.row.unread for entry in self._entries.values()),
                 )
             )
+            self.count_label.setVisible(bool(query and rows))
+            self.setAccessibleDescription(self.count_label.text())
             self.table.setVisible(bool(rows))
             self.empty_state.setVisible(not rows)
             self.empty_title.setText(
                 tr("没有匹配的任务") if self._entries else tr("暂无任务")
             )
             self.empty_label.setText(
-                tr("请调整搜索或筛选条件。")
+                tr("试试其他任务名称、设备或日期。")
                 if self._entries
                 else tr("执行操作或完成测试后，任务进度与结果会显示在这里。")
             )
@@ -835,14 +916,13 @@ class TaskCenterPage(QWidget):
         self.search_edit.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _reset_filters(self) -> None:
-        with (
-            QSignalBlocker(self.search_edit), QSignalBlocker(self.kind_combo),
-        ):
+        with QSignalBlocker(self.search_edit):
             self.search_edit.clear()
-            self.kind_combo.setCurrentIndex(0)
         self._render()
 
     def _expanded(self, key: str) -> None:
+        self.revoke_reader_interactions()
+        self.action_results.reset_card_tools()
         self._frozen_order = self._ordered_keys if key else ()
         self._detail_signature = None
         if key:
@@ -850,6 +930,7 @@ class TaskCenterPage(QWidget):
             if not self._selecting_entry:
                 self._mark_read(key)
                 self.detail_requested.emit(key)
+                self._reveal_card(key)
         else:
             self.detail.hide()
             self.detail_closed.emit()
@@ -860,29 +941,52 @@ class TaskCenterPage(QWidget):
         entry = self._entries.get(key)
         if entry is None or entry.payload == self._detail_signature:
             return
+        opening = self._detail_signature is None
         self._detail_signature = entry.payload
         result = entry.payload
         if key != self._operation_action_key:
             self._operation_interaction.revoke()
             self._operation_action_key = key
-        # 抽屉状态提示统一承载保留说明；持续会话的来源提示仍是正文契约，不能一并隐藏。
-        self.detail_meta.setVisible(
-            not self._reader_hosted or isinstance(result, SessionTaskSnapshot),
-        )
+        card = self._reader_hosted and not self.external_details
+        source = self.source_label(self.detail_source(key)) if card else ""
+        if source:
+            link = tr("前往{page}").format(page=source)
+            self.session_source.setText(link)
+            self.session_source.setToolTip(link)
+            self.session_source.setAccessibleName(link)
+        self.session_source.setVisible(bool(source))
+        self.detail_meta.setVisible(card or not self._reader_hosted
+                                    or isinstance(result, SessionTaskSnapshot))
+        self.device_heading.hide()
         self.action_results.setVisible(isinstance(result, ActionResult))
         self.operation_output.setVisible(
             isinstance(result, (OperationSnapshot, TaskHistoryEntry, SessionTaskSnapshot))
         )
         if self.run_results is not None:
             self.run_results.setVisible(isinstance(result, RunRecord))
-        self.detail_meta.setText(
-            tr("已归档 · 关闭应用后仍可查看")
-            if isinstance(result, RunRecord)
-            else tr("本次会话 · 需要保留的正文请导出")
-        )
         self.device_summary.hide()
+        duration = ""
+        if card:
+            # 标题已显示事件时间，详情只补充耗时。运行中不显示空的秒表图标。
+            scope = tr("本次会话") if entry.row.scope == tr("本次") else entry.row.scope
+            if (isinstance(result, ActionResult) and result.finished_at is not None
+                    and result.finished_at >= result.started_at):
+                elapsed = result.finished_at - result.started_at
+                seconds = tr("{seconds} 秒").format(seconds=f"{elapsed:.1f}")
+                duration = tr("耗时 {duration}").format(duration=seconds)
+            self.detail_meta.setText("     ".join(filter(None, (duration, scope))))
+        else:
+            self.detail_meta.setText(
+                tr("已归档 · 关闭应用后仍可查看")
+                if isinstance(result, RunRecord)
+                else tr("本次会话 · 需要保留的正文请导出")
+            )
+        self.meta_icon.setVisible(bool(duration))
         if isinstance(result, ActionResult):
-            self.action_results.select_request(result.request_id)
+            self.action_results.select_request(
+                result.request_id,
+                prefer_failure=opening and self._reader_hosted and not self.external_details,
+            )
             lines = []
             if (
                 result.targets and result.state in ("succeeded", "partial", "failed", "cancelled")
@@ -938,8 +1042,13 @@ class TaskCenterPage(QWidget):
                 name = (result_target_caption(result, target) if self._reader_hosted
                         else ActionResults.target_label(result, target))
                 lines.append(f"{name}  ·  {status}")
+            show_devices = card and len(result.items) > 1 and result.spec.presentation != "notes"
+            self.device_heading.setVisible(show_devices)
+            self.device_summary.setAlignment(
+                Qt.AlignmentFlag.AlignRight if show_devices else Qt.AlignmentFlag.AlignLeft
+            )
             self.device_summary.setText("\n".join(lines))
-            self.device_summary.setVisible(bool(lines))
+            self.device_summary.setVisible(bool(lines) or show_devices)
         elif isinstance(result, RunRecord) and self.run_results is not None:
             self.run_results.present_record(result)
         elif isinstance(result, SessionTaskSnapshot):
@@ -960,10 +1069,16 @@ class TaskCenterPage(QWidget):
             )
             if self.operation_output.toPlainText() != text:
                 self.operation_output.setPlainText(text[:64000])
-        if self._external_details:
+        if self.external_details:
             self.detail.show()
         else:
+            self.operation_console.setVisible(not self.operation_output.isHidden())
+            self._fit_operation_output()
             self.table.set_expanded(key, self.detail)
+
+    def _fit_operation_output(self, *_args) -> None:
+        if not self.operation_output.isHidden():
+            fit_result_output(self.operation_output, maximum=200)
 
     def _mark_read(self, key: str) -> None:
         """只消费用户明确查看时的版本；相同请求的新异常仍需再次确认。"""
@@ -1025,29 +1140,32 @@ class TaskCenterPage(QWidget):
 
     def hideEvent(self, event: QHideEvent) -> None:
         self._poll_timer.stop()
+        self.revoke_reader_interactions()
         super().hideEvent(event)
 
     def shutdown(self) -> None:
         """停止轮询并封闭晚到结果准入；共享测试库仍由主窗口负责释放。"""
         self._closed = True
+        if self.action_results.screenshot is not None:
+            self.action_results.screenshot.present("")
         self._poll_timer.stop()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
-        self._reflow_filters()
+        self._reflow_header()
 
     def _refresh_typography(self, *_args) -> None:
         apply_label_role(self.title_label, FontRole.TITLE, bold=True)
         apply_label_role(self.empty_title, FontRole.UI, bold=True)
-        for control in (
-            self.search_edit, self.kind_combo, self.clear_filters_button,
-        ):
+        for control in (self.search_edit, self.clear_filters_button):
             configure_fluent_control(control)
         for label in (self.count_label, self.empty_label, self.detail_meta, self.device_summary):
             apply_label_role(label, FontRole.UI_SMALL, color_key="TEXT_SECONDARY")
+        apply_label_role(self.device_heading, FontRole.UI, bold=True)
+        apply_font_role(self.session_source, FontRole.UI_SMALL)
         self.operation_output.setFont(BaseStyles.font_for_role(FontRole.LOG))
-        self._layout_mode = None
-        self._reflow_filters()
+        self._stacked_search = None
+        self._reflow_header()
 
     def _sync_theme_state(self, *_args) -> None:
         """独立页面使用主题底色；嵌入主窗口时继续透出既有共享材质。"""
@@ -1057,62 +1175,64 @@ class TaskCenterPage(QWidget):
             self.setPalette(palette)
             self.setAutoFillBackground(True)
 
-    def eventFilter(self, watched, event) -> bool:
-        if watched is getattr(self, "filters", None) and event.type() == QEvent.Type.Resize:
-            self._reflow_filters()
-        return super().eventFilter(watched, event)
-
-    def _reflow_filters(self) -> None:
-        """类型按钮按全部选项统一预算，窄窗只把搜索与类型分成两行。"""
-        width = max(0, min(self.width() - 2 * WORKSPACE_INSET, self.filters.width()))
-        kind_size = self._filter_preferred_size(self.kind_combo)
-        inline = width >= kind_size.width() + 248
-        self.kind_combo.setFixedSize(min(kind_size.width(), width), kind_size.height())
-        self.search_edit.setFixedHeight(kind_size.height())
-        if self._layout_mode == (inline, False):
+    def _reflow_header(self) -> None:
+        """页头只保留搜索。大字号或窄窗让搜索独占一行，输入内容和焦点不变。"""
+        width = max(0, self.width() - WORKSPACE_INSET * 2)
+        search = self.search_edit
+        hint = tr("搜索任务、设备、应用或日期")
+        preferred = max(300, search.fontMetrics().horizontalAdvance(hint) + 108)
+        stack = width < self.title_label.sizeHint().width() + preferred + 24
+        search.setMaximumWidth(width if stack else preferred)
+        if self._stacked_search == stack:
             return
-        self._layout_mode = (inline, False)
-        while self._filter_layout.count():
-            self._filter_layout.takeAt(0)
-        self._filter_layout.setColumnStretch(0, 1)
-        self._filter_layout.setColumnStretch(1, 0)
-        self._filter_layout.addWidget(self.search_edit, 0, 0, 1, 1 if inline else 2)
-        self._filter_layout.addWidget(
-            self.kind_combo, 0 if inline else 1, 1 if inline else 0,
-            Qt.AlignmentFlag.AlignLeft,
-        )
+        self._stacked_search = stack
+        grid = self._header_layout
+        search.setToolTip(hint)
+        search.setPlaceholderText(tr("搜索任务") if stack else hint)
+        grid.removeWidget(search)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 0 if stack else 2)
+        grid.addWidget(search, int(stack), int(not stack))
 
     @staticmethod
-    def _filter_preferred_size(combo: ElidingComboBox) -> QSize:
-        """按完整选项与实际按钮样式测量，不临时选择选项或触发业务信号。"""
-        option = QStyleOptionButton()
-        combo.initStyleOption(option)
-        popup_metrics = QFontMetrics(getFont())
-        sizes = []
-        for index in range(combo.count()):
-            text = combo.itemText(index)
-            setattr(option, "text", text)
-            text_size = combo.fontMetrics().size(Qt.TextFlag.TextShowMnemonic, text)
-            styled = combo.style().sizeFromContents(
-                QStyle.ContentsType.CT_PushButton,
-                option,
-                text_size,
-                combo,
-            )
-            # 省略控件为箭头预留 48px，部分主题的原生边距更小，须同时满足两种预算。
-            # 弹层沿用 Fluent 的 14px 字体和左右 40px 留白、2px 边框；低 DPI 下
-            # 它可能比用户的按钮字体更大，不能只按按钮字体计算展开宽度。
-            popup_width = popup_metrics.boundingRect(text).width() + 42
-            sizes.append(
-                QSize(
-                    max(styled.width(), text_size.width() + 48, popup_width),
-                    styled.height(),
-                )
-            )
-        return QSize(
-            max((size.width() for size in sizes), default=0),
-            max((size.height() for size in sizes), default=0),
-        )
+    def source_label(section: str) -> str:
+        """按操作目录标注来源，未知扩展回退至类型，绝不解析命令或正文。"""
+        source = {
+            "devices": "设备列表", "devices.files": "文件管理", "devices.remote": "屏幕镜像",
+            "remote": "屏幕镜像", "apps": "应用与诊断", "apps.manager": "应用管理",
+            "apps.media": "截图与屏幕", "system": "系统工具", "system.logcat": "实时日志",
+            "system.performance": "性能采集", "settings.maintenance": "设置",
+        }
+        label = source.get(section) or source.get(section.split(".")[0])
+        return tr(label) if label else ""
+
+    def _dated(self, entry: _Entry, now: float, today: date) -> _Entry:
+        """仅给无墙钟的任务记录首次观察时间，同一会话释放资源时再更新一次。"""
+        row = entry.row
+        timestamp = row.timestamp
+        if timestamp is None:
+            old = self._entries.get(row.key)
+            if old and old.active == entry.active and old.row.stop_revision == row.stop_revision:
+                timestamp = old.row.timestamp
+            else:
+                timestamp = now
+        full = self._date(timestamp or 0)
+        day = full[:10]
+        if day:
+            delta = (today - date.fromisoformat(day)).days
+            day = {0: tr("今天"), 1: tr("昨天")}.get(delta, day)
+        # 同秒结束的操作在提示中也只出现一次，跨日则保留两端的日期。
+        time_hint = full
+        if isinstance(entry.payload, (ActionResult, RunRecord)):
+            start = self._date(entry.payload.started_at)
+            if start and full and start != full:
+                time_hint = f"{start} → {full}"
+        row = replace(row, timestamp=timestamp, time_text=full[11:], day=day, time_hint=time_hint)
+        search = " ".join((
+            entry.search_text, entry.kind, row.kind, row.context, row.target, row.scope,
+            time_hint, day,
+        ))
+        return replace(entry, row=row, search_text=search)
 
     def _order_entries(self, entries: list[_Entry]) -> list[_Entry]:
         """在途优先；按墙钟插入归档，同时保留普通结果的实际完成/更新顺序。"""
@@ -1210,11 +1330,9 @@ class TaskCenterPage(QWidget):
         return "other", tr("其他")
 
     @staticmethod
-    def _date(timestamp: float, *, full: bool = False) -> str:
+    def _date(timestamp: float) -> str:
         try:
-            return datetime.fromtimestamp(timestamp).strftime(
-                "%Y-%m-%d %H:%M:%S" if full else "%m-%d %H:%M"
-            )
+            return datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M:%S")
         except (OSError, OverflowError, ValueError):
             return ""
 

@@ -196,7 +196,7 @@ def test_filtering_does_not_close_selected_reader_or_change_navigation_counts(ex
     )
     page.select_entry("action:active")
     closed = QSignalSpy(page.detail_closed)
-    page.kind_combo.setCurrentIndex(page.kind_combo.findData("file"))
+    page.search_edit.setText("文件传输")
     assert set(page.table.rows) == {"action:failed"}
     assert page.selected_key == "action:active"
     assert closed.count() == 0
@@ -206,7 +206,7 @@ def test_filtering_does_not_close_selected_reader_or_change_navigation_counts(ex
     assert set(page.table.rows) == {"action:failed"}
     page.select_entry("action:active", clear_filters=True)
     assert set(page.table.rows) == {"action:active", "action:failed"}
-    page.kind_combo.setCurrentIndex(page.kind_combo.findData("shell"))
+    page.search_edit.setText("Shell")
     assert set(page.table.rows) == {"action:active"}
 
 
@@ -502,7 +502,7 @@ def test_owner_deletion_releases_page_fixed_reader_and_table_controls(qt_applica
     reader_destroyed = QSignalSpy(page.detail.destroyed)
     buttons = (
         page.search_edit,
-        page.kind_combo,
+        page.title_label,
         page.table.view,
         page.table.rows["action:request"].cancel,
     )
