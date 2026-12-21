@@ -25,6 +25,7 @@ SCRCPY_SETTING_DEFAULTS = {
 # Auto 保留平台的 DPI 策略；手动比例只在下一次 GUI 启动前传给 Qt。
 UI_SCALE_OPTIONS = ("Auto", 1.0, 1.25, 1.5, 1.75, 2.0)
 LANGUAGE_OPTIONS = ("Auto", "zh_CN", "zh_HK", "en_US")
+LOGCAT_LINE_OPTIONS = (8000, 12000, 20000, 30000, 50000)
 
 
 def normalise_language(value: Any) -> str:
@@ -54,6 +55,7 @@ DEFAULTS = {
     "log_font_size": 9,
     "save_directory": "",
     "log_max_lines": 2000,
+    "logcat_max_lines": LOGCAT_LINE_OPTIONS[0],
     "console_log_level": "DEBUG",
     "adb_client": "auto",
     "confirm_dangerous_ops": True,
@@ -141,6 +143,10 @@ def normalise_setting(key: str, value: Any) -> Any:
     if key == "log_max_lines":
         count = _normalise_integer(value, DEFAULTS[key])
         return count if count > 0 else DEFAULTS[key]
+
+    if key == "logcat_max_lines":
+        count = _normalise_integer(value, DEFAULTS[key])
+        return count if count in LOGCAT_LINE_OPTIONS else DEFAULTS[key]
 
     if key == "console_log_level":
         return normalise_console_level(value)

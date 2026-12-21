@@ -17,6 +17,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QFileDialog,
+    QHBoxLayout,
     QLabel,
     QPushButton,
     QWidget,
@@ -32,6 +33,7 @@ from qfluentwidgets import (
 )
 
 from core.exec import reset_adb_program_cache
+from core.settings.schema import LOGCAT_LINE_OPTIONS
 from core.settings_manager import AppSettings, normalise_language, normalise_ui_scale
 from gui.features import AboutPanel
 from gui.i18n import tr
@@ -125,6 +127,7 @@ class SettingsPage(BannerScrollArea):
     """使用参考项目 SettingCardGroup 体系重写的设置页。"""
 
     bannerImageChanged = Signal(QPixmap)
+    logcatMaxLinesChanged = Signal(int)
     _wheel_scroll: SettingsWheelScroll
 
     THEME_LABELS = {
@@ -198,7 +201,7 @@ class SettingsPage(BannerScrollArea):
         self.scan_card = _LocalizedSwitchSettingCard(
             FluentIcon.SYNC,
             tr("持续扫描设备"),
-            tr("后台定期刷新已连接的 Android 设备"),
+            tr("定期刷新 Android 设备列表"),
             parent=general,
         )
         self.scan_card.setChecked(bool(self._settings.get("continuous_device_scan", True)))
@@ -207,7 +210,7 @@ class SettingsPage(BannerScrollArea):
         self.log_lines_card = ComboSettingCard(
             FluentIcon.SCROLL,
             tr("性能采集输出行数"),
-            tr("限制新打开的性能采集页保留的过程输出行数"),
+            tr("仅对新开的性能采集页生效"),
             ["500", "1000", "2000", "5000", "10000"],
             str(self._settings.get("log_max_lines", 2000)),
             general,
@@ -219,7 +222,7 @@ class SettingsPage(BannerScrollArea):
         self.theme_card = ComboSettingCard(
             FluentIcon.BRUSH,
             tr("应用主题"),
-            tr("选择浅色、深色或跟随 Windows 设置"),
+            tr("浅色、深色或跟随系统"),
             list(self.THEME_MODES),
             self.THEME_LABELS.get(theme_mode, tr("跟随系统")),
             appearance,
@@ -227,7 +230,7 @@ class SettingsPage(BannerScrollArea):
         self.scale_card = ComboSettingCard(
             FluentIcon.ZOOM,
             tr("显示缩放"),
-            tr("调整控件与文字的整体比例，重启应用后生效；窗口布局随宽度自动调整"),
+            tr("缩放界面和文字，重启后生效"),
             list(self.SCALE_VALUES),
             self.SCALE_LABELS[normalise_ui_scale(self._settings.get("ui_scale", "Auto"))],
             appearance,
@@ -242,12 +245,12 @@ class SettingsPage(BannerScrollArea):
         mac_glass = is_macos_glass_supported()
         if mac_glass:
             material_title = tr("窗口磨砂")
-            material_description = tr("模糊显示标题栏和侧栏后方的内容，遵循系统的减少透明度设置")
+            material_description = tr("开启「减少透明度」时使用实色")
         else:
             material_title = tr("云母效果")
             material_description = (
-                tr("使用 Windows 云母材质，底色随主题和桌面壁纸变化") if is_mica_supported()
-                else tr("云母效果需要 Windows 11，当前系统使用实色背景")
+                tr("底色随主题和壁纸变化") if is_mica_supported()
+                else tr("需要 Windows 11，当前使用实色")
             )
         self.mica_card = _LocalizedSwitchSettingCard(
             FluentIcon.TRANSPARENT,
@@ -260,7 +263,7 @@ class SettingsPage(BannerScrollArea):
         self.language_card = ComboSettingCard(
             FluentIcon.LANGUAGE,
             tr("语言"),
-            tr("选择界面使用的语言，重启应用后生效"),
+            tr("重启后应用新语言"),
             list(self._language_values),
             self.LANGUAGE_LABELS[normalise_language(self._settings.get("language", "Auto"))],
             appearance,
@@ -305,17 +308,14 @@ class SettingsPage(BannerScrollArea):
         self.ui_size_card = ComboSettingCard(
             FluentIcon.FONT_SIZE,
             tr("界面字号（pt）"),
-            tr("默认跟随系统字号，也可手动选择；已有字号保持不变"),
+            tr("跟随系统或自选字号"),
             [tr("跟随系统"), *[str(value) for value in range(8, 23)]],
             tr("跟随系统") if configured_ui_size == "Auto" else str(configured_ui_size),
             typography,
         )
-        self.log_size_card = ComboSettingCard(
-            FluentIcon.CODE,
-            tr("输出文本字号（pt）"),
-            tr("即时调整操作结果、文件预览和采集输出的等宽文字大小"),
-            [str(value) for value in range(7, 17)],
-            str(self._settings.get("log_font_size", 9)),
+        self.log_size_card = _LogOutputSettingCard(
+            self._settings.get("log_font_size", 9),
+            self._settings.get("logcat_max_lines", LOGCAT_LINE_OPTIONS[0]),
             typography,
         )
         typography.addSettingCard(self.font_family_card)
@@ -327,7 +327,7 @@ class SettingsPage(BannerScrollArea):
             tr("恢复"),
             FluentIcon.UPDATE,
             tr("恢复默认设置"),
-            tr("恢复窗口、主题、字体和常规选项"),
+            tr("重置窗口、主题、字体等设置"),
             application,
         )
         application.addSettingCard(self.reset_card)
@@ -345,10 +345,7 @@ class SettingsPage(BannerScrollArea):
         self.adb_check_card = AdbEnvironmentSettingCard(maintenance)
         self.restart_adb_card = PushSettingCard(
             tr("重启 ADB"), FluentIcon.SYNC, tr("重启本机 ADB 服务"),
-            tr(
-                "用当前选择的 ADB 客户端重启本机 5037 服务；"
-                "会中断当前连接与投屏，完成后自动重新检测"
-            ),
+            tr("会中断连接和投屏，再自动检测"),
             maintenance,
         )
         maintenance.addSettingCard(self.adb_client_card)
@@ -403,6 +400,7 @@ class SettingsPage(BannerScrollArea):
         self.font_family_card.valueChanged.connect(self._apply_typography)
         self.ui_size_card.valueChanged.connect(self._apply_typography)
         self.log_size_card.valueChanged.connect(self._apply_typography)
+        self.log_size_card.lines_combo.currentTextChanged.connect(self._set_logcat_max_lines)
         self.reset_card.clicked.connect(self._reset_settings)
         # ADB 分组包含展开卡，由原生 ExpandLayout 随动画逐帧调整高度，
         # 不参与普通设置分组的固定高度循环。
@@ -430,7 +428,7 @@ class SettingsPage(BannerScrollArea):
                 (self.pin_card, self.pin_card.switchButton),
                 (self.font_family_card, self.font_family_card.combo_box),
                 (self.ui_size_card, self.ui_size_card.combo_box),
-                (self.log_size_card, self.log_size_card.combo_box),
+                (self.log_size_card, self.log_size_card.controls),
                 (self.reset_card, self.reset_card.button),
                 (self.diagnostics_card, self.diagnostics_card.button),
                 (self.restart_adb_card, self.restart_adb_card.button),
@@ -620,17 +618,20 @@ class SettingsPage(BannerScrollArea):
             apply_font_role(control, FontRole.UI)
             if type(control) is QPushButton:
                 self._set_setting_font(control, FontRole.UI)
-            elif isinstance(control, ComboBox):
-                font = BaseStyles.font_for_role(FontRole.UI)
-                family = font.family().replace("'", "\\'")
-                rule = f"ComboBox {{ font-family: '{family}'; font-size: {font.pointSizeF()}pt; }}"
-                set_fluent_font_rule(control, rule)
             for child in control.findChildren(QWidget):
                 child.setFont(control.font())
                 if isinstance(child, QLabel):
                     self._set_setting_font(child, FontRole.UI)
+            combos = [control] if isinstance(control, ComboBox) else control.findChildren(ComboBox)
+            for combo in combos:
+                font = BaseStyles.font_for_role(FontRole.UI)
+                family = font.family().replace("'", "\\'")
+                rule = f"ComboBox {{ font-family: '{family}'; font-size: {font.pointSizeF()}pt; }}"
+                set_fluent_font_rule(combo, rule)
+                combo.setMinimumHeight(max(32, combo.fontMetrics().height() + 14))
             control.ensurePolished()
             control.setMinimumHeight(max(32, control.fontMetrics().height() + 14))
+        self.log_size_card.fit_combo_widths()
         self._reflow_settings()
 
     @staticmethod
@@ -760,6 +761,11 @@ class SettingsPage(BannerScrollArea):
         lines = int(value)
         self._settings.set("log_max_lines", lines)
 
+    def _set_logcat_max_lines(self, value: str) -> None:
+        lines = int(value)
+        self._settings.set("logcat_max_lines", lines)
+        self.logcatMaxLinesChanged.emit(lines)
+
     def _apply_typography(self, _value: str) -> None:
         """批量保存原始字号选择，自动模式不回写字体管理器解析出的实际字号。"""
         family = self.font_family_card.value()
@@ -778,6 +784,7 @@ class SettingsPage(BannerScrollArea):
         self._accent_apply_timer.stop()
         self._pending_accent = None
         previous_language = self._settings.get("language", "Auto")
+        previous_lines = self.log_size_card.lines_combo.currentText()
         self._settings.reset()
         self.banner_image_card.restore_default()
 
@@ -795,6 +802,7 @@ class SettingsPage(BannerScrollArea):
             self.font_family_card,
             self.ui_size_card,
             self.log_size_card,
+            self.log_size_card.lines_combo,
         )
         blockers = [QSignalBlocker(card) for card in blocked_cards]
         self.scan_card.setChecked(bool(self._settings.get("continuous_device_scan", True)))
@@ -825,11 +833,15 @@ class SettingsPage(BannerScrollArea):
         self.log_size_card.combo_box.setCurrentText(
             str(self._settings.get("log_font_size", 9))
         )
+        lines = self._settings.get("logcat_max_lines", LOGCAT_LINE_OPTIONS[0])
+        self.log_size_card.lines_combo.setCurrentText(str(lines))
 
         self.save_card.setContent(
             str(self._settings.get("save_directory", "") or tr("系统默认目录"))
         )
         del blockers
+        if str(lines) != previous_lines:
+            self.logcatMaxLinesChanged.emit(lines)
 
         self.adb_check_card.set_mode("auto")
         self._apply_adb_client(CLIENT_PREFERENCE_AUTO)
@@ -889,6 +901,47 @@ class ComboSettingCard(SettingCard):
 
     def value(self) -> str:
         return self.combo_box.currentText()
+
+
+class _LogOutputSettingCard(ComboSettingCard):
+    """字号和实时日志缓存共用一张卡片，但修改行数无需重载字体。"""
+
+    def __init__(self, font_size: int, lines: int, parent: QWidget) -> None:
+        super().__init__(
+            FluentIcon.CODE,
+            tr("输出文本字号（pt）"),
+            tr("操作结果、文件预览和采集输出"),
+            [str(value) for value in range(7, 17)],
+            str(font_size),
+            parent,
+        )
+        self.controls = QWidget(self)
+        row = QHBoxLayout(self.controls)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(10)
+        self.hBoxLayout.removeWidget(self.combo_box)
+        self.combo_box.setAccessibleName(self.titleLabel.text())
+        self.combo_box.setAccessibleDescription(self.contentLabel.text())
+        row.addWidget(self.combo_box)
+        lines_title = tr("实时日志缓存行数")
+        self.lines_label = QLabel(tr("日志行数"), self.controls)
+        self.lines_label.setToolTip(lines_title)
+        row.addWidget(self.lines_label)
+        self.lines_combo = configure_combo_menu(ComboBox(self.controls))
+        self.lines_combo.addItems([str(value) for value in LOGCAT_LINE_OPTIONS])
+        self.lines_combo.setCurrentText(str(lines))
+        self.lines_combo.setAccessibleName(lines_title)
+        self.lines_combo.setToolTip(lines_title)
+        self.lines_label.setBuddy(self.lines_combo)
+        row.addWidget(self.lines_combo)
+
+    def fit_combo_widths(self) -> None:
+        """按最长选项预留宽度，行数标签由 Qt 按单行自然宽度排版。"""
+        for combo in (self.combo_box, self.lines_combo):
+            measure = combo.fontMetrics().horizontalAdvance
+            padding = combo.sizeHint().width() - measure(combo.currentText())
+            widest = max(measure(combo.itemText(i)) for i in range(combo.count()))
+            combo.setFixedWidth(padding + widest)
 
 
 class AccentColorSettingCard(SettingCard):

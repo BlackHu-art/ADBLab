@@ -38,6 +38,7 @@ from gui.widgets.material_card import MaterialCard as CardWidget
 from .controls import LogcatCommandBar
 from .highlighter import LogcatHighlighter
 from .material import LogcatMaterial
+from .search import LogcatSearch
 from .worker import LEVEL_LABELS
 
 
@@ -174,7 +175,7 @@ class LiveLogcatForm:
         ios = self._frame.ios_udid is not None
         self._frame.dialog_subtitle = apply_label_role(
             BodyLabel(
-                tr("按进程、关键词和等级筛选设备日志")
+                tr("按进程和等级筛选设备日志")
                 if ios else tr("读取当前设备日志，按应用和等级筛选")
             ),
             FontRole.UI,
@@ -245,10 +246,10 @@ class LiveLogcatForm:
             self._frame.choose_app_action = choose
             self._frame.pkg_input.textEdited.connect(self._frame._invalidate_package_query)
         keyword = self._frame.keyword_input = LineEdit(self._frame._controls)
-        keyword.setPlaceholderText(tr("筛选关键词"))
-        keyword.setAccessibleName(tr("筛选关键词"))
+        keyword.setPlaceholderText(tr("查找关键词"))
+        keyword.setAccessibleName(tr("查找关键词"))
+        keyword.setToolTip(tr("Enter 下一处，Shift+Enter 上一处，Esc 清除查找"))
         keyword.setClearButtonEnabled(True)
-        keyword.textChanged.connect(self._frame._stream_controller._set_keyword)
         self._frame._filter_controls = (
             self._frame._level_label,
             self._frame.level_combo,
@@ -285,7 +286,7 @@ class LiveLogcatForm:
             ("wrap", FluentIcon.ALIGNMENT, "自动换行", "换行",
              "开启后长日志自动换行；关闭后可横向滚动查看完整行",
              self._frame._toggle_wrap),
-            ("export", FluentIcon.SAVE, "导出", "导出", "将当前筛选后显示的日志保存为文本文件",
+            ("export", FluentIcon.SAVE, "导出", "导出", "保存当前日志，查找时只保存命中行",
              self._frame._export),
             ("clear", FluentIcon.DELETE, "清空", "清空",
              "清空已缓冲和显示的日志，正在运行的采集继续",
@@ -382,6 +383,7 @@ class LiveLogcatForm:
             )
         else:
             self._frame.highlighter = LogcatHighlighter(self._frame.output.document())
+        self._frame.search = LogcatSearch(self._frame)
         self._set_running_actions(False)
         self._frame._update_content_actions()
 
@@ -439,7 +441,11 @@ class LiveLogcatForm:
         for column, control in enumerate(self._frame._filter_controls):
             layout.addWidget(control, 0, column)
         layout.setColumnStretch(3, 1)
-        if available_width >= required + 120 + spacing:
+        # 预留计数和三个行内按钮，匹配次数变化时不挤动应用输入框。
+        search_width = 124 + keyword.fontMetrics().horizontalAdvance("88888/88888 关键词")
+        inline = available_width >= required + search_width + spacing
+        keyword.setMinimumWidth(search_width if inline else 0)
+        if inline:
             layout.addWidget(keyword, 0, 5)
             layout.setColumnStretch(5, 1)
         else:
@@ -560,6 +566,7 @@ class LiveLogcatForm:
             "U": BS.color("TEXT_PRIMARY"),
         }
         self._frame.highlighter.set_theme(hl_colors)
+        self._frame.search.apply_theme()
         self._frame.updateGeometry()
 
     def _apply_action_button_styles(self) -> None:

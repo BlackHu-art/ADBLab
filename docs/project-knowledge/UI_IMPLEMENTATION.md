@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-20
+last_verified: 2026-12-21
 related: [ARCHITECTURE.md, MODULE_MAP.md, BUSINESS_FLOW.md, RISKS_AND_DEBT.md, ../guides/OPERATION_RESULTS.md, ../guides/TESTING_GUIDE.md]
 ---
 
@@ -55,7 +55,7 @@ flowchart TD
 | 应用与诊断、系统工具 | [AppPanel](../../gui/panels/app_panel.py)、[SystemPanel](../../gui/panels/system_panel.py)、[AdaptiveCategoryStack](../../gui/widgets/category_stack.py) | BasePanel 工厂和开放内容分区组成表单；主宿主负责页面滚动与宽度 |
 | 设备列表内的投屏 | [RemotePanel](../../gui/panels/remote_panel.py)、[设置表单](../../gui/panels/remote_panel_form.py)、[参数旋钮](../../gui/widgets/remote_parameter_dial.py)、[投屏侧栏](../../gui/panels/remote_panel_dock.py) | 主页面常显逐台镜像操作，设置可折叠；设备按键与手势由对应投屏侧栏或便携工具栏提供；不进入按设备创建的 registry |
 | 应用管理、文件管理 | [AppManagerPage](../../gui/features/app_manager/page.py)、[FileExplorerPage](../../gui/features/file_explorer/page.py) | 工具栏与主列表；列表保留自身滚动、选择、右键和传输/批次反馈 |
-| 实时日志 | [LiveLogcatPage](../../gui/features/logcat/page.py)、[表单与日志视口](../../gui/features/logcat/form.py) | Android 按包名筛选，iOS 可选择已安装应用、读取前台应用或手输进程。两者共用等级、关键词、换行、跟随、空态与导出。采集按钮原位切换状态。保存图标只导出筛选结果。[设备操作](../guides/LOG_EXPORT.md)与五个图标同排，窄窗先隐藏按钮文字，再用原生溢出菜单 |
+| 实时日志 | [LiveLogcatPage](../../gui/features/logcat/page.py)、[表单与日志视口](../../gui/features/logcat/form.py) | Android 按包名筛选，iOS 可选择已安装应用、读取前台应用或手输进程。两者共用等级筛选、关键词查找、换行、跟随和空态。采集按钮原位切换状态。保存图标导出筛选结果，有关键词时仅保存命中行。[设备操作](../guides/LOG_EXPORT.md)与五个图标同排，窄窗先隐藏按钮文字，再用原生溢出菜单 |
 | 性能采集 | [PerformancePage](../../gui/features/performance/page.py)、[采集状态](../../gui/widgets/performance_sessions.py) | 配置、当前设备会话、指标/输出与归档入口分别组织；多选目标不等于自动批量启动 |
 | 截图与屏幕 | [ScreenshotPage](../../gui/features/media/__init__.py)、[查看器](../../gui/features/media/ui.py) | 顶部复用截图/录屏工具，图片操作栏位于伸展画布下方；释放时归还共用工具及其原内距。文本输入位于应用与诊断页 |
 | 任务中心 | [TaskCenterPage](../../gui/pages/tasks_page.py)、[时间线](../../gui/widgets/task_table.py)、[协调器](../../gui/task_feedback.py) | 按日期分组，用真实控件增量更新卡片。页头只提供文字搜索，卡内展开共享结果 |
@@ -386,12 +386,14 @@ FrameAnimation 空闲不启动计时器，隐藏、最小化和关闭时停止�
 暂停、返回继续，关闭或替换快照取消旧批次。筛选和选择仍可更新，完整交付前维持加载忙碌状态，
 worker 结束不提前发布成功。行委托读取视图字体，字号变化不逐格写入字体。
 
-实时日志的关键词输入框接在「当前应用」之后，空间不足时占下一行。输入即时生效，
+实时日志的关键词输入框接在「当前应用」之后，空间不足时占下一行。
+[页内查找](../../gui/features/logcat/search.py)对已绘制和待绘制记录按行计数，保留上下文，
+只在可见区域绘制命中选区。输入、上一个和下一个可以触发定位，后续追加不会抢走阅读位置。
 [应用筛选与关键词](BUSINESS_FLOW.md#5-实时日志)互不覆盖。Android 切换应用时按记录身份移除
 旧采集批次中已取消的待显示行，保留正在分批重绘的历史，后续改动关键词不会恢复已取消的记录。
 
 Logcat 积压追加、头部淘汰和筛选重建共用分批渲染，每片最多 256 行或 256 Ki 字符，后续片段
-经页面计时器交还事件循环。保留 8000 条缓存上限及完整单行，超长单行可能单独占用较长时间。
+经页面计时器交还事件循环。缓存上限与「输出文本字号」同一行设置，保留完整单行，超长单行可能单独占用较长时间。
 重建按记录身份恢复阅读点和选区，用户主动滚动或选择优先；历史重绘不计入新日志数。清空、重启、
 过滤边界和关闭使旧批次失效，离页暂停显示但继续接收日志。导出从已绘制和待绘制的逻辑可见队列
 读取完整结果，不把分批中的半份文档当作完整导出；有待绘制记录时不闪现暂无日志提示。

@@ -138,10 +138,10 @@ def test_logcat_export_worker_writes_file_and_reports_success(
     assert spy.at(0)[0] is True
 
 
-def test_android_keyword_filters_history_new_lines_and_export_without_resetting_app(
+def test_android_keyword_keeps_context_and_exports_hits_without_resetting_app(
     qt_application, monkeypatch, tmp_path,
 ):
-    """关键词即时筛选本地缓存，清空后仍保留已提交的包名与等级。"""
+    """查找保留上下文，导出只保存命中行，清空后仍保留已提交的包名与等级。"""
     page = LiveLogcatPage(device_ip="demo-a")
     target = tmp_path / "filtered.txt"
     monkeypatch.setattr(
@@ -163,7 +163,10 @@ def test_android_keyword_filters_history_new_lines_and_export_without_resetting_
         page._on_line("E Demo: READY #2", "E", 101)
         page._flush_pending_lines()
         expected = ["E Demo: Ready #1", "E Demo: READY #2"]
-        assert page.output.toPlainText().splitlines() == expected
+        context = [expected[0], "E Demo: other", "E Demo: pending", expected[1]]
+        assert page.output.toPlainText().splitlines() == context
+        highlights = [s.cursor.selectedText() for s in page.output.extraSelections()]
+        assert highlights == ["Ready", "READY"]
         page._export()
         wait_until(
             qt_application,
@@ -172,15 +175,14 @@ def test_android_keyword_filters_history_new_lines_and_export_without_resetting_
         assert target.read_text(encoding="utf-8").splitlines() == expected
         page.keyword_input.setText("无匹配记录")
         assert not page.export_action.isEnabled()
-        assert page.output.document().isEmpty()
-        assert "进程名" not in page.output.placeholderText()
-        assert "筛选" in page.output.placeholderText()
+        assert page.output.toPlainText().splitlines() == context
+        assert not page.output.extraSelections()
+        assert page.search.counter.text() == "0/0"
         page.keyword_input.clear()
         assert page.pkg_input.text() == "com.example.demo"
         assert page.level_combo.currentData() == "E"
-        assert page.output.toPlainText().splitlines() == [
-            "E Demo: Ready #1", "E Demo: other", "E Demo: pending", "E Demo: READY #2",
-        ]
+        assert page.output.toPlainText().splitlines() == context
+        assert page.search.counter.isHidden()
     finally:
         page.close()
 
@@ -209,7 +211,10 @@ def test_ios_process_and_keyword_keep_history_new_records_and_export_in_sync(
         page._on_line(future, "E", 31)
         page._on_line(prefix + "Other[52] <Error>: ready", "E", 52)
         page._flush_pending_lines()
-        assert page.output.toPlainText().splitlines() == [match, future]
+        assert page.output.toPlainText().splitlines() == [
+            match, prefix + "My App[31] <Info>: ignored", future,
+        ]
+        assert page.search.counter.text() == "1/2"
         page._export()
         wait_until(
             qt_application,

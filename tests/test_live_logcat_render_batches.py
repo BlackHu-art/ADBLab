@@ -5,8 +5,9 @@ from collections import deque
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QThread, QTimer
+from PySide6.QtCore import Qt, QThread, QTimer
 from PySide6.QtGui import QTextCursor
+from PySide6.QtTest import QTest
 
 from gui.dialogs.live_logcat import LiveLogcatPage, LogcatBatch, LogcatWorker
 from tests.test_phase2_live_logcat_gate import FakeQtTaskSupervisor
@@ -39,6 +40,72 @@ def _feed(page, count, *, prefix="record", level="I", width=225):
 
 def _finish(page, app):
     wait_until(app, lambda: not page._line_flush_timer.isActive())
+
+
+def test_keyword_navigates_occurrences_across_batches_and_resumes_follow(page, qt_application):
+    """同一行的多处命中独立定位，待显示批次最终定位，后续追加不抢阅读位置。"""
+    for index in range(600):
+        text = {51: "🔋 [Ab.] [ab.]", 422: "第 2 行 [AB.]"}.get(index, str(index))
+        page._on_line(text, "I")
+    page._flush_pending_lines()
+    field = page.keyword_input
+    field.setText(" [ab.] ")
+    assert page.search.counter.text() == "1/3"
+    assert not page.follow_action.isChecked()
+    cursor = page.output.textCursor()
+    assert (cursor.blockNumber(), cursor.positionInBlock()) == (51, 3)
+    assert [s.cursor.selectedText() for s in page.output.extraSelections()] == ["[Ab.]", "[ab.]"]
+    QTest.keyClick(field, Qt.Key.Key_Return)
+    assert page.output.textCursor().positionInBlock() == 9
+    page.search.next.trigger()
+    _finish(page, qt_application)
+    assert page.output.textCursor().blockNumber() == 422
+    assert page.output.viewport().rect().intersects(page.output.cursorRect())
+    page.search.next.trigger()
+    assert page.search.counter.text() == "1/3"
+    QTest.keyClick(field, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+    page._on_line("another [AB.]", "I")
+    page._flush_pending_lines()
+    assert page.search.counter.text() == "3/4"
+    assert page.output.textCursor().blockNumber() == 422
+    assert len(page._stream_controller.visible_lines()) == 3
+    QTest.keyClick(field, Qt.Key.Key_Escape)
+    assert not field.text() and not page.output.extraSelections()
+    assert page.follow_action.isChecked()
+
+
+def test_logcat_limit_trims_paused_session_and_keeps_live_search_in_sync(page, qt_application):
+    """离开页面调整容量时，仅淘汰最旧记录，恢复后跳到新出现的命中。"""
+    page.set_logcat_max_lines(12000)
+    assert page.cache_ring.maximum() == page.output.document().maximumBlockCount() == 12000
+    page.deactivate()
+    page._on_line("target old", "I")
+    lines = _feed(page, 8000, width=0)
+    page.keyword_input.setText("target")
+    assert page.search.counter.text() == "1/1"
+    page.set_logcat_max_lines(8000)
+    assert page.search.counter.text() == "0/0"
+    assert not page.export_action.isEnabled()
+    assert page.entries.maxlen == page.output.document().maximumBlockCount() == 8000
+    page._on_line("target new", "I")
+    assert page._stream_controller.visible_lines() == ("target new",)
+    page.activate()
+    _finish(page, qt_application)
+    assert page.output.toPlainText().splitlines() == [*lines[1:], "target new"]
+    assert page.search.counter.text() == "1/1"
+    assert page.output.textCursor().blockNumber() == 7999
+    assert page.cache_ring.value() == page.cache_ring.maximum() == 8000
+
+    page.set_logcat_max_lines(12000)
+    page._on_line("target next", "I")
+    _feed(page, 64, prefix="later", width=0)
+    page._flush_pending_lines()
+    page.search.next.trigger()
+    top = page.output.firstVisibleBlock().text()
+    page.set_logcat_max_lines(8000)
+    assert page.search.counter.text() == "2/2"
+    assert page.output.textCursor().block().text() == "target next"
+    assert page.output.firstVisibleBlock().text() == top
 
 
 @pytest.mark.parametrize("during_dialog", [False, True])
@@ -443,13 +510,14 @@ def test_package_switch_cancels_only_unrendered_old_generation(page, qt_applicat
     newer = _feed(page, 900, prefix="new package")
     _finish(page, qt_application)
     assert page.output.toPlainText().splitlines() == displayed + newer
-    # 输入关键词会重建视图，已取消的旧应用待绘制批次不能被重新带回。
+    # 已取消的旧应用待绘制批次不应进入查找结果，正文仍保留新应用日志。
     page.keyword_input.setText("old package")
     _finish(page, qt_application)
-    assert page.output.toPlainText().splitlines() == displayed
+    assert page.output.toPlainText().splitlines() == displayed + newer
+    assert page._stream_controller.visible_lines() == tuple(displayed)
 
 
-def test_package_switch_during_keyword_rebuild_keeps_history_but_drops_pending_duplicate(
+def test_package_switch_during_level_rebuild_keeps_history_but_drops_pending_duplicate(
     page, qt_application, monkeypatch,
 ):
     monkeypatch.setattr(LogcatWorker, "start", lambda _worker: None)
@@ -457,10 +525,13 @@ def test_package_switch_during_keyword_rebuild_keeps_history_but_drops_pending_d
     history = _feed(page, 600, prefix="history")
     _finish(page, qt_application)
     page.keyword_input.setText("history")
+    assert not page._line_flush_timer.isActive()
+    page.level_combo.setCurrentIndex(page.level_combo.findData("I"))
     assert page._line_flush_timer.isActive()
     page._on_line(history[0], "I")
     page._apply_package_filter("com.example.new")
     _finish(page, qt_application)
+    assert page.search.counter.text() == "1/600"
     assert page.output.toPlainText().splitlines() == history
     page.keyword_input.clear()
     _finish(page, qt_application)

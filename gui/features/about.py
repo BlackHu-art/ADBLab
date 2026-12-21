@@ -168,7 +168,7 @@ class AboutPanel(SettingCardGroup):
         self.support_card = SettingCard(
             FluentIcon.HEART,
             tr("支持作者"),
-            tr("扫描二维码支持 ADBLab 的开发与维护"),
+            tr("扫码支持 ADBLab 开发与维护"),
             self,
         )
         self.support_actions = QWidget(self.support_card)

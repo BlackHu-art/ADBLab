@@ -43,6 +43,7 @@ def _setting_card_controls(page):
         (page.font_family_card, page.font_family_card.combo_box),
         (page.ui_size_card, page.ui_size_card.combo_box),
         (page.log_size_card, page.log_size_card.combo_box),
+        (page.log_size_card, page.log_size_card.lines_combo),
         (page.reset_card, page.reset_card.button),
         (page.diagnostics_card, page.diagnostics_card.button),
         (page.restart_adb_card, page.restart_adb_card.button),
@@ -378,6 +379,15 @@ def test_setting_cards_keep_full_text_and_actions_inside_viewport(
     assert not writes
     assert page.viewport().geometry().top() == 0
     assert page.horizontalScrollBar().maximum() == 0
+    card = page.log_size_card
+    size = mapped_rect(card.combo_box, card)
+    label = card.lines_label
+    caption = mapped_rect(label, card)
+    lines = mapped_rect(card.lines_combo, card)
+    assert size.right() < caption.left() < caption.right() < lines.left()
+    assert label.width() >= label.fontMetrics().horizontalAdvance(label.text())
+    assert label.heightForWidth(label.width()) <= label.fontMetrics().height() + 2
+    assert size.center().y() == lines.center().y()
     for card, control in _setting_card_controls(page):
         assert card.isVisibleTo(page)
         assert control.isVisibleTo(page)
@@ -406,6 +416,31 @@ def test_setting_cards_keep_full_text_and_actions_inside_viewport(
         visible = control.mapTo(page.viewport(), QPoint())
         assert visible.y() >= 0
         assert visible.y() + control.height() <= page.viewport().height()
+
+
+def test_logcat_line_choice_persists_independently_and_notifies_on_reset(settings_page):
+    page, values, writes, frame = settings_page
+    emitted = []
+    page.logcatMaxLinesChanged.connect(emitted.append)
+    combo = page.log_size_card.lines_combo
+    assert combo.currentText() == "8000"
+    assert [combo.itemText(i) for i in range(combo.count())] == [
+        "8000", "12000", "20000", "30000", "50000",
+    ]
+    combo.setCurrentText("12000")
+    assert writes == [{"logcat_max_lines": 12000}]
+    assert values["log_max_lines"] == 2000
+    assert page.log_size_card.value() == "9"
+    assert emitted == [12000]
+    fresh = SettingsPage(frame)
+    try:
+        assert fresh.log_size_card.lines_combo.currentText() == "12000"
+    finally:
+        fresh.close()
+    page._reset_settings()
+    assert combo.currentText() == "8000"
+    assert emitted == [12000, 8000]
+    assert writes == [{"logcat_max_lines": 12000}, {"reset": True}]
 
 
 @pytest.mark.parametrize("language,auto_label", [

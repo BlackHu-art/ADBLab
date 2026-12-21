@@ -17,6 +17,8 @@ from qfluentwidgets import (
     TransparentPushButton,
 )
 
+from core.settings.schema import LOGCAT_LINE_OPTIONS
+from core.settings_manager import AppSettings
 from core.tasks.qt_supervisor import QtTaskSupervisor
 from core.tasks.supervision import StopDisposition, TaskStopResult
 from gui.dialogs.lifecycle import safe_disconnect
@@ -28,6 +30,7 @@ from gui.styles.tokens import WORKSPACE_INSET
 from .export import LogReports
 from .form import LiveLogcatForm, _LogcatStatusLabel
 from .lifecycle import LiveLogcatLifecycle
+from .search import LogcatSearch
 from .stream import LiveLogcatStream
 from .worker import (
     CurrentPackageWorker,
@@ -42,7 +45,7 @@ class LiveLogcatPage(QWidget):
     """嵌入 System 分区的实时日志页面，并持有一个稳定设备会话。"""
 
     dispose_ready = Signal(object)
-    MAX_BUFFER = 8000
+    MAX_BUFFER = LOGCAT_LINE_OPTIONS[0]
     CLEANUP_RECHECK_MS = 100
     status_badge: InfoBadge
     status_bar: _LogcatStatusLabel
@@ -52,6 +55,7 @@ class LiveLogcatPage(QWidget):
     level_combo: ComboBox
     pkg_input: LineEdit
     keyword_input: LineEdit
+    search: LogcatSearch
     btn_get_pkg: TransparentPushButton
     _filters_layout: QGridLayout
     _controls: QWidget
@@ -89,6 +93,7 @@ class LiveLogcatPage(QWidget):
         self.worker = None
         self._pkg_worker = None
         self._app_picker = None
+        self.MAX_BUFFER = AppSettings.instance().get("logcat_max_lines", self.MAX_BUFFER)
         self.entries = deque(maxlen=self.MAX_BUFFER)
         self._pending_visible_lines = deque(maxlen=self.MAX_BUFFER)
         # 原始记录引用用于区分已显示、待显示和已取消的批次，淘汰不依赖消息内容唯一。
@@ -161,6 +166,13 @@ class LiveLogcatPage(QWidget):
         text_inset = WORKSPACE_INSET if embedded else 14
         self.output.setViewportMargins(text_inset, 0, text_inset, 14)
         self._reflow_filters()
+
+    @Slot(int)
+    def set_logcat_max_lines(self, lines: int) -> None:
+        """各设备独立限额。缩小时按原始记录顺序保留最新日志，不重启采集。"""
+        if self._closing or lines not in LOGCAT_LINE_OPTIONS or lines == self.MAX_BUFFER:
+            return
+        self._stream_controller.resize_buffer(lines)
 
     def minimumSizeHint(self):
         """最窄布局保留筛选输入，命令栏通过原生溢出菜单保持操作可达。"""

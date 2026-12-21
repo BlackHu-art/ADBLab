@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-20
+last_verified: 2026-12-21
 related: [BUSINESS_FLOW.md, DEPENDENCY_MAP.md, RISKS_AND_DEBT.md]
 ---
 
@@ -31,7 +31,7 @@ related: [BUSINESS_FLOW.md, DEPENDENCY_MAP.md, RISKS_AND_DEBT.md]
 | 应用图标 | 同一临时 DEX helper 读取原生 Drawable | service 校验有界 PNG 字节及同次渲染的元数据身份；GUI 线程解码并创建 QIcon；每批最多 12 个 | `AppManagerIcons` 的逐设备页面缓存，最多 512 项 | 只在当前页面会话；刷新隔离旧代次，元数据验证身份相同才复用图标；远端 helper 按本批次精确路径清理，不写主机图标缓存文件 |
 | 文件列表选择与当前项 | 当前目录表格的原始文件名、当前列和多选集合 | 成功交付目录列表后分批重建、排序并按名称恢复；完整构建后才提交快照 | File Explorer 页面的 Qt 选择模型与上一份完整快照；不持久化 | 归当前目录所有；刷新、导航及失败处理见 [文件管理流程](BUSINESS_FLOW.md#6-文件浏览与传输) |
 | 截图/录屏 | 设备 screencap/screenrecord | 截图二进制流写同目录临时文件，完整 PNG 解码后原子发布；录屏先拉取到目标同目录临时文件再原子发布，失败保留每设备一份原批次身份供重试（最多 64 份）；截图批次后台追加到既有媒体会话 | 用户保存目录、ScreenshotPage | 截图文件持续存在直到用户单张或全部删除，删除失败项保留；设备端录屏只在保存成功后删除，下载失败不删除；重试身份只存在于内存、不跨重启；页面数据持续到会话关闭 |
-| 实时日志 | adb logcat、idevicesyslog | 按应用、进程、等级和关键词筛选 | 最近 8,000 条记录、筛选结果文本 | 采集会话内保留，用户选择保存位置 |
+| 实时日志 | adb logcat、idevicesyslog | 应用、进程和等级筛选，关键词查找定位 | 每会话按设置保留最近的原始记录，默认 8,000 条 | 有关键词时只导出命中行，用户选择保存位置 |
 | 日志诊断 | 当前已勾选的在线设备 | Android 复用应用与诊断的任务，iOS 按设备导出原件 | Android 任务产物或 iOS ZIP | [保存和清理范围](../guides/LOG_EXPORT.md)。Android Bugreport 仍安全解压并可转换 HTML |
 | MobilePerf 配置 | PerformancePage | dataclass 校验/归一化、临时 config | 临时目录、worker 子进程环境 | 确认进程、reader 和清理义务全部释放后才清理；停止未确认时保留临时目录 |
 | MobilePerf 指标 | dumpsys/proc/SurfaceFlinger/流量等 | 多 monitor 采样、CSV、Report 汇总 | 结果目录 CSV/XLSX/设备信息/heapdump | 运行期间累积，结果持久化 |
@@ -239,6 +239,7 @@ DeviceStore 使用持久化锁串行化加载与保存，内存状态由独立�
 | 行为 | `continuous_device_scan`、`device_scan_interval_ms`、`confirm_dangerous_ops`（兼容保留，不再驱动弹窗） | MainFrame/SettingsPage；其中 `device_scan_interval_ms` 仅由 MainFrame 读取，`confirm_dangerous_ops` 无生产消费者 |
 | ADB 客户端 | `adb_client` | 设置页「ADB 维护 → 客户端」选定的本地 ADB 客户端：`auto`（默认，按内置 → `ADB_PATH` → Android SDK → PATH）或命名来源/绝对路径；启动时注入 `utils/adb_resolver.set_client_preference()`，切换时清空解析与短命令两层缓存并重新检测 |
 | 控制台日志 | `console_log_level` | 源码运行时的开发控制台阈值：DEBUG（默认，保留现状）/INFO/WARNING/ERROR/OFF；环境变量 `ADBLAB_CONSOLE_LOG_LEVEL` 优先于配置，启动时读取；只过滤控制台显示层，界面缓冲、诊断摘要、诊断落盘与采集日志不受影响 |
+| 实时日志 | `logcat_max_lines` | [设置规范](../../core/settings/schema.py)中的 `LOGCAT_LINE_OPTIONS` 限定可选行数。缺省和无效值使用最低档。每个设备会话独立限额，缩小时淘汰最旧记录并更新查找与导出范围 |
 | 日志/性能 | `log_max_lines`、`performance_log_threshold_ms` | 前者由设置页写入并限制性能采集文本缓冲，后者用于 `core.exec`/Controller 的慢操作诊断；通用任务正文容量由 [OPERATION_RESULTS](../guides/OPERATION_RESULTS.md#状态与资源边界) 单独维护 |
 | 文件 | `save_directory` | 截图、日志、备份、MobilePerf、文件浏览器 |
 | Monkey | `monkey_params` | AppPanel/Controller |

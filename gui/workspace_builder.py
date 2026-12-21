@@ -246,11 +246,8 @@ def _build_hosts(frame: MainFrame) -> Iterator[int]:
             "cleanup": signals.cleanup_logs_requested,
         }[kind].emit([device])
 
-    system_host.register_feature(
-        "logcat",
-        tr("实时日志"),
-        FluentIcon.SCROLL,
-        lambda key: LiveLogcatPage(
+    def create_logcat_page(key):
+        page = LiveLogcatPage(
             report_dispatch=dispatch_report,
             report_available=report_available,
             device_ip=key.device_id,
@@ -258,7 +255,15 @@ def _build_hosts(frame: MainFrame) -> Iterator[int]:
                       if is_ios_device_key(key.device_id) else None),
             task_supervisor=frame.task_supervisor,
             log_service=frame.log_service,
-        ),
+        )
+        frame._settings_page.logcatMaxLinesChanged.connect(page.set_logcat_max_lines)
+        return page
+
+    system_host.register_feature(
+        "logcat",
+        tr("实时日志"),
+        FluentIcon.SCROLL,
+        create_logcat_page,
         close_label=tr("关闭日志会话"),
     )
 

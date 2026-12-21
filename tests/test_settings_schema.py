@@ -16,6 +16,8 @@ import pytest
     ("ui_scale", "150%", "Auto"), ("language", "zh_HK", "zh_HK"),
     ("language", "zh_TW", "Auto"), ("save_directory", " path ", " path "),
     ("log_max_lines", True, 2000), ("log_max_lines", "2500", 2500),
+    ("logcat_max_lines", 7999, 8000), ("logcat_max_lines", "12000", 12000),
+    ("logcat_max_lines", 50000, 50000), ("logcat_max_lines", 50001, 8000),
     ("log_max_lines", 0, 2000), ("console_log_level", " error ", "ERROR"),
     ("console_log_level", None, "DEBUG"), ("theme", "auto", "System"),
     ("accent_color", "#1a2b3c", "#1A2B3C"), ("ui_font_size", 2, 8),

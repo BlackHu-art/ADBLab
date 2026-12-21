@@ -26,4 +26,5 @@ class LogcatHighlighter(QSyntaxHighlighter):
         color = self._colors.get(level, self._colors.get("U", "#cccccc"))
         fmt = QTextCharFormat()
         fmt.setForeground(QColor(color))
-        self.setFormat(0, len(text), fmt)
+        # Qt 以 UTF-16 计数，块长度包含末尾分隔符。
+        self.setFormat(0, self.currentBlock().length() - 1, fmt)

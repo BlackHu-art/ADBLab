@@ -56,7 +56,6 @@ class LiveLogcatStream(QObject):
         self._empty_capture_state = "idle"
         self._startup_hint = ""
         self._ios_process = ""
-        self._keyword = ""
         self._empty_filter_wait = ""
         self._empty_cleared = False
         self._render_generation = 0
@@ -85,19 +84,9 @@ class LiveLogcatStream(QObject):
         minimum = self._min_level()
         if minimum is not None and LEVEL_ORDER.get(level, -1) < minimum:
             return False
-        if self._keyword and self._keyword not in text.casefold():
-            return False
         if self._ios_process:
             return ios_log_process(text) == self._ios_process
         return True
-
-    @Slot(str)
-    def _set_keyword(self, text: str) -> None:
-        """已有缓存和随后收到的日志使用同一关键词，导出复用当前筛选结果。"""
-        keyword = text.strip().casefold()
-        if keyword != self._keyword:
-            self._keyword = keyword
-            self._rebuild()
 
     def _rebuild(self):
         if self._frame._closing:
@@ -111,6 +100,7 @@ class LiveLogcatStream(QObject):
         self._frame._rendered_visible_entries.clear()
         self._frame._pending_visible_entries.extend(visible_entries)
         self._frame._pending_visible_lines.extend(entry[0] for entry in visible_entries)
+        self._frame.search.reindex()
         self._rebuild_remaining = len(visible_entries)
         self._rebuild_reading = reading
         output = self._frame.output
@@ -135,6 +125,7 @@ class LiveLogcatStream(QObject):
                 (entry for entry in frame.entries if id(entry) not in discarded),
                 maxlen=frame.MAX_BUFFER,
             )
+            frame.search.reindex()
         if not self._rebuild_remaining:
             self._cancel_render()
             if frame._pending_evicted_visible and frame._view_active:
@@ -223,8 +214,11 @@ class LiveLogcatStream(QObject):
                 self._frame._rendered_visible_entries or self._frame._pending_visible_entries
             )
         self._frame.clear_action.setEnabled(bool(self._frame.entries) or has_visible_content)
+        search = self._frame.search
+        search.refresh()
         self._frame.export_action.setEnabled(
             has_visible_content and not self._export_in_progress
+            and (not search.query or search.total > 0)
         )
         self._refresh_empty_hint()
         self._refresh_reading_status()
@@ -276,12 +270,8 @@ class LiveLogcatStream(QObject):
                 )
             if self._empty_filter_wait == "switching":
                 return tr("正在切换应用过滤"), tr("正在等待当前过滤条件下的新日志。")
-        if (self._ios_process or self._keyword) and (self._frame.entries or state == "running"):
-            detail = (
-                tr("可调整进程名、关键词或日志等级。")
-                if self._frame.ios_udid is not None else tr("请调整搜索或筛选条件。")
-            )
-            return tr("当前条件下暂无日志"), detail
+        if self._ios_process and (self._frame.entries or state == "running"):
+            return tr("当前条件下暂无日志"), tr("可调整进程名或日志等级。")
         if self._frame.entries:
             detail = (
                 tr("可调整日志等级，或等待符合条件的新日志。") if state == "running"
@@ -341,6 +331,7 @@ class LiveLogcatStream(QObject):
         """手动上翻暂停跟随；程序追加和重排不改变用户的阅读选择。"""
         if self._frame._updating_output or self._frame._closing:
             return
+        self._frame.search.manual_scroll()
         self._rebuild_reading = None
         bar = self._frame.output.verticalScrollBar()
         follow = bar.value() == bar.maximum()
@@ -352,6 +343,7 @@ class LiveLogcatStream(QObject):
     @Slot()
     def _toggle_follow(self):
         """跟随只控制阅读位置，不停止设备采集或日志缓冲。"""
+        self._frame.search.manual_scroll()
         if self._frame.follow_btn.isChecked():
             self._frame._unseen_lines = 0
             self._frame.output.verticalScrollBar().setValue(
@@ -570,6 +562,7 @@ class LiveLogcatStream(QObject):
         self._frame._rendered_visible_entries.clear()
         self._frame._pending_evicted_visible = 0
         self._frame.output.clear()
+        self._frame.search.reindex()
         self._frame.follow_action.setChecked(True)
         self._frame._unseen_lines = 0
         self._empty_capture_state = "starting"
@@ -630,6 +623,7 @@ class LiveLogcatStream(QObject):
         self._frame._rendered_visible_entries.clear()
         self._frame._pending_evicted_visible = 0
         self._frame.output.clear()
+        self._frame.search.reindex()
         self._frame.follow_action.setChecked(True)
         self._frame._unseen_lines = 0
         self._empty_cleared = True
@@ -670,10 +664,11 @@ class LiveLogcatStream(QObject):
             )
 
     def visible_lines(self) -> tuple[str, ...]:
-        """冻结逻辑可见队列，包含尚未绘制的行，排除已淘汰记录。"""
+        """冻结导出范围，含待绘制记录。查找时每个命中行只保存一次。"""
+        keyword = self._frame.search.query
         return tuple(entry[0] for entries in (
             self._frame._rendered_visible_entries, self._frame._pending_visible_entries,
-        ) for entry in entries)
+        ) for entry in entries if not keyword or keyword in entry[0].casefold())
 
     def _export(self):
         from core.settings_manager import AppSettings
@@ -855,31 +850,80 @@ class LiveLogcatStream(QObject):
         if worker is not None:
             self._frame._on_pkg_worker_finished(worker)
 
+    def _evict_oldest(self):
+        """按记录身份同步移除缓存、可见队列和查找索引中的同一条记录。"""
+        frame = self._frame
+        oldest = frame.entries.popleft()
+        rendered = frame._rendered_visible_entries
+        pending = frame._pending_visible_entries
+        if rendered and rendered[0] is oldest:
+            rendered.popleft()
+            frame._pending_evicted_visible += 1
+        elif pending and pending[0] is oldest:
+            pending.popleft()
+            frame._pending_visible_lines.popleft()
+            self._rebuild_remaining = max(0, self._rebuild_remaining - 1)
+        else:
+            return
+        frame.search.evict()
+
+    def resize_buffer(self, lines: int) -> None:
+        """复用逐行淘汰规则，保留仍在范围内的查找位置、选区和待绘制批次。"""
+        frame = self._frame
+        while len(frame.entries) > lines:
+            self._evict_oldest()
+        frame.MAX_BUFFER = lines
+        frame.entries = deque(frame.entries, maxlen=lines)
+        frame._pending_visible_lines = deque(frame._pending_visible_lines, maxlen=lines)
+        frame._unseen_lines = min(frame._unseen_lines, lines)
+        output = frame.output
+        document = output.document()
+        previous = document.blockCount()
+        bar = output.verticalScrollBar()
+        block = output.firstVisibleBlock()
+        offset = max(0, bar.value() - block.firstLineNumber())
+        anchor = QTextCursor(block)
+        frame._updating_output = True
+        try:
+            document.setMaximumBlockCount(lines)
+            # Qt 会立即裁掉超出上限的头部。等级筛选等原因造成的剩余差额仍分批处理。
+            removed = previous - document.blockCount()
+            if removed:
+                frame._pending_evicted_visible = max(0, frame._pending_evicted_visible - removed)
+                if frame.follow_action.isChecked():
+                    bar.setValue(bar.maximum())
+                else:
+                    top = anchor.block().firstLineNumber() + offset if block.isValid() else 0
+                    bar.setValue(top)
+        finally:
+            frame._updating_output = False
+        if frame._pending_evicted_visible and not self._render_paused:
+            self._schedule_line_flush()
+        self._update_content_actions()
+
     def _on_line(self, text: str, level: str, pid: int = 0):
         if self._frame._closing:
             return
         if not isinstance(self._frame.entries, deque):
             self._frame.entries = deque(self._frame.entries, maxlen=self._frame.MAX_BUFFER)
+        search = self._frame.search
+        had_hits = bool(search.total)
         if len(self._frame.entries) == self._frame.MAX_BUFFER:
-            oldest = self._frame.entries[0]
-            rendered = self._frame._rendered_visible_entries
-            pending = self._frame._pending_visible_entries
-            if rendered and rendered[0] is oldest:
-                rendered.popleft()
-                self._frame._pending_evicted_visible += 1
-            elif pending and pending[0] is oldest:
-                pending.popleft()
-                self._frame._pending_visible_lines.popleft()
-                self._rebuild_remaining = max(0, self._rebuild_remaining - 1)
+            self._evict_oldest()
         entry = (text, level, pid)
         self._empty_cleared = False
         self._frame.entries.append(entry)
         if self._passes(level, text):
             self._frame._pending_visible_entries.append(entry)
             self._frame._pending_visible_lines.append(text)
-            # 首行匹配后就能导出，用户无需等到下一批绘制才能保存。
-            if len(self._frame._pending_visible_entries) == 1 and not self._export_in_progress:
-                self._frame.export_action.setEnabled(True)
+            search.append(text)
+            if not search.query and len(self._frame._pending_visible_entries) == 1:
+                self._frame.export_action.setEnabled(not self._export_in_progress)
+        # 首次命中或最后一处命中被淘汰时，导出状态无需等待下一批绘制。
+        if had_hits != bool(search.total):
+            self._frame.export_action.setEnabled(
+                bool(search.total) and not self._export_in_progress
+            )
         if getattr(self._frame, "_view_active", True):
             self._schedule_line_flush()
         self._frame.clear_action.setEnabled(True)

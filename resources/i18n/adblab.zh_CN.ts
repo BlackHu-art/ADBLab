@@ -1539,16 +1539,16 @@ Modified: {value7}</source>
             <translation>窗口磨砂</translation>
         </message>
         <message>
-            <source>模糊显示标题栏和侧栏后方的内容，遵循系统的减少透明度设置</source>
-            <translation>模糊显示标题栏和侧栏后方的内容，遵循系统的减少透明度设置</translation>
+            <source>开启「减少透明度」时使用实色</source>
+            <translation>开启「减少透明度」时使用实色</translation>
         </message>
         <message>
             <source>云母效果</source>
             <translation>云母效果</translation>
         </message>
         <message>
-            <source>云母效果需要 Windows 11，当前系统使用实色背景</source>
-            <translation>云母效果需要 Windows 11，当前系统使用实色背景</translation>
+            <source>需要 Windows 11，当前使用实色</source>
+            <translation>需要 Windows 11，当前使用实色</translation>
         </message>
         <message>
             <source>仅为设备当前用户停用输入包名对应的应用</source>
@@ -2127,8 +2127,8 @@ Modified: {value7}</source>
             <translation>同时运行 Monkey</translation>
         </message>
         <message>
-            <source>后台定期刷新已连接的 Android 设备</source>
-            <translation>后台定期刷新已连接的 Android 设备</translation>
+            <source>定期刷新 Android 设备列表</source>
+            <translation>定期刷新 Android 设备列表</translation>
         </message>
         <message>
             <source>后台资源仍在退出。完成后可重新打开此功能，不会复用正在关闭的页面。</source>
@@ -2359,8 +2359,8 @@ Modified: {value7}</source>
             <translation>将 {name} 设为操作目标</translation>
         </message>
         <message>
-            <source>将当前筛选后显示的日志保存为文本文件</source>
-            <translation>将当前筛选后显示的日志保存为文本文件</translation>
+            <source>保存当前日志，查找时只保存命中行</source>
+            <translation>保存当前日志，查找时只保存命中行</translation>
         </message>
         <message>
             <source>将所选应用列表保存为预设</source>
@@ -2949,8 +2949,8 @@ Monkey 仍会运行，但事件分布可能不符合预期。
             <translation>恢复备份</translation>
         </message>
         <message>
-            <source>恢复窗口、主题、字体和常规选项</source>
-            <translation>恢复窗口、主题、字体和常规选项</translation>
+            <source>重置窗口、主题、字体等设置</source>
+            <translation>重置窗口、主题、字体等设置</translation>
         </message>
         <message>
             <source>恢复默认设置</source>
@@ -3033,8 +3033,8 @@ Monkey 仍会运行，但事件分布可能不符合预期。
             <translation>扫描中…</translation>
         </message>
         <message>
-            <source>扫描二维码支持 ADBLab 的开发与维护</source>
-            <translation>扫描二维码支持 ADBLab 的开发与维护</translation>
+            <source>扫码支持 ADBLab 开发与维护</source>
+            <translation>扫码支持 ADBLab 开发与维护</translation>
         </message>
         <message>
             <source>扫描已连接设备</source>
@@ -4191,8 +4191,8 @@ Android 设备管理、应用操作与诊断工作台</translation>
             <translation>让 ADBLab 保持在其他窗口上方</translation>
         </message>
         <message>
-            <source>使用 Windows 云母材质，底色随主题和桌面壁纸变化</source>
-            <translation>使用 Windows 云母材质，底色随主题和桌面壁纸变化</translation>
+            <source>底色随主题和壁纸变化</source>
+            <translation>底色随主题和壁纸变化</translation>
         </message>
         <message>
             <source>让镜像窗口保持在其他窗口上方</source>
@@ -4487,8 +4487,8 @@ Android 设备管理、应用操作与诊断工作台</translation>
             <translation>读取系统设置</translation>
         </message>
         <message>
-            <source>调整控件与文字的整体比例，重启应用后生效；窗口布局随宽度自动调整</source>
-            <translation>调整控件与文字的整体比例，重启应用后生效；窗口布局随宽度自动调整</translation>
+            <source>缩放界面和文字，重启后生效</source>
+            <translation>缩放界面和文字，重启后生效</translation>
         </message>
         <message>
             <source>调试及以上</source>
@@ -4739,12 +4739,12 @@ Android 设备管理、应用操作与诊断工作台</translation>
             <translation>选择文件夹</translation>
         </message>
         <message>
-            <source>选择浅色、深色或跟随 Windows 设置</source>
-            <translation>选择浅色、深色或跟随 Windows 设置</translation>
+            <source>浅色、深色或跟随系统</source>
+            <translation>浅色、深色或跟随系统</translation>
         </message>
         <message>
-            <source>选择界面使用的语言，重启应用后生效</source>
-            <translation>选择界面使用的语言，重启应用后生效</translation>
+            <source>重启后应用新语言</source>
+            <translation>重启后应用新语言</translation>
         </message>
         <message>
             <source>选择目录</source>
@@ -5547,8 +5547,8 @@ Android 设备管理、应用操作与诊断工作台</translation>
             <translation>写入 Android 设置</translation>
         </message>
         <message>
-            <source>即时调整操作结果、文件预览和采集输出的等宽文字大小</source>
-            <translation>即时调整操作结果、文件预览和采集输出的等宽文字大小</translation>
+            <source>操作结果、文件预览和采集输出</source>
+            <translation>操作结果、文件预览和采集输出</translation>
         </message>
         <message>
             <source>反向转发列表</source>
@@ -5731,8 +5731,8 @@ Android 设备管理、应用操作与诊断工作台</translation>
             <translation>远程控制最近执行说明</translation>
         </message>
         <message>
-            <source>限制新打开的性能采集页保留的过程输出行数</source>
-            <translation>限制新打开的性能采集页保留的过程输出行数</translation>
+            <source>仅对新开的性能采集页生效</source>
+            <translation>仅对新开的性能采集页生效</translation>
         </message>
         <message>
             <source>页面正在关闭，无法导出结果。</source>
@@ -6391,8 +6391,8 @@ Android 设备管理、应用操作与诊断工作台</translation>
             <translation>未检测到结果，可重新识别</translation>
         </message>
         <message>
-            <source>用当前选择的 ADB 客户端重启本机 5037 服务；会中断当前连接与投屏，完成后自动重新检测</source>
-            <translation>用当前选择的 ADB 客户端重启本机 5037 服务；会中断当前连接与投屏，完成后自动重新检测</translation>
+            <source>会中断连接和投屏，再自动检测</source>
+            <translation>会中断连接和投屏，再自动检测</translation>
         </message>
         <message>
             <source>停止</source>
@@ -8163,8 +8163,8 @@ Android 设备管理、应用操作与诊断工作台</translation>
             <translation>感谢你支持 ADBLab 的开发与维护。</translation>
         </message>
         <message>
-            <source>默认跟随系统字号，也可手动选择；已有字号保持不变</source>
-            <translation>默认跟随系统字号，也可手动选择；已有字号保持不变</translation>
+            <source>跟随系统或自选字号</source>
+            <translation>跟随系统或自选字号</translation>
         </message>
         <message>
             <source>任务详情</source>
@@ -8691,8 +8691,8 @@ Android 设备管理、应用操作与诊断工作台</translation>
             <translation>查看 Android 和 iOS 设备的实时日志</translation>
         </message>
         <message>
-            <source>按进程、关键词和等级筛选设备日志</source>
-            <translation>按进程、关键词和等级筛选设备日志</translation>
+            <source>按进程和等级筛选设备日志</source>
+            <translation>按进程和等级筛选设备日志</translation>
         </message>
         <message>
             <source>进程</source>
@@ -8711,12 +8711,12 @@ Android 设备管理、应用操作与诊断工作台</translation>
             <translation>输入完整进程名后按 Enter；清空后按 Enter 查看全部进程</translation>
         </message>
         <message>
-            <source>筛选关键词</source>
-            <translation>筛选关键词</translation>
+            <source>查找关键词</source>
+            <translation>查找关键词</translation>
         </message>
         <message>
-            <source>可调整进程名、关键词或日志等级。</source>
-            <translation>可调整进程名、关键词或日志等级。</translation>
+            <source>可调整进程名或日志等级。</source>
+            <translation>可调整进程名或日志等级。</translation>
         </message>
         <message>
             <source>请输入有效的进程名</source>
@@ -8961,6 +8961,18 @@ Android 设备管理、应用操作与诊断工作台</translation>
         <message>
             <source>重试安装</source>
             <translation>重试安装</translation>
+        </message>
+        <message>
+            <source>Enter 下一处，Shift+Enter 上一处，Esc 清除查找</source>
+            <translation>Enter 下一处，Shift+Enter 上一处，Esc 清除查找</translation>
+        </message>
+        <message>
+            <source>实时日志缓存行数</source>
+            <translation>实时日志缓存行数</translation>
+        </message>
+        <message>
+            <source>日志行数</source>
+            <translation>日志行数</translation>
         </message>
     </context>
 </TS>

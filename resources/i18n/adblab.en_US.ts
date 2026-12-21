@@ -1539,16 +1539,16 @@ Type: {value1} | Status: {value2}</translation>
             <translation>Frosted window</translation>
         </message>
         <message>
-            <source>模糊显示标题栏和侧栏后方的内容，遵循系统的减少透明度设置</source>
-            <translation>Blur the background behind the title bar and sidebar. Respects Reduce Transparency in macOS.</translation>
+            <source>开启「减少透明度」时使用实色</source>
+            <translation>Solid when Reduce Transparency is on</translation>
         </message>
         <message>
             <source>云母效果</source>
             <translation>Mica effect</translation>
         </message>
         <message>
-            <source>云母效果需要 Windows 11，当前系统使用实色背景</source>
-            <translation>Mica requires Windows 11. This system uses a solid background.</translation>
+            <source>需要 Windows 11，当前使用实色</source>
+            <translation>Requires Windows 11. Using a solid background.</translation>
         </message>
         <message>
             <source>仅为设备当前用户停用输入包名对应的应用</source>
@@ -2127,8 +2127,8 @@ Type: {value1} | Status: {value2}</translation>
             <translation>Run Monkey alongside collection</translation>
         </message>
         <message>
-            <source>后台定期刷新已连接的 Android 设备</source>
-            <translation>Periodically refresh connected Android devices in the background</translation>
+            <source>定期刷新 Android 设备列表</source>
+            <translation>Refresh the Android device list regularly</translation>
         </message>
         <message>
             <source>后台资源仍在退出。完成后可重新打开此功能，不会复用正在关闭的页面。</source>
@@ -2359,8 +2359,8 @@ Type: {value1} | Status: {value2}</translation>
             <translation>Select {name} as a target</translation>
         </message>
         <message>
-            <source>将当前筛选后显示的日志保存为文本文件</source>
-            <translation>Save the currently filtered logs to a text file</translation>
+            <source>保存当前日志，查找时只保存命中行</source>
+            <translation>Save current logs. During a search, save only matching lines.</translation>
         </message>
         <message>
             <source>将所选应用列表保存为预设</source>
@@ -2949,8 +2949,8 @@ Adjust the percentages so they total 100%.</translation>
             <translation>Restore backup</translation>
         </message>
         <message>
-            <source>恢复窗口、主题、字体和常规选项</source>
-            <translation>Restore window, theme, typography and general settings</translation>
+            <source>重置窗口、主题、字体等设置</source>
+            <translation>Reset window, theme, font and other settings</translation>
         </message>
         <message>
             <source>恢复默认设置</source>
@@ -3033,8 +3033,8 @@ Adjust the percentages so they total 100%.</translation>
             <translation>Scanning…</translation>
         </message>
         <message>
-            <source>扫描二维码支持 ADBLab 的开发与维护</source>
-            <translation>Scan the QR code to support ADBLab development and maintenance</translation>
+            <source>扫码支持 ADBLab 开发与维护</source>
+            <translation>Scan to support ADBLab development</translation>
         </message>
         <message>
             <source>扫描已连接设备</source>
@@ -4191,8 +4191,8 @@ Android device management, app tools and diagnostics</translation>
             <translation>Keep ADBLab above other windows</translation>
         </message>
         <message>
-            <source>使用 Windows 云母材质，底色随主题和桌面壁纸变化</source>
-            <translation>Use Windows Mica, with a background tint that follows the theme and desktop wallpaper</translation>
+            <source>底色随主题和壁纸变化</source>
+            <translation>Tint follows your theme and wallpaper</translation>
         </message>
         <message>
             <source>让镜像窗口保持在其他窗口上方</source>
@@ -4487,8 +4487,8 @@ Android device management, app tools and diagnostics</translation>
             <translation>Read system setting</translation>
         </message>
         <message>
-            <source>调整控件与文字的整体比例，重启应用后生效；窗口布局随宽度自动调整</source>
-            <translation>Scale controls and text after restarting; layout adapts to the window width</translation>
+            <source>缩放界面和文字，重启后生效</source>
+            <translation>Restart to scale controls and text</translation>
         </message>
         <message>
             <source>调试及以上</source>
@@ -4739,12 +4739,12 @@ Android device management, app tools and diagnostics</translation>
             <translation>Choose folder</translation>
         </message>
         <message>
-            <source>选择浅色、深色或跟随 Windows 设置</source>
-            <translation>Choose light, dark or the system setting</translation>
+            <source>浅色、深色或跟随系统</source>
+            <translation>Light, dark or system default</translation>
         </message>
         <message>
-            <source>选择界面使用的语言，重启应用后生效</source>
-            <translation>Choose the UI language; restart the app to apply</translation>
+            <source>重启后应用新语言</source>
+            <translation>Restart to apply the new language</translation>
         </message>
         <message>
             <source>选择目录</source>
@@ -5547,8 +5547,8 @@ Android device management, app tools and diagnostics</translation>
             <translation>Write Android setting</translation>
         </message>
         <message>
-            <source>即时调整操作结果、文件预览和采集输出的等宽文字大小</source>
-            <translation>Adjust monospace text in results, file previews and capture output</translation>
+            <source>操作结果、文件预览和采集输出</source>
+            <translation>Results, file previews and capture output</translation>
         </message>
         <message>
             <source>反向转发列表</source>
@@ -5731,8 +5731,8 @@ Android device management, app tools and diagnostics</translation>
             <translation>Latest Remote Control activity</translation>
         </message>
         <message>
-            <source>限制新打开的性能采集页保留的过程输出行数</source>
-            <translation>Limit output lines retained in newly opened Performance pages</translation>
+            <source>仅对新开的性能采集页生效</source>
+            <translation>Applies to new Performance pages</translation>
         </message>
         <message>
             <source>页面正在关闭，无法导出结果。</source>
@@ -6391,8 +6391,8 @@ Android device management, apps and diagnostics</translation>
             <translation>No result yet; run detection again</translation>
         </message>
         <message>
-            <source>用当前选择的 ADB 客户端重启本机 5037 服务；会中断当前连接与投屏，完成后自动重新检测</source>
-            <translation>Restarts the local 5037 service with the selected ADB client; it interrupts current connections and casting, then rechecks automatically</translation>
+            <source>会中断连接和投屏，再自动检测</source>
+            <translation>Disconnects devices and stops mirroring, then rechecks ADB</translation>
         </message>
         <message>
             <source>停止</source>
@@ -8163,8 +8163,8 @@ If shutdown or saving fails, the installer will not run. The downloaded installe
             <translation>Thank you for supporting ADBLab's development and maintenance.</translation>
         </message>
         <message>
-            <source>默认跟随系统字号，也可手动选择；已有字号保持不变</source>
-            <translation>Default to the system text size or choose a size; existing settings are preserved.</translation>
+            <source>跟随系统或自选字号</source>
+            <translation>Use the system size or choose your own</translation>
         </message>
         <message>
             <source>任务详情</source>
@@ -8691,8 +8691,8 @@ If shutdown or saving fails, the installer will not run. The downloaded installe
             <translation>View live logs from Android and iOS devices</translation>
         </message>
         <message>
-            <source>按进程、关键词和等级筛选设备日志</source>
-            <translation>Filter device logs by process, keyword, and level.</translation>
+            <source>按进程和等级筛选设备日志</source>
+            <translation>Filter device logs by process and level.</translation>
         </message>
         <message>
             <source>进程</source>
@@ -8711,12 +8711,12 @@ If shutdown or saving fails, the installer will not run. The downloaded installe
             <translation>Enter the full process name and press Enter. Clear the field and press Enter to see all processes.</translation>
         </message>
         <message>
-            <source>筛选关键词</source>
-            <translation>Filter by keyword</translation>
+            <source>查找关键词</source>
+            <translation>Find keyword</translation>
         </message>
         <message>
-            <source>可调整进程名、关键词或日志等级。</source>
-            <translation>Try changing the process name, keyword, or log level.</translation>
+            <source>可调整进程名或日志等级。</source>
+            <translation>Try changing the process name or log level.</translation>
         </message>
         <message>
             <source>请输入有效的进程名</source>
@@ -8961,6 +8961,18 @@ If shutdown or saving fails, the installer will not run. The downloaded installe
         <message>
             <source>重试安装</source>
             <translation>Retry installation</translation>
+        </message>
+        <message>
+            <source>Enter 下一处，Shift+Enter 上一处，Esc 清除查找</source>
+            <translation>Enter for next, Shift+Enter for previous, Esc to clear</translation>
+        </message>
+        <message>
+            <source>实时日志缓存行数</source>
+            <translation>Live log buffer (lines)</translation>
+        </message>
+        <message>
+            <source>日志行数</source>
+            <translation>Log lines</translation>
         </message>
     </context>
 </TS>
