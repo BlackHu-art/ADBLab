@@ -85,6 +85,26 @@ def test_page_scroll_reaches_content_right_and_bottom(edge_frame, qt_application
     _assert_visible_track_at_window_edge(frame, scroll, qt_application)
 
 
+def test_task_timeline_track_reaches_edge_without_moving_cards(edge_frame, qt_application):
+    """任务变多时由内层时间线滚动，卡片右边缘仍与页头搜索框对齐。"""
+    from services.tasks.action_results import ActionResult, ActionSpec
+
+    frame = edge_frame
+    frame.resize(860, 500)
+    frame._on_nav_requested("tasks")
+    page = frame._task_page
+    spec = ActionSpec("install", "apps.packages", "安装应用")
+    for index in range(12):
+        page.present_action_result(ActionResult(
+            str(index), spec, (), index, state="succeeded", finished_at=index + 1,
+        ))
+    wait_until(qt_application, lambda: _animation_finished(frame))
+    _assert_visible_track_at_window_edge(frame, page.table.view, qt_application)
+    card = page.table.rows["action:0"].card
+    assert mapped_rect(card, frame).right() == mapped_rect(page.search_edit, frame).right()
+    assert frame.rect().right() - mapped_rect(card, frame).right() == 20
+
+
 @pytest.mark.parametrize("size", [(1120, 720), (860, 500)])
 @pytest.mark.parametrize("section,feature,view", [
     ("apps", "manager", "icons"),
