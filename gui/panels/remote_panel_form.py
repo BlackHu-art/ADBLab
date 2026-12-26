@@ -1,8 +1,5 @@
 """提供 Remote 面板的表单构建与 scrcpy 设置持久化。"""
 
-import os
-import re
-from datetime import datetime
 from typing import cast
 
 from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, Slot
@@ -664,23 +661,6 @@ class RemotePanelForm(QObject):
         if frame.settings_reveal.expanded:
             # 路径显隐改变当前页的自然高度，先更新分区再绘制，避免录制开关被挤动一帧。
             frame.settings_reveal.finish()
-
-    def _allocate_record_path(self, device: str) -> str:
-        """为一次 Start 分配不会与本进程既有会话冲突的录制路径。"""
-
-        save_dir = self._frame._settings.save_directory
-        os.makedirs(save_dir, exist_ok=True)
-        device_tag = re.sub(r"[^A-Za-z0-9_-]+", "_", device).strip("_") or "device"
-        stem = f"scrcpy_{device_tag}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
-        sequence = 1
-        while True:
-            suffix = "" if sequence == 1 else f"_{sequence}"
-            path = os.path.normpath(os.path.join(save_dir, f"{stem}{suffix}.mp4"))
-            key = os.path.normcase(os.path.abspath(path))
-            if key not in self._frame._allocated_record_paths and not os.path.exists(path):
-                self._frame._allocated_record_paths.add(key)
-                return path
-            sequence += 1
 
     def _display_record_path(self, path: str) -> None:
         self._record_file_path = path.replace("\\", "/")

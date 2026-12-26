@@ -225,6 +225,57 @@ def test_bridge_defers_missing_adb_and_follows_later_resolution(monkeypatch):
     assert ADBBridge("explicit-adb").path == "explicit-adb"
 
 
+def test_frozen_bridge_path_does_not_probe_or_follow_later_preferences(monkeypatch, tmp_path):
+    first, second = tmp_path / "first", tmp_path / "second"
+    for path in (first, second):
+        path.touch(mode=0o755)
+    looked_up = []
+
+    def candidates():
+        looked_up.append(True)
+        return [("env", str(first)), ("PATH", str(second))]
+
+    monkeypatch.setattr(adb_resolver, "_candidates", candidates)
+    adb_resolver.set_client_preference("env")
+    cold = ADBBridge().freeze_client()
+    assert not looked_up
+    assert cold.resolve() == str(first)
+    hot = ADBBridge().freeze_client()
+    assert len(looked_up) == 1
+    adb_resolver.set_client_preference("PATH")
+    assert hot.resolve() == str(first)
+    assert cold.resolve() is None
+    assert ADBBridge().freeze_client().resolve() == str(second)
+    assert ADBBridge(str(first)).freeze_client().resolve() == str(first)
+
+
+def test_concurrent_cold_snapshot_keeps_first_published_client(monkeypatch, tmp_path):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    first, second = tmp_path / "original", tmp_path / "current"
+    entered, release = threading.Event(), threading.Event()
+
+    def candidates():
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(3)
+            return [("PATH", str(first))]
+        return [("PATH", str(second))]
+
+    monkeypatch.setattr(adb_resolver, "_candidates", candidates)
+    snapshot = ADBBridge().freeze_client()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(snapshot.resolve)
+        try:
+            assert entered.wait(1)
+            assert snapshot.resolve() == str(second)
+        finally:
+            release.set()
+        assert pending.result(timeout=1) == str(second)
+    assert adb_resolver.resolve_adb_path() == str(second)
+
+
 @pytest.mark.parametrize("machine, sources", [
     ("arm64", ["homebrew_arm64", "homebrew_x64"]),
     ("aarch64", ["homebrew_arm64", "homebrew_x64"]),

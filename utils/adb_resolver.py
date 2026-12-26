@@ -135,6 +135,36 @@ def invalidate_adb_path_cache() -> None:
         _resolved = False
 
 
+@dataclass(frozen=True)
+class FrozenAdbClient:
+    """只冻结客户端选择，实际文件可用性仍由后台调用方检查。"""
+
+    path: str | None
+    generation: int | None = None
+
+    def resolve(self) -> str | None:
+        """冷缓存沿用统一来源筛选；提交后重新检测或切换来源不得悄悄改向。"""
+        if self.generation is None:
+            return self.path
+        with _cache_lock:
+            if self.generation != _cache_generation:
+                return None
+        selected = resolve_adb_path()
+        with _cache_lock:
+            if self.generation != _cache_generation:
+                return None
+        return os.path.abspath(selected) if selected else None
+
+
+def freeze_adb_client() -> FrozenAdbClient:
+    """不扫描磁盘；已解析结果按路径冻结，尚未解析的选择按缓存代次冻结。"""
+    with _cache_lock:
+        if not _resolved:
+            return FrozenAdbClient(None, _cache_generation)
+        path = _adb_path
+    return FrozenAdbClient(os.path.abspath(path) if path else None)
+
+
 def _adb_executable_name() -> str:
     """返回当前平台使用的 ADB 可执行文件名。"""
 
@@ -283,8 +313,8 @@ def resolve_adb_path() -> str | None:
                 selected, source = candidate, name
                 break
         with _cache_lock:
-            # 候选探测可能阻塞；只提交当前配置代次，旧探测重新读取最新缓存或候选。
-            if generation != _cache_generation:
+            # 同代仅接纳首次发布的结果，慢查询晚到时不得改写已冻结的客户端。
+            if generation != _cache_generation or _resolved:
                 continue
             _adb_path = selected
             _resolved = True

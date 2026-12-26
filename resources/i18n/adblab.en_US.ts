@@ -2756,7 +2756,7 @@ Type: {value1} | Status: {value2}</translation>
         </message>
         <message>
             <source>异常日志关键字</source>
-            <translation>Exception log keywords</translation>
+            <translation>Exception keywords</translation>
         </message>
         <message>
             <source>强制使用硬件编码器（可能造成卡顿）</source>
@@ -4088,7 +4088,7 @@ Android device management, app tools and diagnostics</translation>
         </message>
         <message>
             <source>结束后拉取的设备日志</source>
-            <translation>Device logs to pull on completion</translation>
+            <translation>Device logs to pull</translation>
         </message>
         <message>
             <source>结束性能采集</source>
@@ -9105,6 +9105,18 @@ If shutdown or saving fails, the installer will not run. The downloaded installe
         <message>
             <source>确认后停止任务、保存数据并打开安装向导</source>
             <translation>Confirm to stop tasks, save data and open the setup wizard</translation>
+        </message>
+        <message>
+            <source>ADB 客户端不可用，请在设置中重新选择客户端后启动投屏。</source>
+            <translation>ADB is unavailable. Select a client in Settings, then start mirroring again.</translation>
+        </message>
+        <message>
+            <source>无法创建录屏文件，请检查保存目录和写入权限。</source>
+            <translation>Unable to create the recording. Check the output folder and write permissions.</translation>
+        </message>
+        <message>
+            <source>无法提交录屏保存任务，请稍后点击停止录屏或重试保存。</source>
+            <translation>Couldn’t start saving the recording. In a moment, click “Stop recording” or “Retry saving”.</translation>
         </message>
     </context>
 </TS>

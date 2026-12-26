@@ -20,6 +20,7 @@ from services.remote import (
     RemoteInputEngine,
     RemoteWindowManager,
     ScrcpyConfig,
+    ScrcpyLaunchPlan,
     ScrcpyService,
     build_scrcpy_args,
 )
@@ -444,8 +445,8 @@ def test_remote_real_batch_worker_delivers_all_processes_once_and_stops_in_gui(q
     service.encoder_probes_running.return_value = False
     service.wait_encoder_probes.return_value = True
     service.resolve_executable.return_value = "scrcpy.exe"
-    service.build_launch_plan.side_effect = lambda config, **_kwargs: Mock(
-        args=["scrcpy", "-s", config.device], device_info="1080x2400", messages=[],
+    service.build_launch_plan.side_effect = lambda config, **_kwargs: ScrcpyLaunchPlan(
+        args=["scrcpy", "-s", config.device], device_info="1080x2400", version="3.3",
     )
     active = set()
 
@@ -679,6 +680,184 @@ def _scrcpy_config(**overrides):
     }
     values.update(overrides)
     return ScrcpyConfig(**values)
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_recording_reservation_covers_case_collision_and_existing_file(
+    monkeypatch, tmp_path, platform,
+):
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from services.remote import scrcpy_batch
+
+    stamp = datetime(2026, 1, 1, 0, 0, 0, 0)
+    monkeypatch.setattr(scrcpy_batch, "datetime", Mock(now=lambda: stamp))
+    monkeypatch.setattr(scrcpy_batch, "sys", SimpleNamespace(platform=platform))
+    occupied = tmp_path / "scrcpy_A_B_20260101_000000_000000.mp4"
+    occupied.write_bytes(b"existing")
+    reservations, lock = set(), threading.Lock()
+    batch = scrcpy_batch.ScrcpyLaunchBatch(str(tmp_path), reservations, lock)
+    first = batch.prepare_recording(_scrcpy_config(device="A:B"), lambda: None)
+    assert first.record_path == str(occupied.with_name(occupied.stem + "_2.mp4"))
+    batch2 = scrcpy_batch.ScrcpyLaunchBatch(str(tmp_path), reservations, lock)
+    second = batch2.prepare_recording(_scrcpy_config(device="a/b"), lambda: None)
+    third = batch2.prepare_recording(_scrcpy_config(device="a:b"), lambda: None)
+    names = {cfg.record_path.casefold() for cfg in (first, second, third)}
+    assert len(names) == 3 and occupied.read_bytes() == b"existing"
+
+
+def test_dangling_link_is_an_occupied_recording_name(monkeypatch, tmp_path):
+    from datetime import datetime
+
+    from services.remote import scrcpy_batch
+
+    stamp = datetime(2026, 1, 1, 0, 0, 0, 0)
+    monkeypatch.setattr(scrcpy_batch, "datetime", Mock(now=lambda: stamp))
+    occupied = tmp_path / "scrcpy_device-1_20260101_000000_000000.mp4"
+    if os.name == "nt":
+        # Windows 创建符号链接可能需要系统特权，模拟相同的目录项语义。
+        lexists = os.path.lexists
+        monkeypatch.setattr(os.path, "lexists", lambda p: p == str(occupied) or lexists(p))
+    else:
+        occupied.symlink_to(tmp_path / "absent")
+    assert os.path.lexists(str(occupied)) and not occupied.exists()
+    batch = scrcpy_batch.ScrcpyLaunchBatch(str(tmp_path), set(), threading.Lock())
+    prepared = batch.prepare_recording(_scrcpy_config(), lambda: None)
+    assert prepared.record_path == str(occupied.with_name(occupied.stem + "_2.mp4"))
+
+
+@pytest.mark.parametrize("where", ["client", "backend"])
+@pytest.mark.parametrize("cancel", [False, True])
+def test_scrcpy_budget_checked_after_tool_resolution_and_before_publication(
+    monkeypatch, where, cancel,
+):
+    from types import SimpleNamespace
+
+    from services.remote import scrcpy_service
+
+    clock = [0.0]
+    stop = threading.Event()
+
+    def interrupt():
+        if cancel:
+            stop.set()
+        else:
+            clock[0] += 45
+
+    def resolve():
+        if where == "client":
+            interrupt()
+        return _TEST_ADB
+
+    def backend(*_args):
+        if where == "backend":
+            interrupt()
+        return {}
+
+    monkeypatch.setattr(scrcpy_service, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    service = ScrcpyService(command_runner=Mock())
+    monkeypatch.setattr(service, "require_client", Mock(wraps=service.require_client))
+    monkeypatch.setattr(service, "version", Mock(return_value="3.3"))
+    monkeypatch.setattr(
+        service, "preflight_check", Mock(return_value=Mock(success=False, messages=[])),
+    )
+    monkeypatch.setattr(service, "_launch_backend", backend)
+    config = _scrcpy_config(client=SimpleNamespace(resolve=resolve))
+    with pytest.raises(InterruptedError if cancel else TimeoutError):
+        service.build_launch_plan(config, cancelled=stop.is_set)
+    if where == "client":
+        service.require_client.assert_not_called()
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_batch_only_resolves_client_and_tools_once_in_worker(
+    qt_application, monkeypatch, tmp_path, available,
+):
+    from gui.panels.remote_panel import ScrcpyLaunchWorker
+    from services.remote.scrcpy_batch import ScrcpyLaunchBatch
+    from utils import adb_resolver
+
+    path = tmp_path / "private-adb"
+    if available:
+        path.touch(mode=0o755)
+    probe_threads = []
+    service = ScrcpyService()
+    command = Mock(return_value=CommandResult(True, "scrcpy 3.3.4"))
+    monkeypatch.setattr(service, "run_command", command)
+    monkeypatch.setattr(
+        service, "preflight_check", Mock(return_value=Mock(success=False, messages=[])),
+    )
+    monkeypatch.setattr(service, "_launch_backend", lambda *_: {})
+    resolve_tool = Mock(return_value=_TEST_ADB)
+    monkeypatch.setattr(service, "resolve_executable", resolve_tool)
+    monkeypatch.setattr(adb_resolver, "_candidates", lambda: (
+        probe_threads.append(QThread.currentThread() is qt_application.thread())
+        or [("env", str(path))]
+    ))
+    old = adb_resolver.client_preference()
+    adb_resolver.set_client_preference("env")
+    try:
+        client = ADBBridge().freeze_client()
+        batch = ScrcpyLaunchBatch(None, set(), threading.Lock())
+        configs = [_scrcpy_config(
+            exe="", adb="", device=str(index), client=client, batch=batch,
+        ) for index in range(3)]
+        worker = ScrcpyLaunchWorker(configs, service=service)
+        received, failed, logs = [], [], []
+        worker.plan_ready.connect(
+            lambda config, plan: received.append((config, plan)),
+            Qt.ConnectionType.DirectConnection,
+        )
+        worker.plan_failed.connect(
+            lambda config, code: failed.append((config, code)), Qt.ConnectionType.DirectConnection,
+        )
+        worker.log_message.connect(
+            lambda _level, message: logs.append(message), Qt.ConnectionType.DirectConnection,
+        )
+        assert not probe_threads
+        worker.start()
+        assert worker.wait(3000)
+        assert probe_threads == [False]
+        assert all("private-adb" not in message for message in logs)
+        if available:
+            assert not failed
+            assert {id(cfg) for cfg, _ in received} == set(map(id, configs))
+            assert all(plan.adb == str(path) for _, plan in received)
+            resolve_tool.assert_called_once()
+            command.assert_called_once()
+        else:
+            assert not received and len(failed) == 3
+            assert all(code == "adb_unavailable" for _, code in failed)
+            assert any("ADB 客户端不可用" in message for message in logs)
+            resolve_tool.assert_not_called()
+            command.assert_not_called()
+    finally:
+        adb_resolver.set_client_preference(old)
+
+
+def test_slow_record_directory_uses_original_launch_budget(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from services.remote import scrcpy_batch, scrcpy_service
+
+    clock = [3.0]
+
+    def delayed(_directory):
+        clock[0] += 45
+        return str(tmp_path)
+
+    monkeypatch.setattr(scrcpy_service, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(scrcpy_batch, "resolve_save_directory", delayed)
+    mkdir = Mock()
+    monkeypatch.setattr(os, "makedirs", mkdir)
+    batch = scrcpy_batch.ScrcpyLaunchBatch(str(tmp_path), set(), threading.Lock())
+    service = ScrcpyService(command_runner=Mock())
+    monkeypatch.setattr(service, "version", Mock(return_value="3.3"))
+    with pytest.raises(TimeoutError):
+        service.build_launch_plan(_scrcpy_config(batch=batch))
+    mkdir.assert_not_called()
+    service.command_runner.run.assert_not_called()
 
 
 def test_scrcpy_service_builds_launch_plan_with_preflight_and_encoder():

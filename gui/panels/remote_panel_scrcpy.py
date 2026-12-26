@@ -13,7 +13,10 @@ from shiboken6 import isValid
 
 from core.diagnostics import redact_diagnostic
 from gui.i18n import tr
-from services.remote import ScrcpyConfig, ScrcpyLaunchPlan, ScrcpyService
+from services.remote import ScrcpyConfig, ScrcpyLaunchPlan
+from services.remote.scrcpy_batch import ScrcpyLaunchBatch
+from services.remote.scrcpy_service import ScrcpyClientError
+from utils.adb_resolver import FrozenAdbClient
 
 
 @dataclass(frozen=True)
@@ -28,7 +31,7 @@ class _ScrcpyDiagnosticContext:
         cls, config: ScrcpyConfig, plan: ScrcpyLaunchPlan, known_devices: tuple[str, ...],
     ):
         """工具可能在预检中才解析，必须从实际计划取路径，不能依赖原配置的空 exe。"""
-        paths = {config.adb, config.record_path}
+        paths = {config.adb, config.record_path, plan.adb, plan.record_path}
         if plan.args:
             paths.add(plan.args[0])
             executable = plan.args[0].replace("\\", "/")
@@ -95,6 +98,7 @@ class RemoteDeviceSession:
     task_threads: list[threading.Thread] = field(default_factory=list)
     task_futures: set[Future] = field(default_factory=set)
     task_workers: list[weakref.ReferenceType[QThread]] = field(default_factory=list)
+    record_order: int = 0
 
 
 class RemotePanelScrcpy:
@@ -103,6 +107,9 @@ class RemotePanelScrcpy:
     def __init__(self, frame):
         self._frame = frame
         self._stopping_keys: set[str] = set()
+        self._reservation_lock = threading.Lock()
+        self._record_order = 0
+        self._displayed_order = 0
 
     def _start_scrcpy(self, requested_devices=None):
         """只为当前已选且未活动的设备排队，追加共享本轮冻结的配置。"""
@@ -127,31 +134,40 @@ class RemotePanelScrcpy:
         if not devices:
             return
         # GUI 只冻结参数；空路径由既有启动 worker 准备工具，避免缓存复制阻塞事件循环。
-        exe = ""
         configs = []
         frozen = getattr(frame, "_frozen_session_config", None)
         try:
+            recording = getattr(frame, "chk_record", None)
+            directory = None
+            if recording is not None and recording.isChecked():
+                directory = frame._settings.get("save_directory", "")
+                if frozen is None and getattr(frame, "_record_path", ""):
+                    frame._record_path = ""
+                    frame._on_record_toggled(True)
+            batch = ScrcpyLaunchBatch(
+                directory, getattr(frame, "_allocated_record_paths", set()), self._reservation_lock,
+            )
             for device in devices:
                 if frozen is None:
-                    config = frame._scrcpy_config(exe, device)
+                    config = frame._scrcpy_config("", device)
+                    if isinstance(config, ScrcpyConfig):
+                        frozen = config
                 else:
                     config = replace(
-                        frozen, device=device,
-                        window_title=frame._input_engine.window_title(device),
+                        frozen, device=device, record_path="",
+                        window_title=(
+                            frame._input_engine.window_title(device) if frozen.window_title else ""
+                        ),
                     )
-                ScrcpyService.require_client(config.adb)
-                if (getattr(frame, "chk_record", None) is not None
-                        and frame.chk_record.isChecked()):
-                    frame._record_path = frame._allocate_record_path(device)
-                    frame._display_record_path(frame._record_path)
-                    config = replace(config, record_path=frame._record_path)
+                if isinstance(config, ScrcpyConfig):
+                    config = replace(config, batch=batch)
                 configs.append(config)
         except Exception as exc:
             if not getattr(frame, "_process", None):
                 frame._session_devices = ()
                 frame._set_running(False)
                 frame._update_status("Error", None)
-            if isinstance(exc, FileNotFoundError):
+            if isinstance(exc, ScrcpyClientError):
                 frame._log("ERROR", str(exc))
             else:
                 frame._log("ERROR", f"scrcpy configuration failed: {type(exc).__name__}")
@@ -165,6 +181,8 @@ class RemotePanelScrcpy:
             if old is not None and controller is not None:
                 controller._invalidate_session_input(old)
             session = RemoteDeviceSession(config)
+            self._record_order += 1
+            session.record_order = self._record_order
             if old is not None:
                 # 同设备行保持身份；旧代次尚未退出的后台资源继续由原屏障等待。
                 session.task_key = old.task_key
@@ -244,6 +262,16 @@ class RemotePanelScrcpy:
         session.resource_owned = True
         session.process = process
         session.state = "connecting"
+        if isinstance(plan, ScrcpyLaunchPlan):
+            if plan.adb and frame._frozen_session_config is not None:
+                frame._frozen_session_config = replace(
+                    frame._frozen_session_config, adb=plan.adb, client=None,
+                )
+            if plan.record_path and session.record_order > self._displayed_order:
+                # 逐台准备乱序返回，晚到的旧设备不能覆盖最近提交的录屏位置。
+                self._displayed_order = session.record_order
+                frame._record_path = plan.record_path
+                frame._display_record_path(plan.record_path)
         frame._session_process_keys = (*getattr(frame, "_session_process_keys", ()), key)
         frame._reset_scrcpy_stop_claim()
         if plan.device_info:
@@ -921,12 +949,21 @@ class RemotePanelScrcpy:
             self._refresh_encoding_status()
 
     def _scrcpy_config(self, exe: str, device: str) -> ScrcpyConfig:
-        adb = ScrcpyService.require_client(self._frame._adb.path)
+        bridge = self._frame._adb
+        if hasattr(type(bridge), "freeze_client"):
+            # 即使缓存已知客户端缺失，也由新一轮预检反馈，避免重试后设备行保留旧错误。
+            client = bridge.freeze_client()
+        else:
+            # 旧桥接器只提供路径，缺失时仍在读取启动选项前拒绝。
+            client = FrozenAdbClient(bridge.path)
+            if not client.path:
+                raise ScrcpyClientError()
         values = {key: dial.options[dial.value()][0]
                   for key, dial in self._frame.parameter_dials.items()}
         return ScrcpyConfig(
             exe=exe,
-            adb=adb,
+            adb=client.path or "",
+            client=client,
             device=device,
             maxsize=values["maxsize"],
             fps=values["fps"],
@@ -942,11 +979,6 @@ class RemotePanelScrcpy:
             show_touches=self._frame.chk_showtouches.isChecked(),
             stay_awake=self._frame.chk_stayawake.isChecked(),
             turn_screen_off=self._frame.chk_turnscreenoff.isChecked(),
-            record_path=(
-                self._frame._record_path
-                if self._frame.chk_record.isChecked() and hasattr(self._frame, "_record_path")
-                else ""
-            ),
             no_window=self._frame.chk_noplayback.isChecked(),
         )
 

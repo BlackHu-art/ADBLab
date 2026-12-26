@@ -21,6 +21,7 @@ from tests.test_responsive_panels import (
     _show_feature_panel,
 )
 from tests.ui_geometry_helpers import (
+    activate_test_window,
     assert_non_overlapping,
     assert_positive_geometry,
     assert_scroll_target_reachable,
@@ -225,6 +226,8 @@ def test_settings_reveal_reverses_from_current_height_and_preserves_focus(
     )
     try:
         toggle = remote.settings_toggle
+        # 先前的独立镜像窗口可能刚取得过前台，键盘焦点测试需要真实激活当前表单。
+        activate_test_window(toggle.window())
         generation = panel._responsive_coordinator.diagnostics.generation
         toggle.click()
         reveal = remote.settings_reveal
@@ -724,6 +727,7 @@ def test_preset_focus_tracks_keyboard_without_changing_geometry(remote_layout, q
 
     _panel, remote, _scroll, _content, _settings = remote_layout
     item = remote.preset_selector.items["Smooth"]
+    activate_test_window(item.window())
     before = item.geometry()
     item.clearFocus()
     item.setFocus(Qt.FocusReason.TabFocusReason)

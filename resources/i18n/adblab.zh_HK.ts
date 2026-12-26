@@ -9106,5 +9106,17 @@ Android 裝置管理、應用程式操作與診斷工作台</translation>
             <source>确认后停止任务、保存数据并打开安装向导</source>
             <translation>確認後停止工作、儲存資料並開啟安裝精靈</translation>
         </message>
+        <message>
+            <source>ADB 客户端不可用，请在设置中重新选择客户端后启动投屏。</source>
+            <translation>ADB 用戶端無法使用，請在設定中重新選擇用戶端後啟動投屏。</translation>
+        </message>
+        <message>
+            <source>无法创建录屏文件，请检查保存目录和写入权限。</source>
+            <translation>無法建立錄影檔案，請檢查儲存目錄和寫入權限。</translation>
+        </message>
+        <message>
+            <source>无法提交录屏保存任务，请稍后点击停止录屏或重试保存。</source>
+            <translation>無法提交錄影儲存工作，請稍後按一下「停止螢幕錄影」或「重試儲存」。</translation>
+        </message>
     </context>
 </TS>

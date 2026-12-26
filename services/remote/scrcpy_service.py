@@ -39,6 +39,15 @@ _reserved_ports: set[int] = set()
 _HELPER_EXIT_BUDGET = 30.0
 
 
+class ScrcpyClientError(FileNotFoundError):
+    """客户端不可用时禁止改选系统 PATH 上的其它工具。"""
+
+    code = "adb_unavailable"
+
+    def __init__(self, message="ADB 客户端不可用，请在设置中重新选择客户端后启动投屏。"):
+        super().__init__(message)
+
+
 def _reserve_port() -> int:
     """跨服务实例保留独立端口，避免 Windows scrcpy 的 SO_REUSEADDR 混接设备。"""
     with _port_lock:
@@ -387,10 +396,33 @@ class ScrcpyService:
     def require_client(path: str | None) -> str:
         """冻结用户选定的精确客户端；scrcpy 上传文件时必须保留该进程身份。"""
         if not path or not os.path.isabs(path) or not os.path.isfile(path):
-            raise FileNotFoundError("ADB 客户端不可用，请在设置中重新选择客户端后启动投屏。")
+            raise ScrcpyClientError()
         # 相同可执行字节改名后也可能受不同的文件访问规则约束，导致 server 上传成功
         # 但内容已改变。查询加速由 CommandRunner 管理，不传播到 scrcpy 的文件传输。
         return path
+
+    def _launch_tools(
+        self, config: ScrcpyConfig, deadline: float, cancelled: Callable[[], bool] | None,
+    ) -> tuple[str, str, str]:
+        path = config.client.resolve() if config.client is not None else config.adb
+        self._check_budget(deadline, cancelled)
+        adb = self.require_client(path)
+        self._check_budget(deadline, cancelled)
+        exe = config.exe
+        if not exe:
+            exe = self.resolve_executable()
+            self._check_budget(deadline, cancelled)
+            available = os.path.isfile(exe)
+            self._check_budget(deadline, cancelled)
+            if os.environ.get("SCRCPY_PATH", "").strip() and (
+                not available or (os.name != "nt" and not os.access(exe, os.X_OK))
+            ):
+                raise ScrcpyToolError(
+                    "SCRCPY_PATH 指定的文件不存在或不可执行，请修正或清除该环境变量后重试。",
+                )
+            if not available:
+                raise ScrcpyToolError("未找到 scrcpy，请准备当前平台工具包或安装系统 scrcpy。")
+        return adb, exe, self.version(exe, deadline=deadline, cancelled=cancelled)
 
     def build_launch_plan(
         self, config: ScrcpyConfig, *, timeout: float = 20,
@@ -399,22 +431,19 @@ class ScrcpyService:
         """在单次预算内完成预检；取消和预算耗尽直接终止，不发布启动计划。"""
         deadline = time.monotonic() + max(0, timeout)
         self._check_budget(deadline, cancelled)
-        self.require_client(config.adb)
-        if not config.exe:
-            exe = self.resolve_executable()
-            # 工具复制不能中途打断，但取消后不得继续探测或发布启动计划。
-            self._check_budget(deadline, cancelled)
-            if os.environ.get("SCRCPY_PATH", "").strip() and (
-                not os.path.isfile(exe) or (os.name != "nt" and not os.access(exe, os.X_OK))
-            ):
-                raise ScrcpyToolError(
-                    "SCRCPY_PATH 指定的文件不存在或不可执行，请修正或清除该环境变量后重试。",
-                )
-            if not os.path.isfile(exe):
-                raise ScrcpyToolError("未找到 scrcpy，请准备当前平台工具包或安装系统 scrcpy。")
-            config = replace(config, exe=exe)
+        if config.batch is None:
+            adb, exe, version = self._launch_tools(config, deadline, cancelled)
+        else:
+            def check() -> None:
+                self._check_budget(deadline, cancelled)
+
+            adb, exe, version = config.batch.tools(
+                lambda: self._launch_tools(config, deadline, cancelled), check,
+            )
+            config = config.batch.prepare_recording(config, check)
+        self._check_budget(deadline, cancelled)
+        config = replace(config, adb=adb, exe=exe)
         messages: list[tuple[str, str]] = []
-        version = self.version(config.exe, deadline=deadline, cancelled=cancelled)
         messages.append(("INFO", f"scrcpy v{version}"))
 
         # 离线设备不再读取尺寸，兼容现有允许 scrcpy 自行报告连接错误的行为。
@@ -455,15 +484,19 @@ class ScrcpyService:
                 "INFO", f"Using audio encoder: {audio_encoder.name} ({audio_encoder.codec})",
             ))
 
+        backend = self._launch_backend(config, version)
+        self._check_budget(deadline, cancelled)
         return ScrcpyLaunchPlan(
             args=build_scrcpy_args(config, encoder, audio_encoder=audio_encoder),
+            adb=adb,
+            record_path=config.record_path,
             device_info=device_info,
             version=version,
             encoder=encoder,
             codec=config.codec,
             encoder_kind=selected.kind if selected else "unknown",
             messages=messages,
-            **self._launch_backend(config, version),
+            **backend,
         )
 
     def _launch_backend(self, config: ScrcpyConfig, version: str) -> dict:

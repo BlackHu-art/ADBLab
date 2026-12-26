@@ -19,6 +19,7 @@ from core.exec import (
     require_adb_program,
 )
 from core.exec import resolve_adb_program as adb_path
+from utils.adb_resolver import FrozenAdbClient, freeze_adb_client
 
 
 class ADBInputSession:
@@ -179,6 +180,12 @@ class ADBBridge:
         """返回当前 ADB 可执行文件；未显式指定时跟随统一解析缓存。"""
 
         return self._explicit_path if self._explicit_path is not None else adb_path()
+
+    def freeze_client(self) -> FrozenAdbClient:
+        """冻结提交时的客户端选择，供后台任务在启动前解析并验证文件。"""
+        if self._explicit_path is not None:
+            return FrozenAdbClient(self._explicit_path)
+        return freeze_adb_client()
 
     def shell(
         self, command: str, device_id: str | None = None,

@@ -33,7 +33,14 @@ from gui.panels.remote_panel_scrcpy import RemoteDeviceSession, RemotePanelScrcp
 from gui.session_tasks import SessionTaskSnapshot
 from gui.widgets.collapsible_tools import ContentReveal
 from gui.widgets.device_context_bar import DeviceRowOperation
-from services.remote import RemoteControlService, RemoteInputEngine, ScrcpyConfig, ScrcpyService
+from services.remote import (
+    RemoteControlService,
+    RemoteInputEngine,
+    ScrcpyConfig,
+    ScrcpyLaunchPlan,
+    ScrcpyService,
+)
+from services.remote.scrcpy_service import ScrcpyClientError
 from services.remote.types import ScrcpyToolError
 
 if TYPE_CHECKING:
@@ -252,7 +259,7 @@ class ScrcpyLaunchWorker(QThread):
                         plan = future.result()
                     except InterruptedError:
                         continue
-                    except ScrcpyToolError as exc:
+                    except (ScrcpyToolError, ScrcpyClientError) as exc:
                         if not self._config_cancelled(config):
                             self.plan_failed.emit(config, exc.code)
                             self.log_message.emit("ERROR", str(exc))
@@ -653,6 +660,8 @@ class RemotePanel(BasePanel):
         return {
             "StopFailed": tr("进程或清理资源尚未退出"),
             "FileNotFoundError": tr("未找到可用的运行工具"),
+            "adb_unavailable": tr("ADB 客户端不可用，请在设置中重新选择客户端后启动投屏。"),
+            "record_directory": tr("无法创建录屏文件，请检查保存目录和写入权限。"),
             "PermissionError": tr("运行工具访问被拒绝"),
             "TimeoutError": tr("准备或连接超时"),
         }.get(error_type, tr("镜像启动或连接未完成"))
@@ -1112,6 +1121,9 @@ class RemotePanel(BasePanel):
         for session in getattr(self, "_device_sessions", {}).values():
             config = session.config
             paths.update((config.exe, config.adb, config.record_path))
+            plan = getattr(session, "launch_plan", None)
+            if isinstance(plan, ScrcpyLaunchPlan):
+                paths.update((plan.adb, plan.record_path))
         for path in sorted(paths, key=len, reverse=True):
             if path and ("/" in path or "\\" in path):
                 text = text.replace(path, "<path>")
@@ -1748,11 +1760,6 @@ class RemotePanel(BasePanel):
         return (
             getattr(self, "_form_controller", None) or RemotePanelForm(self)
         )._on_record_toggled(checked)
-
-    def _allocate_record_path(self, device: str) -> str:
-        return (
-            getattr(self, "_form_controller", None) or RemotePanelForm(self)
-        )._allocate_record_path(device)
 
     def _display_record_path(self, path: str) -> None:
         return (

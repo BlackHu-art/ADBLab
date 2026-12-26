@@ -1,11 +1,13 @@
 """验证 Remote 逐台启动、追加、取消与逐台操作的用户可观察行为。"""
 
 import io
+import os
 import queue
 import threading
 import time
 from collections import Counter
 from dataclasses import replace
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -89,6 +91,12 @@ class _Service:
         return "scrcpy.exe"
 
     def build_launch_plan(self, config, *, cancelled):
+        def check():
+            if cancelled():
+                raise InterruptedError("cancelled")
+
+        if config.batch is not None:
+            config = config.batch.prepare_recording(config, check)
         with self.lock:
             self.prepared.append(config.device)
             self.configs.append(config)
@@ -105,6 +113,7 @@ class _Service:
                 raise OSError("synthetic preflight failure")
             return ScrcpyLaunchPlan(
                 args=["scrcpy", "-s", config.device], device_info="1080x2400", version="3.3",
+                record_path=config.record_path,
             )
         finally:
             with self.lock:
@@ -449,6 +458,322 @@ def test_preflight_limits_parallelism_to_three_devices(remote_session, qt_applic
         gate.set()
     assert _wait(qt_application, lambda: len(service.started) == 6)
     assert service.max_inflight == 3
+
+
+@pytest.mark.parametrize("record_only", [False, True])
+def test_recording_directory_prepared_once_in_background_and_frozen(
+    remote_session, qt_application, monkeypatch, tmp_path, record_only,
+):
+    remote, service = remote_session
+    selected = tmp_path / "private-recording"
+    selected.mkdir()
+    remote._settings.set("save_directory", str(selected))
+    remote.chk_record.setChecked(True)
+    remote.chk_noplayback.setChecked(record_only)
+    select_targets(remote, ["first", "second", "third"])
+    entered, release = threading.Event(), threading.Event()
+    gates = service.gates["first"] = threading.Event()
+    calls = []
+    mkdir, exists = os.makedirs, os.path.lexists
+
+    def prepare(path, *args, **kwargs):
+        if path == str(selected):
+            calls.append(("mkdir", QThread.currentThread() is qt_application.thread()))
+            entered.set()
+            if QThread.currentThread() is not qt_application.thread():
+                assert release.wait(3)
+        return mkdir(path, *args, **kwargs)
+
+    def check(path):
+        if str(path).startswith(str(selected)) and str(path).endswith(".mp4"):
+            calls.append(("file", QThread.currentThread() is qt_application.thread()))
+        return exists(path)
+
+    monkeypatch.setattr(os, "makedirs", prepare)
+    monkeypatch.setattr(os.path, "lexists", check)
+    try:
+        remote._start_scrcpy()
+        assert entered.wait(1)
+        assert calls == [("mkdir", False)]
+        assert not service.prepared
+        originals = {key: item.config for key, item in remote._device_sessions.items()}
+        remote._settings.set("save_directory", str(tmp_path / "replacement"))
+        release.set()
+        assert _wait(qt_application, lambda: "third" in service.started)
+        gates.set()
+        assert _wait(qt_application, lambda: len(service.started) == 3)
+        assert Counter(calls) == {("mkdir", False): 1, ("file", False): 3}
+        assert all(item.config is originals[key] for key, item in remote._device_sessions.items())
+        paths = {item.device: Path(item.record_path) for item in service.configs}
+        assert len(set(paths.values())) == 3
+        for device, path in paths.items():
+            assert path.parent == selected and path.name.startswith(f"scrcpy_{device}_")
+            assert path.suffix == ".mp4"
+            assert "private-recording" not in remote._redact_remote_diagnostic(str(path))
+        assert all(config.no_window is record_only for config in service.configs)
+        assert remote.record_path.toolTip() == paths["third"].as_posix()
+        assert remote.record_path.accessibleDescription() == paths["third"].as_posix()
+    finally:
+        release.set()
+        gates.set()
+
+
+def test_cancel_recording_preparation_before_directory_returns(
+    remote_session, qt_application, monkeypatch, tmp_path,
+):
+    remote, service = remote_session
+    target = tmp_path / "slow-output"
+    target.mkdir()
+    remote._settings.set("save_directory", str(target))
+    remote.chk_record.setChecked(True)
+    select_targets(remote, ["first"])
+    entered, release = threading.Event(), threading.Event()
+    check = os.path.isdir
+    mkdir = Mock(wraps=os.makedirs)
+
+    def delayed(path):
+        if path == str(target):
+            entered.set()
+            if QThread.currentThread() is not qt_application.thread():
+                assert release.wait(3)
+        return check(path)
+
+    monkeypatch.setattr(os.path, "isdir", delayed)
+    monkeypatch.setattr(os, "makedirs", mkdir)
+    try:
+        remote._start_scrcpy()
+        assert entered.wait(1)
+        remote._stop_scrcpy()
+        assert not service.prepared
+        assert remote._launch_worker is not None
+        release.set()
+        assert _wait(qt_application, lambda: remote._session_state == remote._SESSION_IDLE)
+        assert not service.started and not service.prepared
+        assert not any(call.args[0] == str(target) for call in mkdir.call_args_list)
+        assert str(target) not in remote.record_path.toolTip()
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("stage", ["directory", "tools"])
+def test_cancelled_peers_release_worker_slots_during_blocked_batch_preflight(
+    remote_session, qt_application, monkeypatch, tmp_path, stage,
+):
+    """另一批已提交的设备应能使用被取消的名额，无需等待旧目录返回。"""
+    from services.remote import ScrcpyService
+
+    remote, service = remote_session
+    entered, release = threading.Event(), threading.Event()
+    slow = tmp_path / "slow"
+    slow.mkdir()
+    remote._settings.set("save_directory", str(slow))
+    remote.chk_record.setChecked(True)
+    check = os.path.isdir
+
+    def delayed(path):
+        if path == str(slow):
+            entered.set()
+            assert release.wait(4)
+        return check(path)
+
+    if stage == "directory":
+        monkeypatch.setattr(os.path, "isdir", delayed)
+    else:
+        original = service.build_launch_plan
+        launcher = ScrcpyService()
+        monkeypatch.setattr(launcher, "resolve_executable", lambda: str(tmp_path / "scrcpy"))
+
+        def prepare(config, *, cancelled):
+            if config.device != "new":
+                def slow_tools():
+                    entered.set()
+                    assert release.wait(4)
+                    return config.adb, launcher.resolve_executable(), "3.3"
+                config.batch.tools(slow_tools, lambda: launcher._check_budget(None, cancelled))
+            return original(config, cancelled=cancelled)
+
+        monkeypatch.setattr(service, "build_launch_plan", prepare)
+    try:
+        select_targets(remote, ["one", "two", "three", "new"])
+        remote._scrcpy_controller._start_scrcpy(["one", "two", "three"])
+        assert entered.wait(1)
+        worker = remote._launch_worker
+        assert worker._queue_lock.acquire(timeout=0.2)
+        worker._queue_lock.release()
+        remote._settings.set("save_directory", str(tmp_path))
+        remote._scrcpy_controller._start_scrcpy(["new"])
+        for device in ("one", "two", "three"):
+            remote._stop_device_scrcpy(device)
+        assert _wait(qt_application, lambda: service.started == ["new"])
+        assert remote._launch_worker is worker
+        assert Path(service.configs[-1].record_path).parent == tmp_path
+        release.set()
+        assert _wait(qt_application, lambda: not remote._launch_worker)
+        assert service.started == ["new"]
+    finally:
+        release.set()
+
+
+def test_record_directory_failure_is_redacted_and_does_not_poison_next_batch(
+    remote_session, qt_application, monkeypatch, tmp_path,
+):
+    remote, service = remote_session
+    private = tmp_path / "private-folder"
+    private.mkdir()
+    remote._settings.set("save_directory", str(private))
+    remote.chk_record.setChecked(True)
+    select_targets(remote, ["one", "two"])
+    messages = []
+    remote.signals.log_message.connect(lambda _level, msg: messages.append(msg))
+    mkdir = os.makedirs
+    calls = []
+
+    def denied(path, **kwargs):
+        if path == str(private):
+            calls.append(path)
+            raise PermissionError(f"no access to {path}")
+        return mkdir(path, **kwargs)
+
+    monkeypatch.setattr(os, "makedirs", denied)
+    remote._start_scrcpy()
+    assert _wait(qt_application, lambda: not remote._launch_worker)
+    assert calls == [str(private)] and not service.started
+    assert all(s.error_type == "record_directory" for s in remote._device_sessions.values())
+    assert "保存目录" in remote._mirror_diagnostic_label.text()
+    assert all("private-folder" not in msg for msg in messages)
+    monkeypatch.setattr(os, "makedirs", mkdir)
+    remote._start_scrcpy()
+    assert _wait(qt_application, lambda: len(service.started) == 2)
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_retry_with_cached_missing_client_replaces_old_directory_failure(
+    remote_session, qt_application, monkeypatch, tmp_path, cancel,
+):
+    """已知客户端缺失仍是一轮独立重试，旧目录错误和迟到回调不能占据设备行。"""
+    from core.adb_bridge import ADBBridge
+    from services.remote import ScrcpyService
+    from utils.adb_resolver import FrozenAdbClient
+
+    remote, service = remote_session
+    remote._settings.set("save_directory", str(tmp_path))
+    remote.chk_record.setChecked(True)
+    select_targets(remote, ["first"])
+    button = device_cards(remote)["first"].remote_button
+    messages = []
+    remote._feedback_received.connect(lambda _level, message: messages.append(message))
+    with monkeypatch.context() as denied:
+        denied.setattr(
+            "services.remote.scrcpy_batch.resolve_save_directory",
+            Mock(side_effect=PermissionError(str(tmp_path))),
+        )
+        button.click()
+        assert _wait(qt_application, lambda: remote._launch_worker is None)
+    previous = remote._device_sessions["first"]
+    assert previous.error_type == "record_directory"
+    assert "保存目录" in remote.device_operations()["first"].detail
+
+    bridge = ADBBridge()
+    launcher = ScrcpyService(command_runner=Mock())
+    resolve = Mock()
+    entered, release = threading.Event(), threading.Event()
+    require = launcher.require_client
+    gui = threading.get_ident()
+    checks = []
+
+    def check_client(path):
+        checks.append((path, threading.get_ident() == gui))
+        entered.set()
+        assert release.wait(3)
+        return require(path)
+
+    with monkeypatch.context() as missing:
+        missing.setattr(bridge, "freeze_client", lambda: FrozenAdbClient(None))
+        missing.setattr(remote, "_adb", bridge)
+        missing.setattr(launcher, "require_client", check_client)
+        missing.setattr(launcher, "resolve_executable", resolve)
+        missing.setattr(service, "build_launch_plan", launcher.build_launch_plan)
+        try:
+            button.click()
+            current = remote._device_sessions["first"]
+            assert current is not previous and current.task_revision > previous.task_revision
+            assert entered.wait(1)
+            remote._on_device_plan_failed(previous.config, "record_directory")
+            assert current.state == "preparing"
+            if cancel:
+                button.click()
+        finally:
+            release.set()
+        assert _wait(qt_application, lambda: remote._launch_worker is None)
+    assert checks == [(None, False)]
+    resolve.assert_not_called()
+    launcher.command_runner.run.assert_not_called()
+    assert not service.started
+    assert all(str(tmp_path) not in message for message in messages)
+    if cancel:
+        assert current.state == "stopped"
+        assert not any("ADB 客户端" in message for message in messages)
+    else:
+        assert current.error_type == "adb_unavailable"
+        assert "ADB 客户端" in remote.device_operations()["first"].detail
+        assert "ADB 客户端" in remote._mirror_diagnostic_label.text()
+        assert "保存目录" not in remote._mirror_diagnostic_label.text()
+    button.click()
+    assert _wait(qt_application, lambda: service.started == ["first"])
+
+
+def test_failed_recording_only_retains_path_while_previous_recording_is_active(
+    remote_session, qt_application, tmp_path,
+):
+    remote, service = remote_session
+    remote._settings.set("save_directory", str(tmp_path))
+    remote.chk_record.setChecked(True)
+    select_targets(remote, ["first", "second"])
+    remote._scrcpy_controller._start_scrcpy(["first"])
+    assert _wait(qt_application, lambda: service.started == ["first"] and not remote._launch_worker)
+    old = remote.record_path.toolTip()
+    assert old.endswith(".mp4")
+    service.failures.add("second")
+    remote._scrcpy_controller._start_scrcpy(["second"])
+    assert _wait(qt_application, lambda: not remote._launch_worker)
+    assert remote.record_path.toolTip() == old
+    remote._stop_scrcpy()
+    assert _wait(qt_application, lambda: remote._session_state == remote._SESSION_IDLE)
+    remote._scrcpy_controller._start_scrcpy(["second"])
+    assert _wait(qt_application, lambda: not remote._launch_worker)
+    assert remote._device_sessions["second"].state == "failed"
+    assert remote.record_path.text() == remote.record_path.accessibleDescription()
+    assert remote.record_path.text() == remote.record_path.toolTip() == "开始镜像时创建录屏文件"
+
+
+def test_new_recording_batch_keeps_path_when_old_worker_is_finishing(
+    remote_session, qt_application, tmp_path,
+):
+    remote, service = remote_session
+    first, second = tmp_path / "archive", tmp_path / "new"
+    first.mkdir()
+    second.mkdir()
+    remote._settings.set("save_directory", str(first))
+    remote.chk_record.setChecked(True)
+    select_targets(remote, ["first", "second"])
+    remote._scrcpy_controller._start_scrcpy(["first"])
+    previous = remote._launch_worker
+    assert previous.wait(2000)
+    # finished 已发出但尚未回到 GUI，追加必须交接给下一位 worker。
+    remote._settings.set("save_directory", str(second))
+    remote._scrcpy_controller._start_scrcpy(["second"])
+    queued = remote._device_sessions["second"].config
+    assert remote._pending_launch_configs[0] is queued
+    remote._settings.set("save_directory", str(first))
+    assert _wait(qt_application, lambda: not remote._launch_worker)
+    assert service.started == ["first", "second"]
+    assert remote._device_sessions["second"].config is queued
+    assert Path(remote._record_path).parent == second
+    first_plan = remote._device_sessions["first"].launch_plan
+    assert Path(first_plan.record_path).parent == first
+    remote._on_device_plan_ready(replace(queued), first_plan)
+    assert Path(remote._record_path).parent == second
+    assert len(service.started) == 2
 
 
 def test_append_uses_frozen_configuration_without_restarting_existing_device(

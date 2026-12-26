@@ -1,6 +1,12 @@
 """定义 Remote 服务层使用的配置、预检结果和启动计划。"""
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+from utils.adb_resolver import FrozenAdbClient
+
+if TYPE_CHECKING:
+    from .scrcpy_batch import ScrcpyLaunchBatch
 
 
 class ScrcpyToolError(RuntimeError):
@@ -39,6 +45,8 @@ class ScrcpyConfig:
     record_path: str = ""
     no_window: bool = False
     extra_args: list[str] = field(default_factory=list)
+    client: FrozenAdbClient | None = field(default=None, repr=False)
+    batch: "ScrcpyLaunchBatch | None" = field(default=None, repr=False, compare=False)
 
     @classmethod
     def from_mapping(cls, values: dict) -> "ScrcpyConfig":
@@ -88,3 +96,5 @@ class ScrcpyLaunchPlan:
     backend: str = "native"
     codec: str = "h264"
     encoder_kind: str = "unknown"
+    record_path: str = field(default="", repr=False)
+    adb: str = field(default="", repr=False)

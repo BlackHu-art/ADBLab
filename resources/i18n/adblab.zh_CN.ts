@@ -9106,5 +9106,17 @@ Android 设备管理、应用操作与诊断工作台</translation>
             <source>确认后停止任务、保存数据并打开安装向导</source>
             <translation>确认后停止任务、保存数据并打开安装向导</translation>
         </message>
+        <message>
+            <source>ADB 客户端不可用，请在设置中重新选择客户端后启动投屏。</source>
+            <translation>ADB 客户端不可用，请在设置中重新选择客户端后启动投屏。</translation>
+        </message>
+        <message>
+            <source>无法创建录屏文件，请检查保存目录和写入权限。</source>
+            <translation>无法创建录屏文件，请检查保存目录和写入权限。</translation>
+        </message>
+        <message>
+            <source>无法提交录屏保存任务，请稍后点击停止录屏或重试保存。</source>
+            <translation>无法提交录屏保存任务，请稍后点击停止录屏或重试保存。</translation>
+        </message>
     </context>
 </TS>
