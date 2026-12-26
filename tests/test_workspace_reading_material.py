@@ -1,7 +1,7 @@
 """真实工作区验证主窗口配色同步不会覆盖阅读框材质；设备调用使用替身。"""
 
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QSize, Qt
+from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, QSize, Qt
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QFrame, QVBoxLayout, QWidget
@@ -11,7 +11,7 @@ from gui.styles import BaseStyles
 from tests.test_live_logcat_visual import _contrast
 from tests.test_main_window_layout import _FakeScreen, _FakeScreenAdapter, build_main_frame
 from tests.test_navigation_rendering import _expected_content_color
-from tests.ui_geometry_helpers import wait_for_stable_geometry, wait_until
+from tests.ui_geometry_helpers import activate_test_window, wait_for_stable_geometry, wait_until
 
 pytestmark = pytest.mark.ui
 
@@ -83,6 +83,11 @@ def test_workspace_palette_accent_and_mica_round_trip_preserve_transparent_log(
             for level in levels
         )
         page.output.setPlainText(original_text)
+        wait_until(qt_application, lambda: (
+            frame._page_transition.animation.state() == QAbstractAnimation.State.Stopped
+            and not frame._navigation_layout_timer.isActive()
+            and not frame._navigation_reflow_timer.isActive()
+        ))
         wait_for_stable_geometry(qt_application, (frame, page, page.output))
         assert page.output.isVisibleTo(frame)
         for mica in (False, True, False):
@@ -95,11 +100,12 @@ def test_workspace_palette_accent_and_mica_round_trip_preserve_transparent_log(
             content = _expected_content_color(frame)
             expected = _file_list_color(content, qt_application)
             assert expected == content
-            frame.activateWindow()
+            activate_test_window(frame)
             page.pkg_input.setFocus()
+            window = frame.windowHandle()
+            QTest.mouseMove(window, frame.titleBar.mapTo(frame, QPoint(8, 8)))
             for control in (page.output, page.output.viewport()):
-                qt_application.sendEvent(control, QEvent(QEvent.Type.Leave))
-                assert not control.underMouse()
+                wait_until(qt_application, lambda widget=control: not widget.underMouse())
             try:
                 wait_until(qt_application, lambda: _pixel(frame, page.output) == expected)
             except AssertionError as error:
@@ -111,8 +117,11 @@ def test_workspace_palette_accent_and_mica_round_trip_preserve_transparent_log(
                 page.highlighter.rehighlight()
                 for hovered in (False, True):
                     if hovered:
-                        QTest.mouseMove(page.output.viewport(), QPoint(30, 30))
-                        wait_until(qt_application, page.output.viewport().underMouse)
+                        viewport = page.output.viewport()
+                        point = viewport.mapTo(frame, QPoint(30, 30))
+                        assert frame.childAt(point) is viewport
+                        QTest.mouseMove(window, point)
+                        wait_until(qt_application, viewport.underMouse)
                     background = _pixel(frame, page.output)
                     for index, level in enumerate(levels):
                         block = page.output.document().findBlockByNumber(index)

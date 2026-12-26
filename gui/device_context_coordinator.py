@@ -109,8 +109,7 @@ def sync_device_metadata(
                 return bar.device_display_name(device)
 
             names = {device: projected_name(device) for device in devices}
-            for device, name in names.items():
-                records[device]["name"] = name
+            # 任务栏使用品牌和型号组合名；设备卡独立展示品牌，不能把组合名写成用户别名。
             if bar.set_device_labels(names):
                 # 电量等指标不改变显示名称，不应反复重建选择器和会话标签。
                 labels = bar.device_labels()

@@ -240,14 +240,17 @@ class AboutPanel(SettingCardGroup):
         self.installer_download_button = PushButton(tr("下载安装包"), self.installer_actions)
         self.installer_cancel_button = PushButton(tr("取消下载"), self.installer_actions)
         self.installer_install_button = PrimaryPushButton(tr("退出并安装"), self.installer_actions)
-        for button, signal in (
-            (self.installer_download_button, self.installerDownloadRequested),
-            (self.installer_cancel_button, self.installerCancelRequested),
-            (self.installer_install_button, self.installerInstallRequested),
+        for button, signal, tooltip in (
+            (self.installer_download_button, self.installerDownloadRequested,
+             tr("在后台下载并校验新版安装包")),
+            (self.installer_cancel_button, self.installerCancelRequested,
+             tr("停止本次下载，稍后可重新下载")),
+            (self.installer_install_button, self.installerInstallRequested,
+             tr("确认后停止任务、保存数据并打开安装向导")),
         ):
             self.installer_action_layout.addWidget(button)
             button.clicked.connect(signal)
-            configure_button(button, text=button.text(), tooltip=button.text())
+            configure_button(button, text=button.text(), tooltip=tooltip)
         self._support_presentation = _SupportCardPresentation(
             self.support_card, self.support_button, self.support_reveal,
         )

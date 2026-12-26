@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QLineEdit, QVBoxLayout, QWidget
 from gui.styles import BaseStyles
 from gui.styles.typography import typography_manager
 from tests.test_global_device_context import _ClosableSessionPage, frame  # noqa: F401
-from tests.ui_geometry_helpers import wait_until
+from tests.ui_geometry_helpers import activate_test_window, wait_until
 
 pytestmark = pytest.mark.ui
 
@@ -65,7 +65,7 @@ def test_folded_tools_keyboard_focus_finishes_reveal_and_returns_on_collapse(qt_
     layout.addWidget(tools)
     try:
         window.show()
-        window.activateWindow()
+        activate_test_window(window)
         qt_application.processEvents()
         tools.toggle_button.click()
         tools.reveal.animation.setCurrentTime(30)

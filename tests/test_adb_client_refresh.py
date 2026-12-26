@@ -17,6 +17,7 @@ from gui.pages.fluent_pages import SettingsPage
 from gui.widgets import adb_client_card as cards
 from services import adb_clients
 from services.adb_clients import ClientProbe
+from tests.ui_geometry_helpers import activate_test_window
 from utils.adb_resolver import AdbCandidate
 
 pytestmark = pytest.mark.ui
@@ -478,7 +479,7 @@ def test_reset_rechecks_runtime_once(monkeypatch, qt_application):
     values = dict(DEFAULTS, adb_client="C:/custom/adb.exe")
     settings = SimpleNamespace(
         get=values.get, set=lambda k, v: values.update({k: v}),
-        reset=lambda: (values.clear(), values.update(DEFAULTS)),
+        reset=lambda *, deferred: (values.clear(), values.update(DEFAULTS)),
     )
     monkeypatch.setattr(AppSettings, "instance", classmethod(lambda cls: settings))
     monkeypatch.setattr(cards.AdbClientSettingCard, "start_detection", lambda self: None)
@@ -528,6 +529,9 @@ def test_homebrew_rescan_probes_each_installed_source_and_removes_missing_rows(
     for name in ("ADB_PATH", "ANDROID_HOME", "ANDROID_SDK_ROOT"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(adb_resolver.sys, "platform", "darwin")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(adb_resolver, "_bundled_candidate", lambda: None)
     monkeypatch.setattr(adb_resolver.shutil, "which", lambda _name: None)
     locations = [
         ("homebrew_arm64", str(tmp_path / "arm/adb")),
@@ -726,8 +730,10 @@ def test_refresh_preserves_focus_and_moves_it_from_removed_row(monkeypatch, qt_a
     card.setExpand(True)
     card.set_candidates([AdbCandidate("PATH", "C:/adb.exe")])
     card.apply_probes([ClientProbe("PATH", "C:/adb.exe", True, True, "1.0.41")])
+    activate_test_window(card)
     card.choose_button().setFocus()
     qt_application.processEvents()
+    assert card.choose_button().hasFocus()
     card.set_candidates([AdbCandidate("PATH", "C:/adb.exe"), AdbCandidate("env", "C:/env.exe")])
     assert card.choose_button().hasFocus()
     card.client_button("PATH").setFocus()
@@ -765,11 +771,12 @@ def test_settings_destroyed_before_deferred_detection_never_starts_probe(
     monkeypatch.setattr(cards, "list_adb_candidates", lambda: [])
     starts = Mock()
     monkeypatch.setattr(
-        cards.QThreadPool, "globalInstance", lambda: SimpleNamespace(start=starts)
+        cards, "QThreadPool", SimpleNamespace(globalInstance=lambda: SimpleNamespace(start=starts)),
     )
     frame = Mock()
     frame._always_on_top = False
     page = SettingsPage(frame)
+    page.start_startup_detection()
     shiboken6.delete(page)
 
     QCoreApplication.sendPostedEvents(None, QEvent.Type.MetaCall)

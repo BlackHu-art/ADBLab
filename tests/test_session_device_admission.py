@@ -283,6 +283,15 @@ def test_logcat_recovery_replaces_stale_admission_hint(transition, qt_applicatio
         page.close()
 
 
+def _assert_logcat_stop_available(page):
+    """停止和开始共用一个按钮，失选后仍能停止原会话，但不可提交新采集。"""
+    assert page.stop_action.isEnabled()
+    assert not page.start_action.isEnabled()
+    assert page.start_btn.action() is page.capture_action
+    assert page.start_btn.isEnabled()
+    assert page.start_btn.accessibleName() == tr("停止采集")
+
+
 @pytest.mark.parametrize("active", [False, True])
 @pytest.mark.parametrize("transition", ["selection", "connection"])
 def test_logcat_device_sync_keeps_current_runtime_message(active, transition, qt_application):
@@ -298,7 +307,7 @@ def test_logcat_device_sync_keeps_current_runtime_message(active, transition, qt
         if active:
             change(False)
             assert page.status_bar.text() == message
-            assert page.stop_btn.isEnabled()
+            _assert_logcat_stop_available(page)
         else:
             change(False)
             message = tr("日志采集启动失败，请检查设备连接后重试")
@@ -348,7 +357,8 @@ def test_logcat_stop_remains_targeted_to_existing_task_when_unselected():
     try:
         page.set_device_selected(False)
         with patch.object(page._task_supervisor, "stop_async") as stop:
-            page._stop()
+            _assert_logcat_stop_available(page)
+            page.start_btn.click()
         stop.assert_called_once_with("existing-logcat-task")
     finally:
         page.worker = None
@@ -375,7 +385,10 @@ def test_unselected_running_session_retains_stop_and_rejects_late_query(page_typ
             page.package_edit.setText("com.example.keep")
             worker.package_ready.connect(page._on_current_package)
         page.set_device_selected(False)
-        assert page.stop_btn.isEnabled()
+        if is_logcat:
+            _assert_logcat_stop_available(page)
+        else:
+            assert page.stop_btn.isEnabled()
         page.set_device_selected(True)
         worker.package_ready.emit("com.example.stale")
         field = page.pkg_input if is_logcat else page.package_edit
@@ -384,11 +397,12 @@ def test_unselected_running_session_retains_stop_and_rejects_late_query(page_typ
         if is_logcat:
             page._on_pkg_worker_finished(worker)
             assert not page.btn_get_pkg.isEnabled()
+            _assert_logcat_stop_available(page)
         else:
             page._on_package_worker_finished(worker)
             page._set_running(False)
             assert not page.get_package_btn.isEnabled()
-        assert not page.start_btn.isEnabled()
+            assert not page.start_btn.isEnabled()
     finally:
         if is_logcat:
             page.worker = None

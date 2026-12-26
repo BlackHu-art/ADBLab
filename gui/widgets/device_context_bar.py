@@ -179,6 +179,21 @@ class _DeviceCheckList(ListWidget):
         super().mouseReleaseEvent(event)
 
     def keyPressEvent(self, event) -> None:
+        modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        if (modifiers == Qt.KeyboardModifier.NoModifier
+                and event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down)):
+            # 无选区列表在 macOS 不一定推进当前项。方向键只移动阅读焦点，不改变勾选。
+            step = 1 if event.key() == Qt.Key.Key_Down else -1
+            current = self.currentRow()
+            if current < 0 and step < 0:
+                current = self.count()
+            for index in range(current + step, self.count() if step > 0 else -1, step):
+                candidate = self.item(index)
+                if candidate is not None and candidate.flags() & Qt.ItemFlag.ItemIsEnabled:
+                    self.setCurrentItem(candidate)
+                    break
+            event.accept()
+            return
         item = self.currentItem()
         if (event.key() == Qt.Key.Key_Space and item is not None
                 and item.flags() & Qt.ItemFlag.ItemIsEnabled
@@ -265,6 +280,7 @@ class _DeviceRow(QWidget):
         layout.setContentsMargins(4, 0, 4, 0)
         layout.setSpacing(8)
         self.check_box = CheckBox(self)
+        self.check_box.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         apply_focus_indicator(self.check_box, keyboard_only=True)
         self.check_box.setFixedWidth(24)
         self.check_box.clicked.connect(self._check)
@@ -297,6 +313,7 @@ class _DeviceRow(QWidget):
         operation_layout = QHBoxLayout(self.operation_section)
         operation_layout.setContentsMargins(0, 0, 0, 0)
         self.operation_button = TransparentPushButton(self.operation_section)
+        self.operation_button.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
         apply_focus_indicator(self.operation_button, keyboard_only=True)
         self.operation_button.clicked.connect(lambda: owner._request_device_operation(self))
         operation_layout.addWidget(self.operation_button)
@@ -428,6 +445,10 @@ class DevicePicker(QWidget):
         close_layout.setContentsMargins(0, 0, 0, 0)
         self.close_button = TransparentPushButton(FluentIcon.CLOSE, "", self.close_section)
         for button in (self.select_all_button, self.clear_button, self.close_button):
+            # 完整按钮与工具栏等高，不能让原生布局内缩把关闭按钮推到可点击区域外。
+            button.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
+            # macOS 的默认 Tab 导航会跳过仅设 TabFocus 的操作，沿用任务按钮的键盘策略。
+            button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             apply_focus_indicator(button, keyboard_only=True)
         self.close_button.clicked.connect(self.close_session_requested)
         close_layout.addWidget(self.close_button)
@@ -1194,8 +1215,6 @@ class DeviceContextBar(QWidget):
         self._apply_fonts()
         self.set_context((), (), "empty")
         self.targets_button.installEventFilter(self)
-        if parent is not None:
-            parent.installEventFilter(self)
 
     def _apply_fonts(self, *_args) -> None:
         font = BaseStyles.font_for_role(FontRole.UI)
@@ -1718,10 +1737,14 @@ class DeviceContextBar(QWidget):
             return
         parent = self.parentWidget()
         host = parent if parent is not None else self.window() or self
-        height = host.height()
-        margins = self._outer_layout.contentsMargins()
-        header = self._surface.sizeHint().height() + margins.top() + margins.bottom()
-        self._picker.set_height_budget(max(8, int((height - header) * .45)))
+        height = host.contentsRect().height()
+        layout = host.layout()
+        if isinstance(layout, QVBoxLayout) and layout.indexOf(self) >= 0:
+            margins = layout.contentsMargins()
+            height -= margins.top() + margins.bottom() + max(0, layout.spacing())
+        # 展开区包含页头下方的间距。与收起态相比，总增高不得超过正文可用高度的 45%。
+        available = height - self.minimumSizeHint().height()
+        self._picker.set_height_budget(max(8, int(available * .45) - _DevicePickerReveal.GAP))
         target = self._picker.height() + _DevicePickerReveal.GAP
         if target == self._selector_target_height:
             return
@@ -1828,14 +1851,25 @@ class DeviceContextBar(QWidget):
         if self._connection_flyout is not None:
             self._connection_flyout.close()
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        # 设备栏会从主窗口移到工作区。仅高度变化时，只有当前宿主能可靠收到 resize。
+        parent = self.parentWidget()
+        if parent is not None:
+            parent.installEventFilter(self)
+
     def hideEvent(self, event) -> None:
+        parent = self.parentWidget()
+        if parent is not None:
+            parent.removeEventFilter(self)
         self.dismiss_popups()
         super().hideEvent(event)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        # 父布局此时可能还在逐项分配高度。在这里重新激活父布局会让旧一轮布局
+        # 最后把正文挤到 0。高度预算由宿主的 Resize 事件统一提交。
         self._sync_compact_mode()
-        self._sync_selector_height()
 
     def _sync_compact_mode(self) -> None:
         """设备入口使用自然宽度，窄屏优先压缩标题和设备名称，始终保持单行。"""

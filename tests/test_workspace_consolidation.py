@@ -4,12 +4,13 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QAbstractAnimation, QSize, Qt
 from PySide6.QtGui import QFont
 from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QFrame, QWidget
 from qfluentwidgets import HeaderCardWidget
 
+from gui.pages.device_hub import DeviceHubPage
 from gui.panels.app_panel import AppPanel
 from gui.panels.remote_panel import RemotePanel
 from gui.panels.side_panel_signals import SidePanelSignals
@@ -121,11 +122,6 @@ def test_category_alias_rejects_ambiguous_or_missing_targets(qt_application, ali
             },
             {"settings": "commands", "device": "commands", "connectivity": "commands"},
         ),
-        (
-            RemotePanel,
-            {"mirroring": ("屏幕镜像", "远程按键与手势")},
-            {"control": "mirroring"},
-        ),
     ),
 )
 def test_merged_panels_keep_every_card_and_responsive_control(
@@ -147,10 +143,8 @@ def test_merged_panels_keep_every_card_and_responsive_control(
         assert page is not None
         page_layout = page.layout()
         assert page_layout is not None
-        page_cards = (
-            tuple(page.findChildren(HeaderCardWidget))
-            if isinstance(panel, RemotePanel)
-            else tuple(page_layout.itemAt(index).widget() for index in range(page_layout.count()))
+        page_cards = tuple(
+            page_layout.itemAt(index).widget() for index in range(page_layout.count())
         )
         assert tuple(card.headerLabel.text() for card in page_cards) == titles
         assert all(page.isAncestorOf(card) for card in page_cards)
@@ -175,8 +169,52 @@ def test_merged_panels_keep_every_card_and_responsive_control(
         assert panel.text_screen_tools.isHidden()
         visual_roots.append(panel.text_screen_tools)
     assert all(sum(root.isAncestorOf(widget) for root in visual_roots) == 1 for widget in controls)
-    if isinstance(panel, RemotePanel):
-        assert panel._form_controller.parent() is root
+
+
+def test_mirror_settings_keep_controls_and_shortcuts_when_attached_to_devices(
+    qt_application, panel_factory,
+):
+    """投屏设置已合入设备页，按键工具条由当前镜像会话独立持有。"""
+    _owner, panel, root = panel_factory(RemotePanel)
+    hub = DeviceHubPage()
+    bindings = tuple(panel._responsive_rows)
+    controls = tuple(widget for binding in bindings for widget in binding.widgets())
+    parents = tuple(widget.parentWidget() for widget in controls)
+    assert controls
+    assert panel._form_controller.parent() is panel._dock_controller.parent() is root
+    toggle = panel.settings_toggle
+    assert toggle.text() == "Android 投屏设置"
+    panel.bind_mirror_shortcuts(root)
+    shortcuts = tuple(panel._mirror_shortcuts)
+    assert len(shortcuts) == 2
+    hub.set_mirror_controls(root, toggle)
+    panel.bind_mirror_shortcuts(hub)
+    try:
+        hub.resize(1000, 900)
+        hub.show()
+        assert toggle.isVisibleTo(hub.toolbar)
+        assert not panel.mirror_settings.isVisibleTo(hub)
+        for width in (1000, 480, 1000):
+            hub.resize(width, 900)
+            if not toggle.isChecked():
+                toggle.click()
+            wait_until(qt_application, lambda: (
+                panel.settings_reveal.animation.state() == QAbstractAnimation.State.Stopped
+            ))
+            wait_for_stable_geometry(qt_application, (hub, root, toggle, *controls))
+            assert panel.mirror_settings.isVisibleTo(hub)
+            assert panel.codec.isVisibleTo(hub)
+            assert panel.preset_selector.isVisibleTo(hub) != panel.preset.isVisibleTo(hub)
+            assert tuple(panel._responsive_rows) == bindings
+            assert tuple(widget for b in bindings for widget in b.widgets()) == controls
+            assert all(parent is widget.parentWidget() and root.isAncestorOf(widget)
+                       for widget, parent in zip(controls, parents))
+            assert tuple(panel._mirror_shortcuts) == shortcuts
+            assert all(shortcut.parent() is hub for shortcut in shortcuts)
+    finally:
+        panel._dock_controller.close()
+        hub.close()
+        hub.deleteLater()
 
 
 def test_merged_apps_batch_install_uses_selected_devices_without_package(

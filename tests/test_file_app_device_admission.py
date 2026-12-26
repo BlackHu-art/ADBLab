@@ -484,6 +484,11 @@ def test_app_manager_large_font_selection_keeps_rows_at_fit_boundary(
         max(control.minimumWidth(), control.minimumSizeHint().width())
         for control in page._top_controls
     )
+    # 单行时必须留出完整搜索框（包括清除和搜索按钮），不能只计算输入框最小宽度。
+    required_width += max(
+        0, page.search_input.sizeHint().width()
+        - max(page.search_input.minimumWidth(), page.search_input.minimumSizeHint().width()),
+    )
     required_width += page._top_layout.spacing() * (len(page._top_controls) - 1)
     margins = page._master_panel.layout().contentsMargins()
     page_margins = page._page_layout.contentsMargins()

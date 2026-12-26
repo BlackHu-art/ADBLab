@@ -51,6 +51,53 @@ def _flush_layout(bar, app):
     app.processEvents()
 
 
+def test_remounted_picker_preserves_body_when_only_workspace_height_changes(qt_application):
+    """设备栏先由窗口创建，再移入与正文共用的宿主。窄高变化不一定会让页头收到 resize。"""
+    painted_heights = []
+
+    class Surface(QWidget):
+        def paintEvent(self, event):
+            painted_heights.append(body.height())
+            super().paintEvent(event)
+
+    window = QWidget()
+    window.resize(730, 960)
+    parent_layout = QVBoxLayout(window)
+    parent_layout.setContentsMargins(20, 20, 20, 20)
+    bar = DeviceContextBar(window)
+    surface = Surface(window)
+    parent_layout.addWidget(surface)
+    layout = QVBoxLayout(surface)
+    layout.setContentsMargins(0, 7, 0, 11)
+    layout.setSpacing(8)
+    body = QWidget(surface)
+    layout.addWidget(bar)
+    layout.addWidget(body, 1)
+    bar.set_context([], [f"demo-{index}" for index in range(20)], "ready")
+    window.show()
+    try:
+        _flush_layout(bar, qt_application)
+        bar.open_picker()
+        _advance(bar, qt_application, 1)
+        full_height = bar._picker.height()
+        painted_heights.clear()
+        window.resize(730, 350)
+        _advance(bar, qt_application, 1)
+        surface.grab()
+        assert min(painted_heights) > 0
+        reveal = bar._selector_reveal
+        available = body.height() + reveal.height()
+        assert 0 < reveal.height() <= int(available * .45)
+        assert reveal.rect().contains(bar._picker.geometry())
+        assert bar._picker.scroll_area.verticalScrollBar().maximum() > 0
+        window.resize(730, 960)
+        _advance(bar, qt_application, 1)
+        assert bar._picker.height() == full_height
+    finally:
+        window.close()
+        window.deleteLater()
+
+
 @pytest.mark.parametrize("theme", ["Light", "Dark"])
 def test_expansion_reveals_stable_rows_and_moves_body_through_intermediate_positions(
     animated_selector, qt_application, theme,

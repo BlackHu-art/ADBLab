@@ -330,7 +330,10 @@ def test_overview_toolbar_fully_contains_disconnect_and_accepts_real_clicks(
     window.layout().insertWidget(1, hub)
     hub.set_device_context(["demo-a"], ["demo-a"], "ready")
     hub._apply_fonts()
-    qt_application.processEvents()
+    wait_for_stable_geometry(
+        qt_application,
+        (hub, hub.toolbar, hub.disconnect_button, hub.disconnect_button.parentWidget()),
+    )
     called = QSignalSpy(hub.disconnect_requested)
     button = hub.disconnect_button
     assert button.isVisible() and button.isEnabled()

@@ -4,6 +4,7 @@ import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QSignalSpy, QTest
 
+from gui.panels.app_panel import AppPanel
 from tests.test_monkey_alignment import monkey_page as monkey_page
 from tests.test_monkey_preparation import _success
 from tests.test_responsive_panels import _resize_feature_viewport
@@ -121,6 +122,33 @@ def test_mouse_package_query_keeps_viewport_and_focus_at_its_action(
     assert not cancel_button.isEnabled() and not cancel_button.isVisible()
     assert apps.start_monkey_btn.isEnabled()
     assert apps.monkey_events.isEnabled()
+
+
+def test_package_query_takes_mouse_focus_with_tab_only_button_defaults(
+    qt_application, monkey_page, monkeypatch,
+):
+    """模拟平台按钮仅参与键盘导航的默认值，鼠标查询和取消仍应在同一位置交接焦点。"""
+    create_button = AppPanel._b
+
+    def tab_only_button(*args, **kwargs):
+        button = create_button(*args, **kwargs)
+        button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        return button
+
+    monkeypatch.setattr(AppPanel, "_b", tab_only_button)
+    owner, apps, scroll, _content = monkey_page(900, 12)
+    get_button = apps.monkey_get_package_btn
+    cancel_button = apps.monkey_cancel_prepare_btn
+    window = get_button.window()
+    window.activateWindow()
+    wait_until(qt_application, lambda: qt_application.activeWindow() is window)
+    scroll.setFocus()
+    wait_until(qt_application, scroll.hasFocus)
+    for current, replacement in ((get_button, cancel_button), (cancel_button, get_button)):
+        QTest.mouseClick(current, Qt.MouseButton.LeftButton)
+        _settle(qt_application, owner, apps, scroll)
+        assert replacement.isVisible() and replacement.hasFocus()
+        assert_contained(replacement, scroll.viewport())
 
 
 def test_package_query_at_scroll_end_clamps_only_to_the_new_content_range(

@@ -32,6 +32,8 @@ class StrictIntComboBox(EditableComboBox):
     ) -> None:
         super().__init__(parent=parent)
         configure_combo_menu(self)
+        # 原生预设入口和编辑框共用完整焦点策略，避免部分平台的 Tab 链跳过下拉按钮。
+        self.dropButton.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         if minimum > maximum:
             raise ValueError("minimum 不能大于 maximum")
         preset_values = tuple(presets)

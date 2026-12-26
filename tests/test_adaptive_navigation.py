@@ -4,6 +4,7 @@ from PySide6.QtGui import QFont
 from PySide6.QtTest import QSignalSpy
 
 from gui.widgets.adaptive_navigation import AdaptiveNavigation
+from tests.ui_geometry_helpers import activate_test_window
 
 
 def test_navigation_commits_only_accepted_choices_and_emits_once(qt_application):
@@ -60,7 +61,7 @@ def test_navigation_preserves_focus_and_selection_across_modes(qt_application):
     navigation.set_current("second")
     navigation.resize(800, 80)
     navigation.show()
-    navigation.activateWindow()
+    activate_test_window(navigation)
     navigation.pivot.widget("test:second").setFocus()
     qt_application.processEvents()
     assert navigation.pivot.widget("test:second").hasFocus()

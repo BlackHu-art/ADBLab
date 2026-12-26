@@ -336,6 +336,12 @@ def test_collapse_only_shows_returned_focus_frame_for_escape(selector, qt_applic
     bar.open_picker()
     window.activateWindow()
     checkbox = bar._picker._rows["demo-a"].check_box
+    # 真实点击须等待系统已激活窗口且首行脱离裁剪，不能给尚未露出的控件派发鼠标事件。
+    wait_until(qt_application, lambda: (
+        window.isActiveWindow()
+        and bar._selector_animation.state() == QAbstractAnimation.State.Stopped
+    ))
+    assert checkbox.visibleRegion().contains(checkbox.rect().center())
     QTest.mouseClick(checkbox, Qt.MouseButton.LeftButton)
     assert checkbox.hasFocus()
     if escape:
@@ -526,12 +532,15 @@ def test_outer_scroll_reaches_last_device_and_escape_returns_focus(selector, qt_
     devices = [f"demo-{number}" for number in range(20)]
     bar.set_context([], devices, "ready")
     bar.open_picker()
+    window.activateWindow()
+    wait_until(qt_application, window.isActiveWindow)
     wait_for_stable_geometry(qt_application, (window, bar, bar._picker))
     picker = bar._picker
     assert picker.device_list.verticalScrollBar().maximum() == 0
     assert picker.scroll_area.verticalScrollBar().maximum() > 0
     picker.device_list.setCurrentRow(0)
-    picker.device_list.setFocus()
+    picker.device_list.setFocus(Qt.FocusReason.TabFocusReason)
+    assert picker.device_list.hasFocus()
     for _ in range(19):
         QTest.keyClick(picker.device_list, Qt.Key.Key_Down)
     assert picker.device_list.currentRow() == 19
@@ -545,6 +554,28 @@ def test_outer_scroll_reaches_last_device_and_escape_returns_focus(selector, qt_
     qt_application.processEvents()
     assert not bar.is_selector_expanded
     assert bar.targets_button.hasFocus()
+
+
+@pytest.mark.parametrize("modifier", [Qt.KeyboardModifier.NoModifier,
+                                      Qt.KeyboardModifier.KeypadModifier])
+def test_arrow_keys_skip_unavailable_rows_without_submitting_targets(
+    selector, qt_application, modifier,
+):
+    window, bar, _body = selector
+    bar.set_context(["demo-a"], ["demo-a", "demo-b", "demo-c"], "ready", unconfirmed=("demo-b",))
+    bar.open_picker()
+    window.activateWindow()
+    wait_until(qt_application, window.isActiveWindow)
+    listing = bar._picker.device_list
+    listing.setCurrentRow(0)
+    listing.setFocus(Qt.FocusReason.TabFocusReason)
+    submitted = QSignalSpy(bar.selection_requested)
+    for key, row in ((Qt.Key.Key_Down, 2), (Qt.Key.Key_Down, 2), (Qt.Key.Key_Up, 0)):
+        QTest.keyClick(listing, key, modifier)
+        assert listing.currentRow() == row
+    assert submitted.count() == 0
+    assert listing.item(0).checkState() == Qt.CheckState.Checked
+    assert listing.item(2).checkState() == Qt.CheckState.Unchecked
 
 
 def test_wheel_over_device_rows_scrolls_only_outer_area(selector, qt_application):

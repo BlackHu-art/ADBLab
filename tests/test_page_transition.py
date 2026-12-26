@@ -36,6 +36,14 @@ def test_routes_keep_final_geometry_through_shared_content_transition(
         assert 300 <= animation.duration() <= 350
         geometry = page.geometry()
         bar_geometry = frame._global_device_bar.geometry()
+        # 设置页顶部随内容淡入的是横幅渐变。取图案下方的阅读留白，才是裸露的共享材质。
+        point = frame.stackedWidget.mapTo(frame, QPoint(16, 2))
+        if key == "settingsPage":
+            banner = page.banner
+            sample_y = banner.height() - 16
+            assert banner.custom_image.isNull()
+            assert 0 < banner._builtin_height() < sample_y
+            point = banner.mapTo(frame, QPoint(16, sample_y))
         samples = []
         for time_ms in (0, 35, 90, animation.duration()):
             animation.setCurrentTime(time_ms)
@@ -43,9 +51,7 @@ def test_routes_keep_final_geometry_through_shared_content_transition(
             assert page.geometry() == geometry
             assert frame._global_device_bar.geometry() == bar_geometry
             image = frame.grab().toImage()
-            # 无设备卡片贴顶，顶部中点属于应淡入的正文；左侧 32px 阅读留白
-            # 才透出共享材质，16px 取样也避开内容壳左上圆角。
-            point = frame.stackedWidget.mapTo(frame, QPoint(16, 2))
+            assert frame.rect().contains(point)
             ratio = image.devicePixelRatio()
             samples.append(image.pixelColor(round(point.x() * ratio), round(point.y() * ratio)))
         assert samples == [samples[-1]] * len(samples), (key, samples)

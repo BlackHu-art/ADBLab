@@ -12,6 +12,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication
 
+from core.settings.schema import LOGCAT_LINE_OPTIONS
 from gui import window_effects
 from gui.dialogs.live_logcat import CurrentPackageWorker
 from gui.features.logcat import LiveLogcatPage
@@ -438,11 +439,43 @@ def test_live_logcat_fluent_action_icons_follow_theme():
         dialog.close()
 
 
-def _bounded_logcat_page(monkeypatch, *, maximum=100):
-    """用真实文档的小缓存复现淘汰，不启动设备 worker。"""
+@pytest.mark.parametrize("maximum", LOGCAT_LINE_OPTIONS)
+def test_live_logcat_settings_limit_applies_to_new_session_and_raw_eviction(
+    qt_application, isolated_app_settings, maximum,
+):
+    """逐档从真实设置启动，过滤后的第一条消息也须受原始记录总数限制。"""
+    isolated_app_settings.set("logcat_max_lines", maximum)
+    page = LiveLogcatPage(device_ip="demo-logcat-limit")
+    try:
+        assert page.MAX_BUFFER == page.entries.maxlen == maximum
+        assert page.output.document().maximumBlockCount() == page.cache_ring.maximum() == maximum
+        page.set_logcat_max_lines(6)
+        assert page.MAX_BUFFER == maximum
+        page.level_combo.setCurrentIndex(page.level_combo.findData("E"))
+        page._on_line("old error", "E", 1)
+        for index in range(maximum - 1):
+            page._on_line(f"info {index}", "I", 1)
+        page._flush_pending_lines()
+        assert page.output.toPlainText() == "old error"
+        page._on_line("newest", "I", 1)
+        page._flush_pending_lines()
+        assert page.output.toPlainText() == ""
+        assert page.cache_ring.value() == len(page.entries) == maximum
+        assert page.entries[0][0] == "info 0" and page.entries[-1][0] == "newest"
+        assert not page.export_btn.isEnabled()
+    finally:
+        page.close()
 
-    monkeypatch.setattr(LiveLogcatPage, "MAX_BUFFER", maximum)
+
+def _bounded_logcat_page(monkeypatch, *, maximum=100):
+    """仅为小样本增加测试档位，通过页面真实的调档入口同步队列、文档和进度环。"""
+    from gui.features.logcat import page as logcat_page
+
+    monkeypatch.setattr(logcat_page, "LOGCAT_LINE_OPTIONS", (*LOGCAT_LINE_OPTIONS, maximum))
     page = LiveLogcatPage(device_ip="demo-buffer-device")
+    page.set_logcat_max_lines(maximum)
+    assert page.entries.maxlen == page.output.document().maximumBlockCount() == maximum
+    assert page.cache_ring.maximum() == maximum
     page.resize(700, 430)
     page.show()
     QApplication.processEvents()
@@ -679,7 +712,7 @@ def test_live_logcat_reactivation_applies_eviction_without_matching_new_lines(
 
 
 def test_live_logcat_package_switch_discarded_pending_does_not_delete_new_output(
-    monkeypatch,
+    qt_application, monkeypatch,
 ):
     page = _bounded_logcat_page(monkeypatch, maximum=100)
     worker = Mock()

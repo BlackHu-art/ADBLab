@@ -232,9 +232,17 @@ def test_isolated_ui_state_releases_already_closed_windows(isolated_ui_state_pro
     isolated_ui_state_probe["assertions"].append(assert_after_isolation)
 
 
-def test_isolated_ui_state_reports_shutdown_failure_and_still_releases_windows(qt_application):
-    isolation = isolated_ui_state.__wrapped__(qt_application, {"cleanup": {}}, None)
+@pytest.fixture
+def nested_ui_state(qt_application, isolated_app_settings, tmp_path, monkeypatch):
+    """允许在测试内触发完整的清理阶段，并沿用当前用例的隔离设置与图片目录。"""
+    isolation = isolated_ui_state.__wrapped__(
+        qt_application, {"cleanup": {}}, isolated_app_settings, tmp_path, monkeypatch,
+    )
     next(isolation)
+    return isolation
+
+
+def test_isolated_ui_state_reports_shutdown_failure_and_still_releases_windows(nested_ui_state):
     failure = RuntimeError("shutdown failed while the Qt window is still alive")
 
     class FailingShutdownWindow(QWidget):
@@ -245,7 +253,7 @@ def test_isolated_ui_state_reports_shutdown_failure_and_still_releases_windows(q
     other_window = QWidget()
     try:
         with pytest.raises(ExceptionGroup, match="UI window cleanup failed") as captured:
-            next(isolation)
+            next(nested_ui_state)
         assert captured.value.exceptions == (failure,)
         assert not isValid(failed_window)
         assert not isValid(other_window)
@@ -255,17 +263,14 @@ def test_isolated_ui_state_reports_shutdown_failure_and_still_releases_windows(q
                 delete(window)
 
 
-def test_isolated_ui_state_accepts_window_deleted_by_its_shutdown(qt_application):
-    isolation = isolated_ui_state.__wrapped__(qt_application, {"cleanup": {}}, None)
-    next(isolation)
-
+def test_isolated_ui_state_accepts_window_deleted_by_its_shutdown(nested_ui_state):
     class SelfDeletingWindow(QWidget):
         def shutdown(self):
             delete(self)
 
     window = SelfDeletingWindow()
     with pytest.raises(StopIteration):
-        next(isolation)
+        next(nested_ui_state)
     assert not isValid(window)
 
 
@@ -282,11 +287,9 @@ class _ControlledCleanupThread(QThread):
         self.release.wait(10)
 
 
-def test_isolated_ui_state_prepares_owner_and_joins_active_child_before_deletion(qt_application):
+def test_isolated_ui_state_prepares_owner_and_joins_active_child_before_deletion(nested_ui_state):
     from tests.ui_lifecycle_helpers import cleanup_ui_windows
 
-    isolation = isolated_ui_state.__wrapped__(qt_application, {"cleanup": {}}, None)
-    next(isolation)
     entered, release = threading.Event(), threading.Event()
     prepared = []
 
@@ -302,7 +305,7 @@ def test_isolated_ui_state_prepares_owner_and_joins_active_child_before_deletion
     assert entered.wait(2)
     try:
         with pytest.raises(StopIteration):
-            next(isolation)
+            next(nested_ui_state)
         assert prepared == [True]
         assert not isValid(window)
         assert not isValid(worker)

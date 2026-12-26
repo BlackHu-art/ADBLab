@@ -134,8 +134,9 @@ def test_device_icon_reuses_source_and_tinted_icon(qt_application, monkeypatch, 
     other = icon.icon(color="#654321")
     assert other.cacheKey() != first.cacheKey()
     rendered = other.pixmap(64, 64).toImage()
-    assert rendered.width() == rendered.height() == 64
-    assert rendered.pixelColor(32, 32).name() == "#654321"
+    logical_size = rendered.deviceIndependentSize()
+    assert logical_size.width() == logical_size.height() == 64
+    assert rendered.pixelColor(rendered.rect().center()).name() == "#654321"
     assert reads.call_count == 1
     assert icon.icon(color="#123456").cacheKey() == first.cacheKey()
 

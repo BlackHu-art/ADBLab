@@ -288,13 +288,16 @@ class _DeviceCard(QWidget):
         )
         self.icon = IconWidget(DEVICE_ICON, self)
         self.icon.setFixedSize(32, 32)
+        self.number_label = _DeviceHeaderLabel(self)
+        self.number_label.hide()
         self.name_label = _DeviceHeaderLabel(self)
         self.brand_label = _DeviceHeaderLabel(self)
         self.brand_label.setAccessibleName(tr("品牌"))
-        self.brand_label.setTextColor(
-            QColor(BaseStyles.color_for("Light", "TEXT_SECONDARY")),
-            QColor(BaseStyles.color_for("Dark", "TEXT_SECONDARY")),
-        )
+        for label in (self.number_label, self.brand_label):
+            label.setTextColor(
+                QColor(BaseStyles.color_for("Light", "TEXT_SECONDARY")),
+                QColor(BaseStyles.color_for("Dark", "TEXT_SECONDARY")),
+            )
         connection = "usb.svg" if ios else {
             tr("无线"): "wifi-high.svg", tr("模拟器"): "desktop.svg",
         }.get(_connection_kind(device_id), "usb.svg")
@@ -312,7 +315,8 @@ class _DeviceCard(QWidget):
         identity_layout.setContentsMargins(0, 0, 0, 0)
         identity_layout.setSpacing(8)
         for widget in (
-            self.selection, self.icon, self.brand_label, self.brand_separator, self.name_label,
+            self.selection, self.icon, self.number_label, self.brand_label, self.brand_separator,
+            self.name_label,
         ):
             identity_layout.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
         identity_layout.addStretch(1)
@@ -408,7 +412,7 @@ class _DeviceCard(QWidget):
         self.details_button.setAccessibleName(tr("展开或收起此设备的详细信息"))
         self.details_button.toggled.connect(self._set_details_expanded)
         self.action_container = QWidget(self)
-        self._action_layout = FlowLayout(self.action_container, isTight=True)
+        self._action_layout = FlowLayout(self.action_container, isTight=not ios)
         self._action_layout.setContentsMargins(0, 0, 0, 0)
         self._action_layout.setHorizontalSpacing(8)
         self._action_layout.setVerticalSpacing(8)
@@ -427,9 +431,18 @@ class _DeviceCard(QWidget):
         self.remote_button.clicked.connect(
             lambda: self.mirror_requested.emit(self.device_id, self._mirror_action)
         )
-        self._action_layout.addWidget(self.stop_button)
-        self._action_layout.addWidget(self.remote_button)
         self._buttons = (self.files_button, self.apps_button, self.stop_button, self.remote_button)
+        # iOS 首帧到达后才允许同时查看窗口和停止。为附加按钮保留位置，避免挤动原入口。
+        if ios:
+            policy = self.stop_button.sizePolicy()
+            policy.setRetainSizeWhenHidden(True)
+            self.stop_button.setSizePolicy(policy)
+            self._row_actions = (self.remote_button, self.stop_button)
+            QWidget.setTabOrder(self.remote_button, self.stop_button)
+        else:
+            self._row_actions = (self.files_button, self.apps_button, self.remote_button)
+        for button in self._row_actions:
+            self._action_layout.addWidget(button)
         self.mirror_status = CaptionLabel(self)
         self.mirror_status.setTextFormat(Qt.TextFormat.PlainText)
         self.mirror_status.hide()
@@ -470,7 +483,6 @@ class _DeviceCard(QWidget):
         button.clicked.connect(
             lambda: self.action_requested.emit(section, feature, self.device_id)
         )
-        self._action_layout.addWidget(button)
         return button
 
     def set_snapshot(
@@ -547,33 +559,38 @@ class _DeviceCard(QWidget):
             QColor(BaseStyles.color_for("Light", status_color)),
             QColor(BaseStyles.color_for("Dark", status_color)),
         )
-        self.selection.setAccessibleName(tr("将 {name} 设为操作目标").format(name=name))
         blocker = QSignalBlocker(self.selection)
         self.selection.setChecked(selected)
         del blocker
         self.selection.setEnabled(selectable and not selection_locked)
         self.identifier_field.setVisible(not ios)
-        for button, action in (
-            (self.files_button, tr("管理文件")), (self.apps_button, tr("管理应用")),
-        ):
+        for button in (self.files_button, self.apps_button):
             button.setVisible(not ios)
             button.setEnabled(not ios and available and selected)
-            description = (
-                tr("为 {name} {action}；保留其他已选设备").format(name=name, action=action)
-                if selected
-                else tr("请先选中 {name}，再{action}").format(name=name, action=action)
-            )
-            button.setToolTip(description)
-            button.setAccessibleName(f"{name}：{action}")
         self._set_mirror_operation(operation, selected and self.selection.isEnabled())
         self._reflow()
         self.update()
 
     def _set_display_name(self, number: str) -> None:
-        name = self._device_name
-        display = f"{number} · {name}" if number else name
-        self.setAccessibleName(display)
-        self.name_label.setText(display)
+        # 同名编号是会话内的定位信息，独立显示才能在长型号省略后仍分辨设备。
+        self.number_label.setText(number)
+        suffix = number.rpartition(" ")[-1]
+        self.number_label.compact_text = f"#{suffix}" if suffix.isdecimal() else ""
+        self.number_label.setVisible(bool(number))
+        self.name_label.setText(self._device_name)
+        name = f"{number} · {self._device_name}" if number else self._device_name
+        self.setAccessibleName(name)
+        self.selection.setAccessibleName(tr("将 {name} 设为操作目标").format(name=name))
+        for button, action in (
+            (self.files_button, tr("管理文件")), (self.apps_button, tr("管理应用")),
+        ):
+            description = (
+                tr("为 {name} {action}；保留其他已选设备").format(name=name, action=action)
+                if self._selected
+                else tr("请先选中 {name}，再{action}").format(name=name, action=action)
+            )
+            button.setToolTip(description)
+            button.setAccessibleName(f"{name}：{action}")
 
     def update_number(self, number: str, operation: DeviceRowOperation | None) -> None:
         """其他设备更名引起同名编号变化时，仅同步标题及关联的辅助文案。"""
@@ -776,11 +793,13 @@ class _DeviceCard(QWidget):
         title_font = BaseStyles.font_for_role(FontRole.UI)
         title_font.setBold(True)
         self.name_label.setFont(title_font)
+        self.number_label.setFont(BaseStyles.font_for_role(FontRole.UI_SMALL))
         self.brand_label.setFont(BaseStyles.font_for_role(FontRole.UI_SMALL))
         self.mirror_status.setFont(BaseStyles.font_for_role(FontRole.UI_SMALL))
         self.status_label.setFont(BaseStyles.font_for_role(FontRole.UI_SMALL))
         self.battery_label.setFont(BaseStyles.font_for_role(FontRole.UI_SMALL))
-        for label in (self.name_label, self.brand_label, self.status_label, self.battery_label):
+        for label in (self.name_label, self.number_label, self.brand_label,
+                      self.status_label, self.battery_label):
             label.setFixedHeight(ceil(QFontMetricsF(label.font()).height()))
         for separator in (self.brand_separator, self.battery_separator):
             separator.setFont(BaseStyles.font_for_role(FontRole.UI_SMALL))
@@ -799,21 +818,35 @@ class _DeviceCard(QWidget):
             button.setMinimumHeight(
                 max(32, button.sizeHint().height(), button.fontMetrics().height() + 16)
             )
-        metrics = self.details_button.fontMetrics()
-        chrome = self.details_button.sizeHint().width() - metrics.horizontalAdvance(
-            self.details_button.text(),
+        # 以当前语言和字号为切换文案留出位置；首次失败、重试和停止都不能改变按钮落点。
+        for button, texts in (
+            (self.details_button, (tr("详细信息"), tr("收起详情"))),
+            (self.remote_button, (tr("启动投屏"), tr("停止投屏"), tr("重试"), tr("查看窗口"))),
+        ):
+            metrics = button.fontMetrics()
+            chrome = button.sizeHint().width() - metrics.horizontalAdvance(button.text())
+            button.setFixedWidth(chrome + max(metrics.horizontalAdvance(text) for text in texts))
+        statuses = (
+            tr("准备中"), tr("连接中"), tr("镜像中"), tr("录制中"), tr("正在停止…"),
+            tr("已停止"), tr("停止失败"), tr("失败"),
         )
-        self.details_button.setFixedWidth(chrome + max(
-            metrics.horizontalAdvance(tr("详细信息")), metrics.horizontalAdvance(tr("收起详情")),
-        ))
+        if self._ios:
+            statuses += (tr("暂不可用"), tr("等待画面"), tr("等待授权"))
+        metrics = QFontMetricsF(self.mirror_status.font())
+        self._mirror_status_width = ceil(max(metrics.horizontalAdvance(text) for text in statuses))
         self._reflow()
 
     def _reflow(self) -> None:
         available = max(1, self.width())
-        visible_actions = [button for button in self._buttons if not button.isHidden()]
-        action_width = (sum(button.sizeHint().width() for button in visible_actions)
-                        + (len(visible_actions) - 1) * self._action_layout.horizontalSpacing() + 2)
-        compact = available < self._detail_actions.sizeHint().width() + action_width + 14
+        action_width = (
+            sum(max(button.minimumWidth(), button.sizeHint().width())
+                for button in self._row_actions)
+            + (len(self._row_actions) - 1) * self._action_layout.horizontalSpacing() + 2
+        )
+        # 待启动时状态标签隐藏，布局的 sizeHint 不含它，按最长状态预判是否需要换行。
+        detail_width = (self.details_button.width() + self._detail_actions.spacing()
+                        + self._mirror_status_width)
+        compact = available < detail_width + action_width + self._footer_layout.spacing()
         self._footer_layout.setDirection(
             QBoxLayout.Direction.TopToBottom if compact else QBoxLayout.Direction.LeftToRight
         )
@@ -901,6 +934,14 @@ class _DeviceCard(QWidget):
         text_budget = max(
             0, available - identity_fixed - status_fixed - self._header_layout.spacing(),
         )
+        if not self.number_label.isHidden():
+            number = self.number_label
+            metrics = QFontMetricsF(number.font())
+            width = ceil(metrics.horizontalAdvance(number.text()))
+            if number.compact_text and text_budget < width + 8 + sum(natural):
+                width = ceil(metrics.horizontalAdvance(number.compact_text))
+            number.setFixedWidth(width)
+            text_budget = max(0, text_budget - width - 8)
         status_budget = min(sum(natural[2:]), max(text_budget // 2, text_budget - sum(natural[:2])))
         status_widths = natural[2:]
         if sum(status_widths) > status_budget:

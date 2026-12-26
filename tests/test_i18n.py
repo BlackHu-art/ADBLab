@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import os
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from string import Formatter
 
@@ -61,6 +62,39 @@ def test_application_catalog_translates_real_text_and_preserves_unknown_entries(
 
     assert i18n.tr("设置") == expected
     assert i18n.tr("未收录的测试词条") == "未收录的测试词条"
+
+
+@pytest.mark.parametrize("language,restore_error,conflict", [
+    ("zh_CN", "无法恢复 示例.zip（1/1）。文件为空或类型异常，请重新获取。",
+     "下载文件重名，请分别另存为。"),
+    ("zh_HK", "無法還原 示例.zip（1/1）。檔案為空或類型異常，請重新取得。",
+     "下載檔案重名，請分別另存新檔。"),
+    ("en_US", "Restore failed (1/1) for 示例.zip: The file is empty or has an unexpected type. "
+     "Download it again.", "Some files share a name. Save them separately with different names."),
+])
+def test_artifact_errors_are_localised_and_preserve_file_names(
+    installed_translators, tmp_path, language, restore_error, conflict,
+):
+    from gui.workers.app_manager import AppManagerWorker
+    from gui.workers.file_explorer import TransferWorker
+    from services.file_download import DownloadBatch
+
+    installed_translators(language)
+    archive = tmp_path / "示例.zip"
+    with zipfile.ZipFile(archive, "w") as stream:
+        stream.writestr("base.APK", b"")
+    worker = AppManagerWorker("fixture", "restore_apps", user_id=0)
+    feedback = []
+    worker.operation_feedback.connect(lambda level, text: feedback.append((level, text)))
+    worker._restore_apps([str(archive)])
+    assert feedback[0] == ("error", restore_error)
+
+    transfer = TransferWorker("fixture", ["pull", "/one", "one"], str(tmp_path))
+    transfer.download_batch = DownloadBatch(("one", "one"))
+    results = []
+    transfer.result_ready.connect(lambda *args: results.append(args))
+    transfer.run()
+    assert results == [(conflict, True, "")]
 
 
 @pytest.mark.parametrize("language,expected", [

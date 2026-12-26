@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QEnterEvent, QFont, QFontDatabase, QFontMetricsF, QPalette
+from PySide6.QtGui import QEnterEvent, QFont, QFontDatabase, QFontMetricsF, QKeySequence, QPalette
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QLineEdit, QWidget
 from qfluentwidgets import HyperlinkButton, InfoBar, InfoBarIcon, InfoBarPosition
@@ -142,7 +142,7 @@ def test_toast_font_changes_keep_selection_copy_and_horizontal_reading(
         QTest.keyClick(reader, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
         assert QApplication.clipboard().text() == selected
         assert window.rect().contains(notice.geometry())
-    QTest.keyClick(reader, Qt.Key.Key_End)
+    QTest.keySequence(reader, QKeySequence(QKeySequence.StandardKey.MoveToEndOfLine))
     qt_application.processEvents()
     assert reader.cursorPosition() == len(reader.text())
     assert reader.rect().contains(reader.cursorRect().center())
@@ -181,10 +181,20 @@ def test_long_toast_preserves_text_and_fits_window_after_resize(
     assert not notice.titleLabel.wordWrap()
     assert notice.content_edit.cursorPosition() == 0
     QTest.mouseClick(notice.content_edit, Qt.MouseButton.LeftButton)
-    QTest.keyClick(notice.content_edit, Qt.Key.Key_End)
+    # 让 Qt 提交当前平台的原生行尾快捷键，macOS 的物理 End 键不等同于移动到行尾。
+    QTest.keySequence(
+        notice.content_edit, QKeySequence(QKeySequence.StandardKey.MoveToEndOfLine),
+    )
     qt_application.processEvents()
     assert notice.content_edit.cursorPosition() == len(notice.content_edit.text())
     assert notice.content_edit.rect().contains(notice.content_edit.cursorRect().center())
+    QTest.keySequence(
+        notice.content_edit, QKeySequence(QKeySequence.StandardKey.MoveToStartOfLine),
+    )
+    qt_application.processEvents()
+    assert notice.content_edit.cursorPosition() == 0
+    assert notice.content_edit.rect().contains(notice.content_edit.cursorRect().center())
+    assert notice.content_edit.text() == content.replace("\n", " ")
     for control in (notice.titleLabel, notice.content_edit, notice.closeButton):
         assert notice.rect().contains(control.geometry())
         assert abs(control.geometry().center().y() - notice.height() // 2) <= 1

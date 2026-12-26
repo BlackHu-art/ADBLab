@@ -11,7 +11,7 @@ from PySide6.QtTest import QTest
 
 from gui.dialogs.live_logcat import LiveLogcatPage, LogcatBatch, LogcatWorker
 from tests.test_phase2_live_logcat_gate import FakeQtTaskSupervisor
-from tests.ui_geometry_helpers import wait_until
+from tests.ui_geometry_helpers import wait_for_stable_geometry, wait_until
 
 pytestmark = pytest.mark.ui
 
@@ -40,6 +40,120 @@ def _feed(page, count, *, prefix="record", level="I", width=225):
 
 def _finish(page, app):
     wait_until(app, lambda: not page._line_flush_timer.isActive())
+
+
+def test_embedded_logcat_first_paint_uses_final_filter_rows(page, qt_application):
+    """首次拿到宿主宽度就布局，不能让下一轮定时器把输入框和正文挪到另一行。"""
+    page.set_workspace_embedded(True)
+    widgets = (page._controls, page.pkg_input, page.keyword_input, page.actions, page.output)
+    for width in (420, 1080, 422):
+        page.resize(width, 640)
+        page.grab()
+        first = [widget.geometry() for widget in widgets]
+        wait_for_stable_geometry(qt_application, widgets)
+        assert [widget.geometry() for widget in widgets] == first
+        app_rect = page.pkg_input.geometry()
+        same_row = app_rect.top() <= page.keyword_input.geometry().center().y() <= app_rect.bottom()
+        assert same_row == (width == 1080)
+
+
+def test_large_query_coalesces_keystrokes_and_preserves_pending_order(
+    page, qt_application, monkeypatch,
+):
+    """快速改词只保留最后的结果，查找中的回车、缩容和新到记录都按原文定位。"""
+    page.set_logcat_max_lines(20000)
+    page.deactivate()
+    page._on_line("old S", "I")
+    _feed(page, 13000, width=0)
+    page._on_line("🔋 ß S", "I")
+    field = page.keyword_input
+    field.setText("record")
+    assert not page.export_action.isEnabled()
+    # 强制第一片结束后再换词，不能使用上一轮已统计的前缀。
+    with monkeypatch.context() as patch:
+        patch.setattr(page.search, "_SLICE_SECONDS", 0)
+        page.search._index_batch()
+    field.setText("s")
+    assert not page.search.next.isEnabled()
+    assert not page.output.extraSelections()
+    QTest.keyClick(field, Qt.Key.Key_Return)
+    page.set_logcat_max_lines(8000)
+    page._on_line("中文 S", "I")
+    assert page._stream_controller.visible_lines() == ("🔋 ß S", "中文 S")
+    wait_until(qt_application, lambda: page.search.counter.text() == "2/3")
+    assert page.export_action.isEnabled()
+    assert page._stream_controller.visible_lines() == ("🔋 ß S", "中文 S")
+    page.activate()
+    _finish(page, qt_application)
+    cursor = page.output.textCursor()
+    assert (cursor.blockNumber(), cursor.positionInBlock()) == (7998, 5)
+    assert [m.cursor.selectedText() for m in page.output.extraSelections()] == ["ß", "S", "S"]
+    page.search.previous.trigger()
+    assert page.output.textCursor().positionInBlock() == 3
+
+
+def test_large_query_drops_old_package_tail_between_slices(page, qt_application, monkeypatch):
+    """切应用时已绘制历史和新应用记录可命中，旧应用未绘制的整段必须撤回。"""
+    monkeypatch.setattr(LogcatWorker, "start", lambda _worker: None)
+    page.set_logcat_max_lines(20000)
+    page._start()
+    page._on_line("目标 previous", "I")
+    page._flush_pending_lines()
+    page.deactivate()
+    _feed(page, 13000, prefix="目标 old", width=0)
+    page.keyword_input.setText("目标")
+    with monkeypatch.context() as patch:
+        patch.setattr(page.search, "_SLICE_SECONDS", 0)
+        page.search._index_batch()
+        page.search._index_batch()
+    assert not page.search.next.isEnabled()
+    assert not page.export_action.isEnabled()
+    assert not page.output.extraSelections()
+    page._apply_package_filter("com.example.new")
+    page._on_line("目标 new", "I")
+    wait_until(qt_application, lambda: page.search.counter.text() == "1/2")
+    assert page._stream_controller.visible_lines() == ("目标 previous", "目标 new")
+    page.activate()
+    _finish(page, qt_application)
+    assert page.output.toPlainText().splitlines() == ["目标 previous", "目标 new"]
+    assert [m.cursor.selectedText() for m in page.output.extraSelections()] == ["目标", "目标"]
+
+
+def test_large_query_close_cancels_unfinished_work(page, qt_application):
+    page.set_logcat_max_lines(20000)
+    page.deactivate()
+    _feed(page, 13000, width=0)
+    page.keyword_input.setText("record")
+    assert page.search.indexing
+    page.close()
+    assert not page.search.indexing
+    qt_application.processEvents()
+
+
+def test_large_query_resets_on_filter_change_and_clear(page, qt_application):
+    """筛选重建时撤销旧搜索，保留仍在新范围内的第二次命中，清空后无晚到结果。"""
+    page.set_logcat_max_lines(20000)
+    page.deactivate()
+    page._on_line("目标", "I")
+    page._on_line("目标 目标", "W")
+    _feed(page, 13000, level="W", width=0)
+    page.keyword_input.setText("目标")
+    wait_until(qt_application, lambda: page.search.counter.text() == "1/3")
+    page.search.previous.trigger()
+    assert page.search.counter.text() == "3/3"
+    page.level_combo.setCurrentIndex(page.level_combo.findData("W"))
+    assert not page.export_action.isEnabled()
+    page._on_line("目标 2", "W")
+    page._on_line("目标 3", "I")
+    wait_until(qt_application, lambda: page.search.counter.text() == "2/3")
+    assert page._stream_controller.visible_lines() == ("目标 目标", "目标 2")
+    page.keyword_input.setText("record")
+    page._clear()
+    page._on_line("new record", "W")
+    page.activate()
+    _finish(page, qt_application)
+    assert page.search.counter.text() == "1/1"
+    assert page._stream_controller.visible_lines() == ("new record",)
 
 
 def test_keyword_navigates_occurrences_across_batches_and_resumes_follow(page, qt_application):
@@ -185,6 +299,36 @@ def test_logcat_search_counts_each_source_character_once(page):
     page.keyword_input.setText("ss")
     assert page.search.counter.text() == "1/1"
     assert page.output.textCursor().positionInBlock() == 3
+
+
+def test_expanded_casefold_yields_in_default_buffer_without_losing_navigation(
+    page, qt_application, monkeypatch,
+):
+    """普通短记录立即定位；折叠扩展密集时主动让出界面，回车按最终结果计数。"""
+    from gui.features.logcat import search
+
+    page._on_line("🔋 ﬃ ß S", "I")
+    page._on_line("İ Straße ﬃs ﬃ", "I")
+    page._on_line("ﬃ", "I")
+    page._flush_pending_lines()
+    ticks = iter(range(10))
+    with monkeypatch.context() as clock:
+        clock.setattr(search, "perf_counter", lambda: next(ticks))
+        page.keyword_input.setText("f")
+        assert page.search.indexing
+        assert not page.export_action.isEnabled()
+        QTest.keyClick(page.keyword_input, Qt.Key.Key_Return)
+    wait_until(qt_application, lambda: page.search.counter.text() == "2/4")
+    assert page.output.textCursor().blockNumber() == 1
+    assert [mark.cursor.selectedText() for mark in page.output.extraSelections()] == ["ﬃ"] * 4
+    assert not page.follow_action.isChecked()
+    assert len(page._stream_controller.visible_lines()) == 3
+    page.keyword_input.setText("ss")
+    wait_until(qt_application, lambda: page.search.counter.text() == "1/2")
+    assert page.output.textCursor().positionInBlock() == 5
+    assert [mark.cursor.selectedText() for mark in page.output.extraSelections()] == ["ß", "ß"]
+    QTest.keyClick(page.keyword_input, Qt.Key.Key_Escape)
+    assert page.follow_action.isChecked()
 
 
 def test_embedded_paragraph_does_not_shift_search_or_change_export(page):

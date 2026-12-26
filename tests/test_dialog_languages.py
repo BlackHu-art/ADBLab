@@ -51,12 +51,9 @@ def test_apk_choosers_translate_titles_and_filters_without_submitting_on_cancel(
     try:
         if operation == "parse_apk_info":
             assert ADBAppMixin.parse_apk_info(controller) is None
-            controller._emit_operation.assert_not_called()
         else:
             assert getattr(ADBAppInstallMixin, operation)(controller, ["demo-device"]) is None
-            controller._emit_operation.assert_called_once_with(
-                "batch_install" if multiple else "install", False, "APK selection canceled",
-            )
+        controller._emit_operation.assert_not_called()
         chooser.assert_called_once_with(
             owner, batch_title if multiple else single_title, "", file_filter,
         )

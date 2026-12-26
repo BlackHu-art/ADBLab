@@ -2,17 +2,19 @@
 
 import pytest
 from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEvent, QPoint, Qt
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QImage, QPainter, QRegion
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
-from qfluentwidgets import ComboBox, EditableComboBox, FluentWindow
+from qfluentwidgets import ComboBox, EditableComboBox
 from shiboken6 import isValid
 
 from gui.styles import BaseStyles
 from gui.styles.fluent import configure_fluent_control
 from gui.widgets.preset_spin_box import StrictIntComboBox
+from tests.test_navigation_rendering import _navigation_background_pixel
+from tests.test_navigation_rendering import controlled_mica_backend as controlled_mica_backend
 from tests.test_navigation_rendering import theme_probe_frame as theme_probe_frame
-from tests.ui_geometry_helpers import wait_until
+from tests.ui_geometry_helpers import activate_test_window, wait_until
 
 pytestmark = pytest.mark.ui
 
@@ -79,9 +81,14 @@ def _show_state(app, owner, field, state):
 
     field.setEnabled(True)
     owner.setFocus(Qt.FocusReason.OtherFocusReason)
-    QTest.mouseMove(owner, QPoint(owner.width() - 2, owner.height() - 2))
+    # 通过同一个原生窗口投递移动，确保先离开旧目标，再由 Qt 命中真实子控件。
+    window = owner.windowHandle()
+    QTest.mouseMove(window, QPoint(owner.width() - 2, owner.height() - 2))
+    wait_for_state(lambda: not field.underMouse())
     if state == "hover":
-        QTest.mouseMove(field, QPoint(field.width() // 2, field.height() // 2))
+        target = field.mapTo(owner, field.rect().center())
+        assert owner.childAt(target) is field
+        QTest.mouseMove(window, target)
         wait_for_state(field.underMouse)
     elif state == "focus":
         field.setFocus(Qt.FocusReason.TabFocusReason)
@@ -109,6 +116,7 @@ def test_project_dropdown_preserves_reference_background_in_each_state(
         layout.addWidget(field)
     owner.resize(340, 160)
     owner.show()
+    activate_test_window(owner)
     original = (configured.currentIndex(), configured.currentText(), configured.currentData())
     index_changed = QSignalSpy(configured.currentIndexChanged)
     text_changed = QSignalSpy(configured.currentTextChanged)
@@ -247,45 +255,51 @@ def test_dropdown_popup_releases_focus_before_menu_or_owner_destruction(
 
 @pytest.mark.parametrize("theme", ["Light", "Dark"])
 def test_settings_dropdown_inherits_shell_material_without_selection_changes(
-    qt_application, monkeypatch, theme_probe_frame, without_cocoa_glass, theme,
+    qt_application, monkeypatch, theme_probe_frame, controlled_mica_backend, theme,
 ):
-    """真实设置页的父层透色，切换 Mica 不重建下拉或提交配置值。"""
+    """真实设置下拉透出卡片底色，窗后材质只改变外框；切换不重建下拉或提交配置值。"""
     monkeypatch.setattr(
         "gui.widgets.adb_client_card.AdbClientSettingCard.start_detection", lambda _self: None,
     )
     frame = theme_probe_frame(theme, False)
 
-    def native_mica(window, enabled):
-        window._isMicaEnabled = enabled
-        window.setBackgroundColor(window._normalBackgroundColor())
-
-    # 仅替代系统 DWM 开关，仍走生产 MainFrame 的材质同步和实际页面。
-    monkeypatch.setattr(FluentWindow, "setMicaEffectEnabled", native_mica)
     frame._on_nav_requested("settings")
     wait_until(
         qt_application,
         lambda: frame._page_transition.animation.state() == QAbstractAnimation.State.Stopped,
     )
-    field = frame._settings_page.log_lines_card.combo_box
+    card = frame._settings_page.log_lines_card
+    field = card.combo_box
     frame._settings_page.ensureWidgetVisible(field)
     wait_until(qt_application, lambda: field.isVisibleTo(frame))
-    QTest.mouseMove(frame.titleBar, QPoint(5, 5))
+    QTest.mouseMove(frame.windowHandle(), frame.titleBar.mapTo(frame, QPoint(5, 5)))
     field.clearFocus()
+    wait_until(qt_application, lambda: not field.underMouse() and not field.hasFocus())
     original = (field.currentIndex(), field.currentText(), field.currentData())
     changed = QSignalSpy(field.currentIndexChanged)
     text_changed = QSignalSpy(field.currentTextChanged)
-    opaque = _pixel(frame, field, QPoint(field.width() // 2, 5))
+    sample = QPoint(field.width() // 2, 5)
+    opaque = _pixel(frame, field, sample)
 
     colors = []
     for backdrop in _BACKDROPS:
         frame.setMicaEffectEnabled(True)
         frame.backgroundColorAni.stop()
         frame.setBackgroundColor(backdrop)
-        colors.append(_pixel(frame, field, QPoint(field.width() // 2, 5)))
+        assert frame.isMicaEffectEnabled()
+        assert _navigation_background_pixel(frame) == backdrop
+        assert _pixel(frame, field, sample) == opaque
+        # 正文固定为主题底色。直接合成真实设置卡片，单独验证下拉仍能透出局部底板。
+        image = QImage(card.size(), QImage.Format.Format_RGB32)
+        image.fill(backdrop)
+        card.render(image, QPoint(), QRegion(), QWidget.RenderFlag.DrawChildren)
+        colors.append(image.pixelColor(field.mapTo(card, sample)))
     assert _distance(*colors) >= 4, (theme, colors)
     assert colors[0] != opaque
     frame.setMicaEffectEnabled(False)
     frame.backgroundColorAni.stop()
-    assert _distance(_pixel(frame, field, QPoint(field.width() // 2, 5)), opaque) <= 2
+    assert not frame.isMicaEffectEnabled()
+    assert _distance(_pixel(frame, field, sample), opaque) <= 2
+    assert card.combo_box is field
     assert (field.currentIndex(), field.currentText(), field.currentData()) == original
     assert changed.count() == text_changed.count() == 0

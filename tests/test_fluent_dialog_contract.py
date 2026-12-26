@@ -404,6 +404,7 @@ def test_file_operations_use_real_input_result_before_submitting(
     owner._can_operate = lambda: True
     owner._safe_name = lambda name: name == "new-name"
     owner.current_path = "/sdcard"
+    owner._directory_context = lambda: ("synthetic-device", owner.current_path, False, 1)
     owner._dpath = posixpath.join
     owner._root = lambda command: command
     owner._run_adb = Mock(return_value=None)

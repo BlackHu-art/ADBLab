@@ -1,10 +1,11 @@
 """验证 Intent 表单的请求快照、输入边界和内嵌交互。"""
 
 import pytest
-from PySide6.QtCore import QPoint, QRect
+from PySide6.QtCore import QAbstractAnimation, QPoint, QRect
 from PySide6.QtTest import QSignalSpy
 
 from tests.test_system_panel_categories import _build_system_panel
+from tests.ui_geometry_helpers import wait_until
 
 pytestmark = pytest.mark.ui
 
@@ -128,11 +129,20 @@ def test_advanced_fields_are_inline_and_collapsed_by_default(intent_panel, qt_ap
     qt_application.processEvents()
     form = panel.intent_controls
     assert not form.advanced.isVisibleTo(widget)
-    form.advanced_toggle.click()
+    toggle = form.advanced_toggle
+    toggle.click()
+    assert toggle.property("iconName") == "arrow-up.svg"
+    assert toggle.accessibleName() == toggle.text()
     qt_application.processEvents()
     assert form.advanced.isVisibleTo(widget)
     assert form.data_uri.window() is widget
-    form.advanced_toggle.click()
+    toggle.click()
+    assert toggle.property("iconName") == "arrow-down.svg"
+    assert toggle.accessibleName() == toggle.text()
+    assert not form.advanced.isEnabled()
+    wait_until(qt_application, lambda: (
+        form.advanced_reveal.animation.state() == QAbstractAnimation.State.Stopped
+    ))
     assert not form.advanced.isVisibleTo(widget)
 
 
@@ -148,6 +158,10 @@ def test_expanded_intent_controls_stay_inside_card(
     try:
         form = system.intent_controls
         form.advanced_toggle.click()
+        toggle = form.advanced_toggle
+        expanded_icon = toggle.icon().pixmap(24, 24).toImage()
+        panel._refresh_theme_icons((toggle,), panel._theme_icon_generation)
+        assert toggle.icon().pixmap(24, 24).toImage() == expanded_icon
         row = form.add_extra_row()
         row.key.setText("attempts")
         row.value_type.setCurrentIndex(2)

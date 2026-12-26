@@ -300,6 +300,24 @@ def test_integrated_app_views_reveal_material_and_preserve_selection(
     wait_until(qt_application, lambda: row_pixel(host, view, 0) == expected)
 
 
+@pytest.mark.parametrize("theme", ["Light", "Dark"])
+@pytest.mark.parametrize("view_name", ["tree", "icon_list"])
+def test_app_material_stops_alternating_background_at_last_item(
+    app_material_view, qt_application, theme, view_name,
+):
+    """模拟 macOS 样式在空白区续画条纹的默认行为，避免单点恰好落在透明行。"""
+    host, _page, view = app_material_view(theme, view_name)
+    host.setStyleSheet("QTreeView { paint-alternating-row-colors-for-empty-area: 1; }")
+    qt_application.processEvents()
+    assert row_pixel(host, view, 1) != host.backdrop
+    last = view.visualRect(view.model().index(view.model().rowCount() - 1, 1))
+    for offset in range(3):
+        point = QPoint(300, last.bottom() + 1 + last.height() // 2 + offset * last.height())
+        assert view.viewport().rect().contains(point)
+        assert not view.indexAt(point).isValid()
+        assert pixel(host, view.viewport(), point) == host.backdrop
+
+
 def test_request_dispose_stops_material_before_page_destruction(
     app_material_view, qt_application, monkeypatch,
 ):

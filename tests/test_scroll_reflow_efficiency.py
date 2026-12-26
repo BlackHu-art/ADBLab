@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
+from qfluentwidgets import PrimaryPushButton
 
 from gui.dialogs.performance_launcher_form import (
     _PerformanceActionCard,
@@ -36,7 +37,9 @@ def _show_component(qt_application, kind):
     else:
         progress = PerformanceProgress()
         progress.set_animation_enabled(False)
-        component = _PerformanceActionCard(progress, QPushButton("停止"), QPushButton("开始"))
+        component = _PerformanceActionCard(
+            progress, PrimaryPushButton("停止采集"), PrimaryPushButton("开始采集"),
+        )
     layout.addWidget(component)
     host.resize(1100, 260)
     host.show()
@@ -153,11 +156,18 @@ def test_performance_action_width_and_font_changes_still_measure_natural_height(
 ):
     host, component, _editor = _show_component(qt_application, "actions")
     try:
+        assert component._mode == 0
         calls = _observe_reflow(monkeypatch, component)
-        host.resize(420, host.height())
+        # 原生按钮在不同平台宽度不同。保留两个按钮并排所需的宽度，
+        # 但不给状态区留出完整一行，确保真实跨过换行断点。
+        stop, start = component._stop, component._start
+        actions_width = stop.sizeHint().width() + start.sizeHint().width()
+        host.resize(actions_width + component.layout().horizontalSpacing() + 160, host.height())
         wait_for_stable_geometry(qt_application, (host, component))
         assert calls
-        assert component._mode != 0
+        assert component._mode == 1
+        assert component._progress.geometry().bottom() < min(stop.y(), start.y())
+        assert stop.geometry().right() < start.x()
         assert component.height() == component.heightForWidth(component.width())
         calls.clear()
         font = QFont(component.font())

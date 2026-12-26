@@ -199,9 +199,14 @@ def test_remote_registry_keeps_single_device_stop_failure_active_and_retryable(
     try:
         assert registry.request_stop(failed.key, failed.revision)
         assert entered.wait(1)
-        retrying = registry.collect()[0]
-        assert retrying.state == "failed" and retrying.resource_owned
+        retrying, unaffected = registry.collect()
+        # 新请求已经接纳，旧错误不能继续隐藏任务卡的停止中按钮。
+        assert retrying.state == "stopping" and retrying.resource_owned
+        assert (retrying.key, retrying.revision) == (failed.key, failed.revision)
         assert retrying.busy and not retrying.stop_enabled
+        assert not registry.request_stop(retrying.key, retrying.revision)
+        assert unaffected.key == second.key and unaffected.resource_owned
+        assert unaffected.stop_enabled
     finally:
         release.set()
     wait_until(qt_application, lambda: not registry.collect()[0].resource_owned)

@@ -14,7 +14,7 @@ from gui.panels.side_panel import SidePanel
 from gui.styles import BaseStyles
 from gui.styles.fluent import apply_focus_indicator
 from gui.styles.theme import THEMES
-from tests.ui_geometry_helpers import wait_until
+from tests.ui_geometry_helpers import activate_test_window, wait_until
 
 
 def _relative_luminance(color: str) -> float:
@@ -161,6 +161,7 @@ def test_screenshot_controls_render_focus_indicators_in_dark_theme(qt_applicatio
     try:
         viewer.resize(1100, 700)
         viewer.show()
+        activate_test_window(viewer)
         qt_application.processEvents()
 
         focus_color = BaseStyles.color("BORDER_FOCUS")
@@ -176,13 +177,13 @@ def test_screenshot_controls_render_focus_indicators_in_dark_theme(qt_applicatio
             qt_application.processEvents()
             before = control.grab().toImage()
 
-            control.setFocus(Qt.OtherFocusReason)
+            control.setFocus(Qt.FocusReason.TabFocusReason)
             qt_application.processEvents()
             after = control.grab().toImage()
 
             assert control.hasFocus()
             assert after != before
-            assert after.pixelColor(0, control.height() // 2).name() == focus_color
+            assert after.pixelColor(0, after.height() // 2).name() == focus_color
     finally:
         viewer.close()
         BaseStyles.switch_theme(previous_theme)
@@ -224,10 +225,11 @@ def visible_remote_shortcuts(qt_application, monkeypatch):
     QVBoxLayout(window).addWidget(stack)
     stack.addWidget(view)
     other = QPushButton("Other page")
+    other.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
     stack.addWidget(other)
     window.resize(1000, 800)
     window.show()
-    window.activateWindow()
+    activate_test_window(window)
     row_action = view.device_cards[0].remote_button
     row_action.setFocus()
     wait_until(qt_application, row_action.hasFocus)

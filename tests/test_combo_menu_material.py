@@ -15,7 +15,7 @@ from shiboken6 import isValid
 from gui.styles import BaseStyles
 from gui.styles.combo_menu import configure_combo_menu
 from gui.widgets.preset_spin_box import StrictIntComboBox
-from tests.ui_geometry_helpers import wait_until
+from tests.ui_geometry_helpers import activate_test_window, wait_until
 
 pytestmark = pytest.mark.ui
 
@@ -54,10 +54,13 @@ def _field(kind, host):
 
 
 def _open(app, field):
+    # Cocoa 初次激活宿主的事件会关闭先弹出的菜单。等宿主获得焦点后再模拟打开。
+    activate_test_window(field.window())
     field._showComboMenu()
     menu = field.dropMenu
     wait_until(app, lambda: menu.isVisible())
     wait_until(app, lambda: menu.aniManager.ani.state() == QAbstractAnimation.State.Stopped)
+    assert isValid(menu) and menu.isVisible() and field.dropMenu is menu
     return menu
 
 

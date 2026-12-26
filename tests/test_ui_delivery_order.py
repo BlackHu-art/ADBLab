@@ -88,6 +88,8 @@ def test_device_metadata_updates_only_changed_card(qt_application, monkeypatch):
         frame._on_devices_updated(["device-a", "device-b"])
         first, second = frame._device_hub.device_cards
         previous_title = second.name_label.text()
+        previous_name = second.accessibleName()
+        assert second.number_label.text() and second.number_label.text() in previous_name
         first_calls, second_calls, contexts = [], [], []
         first_setter, second_setter = first.set_snapshot, second.set_snapshot
         monkeypatch.setattr(
@@ -106,7 +108,10 @@ def test_device_metadata_updates_only_changed_card(qt_application, monkeypatch):
         assert first_calls[0][0]["Battery Level"] == "71"
         assert second_calls == []
         assert contexts == []
-        assert previous_title != second.name_label.text()
+        assert first.name_label.text() == "New model"
+        assert previous_title == second.name_label.text()
+        assert not second.number_label.text()
+        assert previous_name != second.accessibleName()
         assert second.remote_button.accessibleName().endswith(second.name_label.text())
         assert "New model" in frame._global_device_bar.device_label("device-a")
         frame._on_device_info_updated("device-a", {"Model": "New model"})

@@ -1,7 +1,7 @@
 """设置、系统高级区和设备详情的原位展开边界，不要求不同功能内容等高。"""
 
 import pytest
-from PySide6.QtCore import QEvent, QObject, QPoint
+from PySide6.QtCore import QAbstractAnimation, QEvent, QObject, QPoint
 from PySide6.QtGui import QFont
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QLabel
@@ -142,8 +142,12 @@ def test_intent_advanced_toggle_keeps_leading_fields_and_draft_in_place(
     try:
         for expanded in (True, False, True, False):
             form.advanced_toggle.click()
-            QTest.qWait(40)
-            wait_until(qt_application, lambda: panel._responsive_coordinator.diagnostics.stable)
+            # 收起时立即停止交互，裁剪动画结束后才隐藏内容；横向布局可提前稳定。
+            assert form.advanced.isEnabled() is expanded
+            wait_until(qt_application, lambda: (
+                panel._responsive_coordinator.diagnostics.stable
+                and form.advanced_reveal.animation.state() == QAbstractAnimation.State.Stopped
+            ))
             assert form.advanced.isVisibleTo(card) is expanded
             assert form.data_uri.text() == "demo://stable/draft"
             assert form.flags.text() == "0x10000000"

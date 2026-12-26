@@ -38,23 +38,28 @@ class MaterialHost(QWidget):
         painter.fillRect(self.rect(), self.backdrop)
 
 
+def _control_fill(host, control, x):
+    """按控件逻辑坐标定位，读取与宿主合成后的实际像素。"""
+    point = control.mapTo(host, QPoint(x, control.height() // 2))
+    image = host.grab().toImage()
+    scale = image.devicePixelRatio()
+    return image.pixelColor(round(point.x() * scale), round(point.y() * scale))
+
+
 def samples(app, host, button):
     colors = []
     for value in ("#245884", "#99522f"):
         host.backdrop = QColor(value)
         host.update()
         app.processEvents()
-        point = button.mapTo(host, QPoint(button.width() - 25, button.height() // 2))
-        image = host.grab().toImage()
-        scale = image.devicePixelRatio()
-        colors.append(image.pixelColor(round(point.x() * scale), round(point.y() * scale)))
+        colors.append(_control_fill(host, button, button.width() - 25))
     return colors
 
 
 @pytest.mark.parametrize("control", [PushButton, LineEdit, SearchLineEdit])
 def test_light_neutral_control_fill_survives_theme_round_trip(qt_application, control):
     """只取控件留白，验证明暗切换后普通按钮和输入框的实际底色。"""
-    host = QWidget()
+    host = MaterialHost()
     widget = control(host)
     if control is PushButton:
         configure_button(widget, text="查看", tooltip="查看内容")
@@ -63,18 +68,21 @@ def test_light_neutral_control_fill_survives_theme_round_trip(qt_application, co
         configure_fluent_control(widget)
         token = "INPUT_BG"
     widget.setFixedSize(240, 44)
+    widget.move(12, 12)
+    host.setFixedSize(widget.width() + 24, widget.height() + 24)
     try:
         for theme in ("Light", "Dark", "Light"):
             BaseStyles.switch_theme(theme)
             refresh_fluent_widget_style(widget)
-            rendered = widget.grab().toImage()
-            x = round(18 * rendered.devicePixelRatio())
-            pixel = rendered.pixelColor(x, rendered.height() // 2)
+            # 深色 Fluent 底板为半透明白色。单独抓取控件会把前景误当成最终颜色。
+            host.backdrop = QColor(BaseStyles.color_for(theme, "WINDOW_BG"))
+            pixel = _control_fill(host, widget, 18)
             expected = QColor(BaseStyles.color_for("Light", token))
+            assert pixel.alpha() == 255
             if theme == "Light":
                 assert pixel == expected
             else:
-                assert pixel.lightness() < expected.lightness()
+                assert host.backdrop.lightness() < pixel.lightness() < expected.lightness()
     finally:
         host.close()
         host.deleteLater()

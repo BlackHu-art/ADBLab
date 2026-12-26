@@ -669,8 +669,13 @@ def test_main_window_settings_default_pattern_follows_home_banner_after_resize(
         frame.resize(width, height)
         settings.ui_size_card.combo_box.setCurrentText(str(font_size))
         assert settings.save_card.titleLabel.font().pointSizeF() == font_size
+        # 跨过导航断点时，动画开始前也会处于停止态。等宽度决策和最终布局提交后再取样。
         wait_until(qt_application, lambda: (
-            frame.navigationInterface.panel.expandAni.state() == QAbstractAnimation.State.Stopped
+            not frame._navigation_layout_timer.isActive()
+            and frame.navigationInterface.panel.expandAni.state()
+            == QAbstractAnimation.State.Stopped
+            and not frame._navigation_reflow_timer.isActive()
+            and not frame._workspace_constraint_refresh_timer.isActive()
         ))
         wait_for_stable_geometry(qt_application, (frame, settings, settings.viewport()))
         viewport = settings.viewport()

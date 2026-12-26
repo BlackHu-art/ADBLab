@@ -139,7 +139,7 @@ class _MainFrameSettings:
         self.writes = []
 
     def get(self, key, default=None):
-        return self.values.get(key, default)
+        return self.values.get(key, self.save_directory if key == "save_directory" else default)
 
     def set(self, key, value):
         self.values[key] = value
@@ -150,7 +150,8 @@ class _MainFrameSettings:
         self.values.update(values)
         self.writes.append(values)
 
-    def reset(self):
+    def reset(self, *, deferred=False):
+        assert deferred
         self.values = dict(DEFAULTS)
         self.writes.append({"reset": True})
 

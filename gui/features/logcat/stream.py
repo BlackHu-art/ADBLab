@@ -112,6 +112,8 @@ class LiveLogcatStream(QObject):
             self._frame._updating_output = False
         self._frame._unseen_lines = 0
         self._flush_pending_lines()
+        if self._render_paused:
+            self._update_content_actions()
 
     def _discard_pending_capture(self) -> None:
         """切换应用时丢弃旧采集批次的未显示记录，保留队首正在重绘的历史。"""
@@ -219,7 +221,7 @@ class LiveLogcatStream(QObject):
         search = self._frame.search
         search.refresh()
         self._frame.export_action.setEnabled(
-            has_visible_content and not self._export_in_progress
+            has_visible_content and not self._export_in_progress and not search.indexing
             and (not search.query or search.total > 0)
         )
         self._refresh_empty_hint()
@@ -676,15 +678,12 @@ class LiveLogcatStream(QObject):
 
     def visible_lines(self) -> tuple[str, ...]:
         """冻结导出范围，含待绘制记录。查找时每个命中行只保存一次。"""
-        keyword = self._frame.search.query
-        return tuple(entry[0] for entries in (
-            self._frame._rendered_visible_entries, self._frame._pending_visible_entries,
-        ) for entry in entries if not keyword or keyword in entry[0].casefold())
+        return self._frame.search.matching_lines()
 
     def _export(self):
         from core.settings_manager import AppSettings
 
-        if not self._can_export():
+        if not self._can_export() or self._frame.search.indexing:
             return
         # 文件选择期间仍会收到采集批次，先冻结匹配行，避免旧记录被挤出缓存。
         lines = self.visible_lines()
@@ -935,11 +934,11 @@ class LiveLogcatStream(QObject):
         if self._passes(level, text):
             self._frame._pending_visible_entries.append(entry)
             self._frame._pending_visible_lines.append(text)
-            search.append(text)
+            search.append(entry)
             if not search.query and len(self._frame._pending_visible_entries) == 1:
                 self._frame.export_action.setEnabled(not self._export_in_progress)
         # 首次命中或最后一处命中被淘汰时，导出状态无需等待下一批绘制。
-        if had_hits != bool(search.total):
+        if not search.indexing and had_hits != bool(search.total):
             self._frame.export_action.setEnabled(
                 bool(search.total) and not self._export_in_progress
             )

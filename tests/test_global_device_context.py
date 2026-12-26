@@ -1689,8 +1689,13 @@ def test_page_scrollbars_stay_close_to_content(frame, qt_application, monkeypatc
     window_width = 860 if route == "homePage" else 1048
     frame.resize(window_width, 500)
     qt_application.processEvents()
+    # 跨过展开断点时先由宽度定时器发起导航收起，再在动画结束后刷新内容。
+    # 只等动画处于 Stopped 会在它还没启动时就测到上一轮视口。
     wait_until(qt_application, lambda: (
-        frame.navigationInterface.panel.expandAni.state() == QAbstractAnimation.State.Stopped
+        not frame._navigation_layout_timer.isActive()
+        and frame.navigationInterface.panel.expandAni.state() == QAbstractAnimation.State.Stopped
+        and not frame._navigation_reflow_timer.isActive()
+        and not frame._workspace_constraint_refresh_timer.isActive()
     ))
     page = frame.stackedWidget.currentWidget()
     assert frame.navigationInterface.panel.currentItem() is frame.navigationInterface.widget(route)
@@ -1806,7 +1811,9 @@ def test_legacy_routes_resolve_without_duplicate_navigation(frame, section, old,
     assert host.current_feature == new
 
 
-def test_queued_window_theme_refresh_is_cancelled_with_window(frame, qt_application):
+def test_queued_window_theme_refresh_is_cancelled_with_window(
+    without_cocoa_glass, frame, qt_application,
+):
     callback = Mock()
     frame._refresh_window_chrome_theme = callback
     frame.show()

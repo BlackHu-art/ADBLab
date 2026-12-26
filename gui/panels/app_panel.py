@@ -8,6 +8,7 @@ from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QStackedLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
+    ComboBox,
     EditableComboBox,
     HeaderCardWidget,
     InfoBadge,
@@ -272,6 +273,8 @@ class AppPanel(BasePanel):
         self._monkey_prepare_stack = QStackedLayout(prepare_slot)
         self._monkey_prepare_stack.setContentsMargins(0, 0, 0, 0)
         for button in (self.monkey_get_package_btn, self.monkey_cancel_prepare_btn):
+            # macOS 原生按钮默认可能只接受 Tab，鼠标点击也要让替换按钮承接焦点。
+            button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self._monkey_prepare_stack.addWidget(button)
         self.monkey_target_header_binding = self._add_responsive_row(
             package_info_layout,
@@ -492,6 +495,8 @@ class AppPanel(BasePanel):
         for checkbox in (
             self.monkey_chk_crashes, self.monkey_chk_timeouts, self.monkey_chk_security,
         ):
+            # 窄屏换行时复选框与标题同列，不能让原生布局内缩推移整列左边界。
+            checkbox.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
             checkbox.setToolTip(self.monkey_exceptions_hint.text())
             checkbox.setAccessibleDescription(self.monkey_exceptions_hint.text())
         self._add_responsive_row(
@@ -667,9 +672,10 @@ class AppPanel(BasePanel):
     def refresh_responsive_metrics(self) -> bool:
         """字段标签共用文字列宽，字体改变后仍让上下行输入起点保持一致。"""
         labels = getattr(self, "_monkey_inline_labels", ())
-        label_width = max(
+        # 输入至少占 96 像素。标签保留 64 像素后，最窄 160 像素视口统一改为上下排列。
+        label_width = max(64, max(
             (label.fontMetrics().horizontalAdvance(label.text()) for label in labels), default=0,
-        )
+        ))
         changed = False
         for label in labels:
             if label.minimumWidth() != label_width:
@@ -680,12 +686,16 @@ class AppPanel(BasePanel):
 
     @staticmethod
     def _refresh_responsive_widget_minimum(widget: QWidget) -> None:
-        """Monkey 数值框按合法上限留足文本区，避免原生通用输入框的默认宽度挤压标签。"""
+        """Monkey 参数框统一保留最小操作宽度，并为最长合法值或选项留足空间。"""
         maximum_text = widget.property(RESPONSIVE_MINIMUM_TEXT_PROPERTY)
         if isinstance(widget, EditableComboBox) and maximum_text:
             # 44 像素与基类的可编辑下拉框留白一致；字体改变时重新计算，不随输入值跳变。
             text_width = widget.fontMetrics().horizontalAdvance(str(maximum_text))
             widget.setMinimumWidth(max(96, text_width + 44))
+            return
+        if isinstance(widget, ComboBox) and widget.property(RESPONSIVE_SIZE_HINT_MINIMUM_PROPERTY):
+            texts = [widget.itemText(index) for index in range(widget.count())]
+            widget.setMinimumWidth(max(96, BasePanel._combo_closed_minimum_width(widget, texts)))
             return
         BasePanel._refresh_responsive_widget_minimum(widget)
 
@@ -1319,6 +1329,13 @@ class AppPanel(BasePanel):
         self._monkey_stopping = True
         self._update_action_states()
         self.signals.kill_monkey_batch_requested.emit(list(targets), batch_id)
+
+    def on_monkey_stop_submission_rejected(self, batch_id: str) -> None:
+        """仅撤销当前批次被拒的停止点击，实际目标仍由逐台完成信号释放。"""
+        if not batch_id or self._monkey_closed or batch_id != self._monkey_batch_id:
+            return
+        self._monkey_stopping = False
+        self._update_action_states()
 
     def _set_monkey_running(self, running: bool):
         self._monkey_running = running

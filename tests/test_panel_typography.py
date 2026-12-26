@@ -12,7 +12,7 @@ from gui.panels.side_panel import SidePanel
 from gui.styles import BaseStyles, FontRole
 from gui.widgets.action_result_view import ActionResultView
 from gui.widgets.responsive_controller import ReflowReason
-from tests.ui_geometry_helpers import wait_until
+from tests.ui_geometry_helpers import assert_contained, wait_for_stable_geometry, wait_until
 
 
 def _effective_size(font: QFont) -> int:
@@ -195,6 +195,7 @@ def test_all_main_panel_group_titles_keep_clearance_across_font_sizes(
     qt_application.processEvents()
     first_offsets = {}
     device_control_heights = {}
+    apps_scroll = panel._tab_scroll_areas[0]
     try:
         for font_size in (12, 22, 8):
             current_size["value"] = font_size
@@ -232,6 +233,24 @@ def test_all_main_panel_group_titles_keep_clearance_across_font_sizes(
         assert first_offsets[8] <= first_offsets[12]
         assert device_control_heights[22] > device_control_heights[12]
         assert device_control_heights[8] <= device_control_heights[12]
+
+        # 隐藏时更新字号，再次显示必须容得下字形；缩小后不能沿用大字号的高度。
+        section = panel._apps_tab.monkey_section
+        label = section.headerLabel
+        heights = []
+        apps_scroll.resize(640, 900)
+        for font_size in (22, 8):
+            apps_scroll.hide()
+            current_size["value"] = font_size
+            panel._on_fonts_changed(None)
+            apps_scroll.show()
+            wait_until(qt_application, lambda: panel._responsive_coordinator.diagnostics.stable)
+            wait_for_stable_geometry(qt_application, (section, section.headerView, label))
+            assert label.height() >= label.fontMetrics().height()
+            assert_contained(label, section.headerView)
+            heights.append(section.headerView.height())
+        assert heights[1] < heights[0]
     finally:
+        apps_scroll.close()
         device_widget.close()
         panel.close()

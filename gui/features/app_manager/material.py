@@ -119,6 +119,8 @@ class AppManagerMaterial(QObject):
             styles.append(
                 f"{selector} {{ background-color: {background}; "
                 f"alternate-background-color: {alternate}; "
+                # macOS 默认会在末项之后继续画交替色，只让真实数据行保留条纹。
+                "paint-alternating-row-colors-for-empty-area: 0; "
                 f"color: {BaseStyles.color_for(theme, 'TEXT_PRIMARY')}; "
                 "border: none; border-radius: 0px; } "
                 "QHeaderView { background-color: transparent; } "

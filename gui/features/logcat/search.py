@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import weakref
 from collections import deque
-from collections.abc import Iterable
-from itertools import chain
+from collections.abc import Sequence
+from itertools import chain, compress
+from time import perf_counter
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Slot
@@ -18,6 +19,8 @@ from gui.styles import BaseStyles, FontRole
 
 if TYPE_CHECKING:
     from .page import LiveLogcatPage
+
+_Entry = tuple[str, str, int]
 
 
 class _MatchSelection(QTextEdit.ExtraSelection):
@@ -58,8 +61,34 @@ def _spans(text: str, keyword: str):
         start = folded.find(keyword, end)
 
 
+def _count_expanded_matches(text: str, folded: str, keyword: str) -> int:
+    """与高亮一样跳至原字符末尾，但计数无须为整行创建 UTF-16 坐标表。"""
+    expansion = len(folded) - len(text)
+    count = position = 0
+    start = folded.find(keyword)
+    for char in text:
+        width = len(char.casefold())
+        position += width
+        expansion -= width - 1
+        end = start + len(keyword)
+        if not expansion:
+            # 最后一次扩展之后折叠串与原文一一对应，可直接统计本次命中后的剩余部分。
+            return count + 1 + folded.count(keyword, max(position, end))
+        if position >= end:
+            count += 1
+            start = folded.find(keyword, position)
+            if start < 0:
+                break
+    return count
+
+
 class LogcatSearch(QObject):
     """查找范围与当前等级、进程一致，包括已接收但尚未绘制的批次。"""
+
+    # 常规短日志即时查找。长行和折叠扩展按耗时让出界面，更大缓存合并快速输入。
+    _IMMEDIATE_ROWS = 12000
+    _IMMEDIATE_SECONDS = 0.008
+    _SLICE_SECONDS = 0.003
 
     def __init__(self, page: LiveLogcatPage):
         super().__init__(page)
@@ -67,6 +96,12 @@ class LogcatSearch(QObject):
         self.query = ""
         self.total = self.current = 0
         self._counts: deque[int] = deque()
+        self._remaining: deque[_Entry] | None = None
+        self._keep: tuple[_Entry, int] | None = None
+        self._steps = 0
+        self._index_timer = QTimer(self)
+        self._index_timer.setSingleShot(True)
+        self._index_timer.timeout.connect(self._index_batch)
         self._row = self._occurrence = 0
         self._locate = False
         self._resume_horizontal: int | None = None
@@ -128,52 +163,128 @@ class LogcatSearch(QObject):
             self._page.follow_action.setChecked(True)
             self._page._stream_controller._toggle_follow()
 
-    def reindex(self, *, filtered: Iterable[tuple[str, str, int]] | None = None) -> None:
+    @property
+    def indexing(self) -> bool:
+        return self._remaining is not None
+
+    def stop(self) -> None:
+        """切词和关闭时撤销同一计时器，旧批次不持有页面、记录或待执行的回调。"""
+        self._index_timer.stop()
+        self._paint_timer.stop()
+        self._remaining = None
+        self._keep = None
+        self._steps = 0
+
+    def reindex(self, *, filtered: Sequence[_Entry] | None = None) -> None:
         """改查找词时定位第一处。改等级或进程时保留命中身份，让正文恢复用户的阅读位置。"""
         page = self._page
         rendered, pending = page._rendered_visible_entries, page._pending_visible_entries
-        previous = None
-        occurrence = self._occurrence
+        keep = self._keep
+        steps = self._steps
         if filtered is None:
-            filtered = chain(rendered, pending)
             self._locate = bool(self.query)
-        elif self.current:
-            if self._row < len(rendered):
-                previous = rendered[self._row]
-            else:
-                previous = pending[self._row - len(rendered)]
+            keep, steps = None, 0
+        elif keep is None and self.current:
+            previous = (rendered[self._row] if self._row < len(rendered)
+                        else pending[self._row - len(rendered)])
+            keep = (previous, self._occurrence)
+        self.stop()
         self._counts.clear()
         self.total = self.current = 0
         self._painted = None
+        page.output.setExtraSelections([])
         if not self.query:
-            page.output.setExtraSelections([])
             return
-        for row, entry in enumerate(filtered):
-            self.append(entry[0])
-            if entry is previous:
-                self.current = self.total - self._counts[-1] + occurrence + 1
-                self._row, self._occurrence = row, occurrence
+        self._keep, self._steps = keep, steps
+        size = len(filtered) if filtered is not None else len(rendered) + len(pending)
+        entries = filtered if filtered is not None else chain(rendered, pending)
+        if size > self._IMMEDIATE_ROWS:
+            # 只保留记录引用。绘制时两队列之间的移动不会影响查找顺序。
+            self._remaining = deque(entries)
+            self._index_timer.start(35)
+            return
+        deadline = perf_counter() + self._IMMEDIATE_SECONDS
+        iterator = iter(entries)
+        for entry in iterator:
+            costly = self._count_entry(entry)
+            if costly and len(self._counts) < size and perf_counter() >= deadline:
+                # 不再额外等待输入合并窗口，保留前缀并冻结余下记录，防止下一批追加改变顺序。
+                self._remaining = deque(iterator)
+                self._index_timer.start(0)
+                return
+        self._finish_index()
 
-    def append(self, text: str):
-        """同步登记可见记录，不为每次命中保留光标或复制日志。"""
+    @Slot()
+    def _index_batch(self) -> None:
+        remaining = self._remaining
+        if remaining is None or self._page._closing:
+            return
+        deadline = perf_counter() + self._SLICE_SECONDS
+        while remaining:
+            self._count_entry(remaining.popleft())
+            if perf_counter() >= deadline and remaining:
+                self._index_timer.start(0)
+                return
+        self._remaining = None
+        self._finish_index()
+        self._page._stream_controller._update_content_actions()
+
+    def _finish_index(self) -> None:
+        self._keep = None
+        if self._steps and self.total:
+            self._select((self.current - 1 + self._steps) % self.total + 1)
+        self._steps = 0
+
+    def append(self, entry: _Entry) -> None:
+        """已统计的前缀和待统计的后缀始终拼成当前可见记录，新增记录只进队尾。"""
         if not self.query:
             return
-        folded = text.casefold()
-        if len(folded) == len(text):
-            count = folded.count(self.query)
+        if self._remaining is not None:
+            self._remaining.append(entry)
         else:
-            count = sum(1 for _ in _spans(text, self.query))
+            self._count_entry(entry)
+
+    def _count_entry(self, entry: _Entry) -> bool:
+        """追加单行命中数，返回本行是否需要核对同步查找的耗时预算。"""
+        text = entry[0]
+        folded = text.casefold()
+        expanded = len(folded) != len(text)
+        count = folded.count(self.query)
+        if expanded and count > 1:
+            count = _count_expanded_matches(text, folded, self.query)
         if count and not self.total:
             self.current = 1
             self._row = len(self._counts)
             self._occurrence = 0
         self._counts.append(count)
         self.total += count
+        if self._keep is not None and self._keep[0] is entry:
+            self._row, self._occurrence = len(self._counts) - 1, self._keep[1]
+            self.current = self.total - count + self._occurrence + 1
+            self._keep = None
+        return expanded or len(text) > 256
+
+    def matching_lines(self) -> tuple[str, ...]:
+        """导出复用已完成的逐行计数。分批期间主动读取仍返回当前查找词的完整快照。"""
+        page = self._page
+        entries = chain(page._rendered_visible_entries, page._pending_visible_entries)
+        if not self.query:
+            return tuple(entry[0] for entry in entries)
+        if self.indexing:
+            return tuple(entry[0] for entry in entries if self.query in entry[0].casefold())
+        if not self.total:
+            return ()
+        return tuple(entry[0] for entry in compress(entries, self._counts))
 
     def discard_tail(self, rows: int) -> None:
         """切换应用只撤回队尾待绘制记录，保留此前的命中及用户阅读位置。"""
         if not self.query:
             return
+        if self._remaining is not None:
+            pending = min(rows, len(self._remaining))
+            for _ in range(pending):
+                self._remaining.pop()
+            rows -= pending
         for _ in range(rows):
             self.total -= self._counts.pop()
         if self.current > self.total:
@@ -185,6 +296,9 @@ class LogcatSearch(QObject):
     def evict(self):
         """与逻辑可见队列同步淘汰，优先维持原命中，不随日志滚动切换目标。"""
         if not self.query:
+            return
+        if not self._counts and self._remaining is not None:
+            self._remaining.popleft()
             return
         removed = self._counts.popleft()
         self.total -= removed
@@ -207,15 +321,19 @@ class LogcatSearch(QObject):
 
     @Slot()
     def find_previous(self):
-        if self.total:
-            self._select(self.current - 1 or self.total)
-            self._locate = True
-            self.refresh()
+        self._move(-1)
 
     @Slot()
     def find_next(self):
-        if self.total:
-            self._select(self.current % self.total + 1)
+        self._move(1)
+
+    def _move(self, step: int) -> None:
+        if self.indexing:
+            # 完成前的 Enter/F3 仍按最终命中顺序处理，不跳到临时结果。
+            self._steps += step
+            self._locate = True
+        elif self.total:
+            self._select((self.current - 1 + step) % self.total + 1)
             self._locate = True
             self.refresh()
 
@@ -223,6 +341,7 @@ class LogcatSearch(QObject):
         """用户接管阅读位置，仅恢复跟随时还原被查找临时改变的横向位置。"""
         horizontal = self._resume_horizontal
         self._locate = False
+        self._steps = 0
         self._resume_horizontal = None
         if follow and horizontal is not None:
             self._page.output.horizontalScrollBar().setValue(horizontal)
@@ -231,13 +350,15 @@ class LogcatSearch(QObject):
         """按绘制批次同步计数，目标尚未绘制时等待后续批次。"""
         page = self._page
         text = f"{self.current}/{self.total}" if self.query else ""
+        if self.indexing:
+            text = "…"
         if text != self.counter.text():
             self.counter.setText(text)
             self.counter.setVisible(bool(text))
-            self.previous.setEnabled(bool(self.total))
-            self.next.setEnabled(bool(self.total))
+            self.previous.setEnabled(not self.indexing and bool(self.total))
+            self.next.setEnabled(not self.indexing and bool(self.total))
             self._update_margins()
-        if not self.query or page._closing:
+        if not self.query or self.indexing or page._closing:
             return
         if self._locate and self.current and self._row < len(page._rendered_visible_entries):
             self._locate = False
@@ -293,13 +414,14 @@ class LogcatSearch(QObject):
 
     @Slot()
     def _schedule_highlight(self):
-        if self.query and not self._paint_timer.isActive():
+        if (self.query and not self.indexing and not self._page._closing
+                and not self._paint_timer.isActive()):
             self._paint_timer.start(0)
 
     @Slot()
     def _highlight(self):
         page = self._page
-        if not self.query or page._closing:
+        if not self.query or self.indexing or page._closing:
             return
         output = page.output
         block = output.firstVisibleBlock()

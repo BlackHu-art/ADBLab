@@ -138,6 +138,9 @@ class LiveLogcatForm:
         # 控制器由页面持有，反向使用弱引用，避免 Qt 包装对象进入 Python 引用环。
         self._frame_ref = weakref.ref(frame)
         self._reading_icon_signatures: dict[Action, tuple[str, bool, int | None]] = {}
+        self._inline_search: bool | None = None
+        self._full_package_width = 0
+        self._full_command_width = 0
 
     @property
     def _frame(self):
@@ -257,8 +260,12 @@ class LiveLogcatForm:
             self._frame.pkg_input,
             self._frame.btn_get_pkg,
         )
+        for column, control in enumerate(self._frame._filter_controls):
+            filters.addWidget(control, 0, column)
+        filters.setColumnStretch(3, 1)
+        self._frame.pkg_input.setMinimumWidth(80)
+        self._frame.pkg_input.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         controls_layout.addLayout(filters)
-        self._reflow_filters()
 
         self._frame.actions = QWidget(self._frame)
         btn_row = QHBoxLayout(self._frame.actions)
@@ -395,6 +402,12 @@ class LiveLogcatForm:
         if self._frame._reflowing_filters:
             return
         self._frame._reflowing_filters = True
+        try:
+            self._layout_filters()
+        finally:
+            self._frame._reflowing_filters = False
+
+    def _layout_filters(self) -> None:
         layout = self._frame._filters_layout
         spacing = layout.horizontalSpacing()
         root_layout = self._frame.layout()
@@ -410,55 +423,45 @@ class LiveLogcatForm:
             for index in range(level.count())
         ) + 48)
         package_button = self._frame.btn_get_pkg
-        package_button.setText(tr("当前应用"))
-        package_button.setMinimumWidth(0)
-        package_button.setMaximumWidth(16777215)
         keyword = self._frame.keyword_input
-        full_package_width = package_button.sizeHint().width()
+        full_package_width = self._full_package_width
         labels = (self._frame._level_label, self._frame._package_label)
         required = (preferred_level + full_package_width + 120 + spacing * 4
                     + sum(label.sizeHint().width() for label in labels))
+        # 字号较大但仍能排成一行时，先把「当前应用」收成图标，保留两个输入框的有效宽度。
+        search_width = 124 + keyword.fontMetrics().horizontalAdvance("88888/88888 关键词")
+        icon_width = max(32, package_button.fontMetrics().height() + 16)
+        full_width = required + search_width + spacing
+        inline = available_width >= full_width - full_package_width + icon_width
         compact = available_width < required
+        icon_only = compact or (inline and available_width < full_width)
         for label in labels:
             label.setVisible(not compact)
-        if compact:
-            package_button.setText("")
-        package_button.setFixedWidth(
-            max(32, package_button.fontMetrics().height() + 16)
-            if compact else full_package_width
-        )
+        package_button.setText("" if icon_only else tr("当前应用"))
+        package_button.setFixedWidth(icon_width if icon_only else full_package_width)
         level.setFixedWidth(
             min(preferred_level, max(120, int(available_width * .45)))
             if compact else preferred_level
         )
-        self._frame.pkg_input.setMinimumWidth(80)
-        self._frame.pkg_input.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-
-        while layout.count():
-            layout.takeAt(0)
-        for column in range(6):
-            layout.setColumnStretch(column, 0)
-        for column, control in enumerate(self._frame._filter_controls):
-            layout.addWidget(control, 0, column)
-        layout.setColumnStretch(3, 1)
         # 预留计数和三个行内按钮，匹配次数变化时不挤动应用输入框。
-        search_width = 124 + keyword.fontMetrics().horizontalAdvance("88888/88888 关键词")
-        inline = available_width >= required + search_width + spacing
         keyword.setMinimumWidth(search_width if inline else 0)
-        if inline:
-            layout.addWidget(keyword, 0, 5)
-            layout.setColumnStretch(5, 1)
-        else:
-            layout.addWidget(keyword, 1, 0, 1, 5)
+        if inline != self._inline_search:
+            self._inline_search = inline
+            layout.removeWidget(keyword)
+            layout.setColumnStretch(5, int(inline))
+            if inline:
+                layout.addWidget(keyword, 0, 5)
+            else:
+                layout.addWidget(keyword, 1, 0, 1, 5)
         self._reflow_action_buttons(available_width)
+        # 先向上同步行高，再由宿主分配正文空间，保证首次绘制即采用最终行数。
+        self._frame._controls.layout().activate()
         self._frame.layout().activate()
-        self._frame._reflowing_filters = False
+        self._frame.actions.layout().activate()
 
-    def _reflow_action_buttons(self, available_width: int) -> None:
-        """命令栏按字体保留自然尺寸，次要命令通过原生溢出菜单保持可达。"""
-        bar = getattr(self._frame, "_command_bar", None)
-        if bar is None:
-            return
+    def _measure_command_buttons(self) -> None:
+        """仅在主题或字体变化时重新测量完整命令栏，拖动窗口不反复设置按钮样式。"""
+        bar = self._frame._command_bar
         for button in self._frame.report_buttons:
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         for button in (*bar.commandButtons, bar.moreButton):
@@ -473,6 +476,11 @@ class LiveLogcatForm:
             apply_focus_indicator(button, selector="QToolButton", keyboard_only=True)
         bar.setFixedHeight(max(button.height() for button in (*bar.commandButtons, bar.moreButton)))
         bar.updateGeometry()
+        self._full_command_width = bar.suitableWidth()
+
+    def _reflow_action_buttons(self, available_width: int) -> None:
+        """命令栏按字体保留自然尺寸，次要命令通过原生溢出菜单保持可达。"""
+        bar = self._frame._command_bar
         if hasattr(self._frame, "_status_group"):
             status = self._frame.status_bar
             # 预留约六个全宽字符，长错误仅省略绘制，按钮不足时使用原生菜单。
@@ -480,9 +488,11 @@ class LiveLogcatForm:
             status_width = min(preferred, max(100, available_width // 4))
             # 先收起报告文案，再让原生「更多」接管极窄宽度。切换采集状态不重排。
             room = available_width - self._frame.actions.layout().spacing()
-            if bar.suitableWidth() + 100 > room:
-                for button in self._frame.report_buttons:
-                    button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+            style = (Qt.ToolButtonStyle.ToolButtonIconOnly if self._full_command_width + 100 > room
+                     else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            for button in self._frame.report_buttons:
+                if button.toolButtonStyle() != style:
+                    button.setToolButtonStyle(style)
                     button.setFixedWidth(button.sizeHint().width())
             status_width = min(status_width, max(100, room - bar.suitableWidth()))
             self._frame._status_group.setFixedWidth(status_width)
@@ -546,10 +556,11 @@ class LiveLogcatForm:
         self._frame.level_combo.setMinimumWidth(
             max(120, self._frame.level_combo.sizeHint().width())
         )
-        self._frame.btn_get_pkg.setMinimumWidth(120)
-        self._frame.btn_get_pkg.setMinimumWidth(
-            max(120, self._frame.btn_get_pkg.sizeHint().width())
-        )
+        self._frame.btn_get_pkg.setText(tr("当前应用"))
+        self._frame.btn_get_pkg.setMinimumWidth(0)
+        self._frame.btn_get_pkg.setMaximumWidth(16777215)
+        self._full_package_width = self._frame.btn_get_pkg.sizeHint().width()
+        self._measure_command_buttons()
         self._reflow_filters()
 
         # Logcat 等级颜色跟随当前主题更新。
@@ -579,8 +590,8 @@ class LiveLogcatForm:
         apply_focus_indicator(button, selector="QPushButton", keyboard_only=True)
 
     def resizeEvent(self, event):
-        # 只保留定时器尾沿；同步再跑一次会让每次拖动都重排两遍筛选栏。
-        self._frame._filter_reflow_timer.start(0)
+        if event.size().width() != event.oldSize().width():
+            self._reflow_filters()
 
     def _sync_capture_button(self) -> None:
         """按钮图标、悬停提示和窄窗菜单同时跟随采集任务，不从点击次数推断状态。"""

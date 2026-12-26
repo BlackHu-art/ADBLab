@@ -113,7 +113,9 @@ class SystemIntentControls:
     def _toggle_advanced(self, expanded: bool) -> None:
         self.advanced_reveal.set_expanded(expanded)
         self.advanced_toggle.setText(tr("收起高级参数") if expanded else tr("高级参数"))
+        self.advanced_toggle.setAccessibleName(self.advanced_toggle.text())
         icon = "arrow-up.svg" if expanded else "arrow-down.svg"
+        self.advanced_toggle.setProperty("iconName", icon)
         self.advanced_toggle.setIcon(get_fluent_icon(icon))
         self.panel.apply_responsive_width(0)
         # 显隐先改变局部最小高度；在首帧前把祖先几何一起落实，避免旧父高度

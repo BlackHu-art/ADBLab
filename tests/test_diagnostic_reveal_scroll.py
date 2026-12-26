@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
 from controllers.signals import ADBControllerSignals
 from gui.action_feedback import ActionFeedbackPresenter
 from gui.widgets.action_result_view import ActionResultView
-from services.tasks.action_results import ActionItem, ActionResult, ActionSpec
+from services.tasks.action_results import ActionItem, ActionResult, ActionResults, ActionSpec
 from tests.ui_geometry_helpers import wait_for_stable_geometry, wait_until
 
 pytestmark = pytest.mark.ui
@@ -38,7 +38,10 @@ def reveal_host(qt_application, monkeypatch):
     frame._task_page = SimpleNamespace(
         action_results=task_view, present_action_result=Mock(),
     )
-    frame.adb_controller = SimpleNamespace(signals=ADBControllerSignals())
+    signals = ADBControllerSignals()
+    frame.adb_controller = SimpleNamespace(
+        signals=signals, action_results=ActionResults(signals.action_result_changed.emit),
+    )
     frame.run_library = Mock()
     frame.log_service = Mock(diagnostics=SimpleNamespace(entries=[]))
     frame._settings_page = Mock()

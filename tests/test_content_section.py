@@ -4,12 +4,43 @@ import pytest
 from PySide6.QtCore import QPoint, QRect
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtTest import QSignalSpy, QTest
-from PySide6.QtWidgets import QVBoxLayout, QWidget
+from PySide6.QtWidgets import QProxyStyle, QStyle, QVBoxLayout, QWidget
 from qfluentwidgets import HeaderCardWidget, LineEdit, PushButton
 
 from gui.styles import BaseStyles
 from gui.widgets.content_section import ContentSection
 from tests.ui_geometry_helpers import wait_for_stable_geometry
+
+
+def test_section_measures_full_action_even_when_style_insets_its_layout_rect(qt_application):
+    """在普通离屏样式中复现原生按钮上下各六像素的布局内缩。"""
+    class InsetStyle(QProxyStyle):
+        def subElementRect(self, element, option, widget=None):
+            if element == QStyle.SubElement.SE_PushButtonLayoutItem:
+                return option.rect.adjusted(0, 6, 0, -6)
+            return super().subElementRect(element, option, widget)
+
+    host = QWidget()
+    layout = QVBoxLayout(host)
+    section = ContentSection("需要在狭窄窗口中完整显示的功能分区标题", host)
+    layout.addWidget(section)
+    action = PushButton("执行", section.headerView)
+    style = InsetStyle("Fusion")
+    style.setParent(action)
+    action.setStyle(style)
+    section.headerLayout.addWidget(action)
+    section.headerLabel.setFont(QFont("Microsoft YaHei", 22))
+    host.resize(380, 430)
+    host.show()
+    try:
+        label = section.headerLabel
+        wait_for_stable_geometry(qt_application, (section.headerView, label, action))
+        required = max(label.heightForWidth(label.width()), action.sizeHint().height())
+        assert required <= section.headerView.height() <= required + 2
+        assert section.headerView.rect().contains(action.geometry())
+    finally:
+        host.close()
+        host.deleteLater()
 
 
 @pytest.mark.parametrize("width", [380, 760])

@@ -7,11 +7,12 @@ import pytest
 from PySide6.QtCore import QAbstractAnimation, QPoint
 from PySide6.QtGui import QRegion
 from PySide6.QtTest import QSignalSpy, QTest
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QProxyStyle, QStyle, QWidget
 from qfluentwidgets import PrimaryPushButton
 
 from gui.styles import BaseStyles
 from gui.styles.typography import typography_manager
+from tests.test_monkey_alignment import monkey_page as monkey_page
 from tests.test_monkey_preparation import _success
 from tests.test_responsive_panels import (
     _close_feature_panel,
@@ -180,6 +181,31 @@ def test_monkey_sections_and_visible_query_actions_fit(
         assert isinstance(apps.start_monkey_btn, PrimaryPushButton)
     finally:
         _close_feature_panel(owner)
+
+
+def test_monkey_exception_heading_stays_aligned_with_native_checkbox_insets(
+    qt_application, monkey_page,
+):
+    """窄屏复选框换到标题下方时，原生样式的布局边距不应推移第一列标题。"""
+    class InsetStyle(QProxyStyle):
+        def subElementRect(self, element, option, widget=None):
+            if element == QStyle.SubElement.SE_CheckBoxLayoutItem:
+                return option.rect.adjusted(2, 0, -9, 0)
+            return super().subElementRect(element, option, widget)
+
+    owner, apps, scroll, _content = monkey_page(900, 12)
+    options = (apps.monkey_chk_crashes, apps.monkey_chk_timeouts, apps.monkey_chk_security)
+    for option in options:
+        style = InsetStyle("Fusion")
+        style.setParent(option)
+        option.setStyle(style)
+    _resize_feature_viewport(qt_application, owner, apps, scroll, 292)
+    heading = apps.monkey_exceptions_heading
+    section = apps.monkey_section
+    title = mapped_rect(heading, section)
+    assert title.left() == 0
+    assert any(mapped_rect(option, section).top() > title.bottom() for option in options)
+    assert_non_overlapping((heading, *options), section)
 
 
 def test_monkey_presentation_tracks_cancel_failure_start_stop_and_close(

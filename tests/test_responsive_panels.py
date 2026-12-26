@@ -1886,6 +1886,7 @@ def test_monkey_fields_stay_visible_at_minimum_panel_width(
         percentage_fields = tuple(app_panel._monkey_pct_combos.values())
         for binding, fields in (
             (app_panel.monkey_parameter_binding, parameter_fields),
+            (app_panel.monkey_seed_binding, (app_panel.monkey_seed_mode, app_panel.monkey_seed)),
             (app_panel.monkey_percentage_binding, percentage_fields),
         ):
             plan = binding.applied_plan
@@ -1894,6 +1895,7 @@ def test_monkey_fields_stay_visible_at_minimum_panel_width(
             for field in fields:
                 left = field.mapTo(content, field.rect().topLeft()).x()
                 assert 0 <= left < viewport_width, (plan.mode.name, left, viewport_width)
+                assert left == 0 and left + field.width() <= viewport_width
                 assert field.width() > 0
         total = app_panel._pct_total_lbl
         assert 0 <= total.mapTo(content, total.rect().topLeft()).x() < viewport_width
@@ -2037,9 +2039,8 @@ def test_system_field_errors_follow_edits_theme_and_preserve_action_admission(
     try:
         devices = ["test-device"]
         panel.update_device_list(devices)
-        monkeypatch.setattr(
-            type(panel._devices_tab), "selected_devices", property(lambda _: devices),
-        )
+        panel.set_selected_devices(devices)
+        assert system.selected_devices == devices
         system.update_action_states()
         _show_widget_category(qt_application, system, system.tcpip_port_input)
         field = system.tcpip_port_input
@@ -2084,9 +2085,8 @@ def test_system_validation_marks_all_required_fields_and_rechecks_changed_range(
     try:
         devices = ["test-device"]
         panel.update_device_list(devices)
-        monkeypatch.setattr(
-            type(panel._devices_tab), "selected_devices", property(lambda _: devices),
-        )
+        panel.set_selected_devices(devices)
+        assert system.selected_devices == devices
         system.update_action_states()
         assert not system.fwd_local.isError() and not system.fwd_remote.isError()
         assert not system.intent_controls.data_uri.isError()
@@ -2105,7 +2105,8 @@ def test_system_validation_marks_all_required_fields_and_rechecks_changed_range(
         system.btn_reverse.click()
         assert list(forward.at(0)) == [devices, "2345", "3456"]
         assert list(reverse.at(0)) == [devices, "3456", "2345"]
-        devices.clear()
+        panel.set_selected_devices([])
+        assert not system.selected_devices
         system.btn_reverse.clicked.emit()
         assert reverse.count() == 1
 
@@ -2155,9 +2156,8 @@ def test_app_validation_recovers_text_and_monkey_without_extra_submission(
     try:
         devices = ["test-device"]
         panel.update_device_list(devices)
-        monkeypatch.setattr(
-            type(panel._devices_tab), "selected_devices", property(lambda _: devices),
-        )
+        panel.set_selected_devices(devices)
+        assert apps.selected_devices == devices
         apps._update_action_states()
         assert apps.email_text_sender.isVisibleTo(media)
         text_request = QSignalSpy(panel.signals.send_text_requested)
@@ -3014,11 +3014,9 @@ def test_remote_reflow_preserves_session_values_identity_and_single_action(
         _expand_remote_settings(qt_application, remote)
         current_device = "current-device"
         active_device = "session-device"
-        monkeypatch.setattr(
-            type(panel._devices_tab),
-            "selected_devices",
-            property(lambda _manager: [current_device]),
-        )
+        panel.update_device_list([current_device, active_device])
+        panel.set_selected_devices([current_device])
+        assert remote.selected_devices == [current_device]
         session_config = object()
         process = object()
         remote._active_device = active_device
@@ -3145,6 +3143,8 @@ def test_remote_reflow_preserves_session_values_identity_and_single_action(
             assert after == before
             assert remote._session_config is session_config
             assert remote._process is process
+            assert remote._active_device == active_device
+            assert remote.selected_devices == [current_device]
             assert plan_structure(remote._remote_workspace_binding.applied_plan) == (
                 initial_plan_structure
             )
@@ -3511,11 +3511,8 @@ def test_apps_real_reflow_preserves_all_binding_state_batches_and_one_signal(
 
         devices = ["device-a", "device-b"]
         panel.update_device_list(devices)
-        monkeypatch.setattr(
-            type(panel._devices_tab),
-            "selected_devices",
-            property(lambda _manager: devices),
-        )
+        panel.set_selected_devices(devices)
+        assert apps.selected_devices == devices
         apps.email_text_sender.setText("verification 123456")
         apps.record_duration.setCurrentText("120s")
         apps.program_edit.setText("com.example.contract")
@@ -3609,11 +3606,8 @@ def test_system_real_reflow_preserves_all_binding_state_validators_and_one_signa
     try:
         devices = ["device-system"]
         panel.update_device_list(devices)
-        monkeypatch.setattr(
-            type(panel._devices_tab),
-            "selected_devices",
-            property(lambda _manager: devices),
-        )
+        panel.set_selected_devices(devices)
+        assert system.selected_devices == devices
         for field, text in (
             (system.shell_cmd_input, "echo responsive-contract"),
             (system.tcpip_port_input, "45678"),

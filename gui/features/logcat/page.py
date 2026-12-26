@@ -117,9 +117,6 @@ class LiveLogcatPage(QWidget):
         self._line_flush_timer = QTimer(self)
         self._line_flush_timer.setSingleShot(True)
         self._line_flush_timer.timeout.connect(self._flush_pending_lines)
-        self._filter_reflow_timer = QTimer(self)
-        self._filter_reflow_timer.setSingleShot(True)
-        self._filter_reflow_timer.timeout.connect(self._reflow_filters)
         self._cleanup_recheck_timer = QTimer(self)
         self._cleanup_recheck_timer.setSingleShot(True)
         self._cleanup_recheck_timer.timeout.connect(self._poll_close_cleanup)
@@ -354,8 +351,7 @@ class LiveLogcatPage(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        # 首次可见时同步落实筛选栏宽度，避免 0ms 定时器晚于首帧断言/绘制。
-        self._filter_reflow_timer.stop()
+        # 部分宿主只显示已有页面，首次显示也复核筛选栏的可用宽度。
         (getattr(self, "_form_controller", None) or LiveLogcatForm(self))._reflow_filters()
 
     def _set_running_actions(self, running: bool, *, stopping: bool = False) -> None:
@@ -680,6 +676,7 @@ class LiveLogcatPage(QWidget):
         )
         self._close_pending = True
         self._closing = True
+        self.search.stop()
         self.reports.reset_cleanup()
         if self._app_picker is not None:
             self._app_picker.close()

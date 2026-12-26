@@ -69,6 +69,17 @@ def test_all_main_panel_buttons_use_short_function_descriptions(qt_application):
         ]
         for root in roots:
             _assert_buttons_use_function_descriptions(root)
+        remote = panel._scrcpy_tab
+        remote._update_status("Error", None)
+        details = remote.btn_mirror_diagnostics
+        collapsed = details.text()
+        assert details.accessibleDescription() == details.toolTip()
+        details.click()
+        assert details.text() != collapsed
+        assert details.accessibleName() == details.text()
+        remote._update_status("", None)
+        assert details.isHidden()
+        assert details.accessibleName() == details.text() == collapsed
     finally:
         panel.shutdown()
         panel.close()

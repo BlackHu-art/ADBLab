@@ -19,6 +19,7 @@ from qfluentwidgets import (
     SegmentedWidget,
     SmoothScrollArea,
     TableWidget,
+    qconfig,
     themeColor,
 )
 
@@ -215,16 +216,26 @@ def test_reference_components_construct_without_project_wrappers(qt_application)
     assert scroll.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
 
 
-def test_accent_color_updates_qfluentwidgets_and_emits_project_signal(qt_application):
+@pytest.mark.parametrize("theme,display", [("Light", "#C239B3"), ("Dark", "#FF68EE")])
+def test_accent_color_updates_qfluentwidgets_and_emits_project_signal(
+    qt_application, theme, display,
+):
+    """Fluent 深色主题会提亮显示色，存储值和项目通知仍须保留用户选择。"""
     original = BaseStyles.accent_color()
-    target = "#C239B3" if original != "#C239B3" else "#0F6CBD"
-    spy = QSignalSpy(BaseStyles.accent_color_changed)
+    original_theme = BaseStyles.current_theme()
+    target = "#C239B3"
     try:
+        BaseStyles.switch_theme(theme)
+        BaseStyles.set_accent_color("#0F6CBD")
+        spy = QSignalSpy(BaseStyles.accent_color_changed)
         applied = BaseStyles.set_accent_color(target)
 
         assert applied == target
-        assert themeColor().name().upper() == target
+        assert BaseStyles.accent_color() == target
+        assert qconfig.get(qconfig.themeColor).name().upper() == target
+        assert themeColor().name().upper() == display
         assert spy.count() == 1
         assert spy.at(0) == [target]
     finally:
         BaseStyles.set_accent_color(original)
+        BaseStyles.switch_theme(original_theme)
