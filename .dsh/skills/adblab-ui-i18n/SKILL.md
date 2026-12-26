@@ -1,60 +1,30 @@
 ---
 name: adblab-ui-i18n
-description: >-
-  ADBLab 的界面约定与翻译流水线：PySide6/qfluentwidgets 的主线程与 worker 模式、
-  dispose/关闭屏障、主题与字体角色、资源与用户数据路径，以及修改 tr() 文案后必须完成的
-  .ts → .qm → translations_rc.py 三步再生成与相关测试。Use when editing GUI code, adding a card
-  or dialog, changing user-facing text, or adding a settings entry in this repo.
-whenToUse: 改动 ADBLab 界面、控件、主题字体、用户可见文案或设置项时。
+description: 处理 ADBLab 的 PySide6 界面、导航栏、任务卡、滚动卡顿、闪烁、菜单焦点、主题字体、缩放和多语言。
+whenToUse: 在 ADBLab 修改可见界面、操作反馈、布局动画、设置项或翻译，或排查桌面端显示差异时使用。
 ---
 
-# ADBLab 界面与翻译
+# 从可见页面复现
 
-## 控件与线程
+- 先按[功能入口](../../../docs/project-knowledge/MODULE_MAP.md#按问题定位)确认页面路由和当前控件。
+  记录平台、窗口状态、缩放、主题、字体、触发动作及预期。使用实际入口验证点击、键盘和重复操作。
+- 滚动或收放问题分开看输入等待、布局次数、创建控件、解码和绘制。比较相同数据下首次进入、
+  连续滚动、快速跳转和切页返回。记录鼠标是否悬停、是否有未读任务。给出同条件前后值和异常样本。
+  参考[滚动、动画与绘制开销](../../../docs/project-knowledge/UI_IMPLEMENTATION.md#6-滚动动画与绘制开销)。
+- 主窗导航与内容并排。验证普通窗口、靠屏幕边缘、最大化和手动改宽。macOS 标题栏检查
+  实际按钮的居中、移入、移出和点击。命令菜单检查外侧点击、Esc、重开、切页和销毁后的焦点。
+- [任务中心](../../../docs/guides/OPERATION_RESULTS.md)按时间线在卡内查看详情。检查成功提示、
+  失败定位、阅读位置和后台状态。只有明确涉及独立宿主时再查外部阅读器兼容路径。
+- 控件、QPixmap 和焦点操作留在 GUI 线程。后台读图用 QImage，返回前检查页面、任务和代次。
+  隐藏与销毁时停止失效的预取和动画，不能误停用户要求继续运行的会话。
 
-- 只在 GUI 主线程操作控件；耗时 I/O、ADB、进程等待放后台，结果经信号回槽。
-- 沿用现有模式：`QThread`/`QThreadPool` + worker、`TaskSupervisor`/`QtTaskSupervisor`、
-  `ProcessRunner`；不要新造并行体系。
-- 后台线程不得直接改 UI，也不要在 `QThread`/`QRunnable` 里 `emit` 后继续持有控件引用。
-- 释放：页面提供 `request_dispose()` 与 `dispose_ready`；关闭时等待线程、进程、reader、
-  QTimer 归零，晚到回调必须被代次或 `isValid` 拒绝。
-- 提示只用可操作信息：纯消息走 `gui/notifications.py` 的窗口内 InfoBar（非阻塞），
-  输入与文件选择才用瞬态窗口（`gui/dialogs/fluent_dialog.py`）。
+## 样式与文案
 
-## qfluentwidgets 查询顺序
-
-1. 本仓库现有代码与测试；
-2. 活动解释器里实际安装的版本（`importlib.util.find_spec("qfluentwidgets")` 后用 rg 定位单个文件）；
-3. 上游官方 **PySide6 分支** 的单个文件。
-
-不要用上游默认 PyQt5 分支判断本项目 API；不要克隆或全量扫描上游仓库。`reference/` 是本地参考副本，
-不是运行或打包来源。
-
-## 主题、字体与资源
-
-- 字体状态源是 `gui/styles/typography.py::TypographyManager`（角色 `UI/UI_SMALL/MONO/LOG/TITLE`），
-  主题与强调色由 `gui/styles/theme.py::BaseStyles` 协调；不要自建第二套字体/颜色来源。
-- 卡片文案变化后必须重排（沿用 `reflow`/`SettingsCardPresentation` 模式），否则高度会截断。
-- 路径：资源用 `utils/resource_path.py`，用户数据用 `utils/user_data.py`，
-  onefile 工具缓存用 `utils/runtime_tools.py`；不要假设源码目录或安装目录可写。
-
-## 翻译三步（改任何 tr() 文案都要做）
-
-先在三语言 `.ts` 的 `ADBLab` context 中更新非空译文，再生成 `.qm` 和
-`gui/generated/translations_rc.py`。执行命令以
-[构建指南](../../../docs/guides/BUILD_AND_RUN.md)为单一来源；资源必须显式使用 zlib，
-避免当前 Windows Qt 无法解压生成器默认使用的 Zstd 资源。
-
-- `tests/test_i18n.py` 要求 `.ts` 每条非空且与 `.qm` 一致，并检查 `gui/` 内每个 `tr()` 字面量都有词条；
-  改完必须跑它（以及 `test_application_languages.py`、`test_dialog_languages.py`）。
-- 显示文案与稳定业务值必须分离：状态/类型等在数据里保存原文（如 `Enabled`/`User`），
-  只在绘制与提示时本地化。
-- 新增设置项：键写进 `core/settings/schema.py` 的 `DEFAULTS`，沿用当前 schema 版本；
-  `core/settings_manager.py` 保留同一对象的兼容导出，不在该入口重复定义默认值。
-  不要在未授权时升版本或做迁移。
-
-## 视觉验证
-
-布局、DPI、焦点、空/忙碌/错误态、重复点击都要检查；无法自动断言的视觉项给出人工检查步骤。
-相关 Qt 测试见 `tests/test_main_window_layout.py`、`test_settings_typography.py`、
-`test_responsive_panels.py`、`test_page_layout.py` 等。
+- 主题与字体使用 [BaseStyles](../../../gui/styles/__init__.py) 和
+  [TypographyManager](../../../gui/styles/typography.py)。验证深浅主题、大字号、窄窗、键盘焦点、
+  空闲、忙碌、异常和重复点击。文字变化后核对重排与完整提示。
+- 核对 qfluentwidgets 时先读本仓库，再用项目解释器的 `importlib.util.find_spec()` 定位实际安装文件。
+  仍有疑问时只查官方 PySide6 分支的相关单文件。不要套用 PyQt5 分支或扫描整个上游。
+- 业务值和译文分开。修改 `tr()` 词条时按[构建指南](../../../docs/guides/BUILD_AND_RUN.md)同步
+  三种语言的词库、编译产物和嵌入资源。选择对应文案及页面的验证。设置默认值查
+  [schema](../../../core/settings/schema.py)，迁移与版本变更遵循[项目授权](../../../AGENTS.md#必须先确认)。

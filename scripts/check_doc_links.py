@@ -4,7 +4,7 @@
     .venv/Scripts/python.exe scripts/check_doc_links.py
 
 规则：
-- 扫描 docs/**/*.md、根 README/AGENTS、第三方说明和 MobilePerf 移植说明；
+- 扫描 docs/**/*.md、根 README/AGENTS、仓库内项目技能、第三方说明和 MobilePerf 移植说明；
 - 现状文档的 status、核实日期及风险账本 owner 必须符合知识库约定；
 - 正文中的相对 Markdown 链接（不含 http/https/mailto 与纯锚点）必须能解析到已存在文件；
 - frontmatter 中 related 列出的路径按同一规则解析（支持流式与块式 YAML 列表）。
@@ -130,7 +130,8 @@ def check_file(path: Path) -> list[str]:
 def markdown_files() -> list[Path]:
     """返回需要持续校验的项目知识文档。"""
 
-    return sorted({*DOCS.rglob("*.md"), *PROJECT_MARKDOWN})
+    skills = (ROOT / ".dsh" / "skills").glob("*/SKILL.md")
+    return sorted({*DOCS.rglob("*.md"), *PROJECT_MARKDOWN, *skills})
 
 
 def main() -> int:

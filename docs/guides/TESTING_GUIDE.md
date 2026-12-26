@@ -23,7 +23,7 @@
 - `ui` 与 `integration` marker 以 `tests/conftest.py` 的集中登记为主：`_UI_TEST_FILES` 标记整份
   Qt 测试文件，`_UI_TEST_FUNCTIONS` 标记混合文件中的 Qt 节点，`_INTEGRATION_TEST_FILES` 标记集成文件；
   收集时也根据 `_QT_FIXTURES` 自动给直接或间接依赖 Qt 夹具的节点加上 `ui`，保留 `integration` 标记。
-  少数文件在文件内就地 `pytestmark` 或函数级 `@pytest.mark` 标注；新增 Qt 测试文件时同步登记，
+  少数文件在文件内就地 `pytestmark` 或函数级 `@pytest.mark` 标注；新增 Qt 用例核实实际分类，
   混合文件按节点标记 Qt 用例，不能因为文件名像纯逻辑就漏标。
   两份整文件清单互斥。录屏工具栏测试登记在集成清单中，通过 Qt 夹具自动取得 `ui` 标记，
   可用 `-m "ui and integration"` 选取。
@@ -37,18 +37,23 @@
 
 ## 测试域
 
+以下都是用于定位的入口，先找与当前行为对应的函数。不要把同一行或同名前缀当作执行清单。
+[按问题定位](../project-knowledge/MODULE_MAP.md#按问题定位)列出界面名称、常见现象和当前实现。
+
 | 测试域 | 代表性入口 | 主要覆盖 |
 | --- | --- | --- |
-| 执行、配置与存储 | `test_model_*.py`、`test_settings_persistence.py`、`test_device_store_concurrency.py` | CommandRunner/ProcessRunner、ADB model、设置迁移、原子写与故障恢复 |
+| 执行、配置与存储 | `test_command_outcomes.py`、`test_model_processes.py`、`test_settings_persistence.py`、`test_device_store_concurrency.py` | CommandRunner/ProcessRunner、ADB model、设置迁移、原子写与故障恢复 |
 | ADB 执行环境与快速命令 | `test_adb_resolver.py`、`test_adb_clients.py`、`test_adb_runtime.py`、`test_qt_adb_runtime.py`、`test_adb_fast.py` | 客户端候选解析与偏好、只跑 `adb version` 的来源识别与失败分类、能力探测、双后端选择、恢复代次、超时/取消、不重放命令和 Qt 状态投递；业务调用方另选对应 model/service 测试 |
 | 原生客户端准入与设备扫描 | `test_adb_client_admission.py`、`test_device_scan_lifecycle.py`、`test_device_scan_cleanup.py`、`test_native_launcher.py` | 排队计入总预算、超时/取消后不启动、失败不伪造空设备快照、自定义服务不被本机恢复替代，以及直接客户端退出与清理未确认的区别 |
 | 应用更新检查 | `test_app_update.py`、`test_qt_app_update.py`、`test_settings_typography.py` | 正式版本与链接校验、受控网络响应、超时/限流/关闭、主窗口显式触发和多语言卡片；后两者纳入 `ui` marker，测试不依赖外网 |
 | 无线配对 | `test_adb_pairing.py`、`test_native_command_scope.py`、`test_qt_adb_pairing.py`、`test_device_connection.py`、`test_wireless_connection_history.py`、`test_wireless_pairing_layout.py` | 服务使用脚本化命令与时钟，Qt 使用离屏窗口；覆盖精确身份、秘密、预算、取消/关闭、历史保存及三语言布局，不默认连接真实手机 |
-| Operation 与 Controller | `test_phase1_operations.py`、`test_device_batch_use_case.py`、`test_phase2_install_batch_*.py` | operation 身份、批次状态、取消、晚到结果与路由 |
+| Operation 与 Controller | `test_phase1_operations.py`、`test_device_batch_use_case.py`、`test_phase2_install_batch_use_case.py`、`test_phase2_install_batch_gate.py` | operation 身份、批次状态、取消、晚到结果与路由 |
 | Workspace 与任务中心 | `test_workspace_feature_host.py`、`test_task_center.py`、`test_task_timeline.py`、`test_page_scroll_edges.py`、`test_task_history.py` | 深层路由、会话释放、任务卡展开与失败定位、滚动条拖动和边距、兼容历史 |
 | 通用操作结果与诊断 | `test_action_results.py`、`test_action_feedback.py`、`test_action_result_presentation.py`、`test_diagnostics.py`、`test_console_log_level.py`、`test_console_colors.py` | 请求身份、链式子命令与设备计数、忙碌和晚到结果、正文/附件可达、字号与窄窗、诊断容量及原子导出；控制台级别白名单、阈值过滤与颜色探测缓存 |
-| 测试归档与参数方案 | `test_run_library.py`、`test_run_library_ui.py`、`test_run_library_integration.py` | 跨重启记录、参数复用不自动执行、损坏/未来版本保护、后台写入失败和关闭排空；页内结果另见 `test_run_results*.py` |
-| UI、主题与响应式 | `test_main_window_layout.py`、`test_responsive_*.py`、`test_*typography.py` | 导航、主题、字体、DPI、断点重排、无障碍与瞬态交互 |
+| 测试归档与参数方案 | `test_run_library.py`、`test_run_library_ui.py`、`test_run_library_integration.py` | 跨重启记录、参数复用不自动执行、损坏/未来版本保护、后台写入失败和关闭排空；页内结果另见 `test_run_results.py`、`test_run_results_host.py` |
+| UI、主题与响应式 | `test_main_window_layout.py`、`test_responsive_layout_controller.py`、`test_settings_typography.py` | 导航、主题、字体、DPI、断点重排、无障碍与瞬态交互 |
+| 快速滚动与卡片复用 | `test_task_timeline.py`、`test_scroll_reflow_efficiency.py` | 首屏空闲预取、未读身份、悬停复用、翻页与局部重排 |
+| 镜像输入 | `test_ios_native_preview.py`、`test_ios_preview_geometry.py`、`test_ios_mirror_keyboard.py` | 画面映射、切窗中断、抬指、在途回执、按键与文字队列 |
 | Monkey 与性能页交互 | `test_monkey_layout.py`、`test_monkey_preparation.py`、`test_performance_responsive.py` | 分组布局、查询显隐、输入保留、诊断常显与日志结果可达；这些 Qt 用例纳入 `ui` marker |
 | 界面语言与材质 | `test_i18n.py`、`test_application_languages.py`、`test_dialog_languages.py`、`test_navigation_rendering.py` | 词库与格式参数、实际主导航及业务页语言、显示标签与设备参数隔离、共享材质及动画中间帧；这些 Qt 用例纳入 `ui` marker |
 | App、文件与媒体 | `test_app_manager_selection.py`、`test_file_explorer_service.py`、`test_screenshot_page.py`、`test_screenshot_io.py`、`test_recording_action_admission.py` | 应用管理、路径与传输、截图批次、后台解码、删除快照、页面释放、录屏停止与保存重试 |
@@ -61,8 +66,22 @@
 
 ### 增量验证策略
 
-先按本轮变更建立“行为或边界 → 直接测试 → 关联消费者”映射。已有脏工作树中此前验收的文件
-不是本轮新增范围；检查知识库、代码规范或测试规范也不自动等于要求执行所有测试。
+从 `git rev-parse --show-toplevel` 确认项目根，用仓库解释器运行。macOS 和 Linux 使用
+`.venv/bin/python`，Windows 使用 `.venv\Scripts\python.exe`。先核对目标行为、失败条件和调用方。
+现有脏文件和历史验证命令不能自动扩大范围。
+
+以任务卡首次跳转为例，先执行单个节点。
+
+```sh
+.venv/bin/python -m pytest -q tests/test_task_timeline.py::test_first_archive_jump_after_idle_does_not_build_a_screen_of_new_cards
+```
+
+- 指定具体节点或明确同一契约的文件。存在参数化、动态收集或间接启动时，先检查夹具与子进程，
+  必要时对目标文件使用 `--collect-only -q`。跨页面关键词、整个目录或模块通配符不能说明相关性。
+- 同一问题只在实机出现时，先核对平台、输入方式、窗口焦点与数据。隔离设备操作和用户配置。
+  不通过重复执行整组用例代替实窗复现。用户明确限制范围时，遵循该范围。
+- 滚动对照保持同一窗口、缩放比例、数据和输入序列。区分首次打开与连续操作，单列未读数量、
+  是否带焦点或悬停。记录输入处理时间与实际绘制情况，耗时超过单帧预算的次数不能直接作为丢帧数。
 
 | 本轮修改 | 首先执行 | 何时扩大 |
 | --- | --- | --- |
@@ -78,7 +97,7 @@
 1. 用户明确要求“全量测试/完整测试套件”；“检查并验证”“完成长任务”不等同于该要求。
 2. 当前任务是正式发布验收，或已有明确的合并验收要求指定完整快照。
 3. 已沿调用链分析，但共享核心改动的影响范围仍无法可靠界定；说明具体无法界定的边界。
-4. 需要人工建立一次整体基线，例如合并前验收或距上次全量已久。
+4. 当前任务明确需要完整基线对照。仅距上次执行时间较长不构成触发条件。
 
 Build 和本地 pre-commit 均不运行 pytest。按上述条件选择本地测试，普通局部修改及 dev 推送 main
 本身不强制本地全量。
@@ -121,6 +140,13 @@ packaging self-check、完整构建和实机测试按实际触及边界另选，
 [BUILD_AND_RUN](BUILD_AND_RUN.md#测试与检查)，不由全量 pytest 自动连带触发。
 
 ## 隔离与替身
+
+- 应用管理与文件浏览的普通交互以 `gui/features/` 为入口。
+  `test_app_manager_module_compatibility.py` 和 `test_file_explorer_module_compatibility.py`
+  专门核实旧导入顺序和替换点。仅改变页面表现时，无需因此启动所有兼容子进程。
+- [图标退出检查](../../tests/icon_cleanup_probe.py)分别打开应用表格、应用图标或文件预览，
+  用受控数据关闭并再次打开页面，核对窗口销毁、计时器、结束标记及解释器退出码。
+  子进程直接运行场景，避免再次启动其他 pytest 文件。排序、元数据和目录浏览仍由各自的行为用例覆盖。
 
 - pytest `monkeypatch` 替换 subprocess、路径解析、设置和 platform/frozen 状态。
 - fake process 实现 `poll/terminate/kill/wait/stdout` 等协议，验证 ProcessRunner 和 MobilePerfRunner。

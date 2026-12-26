@@ -6,7 +6,7 @@ related: [PROJECT_OVERVIEW.md, ARCHITECTURE.md, BUSINESS_FLOW.md]
 
 # 术语表
 
-本页只解释容易混淆的项目概念；完整模块入口和测试见 [MODULE_MAP](MODULE_MAP.md)，
+本页只解释容易混淆的项目概念；按用户说法找入口和测试见[问题关键词](MODULE_MAP.md#按问题定位)，
 外部工具用途见 [DEPENDENCY_MAP](DEPENDENCY_MAP.md)。
 
 ## 项目专有概念
@@ -15,6 +15,7 @@ related: [PROJECT_OVERVIEW.md, ARCHITECTURE.md, BUSINESS_FLOW.md]
 | --- | --- | --- |
 | device id / serial | ADB 设备选择标识，可能是 USB serial 或网络地址 | model/controller 的 `device_ip`/`device_id` 参数 |
 | MainFrame | 主窗口和 GUI 组合根 | `gui/main_frame.py::MainFrame` |
+| NavigationWidth | 主窗口左栏手动切换时协调外扩和贴边过渡，保持左右并排。与设备选择面板 SidePanel 分工不同 | [窗口宽度协调](../../gui/widgets/navigation_width.py) |
 | 应用翻译资源 | 以 Qt `.qm` 词库保存并内嵌在 Python 资源模块中的界面译文 | `gui/i18n.py`；生成与验证见 [构建指南](../guides/BUILD_AND_RUN.md) |
 | SidePanel | 持有业务概览面板和共享设备状态的兼容门面 | `gui/panels/side_panel.py::SidePanel` |
 | DeviceContext | SidePanel 拥有的纯 Python Android 设备状态；保存发现列表、稳定展示顺序、勾选及发现状态，输出不可变快照 | `services/devices/device_context.py::DeviceContext` |
@@ -47,10 +48,12 @@ related: [PROJECT_OVERVIEW.md, ARCHITECTURE.md, BUSINESS_FLOW.md]
 | 执行模式 | 本次运行的执行方式三选一（自动选择/手动快速/手动原生），只影响后续命令 | `gui/widgets/adb_client_card.py::AdbEnvironmentSettingCard` |
 | DeviceStore | 按 alias 保存含 `ip` 标识和属性的 YAML 元数据存储；历史记录不代表当前在线设备或复选目标 | `models/device_store.py` |
 | RunLibrary / RunLibraryController | 跨重启测试结果与参数方案；Qt 控制器串行执行存储操作 | `services/run_library.py`、`gui/run_library.py` |
+| TaskCenterPage / TaskTable | 任务中心与卡片时间线。TaskTable 保留旧名称，主窗直接在卡片内阅读结果 | [任务页](../../gui/pages/tasks_page.py)、[时间线](../../gui/widgets/task_table.py) |
+| TaskNavigationSnapshot | 任务图标使用的状态快照，区分活动任务、忙碌状态和未读异常。持续镜像可以处于活动状态而无需一直转圈 | [导航按钮](../../gui/widgets/task_navigation.py) |
 | TaskHistoryStore | 供未接入测试库的独立任务页使用的进程内终态记录。主窗口时间线的[记录来源与存储期限](DATA_FLOW.md#测试结果与方案)按任务类型区分 | `services/task_history.py`、`gui/pages/tasks_page.py` |
 | ActionResults / ActionResult | 通用用户操作的请求登记与不可变结果快照；提交时冻结目标和显示名称，不拥有执行资源、不跨重启保存 | `services/tasks/action_results.py` |
 | ActionJob / ActionEnvelope | 异步命令携带的 request/job/target 身份及载荷包装，可与原 OperationMetadata 同时存在 | `services/tasks/action_results.py`、`models/adb_model.py` |
-| ActionFeedbackPresenter | 主窗口拥有的结果分发器，向任务中心、Toast 和专用阅读器投影明确结果，不从日志推断成功 | `gui/action_feedback.py` |
+| ActionFeedbackPresenter | 将明确的操作结果交给任务中心和对应提示，不能从日志推断成功 | `gui/action_feedback.py` |
 | TaskSupervisor / QtTaskSupervisor | 资源登记、停止、等待与残留快照；不判断业务成功 | `core/tasks/supervision.py`、`core/tasks/qt_supervisor.py` |
 | AppSettings | 应用设置单例和 JSON 存储 | `core/settings_manager.py` |
 | LogService | 线程安全缓冲、批量向 Qt 发日志信号的服务 | `core/log_service.py` |
@@ -60,7 +63,8 @@ related: [PROJECT_OVERVIEW.md, ARCHITECTURE.md, BUSINESS_FLOW.md]
 | OperationMetadata | `async_command` 为 operation 调用组装的信封：operation/unit/task/target 身份、预期 artifact、owner/generation token | `services/tasks/envelope.py` |
 | InstallBatchUseCase | 安装批次 start/complete/fail/cancel/retry、部分失败与失败项重试状态机 | `services/apps/install_batch.py` |
 | ResponsiveCoordinator | 响应式布局的度量、重排和溢出收敛入口 | `gui/widgets/responsive_coordinator.py` |
-| Remote | 设备列表中的投屏功能，含 Android scrcpy 和 iOS USB 镜像；镜像进程保留启动目标，停止不改向当前勾选 | `gui/panels/remote_panel.py`、`services/remote/` |
+| HID / WDA | iOS 输入的两条路径。HID 模拟输入设备，WDA 通过 WebDriverAgent 执行操作。能看到画面不保证能控制 | [HID](../../services/remote/ios_native/hid.py)、[触控会话](../../services/remote/ios_native/touch.py) |
+| Remote | 屏幕镜像功能，含 Android scrcpy 和 iOS USB 镜像；镜像进程保留启动目标，停止不改向当前勾选 | `gui/panels/remote_panel.py`、`services/remote/` |
 | MobilePerf | 随项目移植的 Android 性能采集内核 | `mobileperf/` |
 | MobilePerfRunner | GUI 到 MobilePerf 子进程的适配器 | `services/mobileperf_runner.py` |
 | MobilePerfRunConfig | 运行参数数据类，可写临时 config | `services/mobileperf_runner.py` |

@@ -13,7 +13,7 @@
 | 过程归档 | `archive/` | 阶段收口时 | 只搬移不更新；入口见 [archive/README.md](archive/README.md) |
 | 项目记忆 | `memory/` | 主任务汇总 | 日期记录追加，索引按任务更新；自动维护遵循根 AGENTS.md，不覆盖当前事实文档 |
 
-另有保留原位置的历史设计与计划在 `superpowers/`，由[入口索引](README.md#保留的历史方案)标明
+另有保留原位置的历史设计与计划在 `superpowers/`，由[历史索引](superpowers/README.md)标明
 历史性质；其中的方案状态、分支及验收命令只代表撰写时点，不能覆盖当前知识库或测试指南。
 
 ## 单源规则
@@ -24,6 +24,9 @@
 4. 同一事实需要在多处出现时，用短句引用 + 链接，禁止成段复制。
 5. 当前协作约束以 [AGENTS.md](../AGENTS.md) 为入口，测试范围只在
    [TESTING_GUIDE](guides/TESTING_GUIDE.md) 展开。ADR 的历史实施命令和 archive 的快照不是当前门禁。
+6. [项目提示词](../AGENTS.md#按任务选择提示词)只给出触发场景、实际入口和核对步骤。
+   检索词维护在[问题索引](project-knowledge/MODULE_MAP.md#按问题定位)，定义维护在术语表。
+   更换实现时同步修正词条、链接和关键命令，不将历史规划写成现在的执行要求。
 
 ## Frontmatter
 
@@ -52,7 +55,7 @@ related: [glossary.md, ARCHITECTURE.md]
 
 ## 陈旧检查
 
-- 每次文档提交前运行 `.\.venv\Scripts\python.exe scripts/check_doc_links.py`，校验链接与 frontmatter。
+- 用仓库解释器运行 `scripts/check_doc_links.py`，检查文档和项目提示词的相对链接及现状文档元数据。
 - 每季度执行一次卫生检查：把超过 365 天未 `last_verified` 的现状文档列为陈旧页，人工校准或
   归档；检查报告写入 `archive/hygiene/`，不写在入口页正文。
 

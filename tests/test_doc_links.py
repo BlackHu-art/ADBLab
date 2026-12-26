@@ -13,6 +13,12 @@ def test_markdown_files_include_project_entrypoints():
     assert check_doc_links.ROOT / "AGENTS.md" in files
 
 
+def test_project_skill_links_are_checked():
+    skills = set((check_doc_links.ROOT / ".dsh" / "skills").glob("*/SKILL.md"))
+    assert skills
+    assert skills <= set(check_doc_links.markdown_files())
+
+
 def test_project_knowledge_links_are_valid():
     assert check_doc_links.main() == 0
 
