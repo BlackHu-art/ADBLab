@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-18
+last_verified: 2026-12-26
 related: [ARCHITECTURE.md, MODULE_MAP.md, RISKS_AND_DEBT.md]
 ---
 
@@ -104,6 +104,8 @@ ADBLab 不提供 HTTP/REST/WebSocket/RPC 服务。桌面 GUI 由 `main.py` 启�
 `--mobileperf-worker --config <path>` 运行性能采集子进程，`--startup-splash <server_name>`
 运行启动画面子进程，通过 `QLocalServer`/`QLocalSocket` 与主进程通信。
 `--ios-mirror-worker` 进入 `gui.workers.ios_mirror_preview.run_worker()`，与主窗口通过标准流交换控制和状态。
+在 macOS 上，打包检查通过同一子进程入口追加 `--self-check`，仅创建并验证画面回调对象，
+无需设备或输入。源码和冻结程序均要求在限时内收到就绪消息和成功退出码。
 打包自检不验证手机信任、驱动、采集授权或 WDA 是否可用。
 Windows 冻结程序需要隔离原生工具环境时，由 `core/native_process.py` 调用 `--adblab-native-launch`。
 这些进程入口的归属见[启动与组合根](ARCHITECTURE.md#启动与组合根)。

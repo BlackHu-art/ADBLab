@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-11-09
+last_verified: 2026-12-26
 owner: 待确认
 related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 ---
@@ -13,6 +13,7 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 
 | 等级 | 未闭环事项 | 当前保护与剩余工作 | 状态 |
 | --- | --- | --- | --- |
+| Medium | 外部进程在已有文件最终复核与替换之间改写同一目标 | [下载](../../services/file_download.py)和[应用备份](../../services/apps/archives.py)已检查名称、文件身份并防止进程内并发写。已有文件仍未跨进程互斥。新文件独占发布，POSIX 目标卷不支持硬链接时明确提示另选位置。录屏和 APK 校验长度无法识别等长内容损坏 | Partial |
 | Medium | Windows 开发环境的进程文件读取视图不一致阻塞 APK 与 onedir 验收 | 已确认同一 APK 和 `base_library.zip` 在开发解释器与冻结进程中长度、文件头和摘要不同，资源中的 `encodings` 成员完整且可由开发解释器导入；需要环境管理员核对原生工具、主程序和 helper 的文件访问授权，再复验指定 APK 与实际产物。处理边界见 [构建指南](../guides/BUILD_AND_RUN.md#文件访问策略与解析失败) | 待确认 |
 | Medium | 内置 AAPT2 尚缺 Ubuntu 实际解析验收 | Linux x86_64 官方归档、ELF 依赖与执行权限链已静态核对；仍需目标 Ubuntu 的版本命令、APK 解析及实际冻结产物验证，不能把 AAPT2 的 glibc 符号要求当作整个应用的最低系统版本。兼容范围见 [Linux 本地开发](../guides/BUILD_AND_RUN.md#linux-本地开发) | 待确认 |
 | High | Qt 依赖安全升级的验收尚未闭环 | 当前版本以 [运行依赖](../../requirements.txt) 为准；外部图片入口已固定为栅格解码器，内置 SVG 仍用于可信资源。依赖升级仍需核对公告修复范围、最低系统范围并完成 GUI/打包兼容验证，不能仅由版本调整认定风险闭环 | Partial |
@@ -64,7 +65,7 @@ UI-10（设置卡首次字体度量）移出活动清单；当前机制与回归
 
 | 编号 / 优先级 | 差异与证据 | 最小优化方向及验收入口 | 状态 |
 | --- | --- | --- | --- |
-| UI-05 / 后续 | [FileExplorerList](../../gui/features/file_explorer/list.py) 在大目录（超过 128 条）中按每批最多 64 行或约 6 ms 构造行，并在大列表过滤时让出事件循环；最终 Qt 排序仍是一次原生调用，排序与绘制的规模影响尚无当前硬件测量结论 | 用合成 1k/10k 条目录测量首批显示、全部完成、事件循环最大间隔和峰值内存，再决定是否调整排序或模型；不直接进行大规模重构。保持 request_id、路径归属、排序、最新过滤词与选择语义。关联 [排序](../../tests/test_file_explorer_ordering.py)、[搜索](../../tests/test_file_explorer_search.py)、[文件视图](../../tests/test_file_explorer_visual.py) | 分批已实现，剩余规模影响待测量 |
+| UI-05 / 后续 | [文件列表](../../gui/features/file_explorer/list.py) 已按快照分段计算排序键、合并结果并恢复选择。全选或大范围改选时仍有一次提交给 Qt 的开销 | 保留文件身份、列排序方向和完整选择。继续检查十万条以上目录、全选和慢速主机的滚动间隔。见[排序](../../tests/test_file_explorer_ordering.py)、[筛选](../../tests/test_file_explorer_search.py)和[分批呈现](../../tests/test_file_explorer_population.py) | Partial |
 | UI-06 / 可选 | 局部动效没有统一减少动画偏好。设备选择和连接区有调用级动画参数，设备详情、滚轮和 [FrameAnimation](../../gui/widgets/frame_animation.py) 未共同消费系统/应用级减少动画决策。这不是已有设置失效，也不表示当前高刷时钟无效 | 先决定是否提供偏好，再统一决策入口；不能仅把时长归零而遗漏终帧、焦点、布局门禁和二维码显示确认。后续覆盖 [时钟](../../tests/test_frame_animation.py)、[滚轮](../../tests/test_settings_scroll.py)、三类设备展开测试 | 产品决策，待确认 |
 | UI-07 / 可选 | 表格列宽与排序分组规则尚未统一。文件/应用主列表支持手动列宽；[归档结果](../../gui/widgets/run_results.py) 和 [多设备采集状态](../../gui/widgets/performance_sessions.py) 仍采用自动列宽。文件列表大小/时间排序固定父目录及目录分组，名称/类型排序使用普通文本排序 | 先决定哪些表格需要手动调整以及目录置顶规则，不能仅为外观一致替换现有排序和宽度策略；按对应表格测试验证大字号、长文本、过滤与排序后选择 | 产品决策，待确认 |
 

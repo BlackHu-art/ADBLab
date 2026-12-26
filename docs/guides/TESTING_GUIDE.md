@@ -6,6 +6,11 @@
 - 使用仓库 `.venv`，诊断导入问题时核实 `sys.executable`、PySide6 和 pytest 的实际来源。
 - `tests/test_ci_contracts.py` 的发布标签保留测试会执行工作流中的 `mapfile`。
   macOS 自带 Bash 3.2 缺少该命令，运行这组测试时应让 `PATH` 优先找到 Bash 4 或更高版本。
+- 本地模拟 Android 文件命令时，需要支持 `stat -c`、`readlink -f -n` 和 `mv -T` 的工具。
+  在 macOS 上可仅为测试进程优先使用 GNU coreutils。APFS 无法创建非法 UTF-8 文件名时，
+  保留真实目录命令并在返回字节中还原该名称，仍须断言完整拒绝，不能跳过该用例。
+- 检查控件绘制时，按抓取图像的实际缩放比例把逻辑坐标换为像素。给 Qt 子控件临时替换方法时，
+  在销毁父窗口前退出 `monkeypatch.context()`，避免测试清理阶段再访问已经释放的原生对象。
 - `tests/conftest.py` 按 `ui` marker 或显式 Qt 夹具依赖链，首次需要时创建 session 级 QApplication；
   Qt 用例结束后恢复主题、字体、Timer 和顶层窗口状态。纯逻辑用例不会因全局夹具提前创建 Qt 应用。
 - Windows 离屏测试夹具注册系统中已有的中文及常用字体，即使平台能枚举部分字体也补齐，确保

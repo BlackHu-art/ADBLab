@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-20
+last_verified: 2026-12-26
 related: [ARCHITECTURE.md, BUSINESS_FLOW.md, DEPENDENCY_MAP.md, UI_IMPLEMENTATION.md]
 ---
 
@@ -46,7 +46,7 @@ Qt worker 旧/新导入身份、依赖重绑定及新入口导入边界由
 | 一级功能与应用包工具 | 左栏语义导航、可访问名称映射、应用与诊断顶部常显的应用包卡、截图与屏幕页复用的设备工具；与单设备会话分开所有权 | `gui/main_frame.py`、`gui/panels/app_panel.py` | `test_flat_feature_navigation.py`、`test_workspace_consolidation.py` |
 | 侧栏主题入口 | 展开显示图标和目标主题名称，收起只显示图标。整行点击或键盘激活，保留设置持久化和当前页面 | `gui/widgets/navigation_theme.py`、`gui/main_frame.py` | `test_navigation_theme.py` |
 | 自适应功能导航 | 独立宿主与分类栈的 Pivot/ComboBox 呈现、选择提交和焦点连续性；主窗口中隐藏，不拥有业务会话 | `gui/widgets/adaptive_navigation.py` | `test_adaptive_navigation.py`、`test_adaptive_category_stack.py` |
-| 操作反馈与任务中心 | 声明式动作归属与逐台 ActionResult；时间线汇集普通操作、可取消 operation、测试归档及持续会话，TaskHistoryStore 留作独立页面的兼容入口 | `controllers/action_catalog.py`、`services/tasks/action_results.py`、`gui/action_feedback.py`、`gui/pages/tasks_page.py`、`gui/widgets/action_result_view.py` | `test_task_center.py`、`test_action_results.py`、`test_action_feedback.py`、`test_task_history.py` |
+| 操作反馈与任务中心 | 声明式动作归属与逐台 ActionResult；时间线汇集普通操作、可取消 operation、测试归档及持续会话，TaskHistoryStore 留作独立页面的兼容入口 | `controllers/action_catalog.py`、`services/tasks/action_results.py`、`services/tasks/operations.py`、`gui/action_feedback.py`、`gui/pages/tasks_page.py`、`gui/widgets/action_result_view.py` | `test_task_batch_cancellation.py`、`test_task_center.py`、`test_action_results.py`、`test_action_feedback.py`、`test_task_history.py` |
 | 任务详情与导航状态 | 失败提示定位到对应卡片，卡内展示逐项结果、执行输出与安装重试确认。导航图标按活动数、忙碌状态和未读异常更新 | `gui/task_feedback.py`、`gui/widgets/task_table.py`、`gui/widgets/task_card_results.py`、`gui/widgets/task_navigation.py` | `test_task_feedback.py`、`test_task_timeline.py`、`test_task_session_busy.py`、`test_phase2_install_batch_gate.py` |
 | 线程退出确认 | 非阻塞检查原生线程退出，延后释放仍在收尾的 worker | `gui/adapters/thread_lifecycle.py`、`gui/dialogs/lifecycle.py` | `test_app_manager_selection.py` |
 | 持续会话展示与停止路由 | 枚举已创建的 Logcat、性能采集和投屏会话。用户请求停止时，核对原会话实例、任务标识、版本及可停止状态，再交给原实例处理 | `gui/session_tasks.py`、`gui/main_frame.py` 中的 `MainFrame._session_task_owners()` | `test_session_task_projection.py`、`test_session_task_center.py` |
@@ -92,6 +92,7 @@ Qt worker 旧/新导入身份、依赖重绑定及新入口导入边界由
 
 | 区域 | 当前职责与边界 | 主要入口 | 代表性测试 |
 | --- | --- | --- | --- |
+| 本地文件发布 | 录屏和 APK 产物类型与长度校验，目标文件的独占发布 | `utils/adb_artifacts.py`、`services/file_download.py`、`services/apps/archives.py` | `test_recording_publication.py`、`test_screenshot_capture.py`、`test_file_download_security.py`、`test_app_archives.py` |
 | 工具、构建与发布 | 用户/资源/ADB 路径、ZIP 安全、输入校验、PyInstaller 与 GitHub Actions | `utils/`、`scripts/packaging_manifest.py`、`scripts/build_app.py`、`scripts/build_scrcpy_adb_bridge.py`、`scripts/check_source_text.py`、`ADBLab.spec`、`.github/workflows/` | `test_runtime_tools.py`、`test_ci_contracts.py`、`test_build_app.py`、`test_build_scrcpy_adb_bridge.py`、`test_source_text.py` |
 
 当前 UI 代码只使用安装的 PySide6-Fluent-Widgets；上游源码定位规则见

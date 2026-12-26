@@ -253,12 +253,17 @@ flowchart LR
   它与 `OperationMetadata` 可以同时存在。Controller 先校验结果准入，在原请求作用域内处理业务
   返回和续发命令，再归并 `ActionResults`；已接入 Operation 的单元以校验后的业务终态为准。
   批次摘要只发兼容信号和日志，不记入最后完成设备的 ActionJob，避免整批失败污染成功单元。
+  `bind_action_operation` 将同一请求关联到可停止的批次。界面展示一条操作记录，停止按批次身份路由。
+  `OperationUnitGate` 在排队、取得执行机会和真正发送前复查取消，已发送的单元按返回结果结算。
   结果呈现与保留范围见 [操作结果](../guides/OPERATION_RESULTS.md)。
 - `CommandRunner` 返回统一 `CommandResult`，以 `outcome` 明确区分成功、失败、取消、超时和
   过期结果；`success/output/error/returncode/stale` 保持兼容。执行器产生的状态不随诊断文本改变，
   旧构造只在创建时归一；旧适配结果的兼容判断集中在 `command_outcome()`。超时不向调用者抛出
   `subprocess.TimeoutExpired`。`ProcessRunner` 管长进程、同键替换、停止和全局兜底；只有确认
   退出才移除 tracking，停止失败或并发启动冲突产生的残留仍需登记。
+  对有副作用的短命令，`cancel_before_start` 的最后检查位于原生客户端创建或直接协议发送前。
+  发送后丢失回执、超时或清理失败可能留下未知结果。`result_unknown` 与命令终态分别传递，
+  调用方须提示核对设备，禁止把未知结果作为明确失败自动重试或换通道重放。
   `native_capture` 的取消或超时另有最多 0.5 秒清理预算；普通及冻结启动的 `run_native` 在异常或
   超时后共用最多 2 秒清理预算，用于确认自有客户端退出和排空管道；
   无法确认客户端退出时返回执行失败。独立服务后代持有输出管道不能让调用无限等待；Windows
