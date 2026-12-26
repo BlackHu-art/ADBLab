@@ -459,18 +459,13 @@ def test_status_is_row_information_and_navigation_survives_type_search(qt_applic
                     state=state,
                 )
             )
-        assert not hasattr(page, "kind_combo")
-        assert not hasattr(page, "filters")
-        assert not page.findChildren(type(page.clear_filters_button), "taskStateFilter")
-        assert not hasattr(page, "state_combo")
-        assert not hasattr(page, "quick_filter_buttons")
         assert {row.data.state for row in page.table.rows.values()} == {"运行中", "失败", "成功"}
         page.search_edit.setText("done")
         assert set(page.table.rows) == {"action:done"}
         assert page.navigation_snapshot().active_count == 1
         assert page.navigation_snapshot().unread_count == 1
-        page._clear_filters()
-        assert len(page.table.rows) == 3
+        page.search_edit.clear()
+        assert set(page.table.rows) == {"action:active", "action:failure", "action:done"}
     finally:
         page.shutdown()
         page.close()

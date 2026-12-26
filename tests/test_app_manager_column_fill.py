@@ -6,8 +6,8 @@ from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QHeaderView, QTreeWidgetItem
 
-from gui.dialogs.app_manager import AppManagerPage
-from gui.dialogs.app_manager_rows import AppManagerIconView, AppManagerRowDelegate
+from gui.features.app_manager import AppManagerPage
+from gui.features.app_manager.rows import AppManagerIconView, AppManagerRowDelegate
 from tests.ui_geometry_helpers import wait_until
 
 pytestmark = pytest.mark.ui

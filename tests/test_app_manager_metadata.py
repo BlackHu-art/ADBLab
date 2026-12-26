@@ -1,46 +1,13 @@
 """应用名称优先补全、增量缓存与刷新取消的页面回归。"""
 
 import pytest
-from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QColor
 
-from gui.dialogs.app_manager import AppManagerPage
-from tests.test_app_manager_icons import png
+from gui.features.app_manager import AppManagerPage
+from tests.app_manager_helpers import MetadataWorker, png
 from tests.ui_geometry_helpers import wait_until
 
 pytestmark = pytest.mark.ui
-
-
-class MetadataWorker(QObject):
-    user_context_loaded = Signal(int)
-    apps_loaded = Signal(list)
-    app_metadata_loaded = Signal(dict)
-    app_detail_batch = Signal(str, str, str, str)
-    app_icon_loaded = Signal(str, bytes, str)
-    log_message = Signal(str)
-    finished = Signal()
-
-    def __init__(self, device, operation, **kwargs):
-        super().__init__()
-        self.operation = operation
-        self.user_id = kwargs.get("user_id")
-        self.packages = kwargs.get("packages", [])
-        self.expected_fingerprints = kwargs.get("expected_fingerprints")
-        self.running = False
-        self.aborted = False
-
-    def start(self):
-        self.running = True
-
-    def isRunning(self):
-        return self.running
-
-    def abort(self):
-        self.aborted = True
-
-    def finish(self):
-        self.running = False
-        self.finished.emit()
 
 
 @pytest.fixture
@@ -52,7 +19,7 @@ def metadata_page(qt_application, monkeypatch):
         workers.append(worker)
         return worker
 
-    monkeypatch.setattr("gui.dialogs.app_manager.AppManagerWorker", create)
+    monkeypatch.setattr("gui.features.app_manager.page.AppManagerWorker", create)
     page = AppManagerPage(device_ip="test-device")
     page._accept_android_user(0)
     page._active = True
@@ -268,6 +235,63 @@ def test_scroll_prioritizes_icons_when_new_viewport_metadata_is_already_loaded(
     wait_until(qt_application, lambda: len(workers) == 4)
     assert workers[3].operation == "load_icon_batch"
     assert "example.app79" in workers[3].packages
+
+
+@pytest.mark.parametrize("query", ["", "已更新"])
+def test_detail_updates_only_recheck_renamed_icons(
+    qt_application, monkeypatch, query,
+):
+    """连续滚动时只重检本批改名的包，重复回填与单纯版本变化不应扫描全表。"""
+    page = AppManagerPage()
+    try:
+        page._populate(apps(120))
+        page.search_input.setText(query)
+        views = page._views_controller
+        # 隔离输入框自己的尾沿刷新，只观测后台详情交付。
+        views._filter_timer.stop()
+        visited = []
+        original = views._filter_icon
+
+        def record(item, *args):
+            visited.append(item.text(1))
+            return original(item, *args)
+
+        monkeypatch.setattr(views, "_filter_icon", record)
+        page._on_detail("example.app4", "临时名称", "1.0", "")
+        page._on_detail("example.app4", "已更新 Demo", "2.0", "")
+        page._on_detail("example.app8", "App 008", "2.0", "")
+        qt_application.processEvents()
+        assert visited == (["已更新 Demo"] if query else [])
+        item = page._detail_icon_by_pkg["example.app4"]
+        assert not item.isHidden()
+        assert page._detail_icon_by_pkg["example.app8"].isHidden() == bool(query)
+        assert page.proxy.rowCount() == (1 if query else 120)
+        # 名称改变但仍匹配时，重复设置同一隐藏状态也会让 Qt 再做一次布局。
+        writes = []
+        with monkeypatch.context() as patch:
+            patch.setattr(item, "setHidden", writes.append)
+            page._on_detail("example.app4", "已更新 Demo 2", "3.0", "")
+            qt_application.processEvents()
+        assert writes == []
+    finally:
+        page.close()
+
+
+def test_metadata_during_pending_search_applies_latest_query_to_both_views(qt_application):
+    """连续输入还未稳定时详情先返回，未改名的应用也须跟随最新条件。"""
+    page = AppManagerPage()
+    try:
+        page._populate(apps(12))
+        page.search_input.setText("App")
+        page.search_input.setText("App 003")
+        assert page.proxy.rowCount() == 12
+        page._on_detail("example.app0", "App 003 Demo", "1.0", "")
+        qt_application.processEvents()
+        visible = {pkg for pkg, item in page._detail_icon_by_pkg.items() if not item.isHidden()}
+        table = {page.proxy.index(row, 2).data() for row in range(page.proxy.rowCount())}
+        assert visible == table == {"example.app0", "example.app3"}
+    finally:
+        page.close()
 
 
 def test_name_search_reveals_new_metadata_and_selection_survives_refresh(

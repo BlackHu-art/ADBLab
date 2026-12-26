@@ -1,9 +1,6 @@
 """文件页嵌入标题、图标类型列及保留的浏览语义回归。"""
 
-import os
 import shlex
-import subprocess
-import sys
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -14,12 +11,18 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QScrollArea, QStyleOptionViewItem
 from qfluentwidgets import CommandBar, RoundMenu
 
-from gui.dialogs.file_explorer_list import file_explorer_icon
 from gui.features.file_explorer import FileExplorerPage
+from gui.features.file_explorer.list import file_explorer_icon
 from gui.i18n import install_translators
 from gui.styles import BaseStyles
+from tests.icon_cleanup_probe import assert_icon_cleanup
 from tests.test_main_window_layout import _FakeScreen, _FakeScreenAdapter, build_main_frame
-from tests.ui_geometry_helpers import mapped_rect, wait_for_stable_geometry, wait_until
+from tests.ui_geometry_helpers import (
+    activate_test_window,
+    mapped_rect,
+    wait_for_stable_geometry,
+    wait_until,
+)
 
 LISTING = "\n".join([
     "drwxr-xr-x 2 shell shell 4096 Sep 05 Documents",
@@ -39,11 +42,11 @@ def file_menu_page(qt_application, monkeypatch, tmp_path):
             lambda worker: submitted.append(worker),
         )
     monkeypatch.setattr(
-        "gui.dialogs.file_explorer_ops.FileExplorerOps._global_save_dir",
+        "gui.features.file_explorer.ops.FileExplorerOps._global_save_dir",
         staticmethod(lambda: str(tmp_path)),
     )
     monkeypatch.setattr(
-        "gui.dialogs.file_explorer_ops.QFileDialog.getSaveFileName",
+        "gui.features.file_explorer.ops.QFileDialog.getSaveFileName",
         lambda _parent, _title, path: (path, ""),
     )
     page = FileExplorerPage(device_ip="demo-a")
@@ -173,7 +176,7 @@ def test_file_double_click_menu_cancel_save_does_not_download(
 ):
     page, submitted = file_menu_page
     save_dialog = Mock(return_value=("", ""))
-    monkeypatch.setattr("gui.dialogs.file_explorer_ops.QFileDialog.getSaveFileName", save_dialog)
+    monkeypatch.setattr("gui.features.file_explorer.ops.QFileDialog.getSaveFileName", save_dialog)
     menu = _open_file_menu(page, "notes.txt", qt_application)
     menu.view.item(0).data(Qt.ItemDataRole.UserRole).trigger()
     save_dialog.assert_called_once()
@@ -183,29 +186,7 @@ def test_file_double_click_menu_cancel_save_does_not_download(
 @pytest.mark.integration
 def test_file_explorer_lifecycle_process_exits_cleanly(tmp_path):
     """覆盖断言已完成、解释器释放图标时仍可能崩溃的独立进程边界。"""
-    environment = dict(os.environ)
-    environment.update(
-        QT_QPA_PLATFORM="offscreen",
-        PYTHONUTF8="1",
-        PYTHONFAULTHANDLER="1",
-        LOCALAPPDATA=str(tmp_path / "profile"),
-        XDG_CONFIG_HOME=str(tmp_path / "profile"),
-        MOBILEPERF_LOG_DIR=str(tmp_path / "mobileperf-logs"),
-    )
-    result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "tests/test_model_media_adb.py",
-         "-k", "file_explorer"],
-        cwd=Path(__file__).resolve().parents[1],
-        env=environment,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=60,
-        check=False,
-    )
-    assert result.returncode == 0, result.stdout
+    assert_icon_cleanup(tmp_path, "files")
 
 
 def _paint_option(page, row, column):
@@ -573,7 +554,7 @@ def test_file_preview_close_restores_full_file_list_and_can_reopen(
     page._on_ls_result(LISTING, False)
     page.show()
     # Cocoa 在 show 之后异步激活宿主，先等焦点能进入页面，再验证关闭预览的焦点归还。
-    page.activateWindow()
+    activate_test_window(page)
     wait_until(qt_application, page.isActiveWindow)
     names = [page._file_name_at(row) for row in range(page.table.rowCount())]
     image = QPixmap(90, 160)

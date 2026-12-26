@@ -12,9 +12,9 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 from qfluentwidgets import CommandBar, RoundMenu
 
-from gui.dialogs.app_manager_batch import AppManagerBatch
 from gui.dialogs.fluent_dialog import FluentDialog
 from gui.features.app_manager import AppDetailsPage, AppManagerPage
+from gui.features.app_manager.batch import AppManagerBatch
 from gui.styles import BaseStyles
 from gui.styles.typography import FontRole
 from tests.ui_geometry_helpers import assert_non_overlapping, mapped_rect
@@ -146,7 +146,7 @@ def test_app_manager_command_overflow_keeps_actions_and_device_admission(qt_appl
 
 def test_app_manager_family_exposes_pure_widget_pages_without_eager_io():
     app = QApplication.instance() or QApplication([])
-    with patch("gui.dialogs.app_manager.AppManagerWorker") as worker_cls:
+    with patch("gui.features.app_manager.page.AppManagerWorker") as worker_cls:
         manager = AppManagerPage(device_ip="device-1")
         details = AppDetailsPage(manager, "device-1", "com.example.app")
     try:
@@ -194,9 +194,9 @@ def test_create_preset_reads_accepted_values_before_explicit_dialog_release(tmp_
     manager.selected_packages = {"com.example.two", "com.example.one"}
     try:
         with (
-            patch("gui.dialogs.app_manager_batch.FluentDialog", TrackingPresetDialog),
+            patch("gui.features.app_manager.batch.FluentDialog", TrackingPresetDialog),
             patch(
-                "gui.dialogs.app_manager_batch.QFileDialog.getSaveFileName",
+                "gui.features.app_manager.batch.QFileDialog.getSaveFileName",
                 return_value=(str(preset_path), "JSON (*.json)"),
             ),
         ):
@@ -499,7 +499,7 @@ def test_app_manager_refreshes_once_after_entire_modify_batch_finishes():
     for worker in workers:
         worker.finished.connect.side_effect = lambda cb, *_args: finished_callbacks.append(cb)
 
-    with patch("gui.dialogs.app_manager.AppManagerWorker", side_effect=workers) as worker_cls:
+    with patch("gui.features.app_manager.page.AppManagerWorker", side_effect=workers) as worker_cls:
         AppManagerPage._modify_selected(dialog, "disable")
 
     assert worker_cls.call_args_list == [
@@ -539,7 +539,7 @@ def test_app_manager_first_activate_is_lazy_and_duplicate_refreshes_are_coalesce
     app = QApplication.instance() or QApplication([])
     worker = Mock()
     worker.isRunning.return_value = False
-    with patch("gui.dialogs.app_manager.AppManagerWorker", return_value=worker) as worker_cls:
+    with patch("gui.features.app_manager.page.AppManagerWorker", return_value=worker) as worker_cls:
         page = AppManagerPage(device_ip="device-1")
         try:
             worker_cls.assert_not_called()
@@ -567,7 +567,7 @@ def test_app_manager_load_failure_exposes_retry_state():
     workers = [Mock(), Mock()]
     for worker in workers:
         worker.isRunning.return_value = False
-    with patch("gui.dialogs.app_manager.AppManagerWorker", side_effect=workers) as worker_cls:
+    with patch("gui.features.app_manager.page.AppManagerWorker", side_effect=workers) as worker_cls:
         page = AppManagerPage(device_ip="device-1")
         try:
             page.activate()
@@ -594,7 +594,7 @@ def test_app_details_page_loads_on_activate_and_exposes_retry_after_failure():
     for worker in workers:
         worker.isRunning.return_value = False
     with patch(
-        "gui.dialogs.app_manager_details.AppManagerWorker",
+        "gui.features.app_manager.details.AppManagerWorker",
         side_effect=workers,
     ) as worker_cls:
         page = AppDetailsPage(device_ip="device-1", package_name="com.example.app")
@@ -831,7 +831,7 @@ def test_app_details_initial_load_uses_one_snapshot_worker():
     app = QApplication.instance() or QApplication([])
     worker = Mock()
     worker.isRunning.return_value = False
-    with patch("gui.dialogs.app_manager_details.AppManagerWorker", return_value=worker) as factory:
+    with patch("gui.features.app_manager.details.AppManagerWorker", return_value=worker) as factory:
         page = AppDetailsPage(device_ip="device-1", package_name="com.example.app")
         try:
             page.activate()
@@ -905,7 +905,7 @@ def test_app_manager_offline_state_keeps_cached_content_and_blocks_new_adb_work(
             page.open_details("com.example.one")
         page.details_page.detail_text.setPlainText("cached details")
 
-        with patch("gui.dialogs.app_manager.AppManagerWorker") as worker_cls:
+        with patch("gui.features.app_manager.page.AppManagerWorker") as worker_cls:
             page.set_device_connected(False)
             assert page._load_apps() is False
 

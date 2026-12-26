@@ -1,51 +1,13 @@
 """应用图标的后台加载、视图缓存和会话生命周期回归。"""
 
 import pytest
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QColor
 from PySide6.QtTest import QSignalSpy
 
-from gui.dialogs.app_manager import AppManagerPage
+from gui.features.app_manager import AppManagerPage
+from tests.app_manager_helpers import MetadataWorker, png
 from tests.ui_geometry_helpers import wait_for_stable_geometry, wait_until
-
-
-class IconWorker(QObject):
-    app_icon_loaded = Signal(str, bytes, str)
-    app_detail_batch = Signal(str, str, str, str)
-    app_metadata_loaded = Signal(dict)
-    log_message = Signal(str)
-    finished = Signal()
-
-    def __init__(self, device, operation, **kwargs):
-        super().__init__()
-        self.device = device
-        self.operation = operation
-        self.packages = kwargs["packages"]
-        self.running = False
-        self.aborted = False
-
-    def start(self):
-        self.running = True
-
-    def isRunning(self):
-        return self.running
-
-    def abort(self):
-        self.aborted = True
-
-    def finish(self):
-        self.running = False
-        self.finished.emit()
-
-
-def png(color="#e61b72"):
-    image = QImage(96, 96, QImage.Format.Format_ARGB32)
-    image.fill(QColor(color))
-    data = QByteArray()
-    buffer = QBuffer(data)
-    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-    assert image.save(buffer, "PNG")
-    return bytes(data)
 
 
 @pytest.fixture
@@ -53,11 +15,11 @@ def page(qt_application, monkeypatch):
     workers = []
 
     def worker_factory(*args, **kwargs):
-        worker = IconWorker(*args, **kwargs)
+        worker = MetadataWorker(*args, **kwargs)
         workers.append(worker)
         return worker
 
-    monkeypatch.setattr("gui.dialogs.app_manager.AppManagerWorker", worker_factory)
+    monkeypatch.setattr("gui.features.app_manager.page.AppManagerWorker", worker_factory)
     window = AppManagerPage(device_ip="demo-device")
     window._accept_android_user(0)
     monkeypatch.setattr(window, "_schedule_visible_detail_load", lambda *a, **kw: None)

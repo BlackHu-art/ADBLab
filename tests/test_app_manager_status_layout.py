@@ -4,7 +4,7 @@ import pytest
 from PySide6.QtCore import QPoint
 from PySide6.QtGui import QFont
 
-from gui.dialogs.app_manager import AppManagerPage
+from gui.features.app_manager import AppManagerPage
 from gui.styles import BaseStyles
 from tests.ui_geometry_helpers import mapped_rect, wait_for_stable_geometry
 

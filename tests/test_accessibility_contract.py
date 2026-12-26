@@ -5,7 +5,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QSize, Qt
 from PySide6.QtGui import QPixmap, QShortcut
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QPushButton, QStackedWidget, QVBoxLayout, QWidget
-from qfluentwidgets import CardWidget, TransparentToolButton
+from qfluentwidgets import TransparentToolButton
 from shiboken6 import isValid
 
 from gui.features.media import ScreenshotPage
@@ -32,8 +32,6 @@ def _contrast_ratio(foreground: str, background: str) -> float:
 
 
 def test_shared_styles_expose_keyboard_focus(qt_application):
-    # PANEL_BASE_STYLE 已移除；直接使用参考控件并为项目动作按钮补齐清晰焦点态。
-    assert not hasattr(BaseStyles, "PANEL_BASE_STYLE")
     button = TransparentToolButton()
     apply_focus_indicator(button, selector="TransparentToolButton")
     assert "TransparentToolButton:focus" in button.styleSheet()
@@ -99,7 +97,6 @@ def test_settings_save_action_is_keyboard_reachable_and_keeps_path_context(
         save_button = frame._settings_page.save_card.button
         wait_until(qt_application, lambda: save_button.isVisibleTo(frame))
 
-        assert not hasattr(frame, "_toolbar")
         assert save_button.focusPolicy() & Qt.FocusPolicy.TabFocus
         save_button.setFocus(Qt.FocusReason.TabFocusReason)
         qt_application.processEvents()
@@ -111,20 +108,6 @@ def test_settings_save_action_is_keyboard_reachable_and_keeps_path_context(
         assert "输出" in home_card.accessibleName()
     finally:
         frame._unbind_window_screen()
-        frame._close_ready = True
-        frame.close()
-
-
-def test_home_actions_use_gallery_cardwidget_container(qt_application):
-    """主动作已收敛为 Gallery CardWidget，不再存在顶部工具栏。"""
-
-    assert not hasattr(BaseStyles, "TOOLBAR_STYLE")
-    module = __import__("tests.test_main_window_layout", fromlist=["build_main_frame"])
-    frame = module.build_main_frame()
-    try:
-        assert not hasattr(frame, "_toolbar")
-        assert all(isinstance(card, CardWidget) for card in frame._home_page.tool_cards.values())
-    finally:
         frame._close_ready = True
         frame.close()
 

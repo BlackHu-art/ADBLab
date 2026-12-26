@@ -1,41 +1,16 @@
 """应用管理关闭后必须同时释放原生图标和 Python 引擎，不能在进程收尾时崩溃。"""
 
-import os
-import subprocess
-import sys
-from pathlib import Path
-
 import pytest
+
+from tests.icon_cleanup_probe import assert_icon_cleanup
 
 pytestmark = pytest.mark.ui
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("module", [
-    "test_app_manager_header_sort.py",
-    "test_app_manager_metadata.py",
-])
-def test_app_manager_sessions_exit_after_native_and_python_cleanup(tmp_path, module):
-    """已有交互回归的断言全绿后，进程 GC 仍必须正常结束。"""
-    root = Path(__file__).resolve().parents[1]
-    environment = os.environ.copy()
-    for name in (
-        "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "LOCALAPPDATA", "APPDATA",
-    ):
-        directory = tmp_path / name.lower()
-        directory.mkdir()
-        environment[name] = str(directory)
-    environment.update(
-        QT_QPA_PLATFORM="offscreen", PYTHONDONTWRITEBYTECODE="1",
-        PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTEST_ADDOPTS="", PYTHONFAULTHANDLER="1",
-    )
-    completed = subprocess.run(
-        [sys.executable, "-B", "-m", "pytest", "-q", "-p", "no:cacheprovider",
-         str(root / "tests" / module)],
-        cwd=root, env=environment, text=True, capture_output=True, timeout=120,
-    )
-    assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert "passed" in completed.stdout
+@pytest.mark.parametrize("scenario", ["app-table", "app-icons"])
+def test_app_manager_sessions_exit_after_native_and_python_cleanup(tmp_path, scenario):
+    assert_icon_cleanup(tmp_path, scenario)
 
 
 def test_app_manager_preserves_live_icons_until_worker_release(qt_application):
@@ -43,7 +18,7 @@ def test_app_manager_preserves_live_icons_until_worker_release(qt_application):
     from PySide6.QtGui import QIcon
     from qfluentwidgets import CommandButton, PushButton
 
-    from gui.dialogs.app_manager import AppManagerPage
+    from gui.features.app_manager import AppManagerPage
     from gui.styles import BaseStyles
 
     class PendingWorker:

@@ -7,9 +7,9 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QStyleOptionViewItem
 
-from gui.dialogs.app_manager import AppManagerPage
+from gui.features.app_manager import AppManagerPage
 from gui.styles import BaseStyles
-from tests.test_app_manager_metadata import MetadataWorker
+from tests.app_manager_helpers import MetadataWorker
 
 pytestmark = pytest.mark.ui
 
@@ -148,7 +148,7 @@ def test_app_population_merges_refreshes_until_gui_delivery_finishes(qt_applicat
         workers.append(worker)
         return worker
 
-    monkeypatch.setattr("gui.dialogs.app_manager.AppManagerWorker", create_worker)
+    monkeypatch.setattr("gui.features.app_manager.page.AppManagerWorker", create_worker)
     page = AppManagerPage(device_ip="batch-device")
     monkeypatch.setattr(page, "_schedule_visible_detail_load", lambda *args, **kwargs: None)
     try:

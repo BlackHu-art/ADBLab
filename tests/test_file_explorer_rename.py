@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from gui.dialogs import file_explorer_ops
+from gui.features.file_explorer import ops as file_explorer_ops
 from services import file_explorer as service
 
 pytestmark = pytest.mark.integration

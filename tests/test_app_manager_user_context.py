@@ -4,8 +4,7 @@ import pytest
 from PySide6.QtCore import QObject, QPoint, Qt, Signal
 from PySide6.QtGui import QIcon
 
-from gui.dialogs.app_manager import AppManagerPage
-from gui.dialogs.app_manager_details import AppDetailsPage
+from gui.features.app_manager import AppDetailsPage, AppManagerPage
 from tests.ui_geometry_helpers import wait_until
 
 pytestmark = pytest.mark.ui
@@ -62,8 +61,8 @@ def user_page(qt_application, monkeypatch):
         workers.append(worker)
         return worker
 
-    monkeypatch.setattr("gui.dialogs.app_manager.AppManagerWorker", create)
-    monkeypatch.setattr("gui.dialogs.app_manager_details.AppManagerWorker", create)
+    monkeypatch.setattr("gui.features.app_manager.page.AppManagerWorker", create)
+    monkeypatch.setattr("gui.features.app_manager.details.AppManagerWorker", create)
     page = AppManagerPage(device_ip="user-context-test")
     yield page, workers
     page.request_dispose()
@@ -153,10 +152,10 @@ def test_every_business_entry_freezes_snapshot_user(
     page.selected_packages.add(PACKAGE)
     monkeypatch.setattr(page, "_global_save_dir", lambda: str(tmp_path))
     monkeypatch.setattr(
-        "gui.dialogs.app_manager_batch.QFileDialog.getExistingDirectory", lambda *a: str(tmp_path),
+        "gui.features.app_manager.batch.QFileDialog.getExistingDirectory", lambda *a: str(tmp_path),
     )
     monkeypatch.setattr(
-        "gui.dialogs.app_manager_batch.QFileDialog.getOpenFileNames",
+        "gui.features.app_manager.batch.QFileDialog.getOpenFileNames",
         lambda *a: ([str(tmp_path / "backup.zip")], ""),
     )
     operations = {
@@ -252,10 +251,10 @@ def test_file_dialog_return_cannot_retarget_original_user(
         return [str(tmp_path / "backup.zip")], ""
 
     monkeypatch.setattr(
-        "gui.dialogs.app_manager_batch.QFileDialog.getExistingDirectory", select_directory,
+        "gui.features.app_manager.batch.QFileDialog.getExistingDirectory", select_directory,
     )
     monkeypatch.setattr(
-        "gui.dialogs.app_manager_batch.QFileDialog.getOpenFileNames", select_files,
+        "gui.features.app_manager.batch.QFileDialog.getOpenFileNames", select_files,
     )
     if action == "backup":
         page._backup_one(PACKAGE)

@@ -5,8 +5,8 @@ from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtTest import QSignalSpy, QTest
 from qfluentwidgets import SearchLineEdit
 
-from gui.dialogs.file_explorer import FileExplorerPage
-from gui.dialogs.file_explorer_list import FileExplorerList
+from gui.features.file_explorer import FileExplorerPage
+from gui.features.file_explorer.list import FileExplorerList
 from models.file_explorer_worker import ADBWorker
 from services.file_explorer import DirectoryListing, parse_ls_output
 

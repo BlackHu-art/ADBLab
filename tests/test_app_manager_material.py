@@ -8,9 +8,9 @@ from PySide6.QtWidgets import QAbstractItemView, QFrame, QTableWidgetItem, QVBox
 from qfluentwidgets import TableWidget, TreeView, TreeWidget, setCustomStyleSheet
 from shiboken6 import isValid
 
-from gui.dialogs.app_manager import AppManagerPage
-from gui.dialogs.app_manager_material import AppManagerMaterial
-from gui.dialogs.file_explorer_list import FileExplorerItemDelegate
+from gui.features.app_manager import AppManagerPage
+from gui.features.app_manager.material import AppManagerMaterial
+from gui.features.file_explorer.list import FileExplorerItemDelegate
 from gui.styles import BaseStyles
 from tests.ui_geometry_helpers import wait_until
 
@@ -238,7 +238,7 @@ def app_material_view(qt_application, monkeypatch):
     def reject_worker(*_args, **_kwargs):
         pytest.fail("材质测试不得启动设备 worker")
 
-    monkeypatch.setattr("gui.dialogs.app_manager.AppManagerWorker", reject_worker)
+    monkeypatch.setattr("gui.features.app_manager.page.AppManagerWorker", reject_worker)
     hosts = []
 
     def build(theme, view_name):

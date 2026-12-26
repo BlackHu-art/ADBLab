@@ -16,7 +16,7 @@ pytestmark = pytest.mark.ui
 def test_batch_checks_all_names_on_destination_volume_before_transfer(
     qt_application, monkeypatch, tmp_path, names,
 ):
-    from gui.dialogs.file_explorer import FileExplorerPage
+    from gui.features.file_explorer import FileExplorerPage
     from services.file_download import SafeFileDownload
     from tests.ui_geometry_helpers import wait_until
 
@@ -37,7 +37,7 @@ def test_batch_checks_all_names_on_destination_volume_before_transfer(
             Path(path).write_bytes(b"FILE")
 
     monkeypatch.setattr(SafeFileDownload, "_capture", capture)
-    monkeypatch.setattr("gui.dialogs.file_explorer_ops.report_feedback", lambda *a, **k: None)
+    monkeypatch.setattr("gui.features.file_explorer.ops.report_feedback", lambda *a, **k: None)
     page = FileExplorerPage(device_ip="device-test")
     try:
         page._ops_controller._enqueue_batch(
@@ -83,7 +83,7 @@ def test_cancel_before_run_never_launches(monkeypatch):
 
 
 def test_preview_cleanup_releases_token_when_start_fails(qt_application, monkeypatch):
-    from gui.dialogs import file_explorer_view as view
+    from gui.features.file_explorer import view as view
 
     worker = Mock()
     worker.start.side_effect = RuntimeError("pool exhausted")
@@ -110,7 +110,7 @@ def test_preview_cleanup_releases_token_when_start_fails(qt_application, monkeyp
 
 
 def test_root_pull_cleanup_releases_token_when_start_fails(qt_application, monkeypatch):
-    from gui.dialogs import file_explorer_ops as ops
+    from gui.features.file_explorer import ops as ops
 
     worker = Mock()
     worker.start.side_effect = RuntimeError("pool exhausted")
@@ -191,7 +191,7 @@ def test_cancel_unblocks_stdout_reader(monkeypatch):
 def test_queue_serial_preview_priority_and_cancelled_terminal(qt_application):
     from PySide6.QtCore import QObject, Signal
 
-    from gui.dialogs.file_explorer_transfers import FileTransferCoordinator
+    from gui.features.file_explorer.transfers import FileTransferCoordinator
 
     starts = []
     terminals = []
@@ -235,7 +235,7 @@ def test_queue_serial_preview_priority_and_cancelled_terminal(qt_application):
 
 
 def test_cleanup_obligation_keeps_dynamic_shutdown_active():
-    from gui.dialogs.file_explorer_transfers import FileTransferCoordinator
+    from gui.features.file_explorer.transfers import FileTransferCoordinator
 
     frame = SimpleNamespace(
         _can_operate=lambda: True, _workers=[], _finish_async_dispose=lambda: None
@@ -251,7 +251,7 @@ def test_cleanup_obligation_keeps_dynamic_shutdown_active():
 
 @pytest.mark.parametrize("checking", [[True, False], [True, True, False]])
 def test_natural_completion_join_race_retries_terminal_without_abort(monkeypatch, checking):
-    from gui.dialogs.file_explorer import FileExplorerPage
+    from gui.features.file_explorer import FileExplorerPage
     from models.file_explorer_worker import ADBWorker
 
     monkeypatch.setattr(ADBWorker, "start", lambda worker: None)
@@ -284,13 +284,13 @@ def test_natural_completion_join_race_retries_terminal_without_abort(monkeypatch
 def test_batch_serial_partial_failure_and_refresh(
     monkeypatch, direction, origin_changed, refreshes
 ):
-    from gui.dialogs.file_explorer import FileExplorerPage
+    from gui.features.file_explorer import FileExplorerPage
 
     starts = []
     feedback = []
     monkeypatch.setattr(TransferWorker, "start", lambda worker: starts.append(worker))
     monkeypatch.setattr(
-        "gui.dialogs.file_explorer_ops.report_feedback", lambda *a, **k: feedback.append(k)
+        "gui.features.file_explorer.ops.report_feedback", lambda *a, **k: feedback.append(k)
     )
     page = FileExplorerPage(device_ip="device-test")
     refreshed = []
@@ -323,11 +323,11 @@ def test_batch_serial_partial_failure_and_refresh(
 
 @pytest.mark.parametrize("stop_reason", ["deselected", "offline", "close"])
 def test_batch_drops_pending_without_reconnect_replay(monkeypatch, stop_reason):
-    from gui.dialogs.file_explorer import FileExplorerPage
+    from gui.features.file_explorer import FileExplorerPage
 
     starts = []
     monkeypatch.setattr(TransferWorker, "start", lambda worker: starts.append(worker))
-    monkeypatch.setattr("gui.dialogs.file_explorer_ops.report_feedback", lambda *a, **k: None)
+    monkeypatch.setattr("gui.features.file_explorer.ops.report_feedback", lambda *a, **k: None)
     page = FileExplorerPage(device_ip="device-test")
     page._ops_controller._enqueue_batch(
         "pull", [("a", "/a", "a"), ("b", "/b", "b")], page.current_path
@@ -350,14 +350,14 @@ def test_batch_drops_pending_without_reconnect_replay(monkeypatch, stop_reason):
 def test_root_pull_cancelled_copy_cleans_owned_path_on_fixed_device(monkeypatch):
     from PySide6.QtWidgets import QApplication
 
-    from gui.dialogs.file_explorer import FileExplorerPage
+    from gui.features.file_explorer import FileExplorerPage
     from models.file_explorer_worker import ADBWorker
 
     starts = []
     monkeypatch.setattr(ADBWorker, "start", lambda worker: starts.append(worker))
     monkeypatch.setattr(TransferWorker, "start", lambda worker: starts.append(worker))
     monkeypatch.setattr(
-        "gui.dialogs.file_explorer_ops.QFileDialog.getSaveFileName",
+        "gui.features.file_explorer.ops.QFileDialog.getSaveFileName",
         lambda *a, **k: ("unused-local", ""),
     )
     page = FileExplorerPage(device_ip="device-test")
@@ -381,7 +381,7 @@ def test_root_pull_cancelled_copy_cleans_owned_path_on_fixed_device(monkeypatch)
 
 
 def test_batch_thread_start_failure_is_failed_and_next_item_still_runs(monkeypatch, qt_application):
-    from gui.dialogs.file_explorer import FileExplorerPage
+    from gui.features.file_explorer import FileExplorerPage
     from tests.ui_geometry_helpers import wait_until
 
     starts = []
@@ -394,7 +394,7 @@ def test_batch_thread_start_failure_is_failed_and_next_item_still_runs(monkeypat
 
     monkeypatch.setattr(TransferWorker, "start", start)
     monkeypatch.setattr(
-        "gui.dialogs.file_explorer_ops.report_feedback", lambda *a, **k: feedback.append(k)
+        "gui.features.file_explorer.ops.report_feedback", lambda *a, **k: feedback.append(k)
     )
     page = FileExplorerPage(device_ip="device-test")
     page._ops_controller._enqueue_batch(
@@ -422,7 +422,7 @@ def test_start_failure_delivers_terminal_and_cleanup_once_despite_callback_failu
 ):
     from PySide6.QtCore import Qt
 
-    from gui.dialogs.file_explorer import FileExplorerPage
+    from gui.features.file_explorer import FileExplorerPage
     from models.file_explorer_worker import ADBWorker
     from tests.ui_geometry_helpers import wait_until
 

@@ -3,8 +3,8 @@
 import pytest
 from PySide6.QtCore import Qt
 
-from gui.dialogs.app_manager import AppManagerPage
-from tests.test_app_manager_icons import png
+from gui.features.app_manager import AppManagerPage
+from tests.app_manager_helpers import png
 from tests.ui_geometry_helpers import wait_until
 
 pytestmark = pytest.mark.ui

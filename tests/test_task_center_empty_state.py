@@ -108,7 +108,7 @@ def test_no_matches_can_clear_all_filters_without_changing_tasks(qt_application)
         assert page.clear_filters_button.isVisibleTo(page)
         QTest.mouseClick(page.clear_filters_button, Qt.MouseButton.LeftButton)
         assert page.search_edit.text() == ""
-        assert not hasattr(page, "kind_combo")
+        assert not page.clear_filters_button.isVisibleTo(page)
         assert set(page.table.rows) == keys
         assert page.table.isVisibleTo(page)
         assert page.empty_state.isHidden()

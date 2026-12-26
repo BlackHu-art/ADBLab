@@ -3,16 +3,16 @@
 import re
 
 from PySide6.QtWidgets import QPushButton, QTabBar, QToolButton
-from qfluentwidgets import ComboBox
+from qfluentwidgets import CardWidget, ComboBox
 from qfluentwidgets.components.navigation.segmented_widget import SegmentedItem
 from qfluentwidgets.components.widgets.line_edit import LineEditButton
 from qfluentwidgets.components.widgets.scroll_bar import ArrowButton
 from qfluentwidgets.components.widgets.tab_view import TabItem, TabToolButton
 
-from gui.dialogs.file_explorer_image import FileExplorerImagePreview
 from gui.features import AboutPanel
 from gui.features.app_manager import AppDetailsPage, AppManagerPage
 from gui.features.file_explorer import FileExplorerPage
+from gui.features.file_explorer.image import FileExplorerImagePreview
 from gui.features.logcat import LiveLogcatPage
 from gui.features.media import ScreenshotPage
 from gui.features.performance import PerformancePage
@@ -88,9 +88,9 @@ def test_all_main_panel_buttons_use_short_function_descriptions(qt_application):
 def test_home_action_cards_expose_function_descriptions(qt_application):
     frame = build_main_frame()
     try:
-        assert not hasattr(frame, "_toolbar")
         cards = frame._home_page.tool_cards.values()
         assert cards
+        assert all(isinstance(card, CardWidget) for card in cards)
         assert all(card.accessibleName().strip() for card in cards)
         assert all(card.accessibleDescription().strip() for card in cards)
     finally:

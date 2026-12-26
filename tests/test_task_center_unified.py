@@ -48,7 +48,7 @@ def test_sources_share_one_table_and_filters_apply_to_both(qt_application, tmp_p
         page.search_edit.clear()
         page.search_edit.setText("Shell")
         assert set(page.table.rows) == {"action:query"}
-        assert not hasattr(page, "history_views")
+        assert page.findChildren(type(page.table)) == [page.table]
     finally:
         page.close()
         assert library.shutdown()

@@ -2,7 +2,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from gui.dialogs.app_manager_batch import AppManagerBatch
+from gui.features.app_manager.batch import AppManagerBatch
 
 
 class Frame:
@@ -29,7 +29,7 @@ class Frame:
 def test_batch_has_one_active_worker_and_never_starts_cancelled_queue(stop):
     frame = Frame()
     workers = [Mock() for _ in range(100)]
-    with patch("gui.dialogs.app_manager.AppManagerWorker", side_effect=workers):
+    with patch("gui.features.app_manager.page.AppManagerWorker", side_effect=workers):
         frame.controller._modify_selected("disable")
     assert sum(w.start.call_count for w in workers) == 1
     frame.controller._modify_selected("disable")
@@ -55,13 +55,13 @@ def test_backup_and_restore_share_busy_budget(kind, tmp_path):
     frame._log_backup_progress = Mock()
     workers = [Mock() for _ in range(100)]
     with (
-        patch("gui.dialogs.app_manager.AppManagerWorker", side_effect=workers) as constructor,
+        patch("gui.features.app_manager.page.AppManagerWorker", side_effect=workers) as constructor,
         patch(
-            "gui.dialogs.app_manager_batch.QFileDialog.getExistingDirectory",
+            "gui.features.app_manager.batch.QFileDialog.getExistingDirectory",
             return_value=str(tmp_path),
         ),
         patch(
-            "gui.dialogs.app_manager_batch.QFileDialog.getOpenFileNames",
+            "gui.features.app_manager.batch.QFileDialog.getOpenFileNames",
             return_value=([str(tmp_path / "backup.zip")], ""),
         ),
     ):
@@ -87,7 +87,7 @@ def test_worker_failure_still_advances_and_refreshes_only_at_end():
     frame = Frame()
     frame._get_selected_pkgs = lambda: ["org.example.one", "org.example.two"]
     workers = [Mock(), Mock()]
-    with patch("gui.dialogs.app_manager.AppManagerWorker", side_effect=workers):
+    with patch("gui.features.app_manager.page.AppManagerWorker", side_effect=workers):
         frame.controller._modify_selected("disable")
     # Completion is driven by thread termination, including workers without a success signal.
     frame.controller._on_batch_worker_finished(workers[0])
@@ -106,7 +106,7 @@ def test_batch_start_failure_releases_busy_and_does_not_report_success(failed_in
     workers = [Mock(), Mock()]
     for index in failed_indexes:
         workers[index].start.side_effect = RuntimeError("cannot start")
-    with patch("gui.dialogs.app_manager.AppManagerWorker", side_effect=workers):
+    with patch("gui.features.app_manager.page.AppManagerWorker", side_effect=workers):
         frame.controller._modify_selected("disable")
     for index, worker in enumerate(workers):
         if index not in failed_indexes:

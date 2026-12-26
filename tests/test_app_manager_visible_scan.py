@@ -6,8 +6,8 @@ from time import monotonic
 import pytest
 from PySide6.QtCore import Qt
 
-from gui.dialogs.app_manager import AppManagerPage
-from tests.test_app_manager_metadata import MetadataWorker
+from gui.features.app_manager import AppManagerPage
+from tests.app_manager_helpers import MetadataWorker
 from tests.ui_geometry_helpers import wait_for_stable_geometry
 
 pytestmark = pytest.mark.ui
@@ -22,7 +22,7 @@ def manager(qt_application, monkeypatch):
         workers.append(worker)
         return worker
 
-    monkeypatch.setattr("gui.dialogs.app_manager.AppManagerWorker", create_worker)
+    monkeypatch.setattr("gui.features.app_manager.page.AppManagerWorker", create_worker)
     page = AppManagerPage(device_ip="test-device")
     page._active = False
     page._activated_once = True

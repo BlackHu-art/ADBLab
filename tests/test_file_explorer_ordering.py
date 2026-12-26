@@ -3,8 +3,8 @@
 import pytest
 from PySide6.QtCore import QItemSelectionModel, Qt
 
-from gui.dialogs.file_explorer import FileExplorerPage
-from gui.dialogs.file_explorer_list import FileTypeItem
+from gui.features.file_explorer import FileExplorerPage
+from gui.features.file_explorer.list import FileTypeItem
 from models.file_explorer_worker import ADBWorker, DirectoryListWorker, TransferWorker
 from services.file_explorer import DirectoryListing, FileEntry
 
@@ -178,7 +178,7 @@ def test_actions_after_refresh_use_original_selected_files(
     )
     monkeypatch.setattr(page._ops_controller, "_global_save_dir", lambda: "")
     monkeypatch.setattr(
-        "gui.dialogs.file_explorer_ops.QFileDialog.getExistingDirectory",
+        "gui.features.file_explorer.ops.QFileDialog.getExistingDirectory",
         lambda *args: str(tmp_path),
     )
 

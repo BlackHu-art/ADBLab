@@ -98,11 +98,14 @@ def test_task_and_font_widget_files_are_classified_as_ui(tmp_path):
     files = (
         "test_task_table.py", "test_task_inline_readers.py", "test_task_filter_sizing.py",
         "test_task_center_empty_state.py", "test_task_center_module_effects.py",
-        "test_task_center_spacing.py", "test_task_center_unified.py",
+        "test_task_center_unified.py",
         "test_combo_menu_motion.py", "test_system_font_display.py",
     )
     result = _run_pytest(tmp_path, ["--collect-only", "-q", *(f"tests/{name}" for name in files)])
-    assert result["collected"]
+    assert any(
+        node.startswith("tests/test_task_filter_sizing.py::test_task_header_aligns_with_workspace")
+        for node in result["collected"]
+    )
     assert all("ui" in markers for markers in result["collected"].values())
 
 

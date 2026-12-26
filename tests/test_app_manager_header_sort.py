@@ -4,7 +4,7 @@ import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 
-from gui.dialogs.app_manager import AppManagerPage
+from gui.features.app_manager import AppManagerPage
 
 pytestmark = pytest.mark.ui
 

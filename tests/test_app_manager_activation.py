@@ -2,7 +2,7 @@
 
 import pytest
 
-from gui.features.app_manager.page import AppManagerPage
+from gui.features.app_manager import AppManagerPage
 
 pytestmark = pytest.mark.ui
 

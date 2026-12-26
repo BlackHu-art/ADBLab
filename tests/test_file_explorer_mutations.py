@@ -2,7 +2,7 @@
 
 import pytest
 
-from gui.dialogs.file_explorer import FileExplorerPage
+from gui.features.file_explorer import FileExplorerPage
 from models.file_explorer_worker import ADBWorker
 
 pytestmark = pytest.mark.ui
@@ -13,7 +13,7 @@ def mutation_page(monkeypatch, qt_application):
     starts, feedback, refreshes = [], [], []
     monkeypatch.setattr(ADBWorker, "start", lambda worker: starts.append(worker))
     monkeypatch.setattr(
-        "gui.dialogs.file_explorer_ops.report_feedback",
+        "gui.features.file_explorer.ops.report_feedback",
         lambda *a, **k: feedback.append({**k, "message": a[3]}),
     )
     page = FileExplorerPage(device_ip="synthetic-device")

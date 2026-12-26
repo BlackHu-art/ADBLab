@@ -283,7 +283,6 @@ _UI_TEST_FILES = frozenset(
         "test_task_center_external_details.py",
         "test_task_center_empty_state.py",
         "test_task_center_module_effects.py",
-        "test_task_center_spacing.py",
         "test_task_center_unified.py",
         "test_task_filter_sizing.py",
         "test_task_inline_readers.py",

@@ -13,7 +13,7 @@ from PySide6.QtCore import QSize, Qt, QThread, qInstallMessageHandler
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtTest import QTest
 
-from gui.dialogs.file_explorer_image import FileExplorerImagePreview
+from gui.features.file_explorer.image import FileExplorerImagePreview
 from services import file_explorer as service
 
 pytestmark = pytest.mark.ui
@@ -48,7 +48,7 @@ def test_preview_resize_fit_is_debounced(qt_application):
 
 
 def test_preview_uses_full_android_path_for_colon_filename(qt_application, monkeypatch):
-    from gui.dialogs.file_explorer import FileExplorerPage
+    from gui.features.file_explorer import FileExplorerPage
     from models.file_explorer_worker import ADBWorker
 
     monkeypatch.setattr(ADBWorker, "start", lambda _worker: None)
@@ -66,7 +66,7 @@ def test_preview_uses_full_android_path_for_colon_filename(qt_application, monke
 
 def test_real_decoder_completion_advances_nested_preview_stages(qt_application, monkeypatch):
     """前一线程的排队终态内创建真实解码线程，完成后必须在 GUI 收口。"""
-    from gui.dialogs.file_explorer import FileExplorerPage
+    from gui.features.file_explorer import FileExplorerPage
     from models.file_explorer_worker import ADBWorker, TransferWorker
     from tests.ui_geometry_helpers import wait_until
 
@@ -174,7 +174,7 @@ def _version(size=100):
 
 
 def test_preview_cache_evicts_by_bytes_and_rejects_stale_versions():
-    from gui.dialogs.file_explorer_preview_tasks import PreviewImageCache
+    from gui.features.file_explorer.preview_tasks import PreviewImageCache
 
     cache = PreviewImageCache(max_bytes=128)
     image = QImage(4, 4, QImage.Format.Format_RGB32)
@@ -194,7 +194,7 @@ def test_preview_cache_evicts_by_bytes_and_rejects_stale_versions():
 
 
 def test_preview_cache_does_not_own_oversized_or_unversioned_images():
-    from gui.dialogs.file_explorer_preview_tasks import PreviewImageCache
+    from gui.features.file_explorer.preview_tasks import PreviewImageCache
 
     cache = PreviewImageCache(max_bytes=63)
     key = ("device-a", "/a.png", False, 0)
@@ -211,7 +211,7 @@ def test_preview_cache_does_not_own_oversized_or_unversioned_images():
 def test_image_reader_decodes_on_worker_and_preserves_original_dimensions(
     qt_application, tmp_path, monkeypatch,
 ):
-    from gui.dialogs import file_explorer_preview_tasks as tasks
+    from gui.features.file_explorer import preview_tasks as tasks
 
     path = tmp_path / "large.png"
     image = QImage(3000, 1000, QImage.Format.Format_RGB32)
@@ -236,7 +236,7 @@ def test_image_reader_decodes_on_worker_and_preserves_original_dimensions(
 
 
 def test_cancelled_decode_discards_pixels(qt_application, monkeypatch, tmp_path):
-    from gui.dialogs import file_explorer_preview_tasks as tasks
+    from gui.features.file_explorer import preview_tasks as tasks
 
     entered = threading.Event()
     release = threading.Event()
@@ -281,8 +281,8 @@ def _until(app, predicate, timeout=3):
 @pytest.fixture
 def preview_io(qt_application, tmp_path, monkeypatch, request):
     from core.exec import CommandResult
-    from gui.dialogs.file_explorer import FileExplorerPage
-    from gui.dialogs.file_explorer_preview_tasks import PreviewReadWorker
+    from gui.features.file_explorer import FileExplorerPage
+    from gui.features.file_explorer.preview_tasks import PreviewReadWorker
     from models import file_explorer_worker as workers
 
     source = tmp_path / "source.png"
@@ -458,7 +458,7 @@ def test_remote_cleanup_failure_is_recorded_as_warning(
     state.cleanup_error = True
     records = []
     logger = SimpleNamespace(log=lambda level, message: records.append((level, message)))
-    monkeypatch.setattr("gui.dialogs.file_explorer_view.LogService", lambda: logger)
+    monkeypatch.setattr("gui.features.file_explorer.view.LogService", lambda: logger)
     page.root_cb.setChecked(True)
     page._view_file("photo.png", True)
     _until(qt_application, lambda: _image_visible(page) and not page._workers)
@@ -469,18 +469,18 @@ def test_remote_cleanup_failure_is_recorded_as_warning(
 
 
 def test_temporary_file_cleanup_failure_keeps_retry_and_warning(monkeypatch):
-    from gui.dialogs.file_explorer_view import FileExplorerView
+    from gui.features.file_explorer.view import FileExplorerView
 
     view = FileExplorerView(SimpleNamespace())
     view._temporary_files.add("preview.png")
     records = []
     logger = SimpleNamespace(log=lambda level, message: records.append((level, message)))
-    monkeypatch.setattr("gui.dialogs.file_explorer_view.LogService", lambda: logger)
+    monkeypatch.setattr("gui.features.file_explorer.view.LogService", lambda: logger)
 
     def locked(path):
         raise PermissionError("file in use")
 
-    monkeypatch.setattr("gui.dialogs.file_explorer_view.os.remove", locked)
+    monkeypatch.setattr("gui.features.file_explorer.view.os.remove", locked)
     view._remove_temporary_file("preview.png")
     assert "preview.png" in view._temporary_files
     assert len(records) == 1 and records[0][0] == "WARNING"
@@ -505,7 +505,7 @@ def test_refresh_or_reconnect_invalidates_preview_cache(preview_io, qt_applicati
 
 
 def test_file_row_keeps_raw_metadata_independent_of_rounded_size(qt_application):
-    from gui.dialogs.file_explorer import FileExplorerPage
+    from gui.features.file_explorer import FileExplorerPage
 
     page = FileExplorerPage(device_ip="device-preview")
     page._on_ls_result(
@@ -528,13 +528,13 @@ def test_single_pull_cleanup_failure_is_diagnostic_after_close(
         "core.log_service.LogService.log",
         lambda self, level, message: records.append((level, message)),
     )
-    monkeypatch.setattr("gui.dialogs.file_explorer_ops.report_feedback", lambda *a, **k: None)
+    monkeypatch.setattr("gui.features.file_explorer.ops.report_feedback", lambda *a, **k: None)
     monkeypatch.setattr(
-        "gui.dialogs.file_explorer_ops.FileExplorerOps._global_save_dir",
+        "gui.features.file_explorer.ops.FileExplorerOps._global_save_dir",
         staticmethod(lambda: str(tmp_path)),
     )
     monkeypatch.setattr(
-        "gui.dialogs.file_explorer_ops.QFileDialog.getSaveFileName",
+        "gui.features.file_explorer.ops.QFileDialog.getSaveFileName",
         lambda *args: (str(tmp_path / "download.png"), ""),
     )
     page.root_cb.setChecked(True)

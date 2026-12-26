@@ -1131,7 +1131,6 @@ def test_app_manager_records_process_silently_and_notifies_explicit_result(
         assert process.spec.section == "apps.manager"
         assert "正在读取应用列表" in process.items[-1].detail
         page._on_operation_feedback("error", "设备连接已断开，请重试")
-        assert not hasattr(page, "log_output")
         result = result_frame.adb_controller.action_results.recent()[0]
         assert result.spec.section == "apps.manager"
         assert result.request_id == process.request_id

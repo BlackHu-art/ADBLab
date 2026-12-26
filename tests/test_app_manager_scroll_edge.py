@@ -4,7 +4,7 @@ import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 
-from gui.dialogs.app_manager import AppManagerPage
+from gui.features.app_manager import AppManagerPage
 from tests.ui_geometry_helpers import mapped_rect, wait_for_stable_geometry, wait_until
 
 pytestmark = pytest.mark.ui

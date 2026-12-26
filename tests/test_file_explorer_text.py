@@ -177,7 +177,7 @@ def test_save_uses_bounded_arguments_and_cleans_only_owned_staging(
     b"    first\r\nlast \r\n", b"\xef\xbb\xbfhello\r\n", b"mixed\r\nsecond\nthird\r",
 ])
 def test_page_unedited_save_sends_original_bytes(qt_application, monkeypatch, payload):
-    from gui.dialogs.file_explorer import FileExplorerPage
+    from gui.features.file_explorer import FileExplorerPage
 
     page = FileExplorerPage(device_ip="original-device")
     saved = []
@@ -197,7 +197,7 @@ def test_page_unedited_save_sends_original_bytes(qt_application, monkeypatch, pa
 def test_page_incomplete_or_invalid_preview_refuses_programmatic_save(
     qt_application, monkeypatch, payload,
 ):
-    from gui.dialogs.file_explorer import FileExplorerPage
+    from gui.features.file_explorer import FileExplorerPage
 
     page = FileExplorerPage(device_ip="original-device")
     saved = []
@@ -332,7 +332,7 @@ def test_local_save_preserves_bytes_and_cancellation_preserves_old_file(monkeypa
 
 @pytest.mark.ui
 def test_page_reads_raw_text_on_worker_and_discards_late_preview(qt_application, monkeypatch):
-    from gui.dialogs.file_explorer import FileExplorerPage
+    from gui.features.file_explorer import FileExplorerPage
     from models import file_explorer_worker as workers
     from tests.ui_geometry_helpers import wait_until
 
@@ -370,7 +370,7 @@ def test_page_reads_raw_text_on_worker_and_discards_late_preview(qt_application,
 def test_context_change_cancels_loading_text_without_stuck_spinner(
     qt_application, monkeypatch, boundary,
 ):
-    from gui.dialogs.file_explorer import FileExplorerPage
+    from gui.features.file_explorer import FileExplorerPage
     from models import file_explorer_worker as workers
     from tests.ui_geometry_helpers import wait_until
 
@@ -406,7 +406,7 @@ def test_context_change_cancels_loading_text_without_stuck_spinner(
 
 @pytest.mark.ui
 def test_refresh_and_root_change_preserve_displayed_text_edits(qt_application):
-    from gui.dialogs.file_explorer import FileExplorerPage
+    from gui.features.file_explorer import FileExplorerPage
 
     page = FileExplorerPage(device_ip="original-device")
     try:
@@ -460,7 +460,7 @@ def blocked_save(monkeypatch, resolved_text_target):
 def test_save_deduplicates_clicks_and_does_not_change_new_preview(
     qt_application, monkeypatch, blocked_save,
 ):
-    from gui.dialogs.file_explorer import FileExplorerPage
+    from gui.features.file_explorer import FileExplorerPage
     from tests.ui_geometry_helpers import wait_until
 
     entered, release, _, _, calls = blocked_save
@@ -492,7 +492,7 @@ def test_save_deduplicates_clicks_and_does_not_change_new_preview(
 @pytest.mark.ui
 @pytest.mark.parametrize("reason", ["close", "offline", "deselected"])
 def test_cancelled_save_waits_for_cleanup_without_publishing(qt_application, blocked_save, reason):
-    from gui.dialogs.file_explorer import FileExplorerPage
+    from gui.features.file_explorer import FileExplorerPage
     from tests.ui_geometry_helpers import wait_until
 
     entered, release, cleanup_entered, cleanup_release, calls = blocked_save
@@ -528,8 +528,8 @@ def test_cancelled_save_waits_for_cleanup_without_publishing(qt_application, blo
 
 @pytest.mark.ui
 def test_local_save_runs_off_gui_and_preserves_preview_bytes(qt_application, monkeypatch, tmp_path):
-    from gui.dialogs import file_explorer_ops as ops
-    from gui.dialogs.file_explorer import FileExplorerPage
+    from gui.features.file_explorer import FileExplorerPage
+    from gui.features.file_explorer import ops as ops
     from services import file_operations
     from tests.ui_geometry_helpers import wait_until
 
