@@ -19,6 +19,62 @@ def _effective_size(font: QFont) -> int:
     return font.pointSize() if font.pointSize() > 0 else font.pixelSize()
 
 
+def test_side_panel_resolves_roles_once_for_hidden_and_reparented_pages(
+    qt_application, isolated_app_settings, monkeypatch,
+):
+    """切换字号时，各视觉根共享当轮解析结果，旧属性和单个控件仍能独立改字重。"""
+    from gui.panels import side_panel
+    from models.device_store import DeviceStore
+
+    requests = []
+
+    class CountingStyles(BaseStyles):
+        @classmethod
+        def font_for_role(cls, role, size=None):
+            requests.append((role, size))
+            return super().font_for_role(role, size)
+
+    monkeypatch.setattr(DeviceStore, "get_basic_devices_info", staticmethod(lambda: []))
+    panel = SidePanel()
+    host = QWidget()
+    devices = panel.device_widget
+    tools = panel._apps_tab.text_screen_tools
+    device_flags = devices.windowFlags()
+    try:
+        system = panel._ensure_tab_loaded(1)
+        remote = panel._ensure_tab_loaded(2)
+        devices.setParent(host)
+        tools.setParent(host)
+        unknown = QWidget(tools)
+        unknown.setProperty("fontRole", "future-role")
+        small = QWidget(tools)
+        small.setProperty("fontRole", FontRole.UI_SMALL.value)
+        # 仅统计侧栏自己的解析，不约束设备列表或各子页内部的独立度量。
+        monkeypatch.setattr(side_panel, "BaseStyles", CountingStyles)
+        for size in (12, 19, 11):
+            monkeypatch.setattr(BaseStyles, "DEFAULT_FONT_SIZE", size)
+            requests.clear()
+            panel._on_fonts_changed(None)
+            assert len(requests) == len(set(requests))
+            assert _effective_size(unknown.font()) == size
+            assert _effective_size(small.font()) == size - 1
+            assert _effective_size(system.btn_shell_run.font()) == size
+            assert _effective_size(remote.btn_stop.font()) == size
+            assert _effective_size(panel._devices_tab.btn_refresh.font()) == size
+            assert not panel._font_sm.bold()
+            panel._font_sm.setBold(True)
+            assert not panel._font_base.bold()
+            assert not remote.btn_stop.font().bold()
+    finally:
+        # 模拟工作区卸载先归还借用的控件，避免两个顶层窗口按任意顺序销毁时先释放按钮。
+        tools.setParent(panel._apps_tab.text_screen_tools_parking)
+        devices.setParent(panel, device_flags)
+        panel.close()
+        host.close()
+        panel.deleteLater()
+        host.deleteLater()
+
+
 def test_side_panel_refreshes_loaded_and_detached_device_widgets(monkeypatch, qt_application):
     sizes = {
         FontRole.UI: 18,

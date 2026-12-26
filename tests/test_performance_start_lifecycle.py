@@ -1,7 +1,9 @@
 """性能启动准备的事件循环、取消和资源归属回归。"""
 
+import os
 import threading
 from concurrent.futures import CancelledError
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -81,6 +83,226 @@ def start_page(qt_application, tmp_path):
     page.request_dispose()
     wait_until(qt_application, lambda: page._dispose_ready_state)
     page.close()
+
+
+@pytest.fixture
+def default_output(qt_application, tmp_path, monkeypatch, isolated_app_settings):
+    """替换仅作用于默认输出目录的访问，避免接触真实设备和用户目录。"""
+    configured = str(tmp_path / "offline share ")
+    isolated_app_settings.set("save_directory", configured)
+    checks = []
+    real_isdir = os.path.isdir
+
+    def probe(path):
+        if os.fspath(path) == configured:
+            checks.append(threading.get_ident())
+            return False
+        return real_isdir(path)
+
+    monkeypatch.setattr(os.path, "isdir", probe)
+    page = PerformancePage("192.0.2.2:5555", "com.example.synthetic")
+    runner = ControlledRunner()
+    runner.release.set()
+    page._runner = runner
+    library = Mock()
+    page._library_controller._library = library
+    yield page, runner, configured, checks, library
+    runner.running = False
+    page.request_dispose()
+    wait_until(qt_application, lambda: page._dispose_ready_state)
+    page.close()
+
+
+def test_default_output_probes_once_in_worker_and_archives_actual_base(
+    default_output, qt_application, isolated_app_settings, tmp_path,
+):
+    page, runner, configured, checks, library = default_output
+    displayed = Path(configured) / "mobileperf" / "192.0.2.2_5555"
+    assert checks == []
+    assert Path(page.save_path_edit.text()) == displayed
+    assert Path(page.capture_run_parameters()["save_path"]) == displayed.parent
+    assert checks == []
+    isolated_app_settings.set("save_directory", str(tmp_path))
+    page.start_mobileperf()
+    wait_until(qt_application, lambda: page._status_state == "running")
+    actual = Path.home() / "ADBLab" / "mobileperf" / "192.0.2.2_5555"
+    assert checks == [runner.calls[0][1]] and checks[0] != threading.get_ident()
+    assert Path(runner.last_config.save_path) == actual
+    runner.running = False
+    page._mark_runner_finished()
+    archived = library.record_run.call_args.args[0].parameters
+    assert archived["save_path"] == str(actual.parent)
+    assert "device_id" not in archived
+    assert isolated_app_settings.get("save_directory") == str(tmp_path)
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_cleared_output_freezes_latest_setting_and_remains_cancellable(
+    default_output, qt_application, isolated_app_settings, monkeypatch, tmp_path, cancel,
+):
+    page, runner, _configured, _checks, library = default_output
+    page.save_path_edit.clear()
+    latest = str(tmp_path / "available ")
+    isolated_app_settings.set("save_directory", latest)
+    entered, release = threading.Event(), threading.Event()
+    real_isdir = os.path.isdir
+    caller = threading.get_ident()
+    checked = []
+
+    def slow_check(path):
+        if os.fspath(path) == latest:
+            checked.append(threading.get_ident())
+            entered.set()
+            assert release.wait(3)
+            return True
+        return real_isdir(path)
+
+    monkeypatch.setattr(os.path, "isdir", slow_check)
+    try:
+        page.start_mobileperf()
+        wait_until(qt_application, entered.is_set)
+        pulse = threading.Event()
+        QTimer.singleShot(0, pulse.set)
+        wait_until(qt_application, pulse.is_set)
+        assert not runner.calls and checked and caller not in checked
+        isolated_app_settings.set("save_directory", str(tmp_path / "newer"))
+        page.save_path_edit.setText("edited")
+        if cancel:
+            page.stop_mobileperf()
+    finally:
+        release.set()
+    wait_until(qt_application, lambda: not page._run_controller.starting)
+    assert len(checked) == 1
+    assert page.save_path_edit.text() == "edited"
+    if cancel:
+        assert not runner.calls and page._status_state == "cancelled"
+        assert library.record_run.call_args.args[0].state == "cancelled"
+    else:
+        assert runner.last_config.save_path == str(Path(latest) / "mobileperf" / "192.0.2.2_5555")
+        assert runner.last_config.device_id == "192.0.2.2:5555"
+
+
+@pytest.mark.parametrize("source", ["manual", "preset", "picker", "relative", "missing", "spaces"])
+def test_explicit_output_never_falls_back_even_when_equal_to_displayed_default(
+    default_output, qt_application, monkeypatch, source,
+):
+    page, runner, configured, checks, library = default_output
+    base = Path(configured) / "mobileperf"
+    explicit = str(base / page._device_tag())
+    if source == "manual":
+        page.save_path_edit.clear()
+        page.save_path_edit.setText(explicit)
+    elif source == "preset":
+        page.apply_run_parameters({"save_path": explicit})
+    elif source == "picker":
+        real_isdir = os.path.isdir
+
+        def forbid_direct_check(path):
+            assert os.fspath(path) != explicit
+            return real_isdir(path)
+
+        def choose(_owner, _title, current):
+            assert current == explicit
+            return str(base)
+
+        monkeypatch.setattr(os.path, "isdir", forbid_direct_check)
+        monkeypatch.setattr(
+            "gui.features.performance.page.QFileDialog.getExistingDirectory", choose,
+        )
+        page._pick_save_path()
+    elif source == "relative":
+        base = Path("relative") / "output"
+        page.apply_run_parameters({"save_path": str(base)})
+    elif source == "spaces":
+        base = Path(configured) / " named directory "
+        page.save_path_edit.setText(str(base))
+    else:
+        page.apply_run_parameters({"package": "com.example.changed"})
+        base = Path.home() / "ADBLab" / "mobileperf"
+    assert checks == []
+    page.start_mobileperf()
+    wait_until(qt_application, lambda: page._status_state == "running")
+    assert runner.last_config.save_path == str(base / page._device_tag())
+    assert checks == ([runner.calls[0][1]] if source == "missing" else [])
+    runner.running = False
+    page._mark_runner_finished()
+    assert library.record_run.call_args.args[0].parameters["save_path"] == str(base)
+
+
+def test_default_output_start_failure_cannot_archive_previous_run_path(
+    default_output, qt_application, monkeypatch,
+):
+    page, runner, configured, _checks, library = default_output
+    runner.last_config = MobilePerfRunConfig(save_path="old-run/path")
+    monkeypatch.setattr(runner, "start", Mock(side_effect=OSError("failed before spawn")))
+    page.start_mobileperf()
+    wait_until(qt_application, lambda: page._status_state == "failed")
+    record = library.record_run.call_args.args[0]
+    assert record.state == "failed"
+    assert record.parameters["save_path"] == str(Path(configured) / "mobileperf")
+    assert not record.artifacts
+
+
+@pytest.mark.parametrize("base", [" selected ", "  /external/mounted", ".", "   "])
+def test_output_round_trip_matches_runner_root(
+    default_output, qt_application, base, isolated_app_settings, tmp_path,
+):
+    page, runner, _, _, library = default_output
+    isolated_app_settings.set("save_directory", str(tmp_path))
+    page.save_path_edit.setText(base)
+    page.start_mobileperf()
+    wait_until(qt_application, lambda: page._status_state == "running")
+    expected = Path(base) if base.strip() else tmp_path / "mobileperf"
+    root = Path.home() / "ADBLab" / expected / page._device_tag()
+    resolver = MobilePerfRunner()
+    assert resolver.expected_result_root(runner.last_config) == str(root)
+    runner.running = False
+    page._mark_runner_finished()
+    parameters = library.record_run.call_args.args[0].parameters
+    assert parameters["save_path"] == str(expected)
+    page.apply_run_parameters(parameters)
+    assert resolver.expected_result_root(page.build_config()) == str(root)
+
+
+def test_default_output_confirmation_does_not_update_another_run(default_output, qt_application):
+    page, runner, _configured, _checks, _library = default_output
+    runner.release.clear()
+    try:
+        page.start_mobileperf()
+        wait_until(qt_application, runner.entered.is_set)
+        controller = page._library_controller
+        controller.begin(MobilePerfRunConfig(
+            package="com.example.new", save_path=str(Path("new") / page._device_tag()),
+        ))
+        newer = controller._active
+    finally:
+        runner.release.set()
+    wait_until(qt_application, lambda: page._status_state == "running")
+    assert controller._active is newer
+    assert newer.parameters["save_path"] == "new"
+
+
+def test_default_output_retries_original_directory_after_reconnect(
+    default_output, qt_application, monkeypatch,
+):
+    page, runner, configured, _checks, library = default_output
+    page.start_mobileperf()
+    wait_until(qt_application, lambda: page._status_state == "running")
+    runner.running = False
+    page._mark_runner_finished()
+    original = Path(configured) / "mobileperf"
+    assert library.record_run.call_args.args[0].parameters["save_path"] != str(original)
+    real_isdir = os.path.isdir
+    monkeypatch.setattr(
+        os.path, "isdir", lambda path: os.fspath(path) == configured or real_isdir(path),
+    )
+    page.start_mobileperf()
+    wait_until(qt_application, lambda: page._status_state == "running")
+    assert Path(runner.last_config.save_path) == original / page._device_tag()
+    runner.running = False
+    page._mark_runner_finished()
+    assert library.record_run.call_count == 2
+    assert library.record_run.call_args.args[0].parameters["save_path"] == str(original)
 
 
 def test_report_and_dispose_wait_for_current_readers(qt_application, tmp_path):

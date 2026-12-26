@@ -37,7 +37,7 @@ from gui.dialogs.performance_launcher import (
 )
 from gui.features.performance import PerformancePage
 from gui.pages.workspace_features import WorkspaceFeatureHost
-from gui.styles import BaseStyles
+from gui.styles import BaseStyles, FontRole
 from gui.widgets.collapsible_tools import CollapsibleTools
 from gui.widgets.frame_animation import FrameAnimation
 from services.mobileperf_runner import MobilePerfMonkeyConfig
@@ -106,6 +106,54 @@ def _build_performance_page(*, package: str = "com.example"):
     runner = _RunnerProbe()
     dialog._runner = runner
     return dialog, runner
+
+
+def test_performance_resolves_each_font_once_per_widget_refresh(qt_application, monkeypatch):
+    """页面有大量同角色的控件，解析字体的次数应只取决于角色数。"""
+    page, _runner = _build_performance_page()
+    custom = QWidget(page)
+    custom.setProperty("fontRole", "future-role")
+    resolve = BaseStyles.font_for_role
+    requests = []
+
+    def count_font(cls, role, size=None):
+        requests.append((FontRole(role), size))
+        return resolve(role, size)
+
+    monkeypatch.setattr(BaseStyles, "font_for_role", classmethod(count_font))
+    try:
+        page._apply_widget_fonts()
+        assert custom.font().pointSizeF() == page.font().pointSizeF()
+        assert len(requests) == len(set(requests))
+        assert {role for role, _size in requests} == set(FontRole)
+    finally:
+        page.close()
+
+
+def test_performance_reloads_font_sizes_without_sharing_button_overrides(
+    qt_application, monkeypatch,
+):
+    page, _runner = _build_performance_page()
+    try:
+        for size, log_size in ((12.5, 10), (19, 14), (12, 9)):
+            monkeypatch.setattr(BaseStyles, "DEFAULT_FONT_SIZE", size)
+            monkeypatch.setattr(BaseStyles, "LOG_FONT_SIZE_VAR", log_size)
+            page._sync_theme_state()
+            assert page.dialog_title.font().pointSizeF() == size + 4
+            assert page.dialog_subtitle.font().pointSizeF() == size - 1
+            assert page.log_view.document().defaultFont().pointSizeF() == log_size
+            assert page.package_edit.font().pointSizeF() == size
+            assert page._results_group.headerLabel.font().bold()
+            assert page.start_btn.font().pointSizeF() == size
+            assert not page.start_btn.font().bold()
+            local = page.start_btn.font()
+            local.setPointSizeF(size + 1)
+            local.setBold(True)
+            page.start_btn.setFont(local)
+            assert page.stop_btn.font().pointSizeF() == size
+            assert not page.stop_btn.font().bold()
+    finally:
+        page.close()
 
 
 def test_monkey_reveal_clips_full_layout_and_reverses_without_resetting_values(qt_application):
@@ -202,6 +250,27 @@ def test_performance_numeric_aliases_use_original_dropdown_style_with_strict_val
         assert dialog.findChild(QToolButton, "presetMenuButton") is None
     finally:
         dialog.close()
+
+
+def test_performance_scroll_does_not_reparent_a_populated_form(qt_application, monkeypatch):
+    """滚动区装入表单后再换宿主会连带整棵控件树重复刷新样式。"""
+    from gui.features.performance import form
+
+    moves = []
+
+    class TrackedScroll(SmoothScrollArea):
+        def event(self, event):
+            if event.type() == QEvent.Type.ParentChange and self.widget() is not None:
+                moves.append(self.widget().objectName())
+            return super().event(event)
+
+    monkeypatch.setattr(form, "SmoothScrollArea", TrackedScroll)
+    page, _runner = _build_performance_page()
+    try:
+        assert page._config_scroll.widget() is page._config_group
+        assert not moves
+    finally:
+        page.close()
 
 
 def test_performance_keeps_persistent_configuration_cards_in_one_scroll_owner(

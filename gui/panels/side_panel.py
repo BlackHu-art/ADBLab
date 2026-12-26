@@ -3,7 +3,7 @@
 from typing import cast
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
-from PySide6.QtGui import QResizeEvent
+from PySide6.QtGui import QFont, QResizeEvent
 from PySide6.QtWidgets import (
     QPushButton,
     QWidget,
@@ -67,10 +67,10 @@ class SidePanel(QWidget):
     # ── 字体 ─────────────────────────────────────────────────────────────
 
     def _create_fonts(self):
-        # 兼容旧面板属性名；普通交互控件必须与全局界面字号保持一致。
-        self._font_sm = BaseStyles.font_for_role(FontRole.UI)
-        self._font_mono = BaseStyles.font_for_role(FontRole.MONO)
+        # 旧属性与普通正文使用相同字号，但局部调整字重时不能修改共用字体。
         self._font_base = BaseStyles.font_for_role(FontRole.UI)
+        self._font_sm = QFont(self._font_base)
+        self._font_mono = BaseStyles.font_for_role(FontRole.MONO)
 
     # ── 界面构建 ─────────────────────────────────────────────────────────
 
@@ -527,6 +527,11 @@ class SidePanel(QWidget):
         """字体配置变化时更新已创建控件，不借用主题刷新路径。"""
 
         self._create_fonts()
+        # 已移交工作区和隐藏的页面都使用本轮配置，避免每个控件重新枚举系统字体。
+        fonts = {FontRole.UI: self._font_base, FontRole.MONO: self._font_mono}
+        for role in FontRole:
+            if role not in fonts:
+                fonts[role] = BaseStyles.font_for_role(role)
         self.setFont(self._font_base)
         for root in self._visual_roots():
             root.setFont(self._font_base)
@@ -534,12 +539,12 @@ class SidePanel(QWidget):
                 role = child.property("fontRole")
                 if role:
                     try:
-                        child.setFont(BaseStyles.font_for_role(role))
+                        child.setFont(fonts[FontRole(role)])
                     except ValueError:
                         child.setFont(self._font_base)
                 if isinstance(child, HeaderCardWidget):
                     title_label = child.headerLabel
-                    title_label.setFont(BaseStyles.font_for_role(FontRole.TITLE))
+                    title_label.setFont(fonts[FontRole.TITLE])
                     # 隐藏页的标题区可能仍只有旧字号的高度。按当前字体保留一行下限，
                     # 多行标题仍由布局测高，调小字号时也同步收回留白。
                     title_label.setMinimumHeight(title_label.fontMetrics().height())

@@ -1,7 +1,7 @@
 """验证性能采集与内嵌 Monkey 的同行字段、最小读宽和状态保留。"""
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QLabel, QScrollArea, QStyle, QStyleOptionFrame
 
@@ -159,6 +159,68 @@ def test_performance_inline_reflow_preserves_editors_and_monkey_state(
     finally:
         page._set_running(False)
         page.close()
+
+
+@pytest.mark.parametrize("embedded", [False, True])
+@pytest.mark.parametrize("language,size", [("zh_CN", 12), ("en_US", 22)])
+def test_performance_resize_keeps_expanded_monkey_and_result_actions_in_view(
+    qt_application, monkeypatch, dialog_language, embedded, language, size,
+):
+    """不能等后一轮布局才恢复最后一个选项。首个窄帧和再次放宽时都检查实际绘制。"""
+    dialog_language(language)
+    monkeypatch.setattr(BaseStyles, "DEFAULT_FONT_SIZE", size)
+    monkeypatch.setattr(BaseStyles, "DEFAULT_FONT_FAMILY", "Microsoft YaHei UI")
+    page, _runner = _build_performance_page()
+    owner = QScrollArea() if embedded else page
+    scroll = owner if embedded else page._config_scroll
+    frames = []
+
+    class PaintProbe(QObject):
+        def eventFilter(self, watched, event):
+            if event.type() == QEvent.Type.Paint:
+                group = page._monkey_reveal.parentWidget()
+                last = mapped_rect(page.monkey_kill_after_error, group)
+                frames.append((owner.width(), group.height(), last.bottom() + 1))
+            return False
+
+    probe = PaintProbe(owner)
+    try:
+        if embedded:
+            page.prepare_for_workspace()
+            owner.setWidgetResizable(True)
+            owner.setWidget(page)
+        owner.resize(820, 900)
+        owner.show()
+        wait_for_stable_geometry(qt_application, (owner, page, page._config_group))
+        page.monkey_check.setChecked(True)
+        _wait_for_monkey_reveal(qt_application, page)
+        scroll.ensureWidgetVisible(page.monkey_kill_after_error, 0, 60)
+        wait_for_stable_geometry(qt_application, (page._monkey_details, page._results_group))
+        group = page._monkey_reveal.parentWidget()
+        group.installEventFilter(probe)
+        for width in (420, 1200, 845, 540, 480, 420, 820):
+            frames.clear()
+            owner.resize(width, 900)
+            wait_until(qt_application, lambda: bool(frames))
+            wait_for_stable_geometry(
+                qt_application, (page._config_group, group, page._results_group, page.result_btn),
+            )
+            assert all(bottom <= height for _, height, bottom in frames), frames
+            for label in _labels(page):
+                assert label.width() >= label.fontMetrics().horizontalAdvance(label.text())
+                assert_contained(label, label.parentWidget())
+                assert_contained(label, page._config_group)
+            bar = page._results_group.headerView
+            for control in (page._chart_toggle, page.result_btn, page.perfetto_btn):
+                assert_contained(control, bar)
+            assert_non_overlapping(
+                (page._results_group.headerLabel, page._chart_toggle, page.result_btn,
+                 page.perfetto_btn), bar,
+            )
+            assert scroll.horizontalScrollBar().maximum() == 0
+    finally:
+        page.close()
+        owner.close()
 
 
 def test_embedded_performance_monkey_parents_reserve_complete_field_height(

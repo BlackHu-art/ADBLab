@@ -49,9 +49,10 @@ class PerformanceLibrary:
         parameters = asdict(config)
         parameters.pop("device_id")
         parameters.pop("mailbox")
-        path = parameters["save_path"]
-        if path and os.path.basename(os.path.normpath(path)) == self._frame._device_tag():
-            path = os.path.dirname(os.path.normpath(path))
+        path = config.result_root
+        if path and os.path.basename(path) == self._frame._device_tag():
+            # 相对基础目录为 "." 时，空字符串会让下次载入误用全局默认目录。
+            path = os.path.dirname(path) or os.curdir
         parameters["save_path"] = path
         parameters["schema_version"] = 1
         return parameters
@@ -127,6 +128,9 @@ class PerformanceLibrary:
             )
             return
         frame._invalidate_package_query()
+        if "save_path" in parameters:
+            # 相同文本不会触发 textChanged，但方案中指定的目录仍是明确选择。
+            frame._mark_save_path_explicit()
         for control, value in values:
             control.setValue(value)
         for control, value in texts:
@@ -137,7 +141,7 @@ class PerformanceLibrary:
         frame._form_controller._update_monkey_total()
         frame.log_received.emit("INFO", tr("已载入参数，请确认当前设备后开始采集。"))
 
-    def begin(self, config: MobilePerfRunConfig) -> None:
+    def begin(self, config: MobilePerfRunConfig) -> str:
         label = self._frame.property("run_device_label")
         self._active = _ActivePerformanceRun(
             run_id=uuid4().hex,
@@ -146,6 +150,12 @@ class PerformanceLibrary:
             parameters=deepcopy(self.parameters_for(config)),
             device_label=label.strip()[:200] if isinstance(label, str) else "",
         )
+        return self._active.run_id
+
+    def confirm_default_output(self, run_id: str, save_path: str) -> None:
+        """仅更新原启动批次。自动路径的末级是提交时冻结的设备标记。"""
+        if self._active is not None and self._active.run_id == run_id:
+            self._active.parameters["save_path"] = os.path.dirname(save_path)
 
     def request_cancel(self) -> None:
         if self._active is not None:

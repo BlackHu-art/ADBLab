@@ -8,7 +8,7 @@ import threading
 import time
 from uuid import uuid4
 
-from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QFontMetrics
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -30,7 +30,7 @@ from qfluentwidgets import (
     PushButton,
 )
 
-from core.settings_manager import AppSettings
+from core.settings_manager import AppSettings, save_directory_candidate
 from core.tasks.supervision import ThreadedShutdownTask
 from gui.adapters.thread_lifecycle import thread_active
 from gui.dialogs.fluent_dialog import FluentMessageBox
@@ -54,7 +54,7 @@ from gui.widgets.preset_spin_box import StrictIntComboBox, StrictIntLineEdit
 from gui.widgets.run_preset_bar import RunPresetBar
 from models.base.focus_detector import detect_current_package
 from services.mobileperf_runner import MobilePerfResourceSnapshot, MobilePerfRunner
-from services.performance.config import MobilePerfRunConfig
+from services.performance.config import MobilePerfRunConfig, normalize_local_path
 
 from .form import (
     CONFIG_HINTS,
@@ -148,6 +148,7 @@ class PerformancePage(QWidget):
     monkey_ignore_security: QCheckBox
     monkey_kill_after_error: QCheckBox
     _monkey_reveal: ContentReveal
+    _config_group: QWidget
 
     def __init__(self, device_ip: str = "", package_name: str = "", parent=None):
         super().__init__(parent)
@@ -160,6 +161,10 @@ class PerformancePage(QWidget):
         self._device_selected = True
         self._device_admission_revision = 0
         self._runner = MobilePerfRunner()
+        # 自动填入时保留设置原值。显式选择同一路径也不应再按全局目录回退。
+        self._automatic_save_directory: str | None = AppSettings.instance().get(
+            "save_directory", "",
+        )
         self._session_task_key = f"session:performance:{uuid4().hex}"
         self._session_task_run_id: str | None = None
         self._session_task_terminal: tuple[int, str] | None = None
@@ -226,6 +231,7 @@ class PerformancePage(QWidget):
         if chart_stack is not None:
             chart_stack.addWidget(self.chart_view)
         self._apply_theme()
+        self._config_group.installEventFilter(self)
         BaseStyles.theme_changed.connect(self._apply_theme)
         BaseStyles.fonts_changed.connect(self._apply_theme)
 
@@ -235,12 +241,20 @@ class PerformancePage(QWidget):
         self._form_controller.use_workspace_scroll_container()
         self.set_device_selected(False)
 
-    def _commit_workspace_geometry(self) -> None:
+    def eventFilter(self, watched, event) -> bool:
+        if (event.type() == QEvent.Type.Resize and watched is self._config_group
+                and event.size().width() != event.oldSize().width() and watched.isVisible()):
+            self._commit_workspace_geometry(width_changed=True)
+        return super().eventFilter(watched, event)
+
+    def _commit_workspace_geometry(self, *, width_changed: bool = False) -> None:
         """逐层落实当前参数帧，再让宿主同步尺寸；不进入嵌套事件循环。"""
         if self._closing or self._committing_workspace_geometry:
             return
         self._committing_workspace_geometry = True
         try:
+            if width_changed:
+                self._form_controller.sync_width_layout()
             parent = self._monkey_reveal.parentWidget()
             while parent is not None:
                 layout = parent.layout()
@@ -525,33 +539,41 @@ class PerformancePage(QWidget):
         return re.sub(r"[^A-Za-z0-9_.-]+", "_", self.device_ip.strip() or "unknown")
 
     def _with_device_suffix(self, path: str) -> str:
-        path = self._normalize_local_path(path)
+        path = normalize_local_path(path)
         if not path:
             return self._default_save_path()
         tag = self._device_tag()
-        if os.path.basename(os.path.normpath(path)) == tag:
+        if os.path.basename(path) == tag:
             return path
-        return self._normalize_local_path(os.path.join(path, tag))
+        return normalize_local_path(os.path.join(path, tag))
 
-    def _default_save_path(self) -> str:
-        base = AppSettings.instance().save_directory
-        return self._normalize_local_path(os.path.join(base, "mobileperf", self._device_tag()))
+    def _default_save_path(self, configured: str | None = None) -> str:
+        """只拼出表单路径，目录是否仍可用由启动线程核实。"""
+        if configured is None:
+            configured = str(AppSettings.instance().get("save_directory", ""))
+        base = save_directory_candidate(configured)
+        return os.path.normpath(os.path.join(base, "mobileperf", self._device_tag()))
 
-    @staticmethod
-    def _normalize_local_path(path: str) -> str:
-        path = str(path or "").strip()
-        if not path:
-            return ""
-        return os.path.normpath(path)
+    def _mark_save_path_explicit(self) -> None:
+        self._automatic_save_directory = None
+
+    def _default_directory_for_start(self) -> str | None:
+        """清空时采用本次提交的最新设置，未编辑时沿用打开页面时所示的目录。"""
+        if not self.save_path_edit.text().strip():
+            return AppSettings.instance().get("save_directory", "")
+        return self._automatic_save_directory
 
     def _pick_save_path(self):
-        current = self.save_path_edit.text().strip()
+        current = self.save_path_edit.text()
+        if not current.strip():
+            current = save_directory_candidate(AppSettings.instance().get("save_directory", ""))
         selected = QFileDialog.getExistingDirectory(
             self,
             tr("Select MobilePerf Result Directory"),
-            current if os.path.isdir(current) else AppSettings.instance().save_directory,
+            current,
         )
         if selected:
+            self._mark_save_path_explicit()
             self.save_path_edit.setText(self._with_device_suffix(selected))
 
     def fetch_current_package(self):
@@ -634,7 +656,7 @@ class PerformancePage(QWidget):
         """finished 可能早于线程尾部清理，非阻塞 join 才能解除释放屏障。"""
         return thread_active(worker)
 
-    def build_config(self) -> MobilePerfRunConfig:
+    def build_config(self, *, default_directory: str | None = None) -> MobilePerfRunConfig:
         """从表单冻结一次运行配置；保存路径会追加当前设备标记。
 
         配置跨模块流入 runner 与参数归档，启动后不得继续依赖可变控件值。
@@ -649,7 +671,10 @@ class PerformancePage(QWidget):
             monkey_config=self._collect_monkey_config(),
             exception_keywords=self.exception_edit.text().split(";"),
             phone_log_paths=self.phone_log_edit.text().split(";"),
-            save_path=self._with_device_suffix(self.save_path_edit.text()),
+            save_path=(
+                self._default_save_path(default_directory) if default_directory is not None
+                else self._with_device_suffix(self.save_path_edit.text())
+            ),
             mailbox="",
         )
 
@@ -848,13 +873,13 @@ class PerformancePage(QWidget):
         self._applied_theme_signature = self._theme_signature()
 
     def _apply_widget_fonts(self):
-        ui_font = BaseStyles.font_for_role(FontRole.UI)
-        mono_font = BaseStyles.font_for_role(FontRole.MONO)
-        log_font = BaseStyles.font_for_role(FontRole.LOG)
-        self.setFont(ui_font)
+        # 解析回退字体会枚举系统字库，只在本轮遍历中复用。控件局部样式在各自副本上调整。
+        fonts = {role.value: BaseStyles.font_for_role(role) for role in FontRole}
+        default_font = fonts[FontRole.UI.value]
+        self.setFont(default_font)
         for widget in self.findChildren(QWidget):
-            role = widget.property("fontRole") or FontRole.UI.value
-            font = BaseStyles.font_for_role(role)
+            role = widget.property("fontRole")
+            font = fonts.get(role, default_font) if isinstance(role, str) else default_font
             widget.setFont(font)
             if isinstance(widget, (QPushButton, QLineEdit, QCheckBox)):
                 safe_height = max(
@@ -870,7 +895,7 @@ class PerformancePage(QWidget):
             self.save_path_edit,
             self.serialnum_label,
         ):
-            widget.setFont(mono_font)
+            widget.setFont(fonts[FontRole.MONO.value])
         # 同行的包名查询按钮可能高于输入框，统一计划字段高度以保持输入中心对齐。
         plan_controls = (
             self.package_edit, self.get_package_btn, self.frequency_input, self.timeout_input,
@@ -893,6 +918,7 @@ class PerformancePage(QWidget):
                 card.headerView.setFixedHeight(
                     max(48, card.headerLabel.fontMetrics().height() + 32)
                 )
+        log_font = fonts[FontRole.LOG.value]
         self.log_view.setFont(log_font)
         self.log_view.viewport().setFont(log_font)
         self.log_view.document().setDefaultFont(log_font)

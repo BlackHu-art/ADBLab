@@ -24,8 +24,9 @@ def _primary_package(value: str) -> str:
 
 
 def normalize_local_path(path: str) -> str:
-    value = str(path or "").strip()
-    if not value:
+    """仅将全空白输入视作未设置，裁剪目录名可能把相对路径变成绝对路径。"""
+    value = str(path or "")
+    if not value.strip():
         return ""
     return os.path.normpath(value)
 
@@ -126,6 +127,13 @@ class MobilePerfRunConfig:
 
     def to_config_parser(self) -> configparser.ConfigParser:
         parser = configparser.ConfigParser(interpolation=None)
+        # Runner 已把提交路径冻结成绝对路径。末尾加目录分隔符可避免 INI 读取器
+        # 丢掉末段目录名中的空白；未提交的相对配置仍按旧格式导出。
+        output = self.result_root
+        if not os.path.isabs(output):
+            output = normalize_local_path(str(self.save_path or "").strip())
+        elif output[-1].isspace():
+            output = os.path.join(output, "")
         common = {
             "package": self.package,
             "frequency": str(max(1, int(self.frequency_seconds))),
@@ -134,7 +142,7 @@ class MobilePerfRunConfig:
             "serialnum": self.device_id.strip(),
             "exceptionlog": ";".join(self.exception_keywords),
             "monkey": "true" if self.monkey_enabled else "false",
-            "save_path": self.result_root,
+            "save_path": output,
             "phone_log_path": ";".join(self.phone_log_paths),
             "mailbox": self.mailbox.strip(),
             "pid_change_focus_package": "",

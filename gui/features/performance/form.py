@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QLabel,
     QLayout,
     QLineEdit,
     QScrollArea,
@@ -90,6 +91,11 @@ class _PerformanceGrid(QWidget):
         ])
         gap = self._grid.horizontalSpacing()
         columns = max(1, min(self._maximum_columns, (self.width() + gap) // (cell_width + gap)))
+        # 网格刚缩为单列时，子项还保留旧列宽。先按本轮列宽选择同行或换行，避免
+        # 展开区用上一帧的双行高度预留空间，下一帧又把滚动位置拉回。
+        width = (self.width() - (columns - 1) * gap) // columns
+        for field in fields:
+            field.arrange_for_width(width)
         if columns != self._columns:
             while self._grid.count():
                 self._grid.takeAt(0)
@@ -135,10 +141,7 @@ class _PerformanceGrid(QWidget):
 class _PerformanceRow(QWidget):
     """字段与动作按自然尺寸并排，空间不足时移至下一行。"""
 
-    def __init__(
-        self, widgets: tuple[QWidget, ...], *, stretch_first: bool = True,
-        keep_inline: bool = False,
-    ):
+    def __init__(self, widgets: tuple[QWidget, ...], *, keep_inline: bool = False):
         super().__init__()
         self._widgets = widgets
         self._keep_inline = keep_inline
@@ -146,9 +149,7 @@ class _PerformanceRow(QWidget):
         self._box.setContentsMargins(0, 0, 0, 0)
         self._box.setSpacing(8)
         for index, widget in enumerate(widgets):
-            self._box.addWidget(widget, 1 if index == 0 and stretch_first else 0)
-        if not stretch_first:
-            self._box.addStretch(1)
+            self._box.addWidget(widget, 1 if index == 0 else 0)
         self.setMinimumWidth(0)
 
     def resizeEvent(self, event):
@@ -201,24 +202,24 @@ class _PerformanceField(QWidget):
             + self._box.spacing() + self._field_minimum_width()
         )
 
-    def _reflow(self) -> None:
+    def arrange_for_width(self, width: int) -> None:
         if not hasattr(self, "_box"):
             return
         self._box.setDirection(
             QBoxLayout.Direction.LeftToRight
-            if self.width() >= self.inline_minimum_width()
+            if width >= self.inline_minimum_width()
             else QBoxLayout.Direction.TopToBottom
         )
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if event.size().width() != event.oldSize().width():
-            self._reflow()
+            self.arrange_for_width(event.size().width())
 
     def event(self, event):
         result = super().event(event)
         if event.type() in (QEvent.Type.LayoutRequest, QEvent.Type.FontChange):
-            self._reflow()
+            self.arrange_for_width(self.width())
         return result
 
     def minimumSizeHint(self) -> QSize:
@@ -226,6 +227,61 @@ class _PerformanceField(QWidget):
             max(self.label.sizeHint().width(), self._field_minimum_width()),
             super().minimumSizeHint().height(),
         )
+
+
+class _PerformanceResultBar(QWidget):
+    """按标题、视图切换和两个操作的自然宽度一次确定结果栏布局。"""
+
+    def __init__(self, title: QLabel, toggle: QWidget, result: QWidget, perfetto: QWidget):
+        super().__init__()
+        # 窄窗由布局分行。若标题还按旧宽度自动折行，就会挤压下方按钮。
+        title.setWordWrap(False)
+        self._widgets = (title, toggle, result, perfetto)
+        horizontal = QBoxLayout.Direction.LeftToRight
+        self._box = QBoxLayout(horizontal, self)
+        self._box.setContentsMargins(0, 0, 0, 0)
+        self._box.setSpacing(8)
+        self._view = QBoxLayout(horizontal)
+        self._actions = QBoxLayout(horizontal)
+        groups = ((self._view, title, toggle), (self._actions, result, perfetto))
+        for group, first, second in groups:
+            group.setSpacing(8)
+            self._box.addLayout(group)
+            group.addWidget(first)
+            group.addWidget(second)
+        self._view.addStretch(1)
+        self.setMinimumWidth(0)
+        self._reflow()
+
+    def _reflow(self) -> None:
+        if not hasattr(self, "_actions"):
+            return
+        # 只读取叶子控件。子布局的 sizeHint 取决于上一轮是否折行，不能用它判断本轮宽度。
+        widths = [max(w.minimumWidth(), w.sizeHint().width()) for w in self._widgets]
+        gap, width = self._box.spacing(), self.width()
+        horizontal, vertical = QBoxLayout.Direction.LeftToRight, QBoxLayout.Direction.TopToBottom
+        self._view.setDirection(horizontal if sum(widths[:2]) + gap <= width else vertical)
+        self._actions.setDirection(horizontal if sum(widths[2:]) + gap <= width else vertical)
+        inline = sum(widths) + 3 * gap <= width
+        self._box.setDirection(horizontal if inline else vertical)
+        self._box.setStretch(0, int(inline))
+        height = self._box.minimumSize().height()
+        if height != self.minimumHeight():
+            self.setMinimumHeight(height)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self._reflow()
+
+    def event(self, event) -> bool:
+        result = super().event(event)
+        if event.type() in (QEvent.Type.LayoutRequest, QEvent.Type.FontChange):
+            self._reflow()
+        return result
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, super().minimumSizeHint().height())
 
 
 class _PerformanceResultStack(QStackedWidget):
@@ -406,6 +462,37 @@ class PerformanceLauncherForm:
     def __init__(self, frame):
         self._frame = frame
 
+    def sync_width_layout(self) -> None:
+        """先计算变宽或变窄后各行的自然高度，再把共享祖先的高度一次提交到表单。"""
+        frame = self._frame
+        # 每组只取一个控件定位所属布局。隐藏的独立页标题、尚未装配的预设不参与测量。
+        anchors = (
+            frame._action_row, frame.dialog_title, frame.serialnum_label,
+            frame._results_group.headerLabel, frame.run_preset_bar,
+            frame.save_path_edit, frame.package_edit, frame.dumpheap_input, frame.frequency_input,
+        )
+        root = frame._config_group
+        depths: dict[QWidget, int] = {root: 0}
+        for control in anchors:
+            if not root.isAncestorOf(control) or not control.isVisibleTo(root):
+                continue
+            parent = control.parentWidget()
+            path = []
+            while parent is not None and parent not in depths:
+                path.append(parent)
+                parent = parent.parentWidget()
+            for child in reversed(path):
+                depths[child] = depths[child.parentWidget()] + 1
+        # 外层高度由页面统一交给滚动区。此处仅更新会换行的分支，不遍历日志和图表。
+        depths.pop(root)
+        for widget in sorted(depths, key=depths.__getitem__, reverse=True):
+            if isinstance(widget, (_PerformanceGrid, _PerformanceResultBar)):
+                widget._reflow()
+            if layout := widget.layout():
+                layout.invalidate()
+                layout.activate()
+            widget.updateGeometry()
+
     def use_workspace_scroll_container(self) -> None:
         """嵌入时隐藏重复标题并复用工作区滚动，保留启动、停止等功能操作。"""
 
@@ -493,13 +580,12 @@ class PerformanceLauncherForm:
         self._frame.log_view = self._build_log_view()
         self._frame._chart_toggle, self._frame._chart_stack = self._build_chart_toggle()
         self._frame._chart_stack.addWidget(self._frame.log_view)
-        result_actions = _PerformanceRow(
-            (self._frame.result_btn, self._frame.perfetto_btn), stretch_first=False
-        )
-        result_tools = _PerformanceRow((self._frame._chart_toggle, result_actions))
-        result_tools._box.setStretch(0, 0)
-        result_tools._box.insertStretch(1, 1)
-        self._section_toolbar(self._frame._results_group, result_tools)
+        section = self._frame._results_group
+        section.headerLayout.removeWidget(section.headerLabel)
+        section.headerLayout.addWidget(_PerformanceResultBar(
+            section.headerLabel, self._frame._chart_toggle, self._frame.result_btn,
+            self._frame.perfetto_btn,
+        ))
         results.addWidget(self._frame._chart_stack, 1)
         result_hint = apply_label_role(
             BodyLabel(tr("图表在采集结束后生成；运行期间可查看日志。")),
@@ -534,8 +620,9 @@ class PerformanceLauncherForm:
         self._frame._config_scroll.setStyleSheet(
             "QScrollArea { border: none; background: transparent; }"
         )
-        self._frame._config_scroll.setWidget(self._frame._config_group)
+        # 先固定滚动区的父级，避免整个表单随滚动区换父级而重复刷新样式。
         root.addWidget(self._frame._config_scroll, 1)
+        self._frame._config_scroll.setWidget(self._frame._config_group)
 
     def _section_card(self, title: str, name: str) -> HeaderCardWidget:
         # 功能分区沿用统一透明容器，日志和输入控件仍绘制自己的阅读与交互底色。
@@ -717,7 +804,10 @@ class PerformanceLauncherForm:
         )
 
         self._frame.save_path_edit = LineEdit()
-        self._frame.save_path_edit.setText(self._frame._default_save_path())
+        self._frame.save_path_edit.setText(
+            self._frame._default_save_path(self._frame._automatic_save_directory),
+        )
+        self._frame.save_path_edit.textChanged.connect(self._frame._mark_save_path_explicit)
         self._frame.pick_save_btn = PushButton()
         configure_button(
             self._frame.pick_save_btn, text=tr("选择目录"), tooltip=tr("选择性能采集结果的保存目录")

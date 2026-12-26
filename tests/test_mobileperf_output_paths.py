@@ -85,6 +85,42 @@ def test_absolute_output_is_normalized_without_rebasing(output_runner, tmp_path)
     assert runner.expected_result_root(config) == str(tmp_path / "output")
 
 
+@pytest.mark.parametrize("relative", [" selected /test", "  /external/mounted", " report "])
+def test_named_whitespace_is_preserved_without_changing_the_output_root(output_runner, relative):
+    runner, _, home = output_runner
+    config = MobilePerfRunConfig(save_path=relative)
+    assert config.result_root == os.path.normpath(relative)
+    assert runner.expected_result_root(config) == str(home / "ADBLab" / relative)
+    assert not (home / "ADBLab").exists()
+
+
+@pytest.mark.parametrize("relative", [" selected/test", " report\u3000"])
+def test_worker_reads_same_named_directory_as_result_lookup(output_runner, relative):
+    from mobileperf.android.startup import StartUp
+
+    runner, _, home = output_runner
+    config = MobilePerfRunConfig(package="com.example.app", save_path=relative)
+    root = home / "ADBLab" / relative
+    assert runner.start(config) == str(root)
+    worker = StartUp.__new__(StartUp)
+    worker.config_path = runner.config_path
+    assert Path(worker.parse_data_from_config()["save_path"]) == root
+    assert runner.freeze_result_query().root == str(root / config.package)
+    assert config.save_path == relative
+
+
+def test_worker_preserves_trailing_space_without_creating_directory(tmp_path):
+    """只验证半角空格的传递，避免依赖 Windows 能否创建末尾含空格的目录。"""
+    from mobileperf.android.startup import StartUp
+
+    root = tmp_path / "output "
+    config = MobilePerfRunConfig(package="com.example.app", save_path=str(root))
+    worker = StartUp.__new__(StartUp)
+    worker.config_path = config.write_config(tmp_path)
+    assert Path(worker.parse_data_from_config()["save_path"]) == root
+    assert not root.exists()
+
+
 def test_output_resolution_reads_the_copied_snapshot(output_runner, monkeypatch):
     runner, _, home = output_runner
     config = MobilePerfRunConfig(save_path="first")

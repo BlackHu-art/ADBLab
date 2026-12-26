@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from concurrent.futures import CancelledError
+from dataclasses import replace
 
 from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
 
+from core.settings_manager import resolve_save_directory
 from core.tasks.supervision import ThreadedShutdownTask
 from gui.dialogs.fluent_dialog import FluentMessageBox
 from gui.dialogs.lifecycle import alive_signal_emitter
@@ -20,7 +23,10 @@ from services.performance.results import PerformanceArtifacts
 class PerformanceStartWorker(QThread):
     """拥有一次启动准备及取消后的进程收口；不读取或修改页面控件。"""
 
-    def __init__(self, runner, config, on_log, on_finished, parent):
+    def __init__(
+        self, runner, config, on_log, on_finished, parent, *,
+        default_directory: str | None = None, device_tag: str = "", run_id: str = "",
+    ):
         super().__init__(parent)
         self.runner = runner
         self.config = config
@@ -29,6 +35,10 @@ class PerformanceStartWorker(QThread):
         self.cancelled = threading.Event()
         self.error = ""
         self.started_at: float | None = None
+        self.default_directory = default_directory
+        self.device_tag = device_tag
+        self.run_id = run_id
+        self.started_save_path: str | None = None
 
     def abort(self):
         """只记录意图，避免 GUI 等待 Runner 准备阶段持有的状态锁。"""
@@ -38,10 +48,19 @@ class PerformanceStartWorker(QThread):
         try:
             if self.cancelled.is_set():
                 return
+            config = self.config
+            if self.default_directory is not None:
+                base = resolve_save_directory(self.default_directory)
+                if self.cancelled.is_set():
+                    return
+                path = os.path.normpath(os.path.join(base, "mobileperf", self.device_tag))
+                config = replace(config, save_path=path)
             self.runner.start(
-                self.config, on_log=self.on_log, on_finished=self.on_finished,
+                config, on_log=self.on_log, on_finished=self.on_finished,
                 cancelled=self.cancelled.is_set,
             )
+            if self.default_directory is not None:
+                self.started_save_path = config.save_path
             self.started_at = time.monotonic()
         except CancelledError:
             self.cancelled.set()
@@ -129,7 +148,11 @@ class PerformanceLauncherRun(QObject):
             return
         if not self._frame._commit_numeric_inputs():
             return
-        config = self._frame.build_config()
+        default_directory = self._frame._default_directory_for_start()
+        config = (
+            self._frame.build_config() if default_directory is None
+            else self._frame.build_config(default_directory=default_directory)
+        )
         if not config.package:
             FluentMessageBox.warning(
                 self._frame,
@@ -155,7 +178,7 @@ class PerformanceLauncherRun(QObject):
         self._frame._run_elapsed_seconds = 0
         self._frame._run_started_at = None
         self._frame._run_duration_seconds = max(1, int(config.timeout_minutes) * 60)
-        self._frame._library_controller.begin(config)
+        run_id = self._frame._library_controller.begin(config)
         self._frame.log_received.emit("INFO", tr("Starting mobileperf"))
         self._generation += 1
         self._finished_during_start = False
@@ -163,6 +186,8 @@ class PerformanceLauncherRun(QObject):
             self._frame._runner, config,
             alive_signal_emitter(self, "_runner_log", self._generation),
             alive_signal_emitter(self, "_runner_done", self._generation), self,
+            default_directory=default_directory,
+            device_tag=self._frame._device_tag(), run_id=run_id,
         )
         self._start_worker = worker
         worker.finished.connect(self._finish_start, Qt.ConnectionType.QueuedConnection)
@@ -189,6 +214,10 @@ class PerformanceLauncherRun(QObject):
         self._start_worker = None
         worker.deleteLater()
         frame = self._frame
+        if worker.started_save_path is not None:
+            frame._library_controller.confirm_default_output(
+                worker.run_id, worker.started_save_path,
+            )
         if worker.cancelled.is_set() or worker.error:
             if worker.cancelled.is_set():
                 frame._run_cancel_requested = True
