@@ -17,7 +17,9 @@ from datetime import datetime
 
 from PySide6.QtCore import QCoreApplication, QThreadPool
 
+from core.diagnostics import redact_diagnostic
 from core.exec import ProcessRunner
+from services.screen_record import RecordingStart
 from utils.adb_artifacts import (
     ArtifactError,
     artifact_size_command,
@@ -186,8 +188,16 @@ class ADBAdvanced(ADBModelCore, ADBNetworkMixin, ADBSystemMixin):
         height: str = "",
         bitrate: str = "8000000",
         batch_id: str = "",
+        *,
+        launch: RecordingStart | None = None,
     ) -> dict:
-        """登记受控录屏请求；返回成功仅确认本机进程创建，不代表设备录制已就绪。"""
+        """后台解析保存目录并登记受控录屏，只确认本机进程创建和实际保存位置。"""
+        target = {"success": False, "device_ip": device_ip, "batch_id": batch_id}
+
+        def cancelled() -> dict:
+            return {**target, "cancelled": True,
+                    "error": QCoreApplication.translate("ADBLab", "操作已取消")}
+
         try:
             duration = _recording_positive_integer(duration, "Recording duration")
             if duration > 3600:
@@ -196,6 +206,20 @@ class ADBAdvanced(ADBModelCore, ADBNetworkMixin, ADBSystemMixin):
             if width or height:
                 width = str(_recording_positive_integer(width, "Recording width"))
                 height = str(_recording_positive_integer(height, "Recording height"))
+            if launch is not None:
+                def stopped() -> bool:
+                    return self.is_shutting_down() or launch.cancelled()
+
+                try:
+                    save_dir = launch.directory.directory(stopped)
+                except (OSError, RuntimeError, ValueError):
+                    if stopped():
+                        return cancelled()
+                    return {**target, "error": QCoreApplication.translate(
+                        "ADBLab", "无法创建录屏文件，请检查保存目录和写入权限。",
+                    )}
+                if not save_dir or stopped():
+                    return cancelled()
             sanitized = re.sub(r"\W+", "_", device_ip)
             timestamp = datetime.now().strftime("%H%M%S_%f")
             identity = uuid.uuid4().hex
@@ -230,6 +254,9 @@ class ADBAdvanced(ADBModelCore, ADBNetworkMixin, ADBSystemMixin):
                 if previous is not None and (not previous.save_retryable or previous.pull_pending):
                     raise RuntimeError("Recording is already active")
                 key = f"record_{device_ip}_{batch_id}"
+                # 先拿到进程锁再移交启动权，后续停止将直接看到本批次进程或失败事实。
+                if launch is not None and not launch.claim():
+                    return cancelled()
                 proc = self._rec_procs.start(
                     key,
                     cmd,
@@ -262,7 +289,8 @@ class ADBAdvanced(ADBModelCore, ADBNetworkMixin, ADBSystemMixin):
                 "batch_id": batch_id,
             }
         except Exception as e:
-            return {"success": False, "device_ip": device_ip, "error": str(e), "batch_id": batch_id}
+            error = str(e) if launch is None else QCoreApplication.translate("ADBLab", "启动失败")
+            return {**target, "error": error}
 
     def _wait_recording_complete(self, session: _RecordingSession) -> dict:
         """后台等待所属进程自然退出；超时、关闭或设备停止失败均禁止拉取。"""
@@ -282,16 +310,53 @@ class ADBAdvanced(ADBModelCore, ADBNetworkMixin, ADBSystemMixin):
                     return {"success": False, "error": session.error}
             self._shutdown_started.wait(0.1)
 
+    def _retain_recording_retry(self, device_ip: str, session: _RecordingSession) -> None:
+        """调用方持有生命周期锁。只淘汰最早的待重试记录，保留在途下载与设备端视频。"""
+        session.save_retryable = True
+        self._record_sessions.pop(device_ip)
+        self._record_sessions[device_ip] = session
+        failed_devices = [
+            device for device, saved in self._record_sessions.items()
+            if saved.save_retryable and not saved.pull_pending
+        ]
+        for expired in failed_devices[:-64]:
+            self._record_sessions.pop(expired)
+
+    def _recording_stop_result(
+        self, device_ip: str, session: _RecordingSession, *, release_exited: bool,
+        success: bool = False, message: str = "",
+    ) -> dict:
+        """无在途保存时回收已退出进程。只有设备端确认成功才允许重试保存。"""
+        exited = session.proc.poll() is not None
+        if exited and release_exited:
+            with self._record_lifecycle_lock:
+                if self._record_sessions.get(device_ip) is session and not session.pull_pending:
+                    self._rec_procs.release_finished(session.key, session.proc)
+                    if success and not self.is_shutting_down():
+                        self._retain_recording_retry(device_ip, session)
+                    else:
+                        self._record_sessions.pop(device_ip)
+        return {
+            "success": success, "device_ip": device_ip, "batch_id": session.batch_id,
+            "error": session.error, "message": message or session.error, "process_exited": exited,
+        }
+
     @async_command
-    def stop_screen_record_async(self, device_ip: str, batch_id: str = "") -> dict:
-        """停止原批次并等待设备封口；设备 SIGINT 失败不由本机清理结果覆盖。"""
+    def stop_screen_record_async(
+        self, device_ip: str, batch_id: str = "", *, wait_for_start: bool = True,
+        release_exited: bool = False,
+    ) -> dict:
+        """停止原批次并等待设备封口。无保存任务托管时由本次停止收回已退出进程。
+
+        兼容旧调用先排队停止、再登记启动的顺序。新入口只在启动权已交给进程时提交停止。
+        """
         result = {"success": False, "device_ip": device_ip, "batch_id": batch_id}
         # Stop 可能先于排队中的 Start 执行；只等待同批次登记，不得停止其他批次。
         deadline = time.monotonic() + 30
         while True:
             with self._record_lifecycle_lock:
                 session = self._record_sessions.get(device_ip)
-            if session is not None or not batch_id or self.is_shutting_down():
+            if session is not None or not wait_for_start or not batch_id or self.is_shutting_down():
                 break
             if time.monotonic() >= deadline:
                 break
@@ -301,11 +366,16 @@ class ADBAdvanced(ADBModelCore, ADBNetworkMixin, ADBSystemMixin):
                     "message": "No matching active recording"}
         with session.lock:
             if session.error:
-                return {**result, "error": session.error, "message": session.error}
+                return self._recording_stop_result(
+                    device_ip, session, release_exited=release_exited,
+                )
             if session.stop_pending:
                 return {**result, "error": "Recording stop is already pending"}
             if session.proc.poll() == 0:
-                return {**result, "success": True, "message": "Recording already completed"}
+                return self._recording_stop_result(
+                    device_ip, session, release_exited=release_exited,
+                    success=True, message="Recording already completed",
+                )
             session.stop_pending = True
         try:
             remaining = deadline - time.monotonic()
@@ -327,17 +397,19 @@ class ADBAdvanced(ADBModelCore, ADBNetworkMixin, ADBSystemMixin):
                 self._shutdown_started.wait(0.1)
             if session.proc.poll() != 0:
                 raise RuntimeError(f"screenrecord exited with code {session.proc.poll()}")
-            result.update(success=True, message="Recording stopped")
+            return self._recording_stop_result(
+                device_ip, session, release_exited=release_exited,
+                success=True, message="Recording stopped",
+            )
         except Exception as exc:
             # 先发布失败事实，再清理本机资源，避免保存线程将强停误判为自然结束。
             with session.lock:
-                session.error = str(exc)
+                session.error = redact_diagnostic(str(exc))
             self._rec_procs.stop(session.key)
-            result.update(error=str(exc), message=str(exc))
+            return self._recording_stop_result(device_ip, session, release_exited=release_exited)
         finally:
             with session.lock:
                 session.stop_pending = False
-        return result
 
     @async_command(long_running=True, pool_attribute="_record_pool")
     def pull_recorded_video_async(
@@ -365,8 +437,7 @@ class ADBAdvanced(ADBModelCore, ADBNetworkMixin, ADBSystemMixin):
                         "error": "Recording save is already pending"}
             session.pull_pending = True
         temporary_path = ""
-        result = {"success": False, "device_ip": device_ip, "batch_id": batch_id,
-                  "local_path": local_path}
+        result = {"success": False, "device_ip": device_ip, "batch_id": batch_id}
         complete = False
         try:
             completion = self._wait_recording_complete(session)
@@ -399,7 +470,7 @@ class ADBAdvanced(ADBModelCore, ADBNetworkMixin, ADBSystemMixin):
             check_artifact_size(size, probe["success"], probe.get("output", ""))
             os.replace(temporary_path, local_path)
             temporary_path = ""
-            result["success"] = True
+            result.update(success=True, local_path=local_path)
             cleanup = self._run(["adb", "-s", device_ip, "shell", "rm", shlex.quote(remote_path)])
             if not cleanup["success"]:
                 result["cleanup_error"] = cleanup.get("error", "unknown error")
@@ -412,13 +483,20 @@ class ADBAdvanced(ADBModelCore, ADBNetworkMixin, ADBSystemMixin):
             result["cleanup_error" if result["success"] else "error"] = message
             return result
         finally:
+            # 只有成功产物交付路径。系统异常和外部命令可能带出用户目录或暂存文件名。
+            for field_name in ("error", "cleanup_error"):
+                if result.get(field_name):
+                    result[field_name] = redact_diagnostic(
+                        str(result[field_name]).replace(save_dir, "<path>") if save_dir
+                        else str(result[field_name]),
+                    )
             if temporary_path:
                 try:
                     os.unlink(temporary_path)
                 except FileNotFoundError:
                     pass
                 except OSError as exc:
-                    result["cleanup_error"] = str(exc)
+                    result["cleanup_error"] = type(exc).__name__
             # 只释放本次进程跟踪；失败产物的身份随设备保留，关闭及保存成功则释放。
             self._rec_procs.stop(session.key)
             with self._record_lifecycle_lock:
@@ -428,15 +506,7 @@ class ADBAdvanced(ADBModelCore, ADBNetworkMixin, ADBSystemMixin):
                 )
                 result["retryable"] = session.save_retryable
                 if session.save_retryable:
-                    # 按最近失败次序保留最多 64 份身份，不淘汰在途下载或删除远端产物。
-                    self._record_sessions.pop(device_ip)
-                    self._record_sessions[device_ip] = session
-                    failed_devices = [
-                        device for device, saved in self._record_sessions.items()
-                        if saved.save_retryable and not saved.pull_pending
-                    ]
-                    for expired in failed_devices[:-64]:
-                        self._record_sessions.pop(expired)
+                    self._retain_recording_retry(device_ip, session)
                 if (not session.save_retryable and self._record_sessions.get(device_ip) is session
                         and session.proc.poll() is not None):
                     self._record_sessions.pop(device_ip)

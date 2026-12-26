@@ -30,6 +30,30 @@ def _save(model, started, tmp_path):
     )
 
 
+@pytest.mark.parametrize("stage", ["temporary", "pull", "publish"])
+def test_recording_disk_failure_does_not_publish_private_path_or_lose_retry(tmp_path, stage):
+    folder = tmp_path / "private recordings"
+    folder.mkdir()
+    model, started = _recording(folder)
+
+    def run(command, **_kwargs):
+        if command[3] == "pull":
+            if stage == "pull":
+                return {"success": False, "error": f"cannot write to {command[-1]}"}
+            Path(command[-1]).write_bytes(b"video")
+        return {"success": True, "output": "5"}
+
+    with patch.object(model, "_run", side_effect=run):
+        if stage == "temporary":
+            folder.rmdir()
+        with patch("models.adb_advanced.os.replace", side_effect=PermissionError(str(folder))):
+            failed = _save(model, started, folder)
+        assert not failed["success"] and failed["retryable"] and failed["error"]
+        assert "private recordings" not in str(failed)
+        assert "local_path" not in failed
+        assert model._record_sessions["mock-device"].remote_path == started["remote_path"]
+
+
 @pytest.mark.parametrize("reason", ["truncated", "offline", "malformed", "shutdown"])
 def test_recording_checks_device_size_before_publishing_or_deleting(tmp_path, reason):
     """模拟真实 ADB 成功拉取但未将传输统计写到标准输出。"""
@@ -365,6 +389,40 @@ def test_recording_failed_save_history_is_bounded_without_device_cleanup(tmp_pat
     assert "mock-64" in model._record_sessions
     assert all(call.args[0][3] == "pull" for call in run.call_args_list)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_recording_normal_stop_keeps_reserved_pull_and_rejected_queue_is_bounded(tmp_path):
+    """普通停止仍有所属下载。队列拒绝后的停止只保留 64 份可重试的已结束录屏。"""
+    model, started = _recording(tmp_path)
+    stopped = ADBAdvanced.stop_screen_record_async.__wrapped__(
+        model, "mock-device", started["batch_id"],
+    )
+    assert stopped["success"]
+    with (
+        patch.object(
+            model._rec_procs, "start", return_value=SimpleNamespace(pid=456, poll=lambda: 0),
+        ),
+        patch.object(model._rec_procs, "release_finished") as release,
+        patch.object(model, "_run") as run,
+    ):
+        duplicate = ADBAdvanced.start_screen_record_async.__wrapped__(
+            model, "mock-device", str(tmp_path), batch_id="new-batch",
+        )
+        assert not duplicate["success"]
+        for index in range(65):
+            name = f"mock-{index}"
+            assert ADBAdvanced.start_screen_record_async.__wrapped__(
+                model, name, str(tmp_path), batch_id="b",
+            )["success"]
+            result = ADBAdvanced.stop_screen_record_async.__wrapped__(
+                model, name, "b", wait_for_start=False, release_exited=True,
+            )
+            assert result["success"]
+    assert release.call_count == 65
+    assert len(model._record_sessions) == 65
+    assert "mock-0" not in model._record_sessions
+    assert model._record_sessions["mock-device"].remote_path == started["remote_path"]
+    run.assert_not_called()
 
 
 def test_recording_retry_capacity_eviction_finishes_original_ui_target(tmp_path):

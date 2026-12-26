@@ -41,7 +41,12 @@ DEFINITIONS = {
         "InstallBatchUseCase",
     ),
     "services.apps.apk_selection": ("ApkFilePicker",),
-    "services.screen_record": ("ScreenRecordUseCase",),
+    "services.media_directory": ("MediaDirectory",),
+    "services.screenshot": (
+        "screenshot_identity", "ScreenshotNames", "ScreenshotBatch", "ScreenshotDestination",
+    ),
+    "services.screen_record": ("RecordingStart", "ScreenRecordUseCase"),
+    "services.remote.scrcpy_batch": ("RecordingDirectoryError", "ScrcpyLaunchBatch"),
     "services.monkey_batch": (
         "MonkeyRunSnapshot", "MonkeyTargetCompletion", "_MonkeyTargetState",
         "MonkeyBatchCoordinator",

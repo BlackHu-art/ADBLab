@@ -70,6 +70,19 @@ class ActionFeedbackPresenter(QObject):
             ),
             None,
         )
+        retry_save_only = False
+        if spec.key == "stop_screen_record" and len(args) == 2:
+            # 逐台保存失败可早于同批停止结束。仅实际受理时才让重试目标重新进入等待。
+            apps = self.frame.left_panel.app_panel
+            if apps is not None:
+                submitted, targets = apps.admit_recording_stop(
+                    args[1], targets, accepted=pending is None and not store.closed,
+                )
+                if not submitted:
+                    return
+                # 控制器按原设备顺序执行停止和重试，保存有独立记录，不计入停止统计。
+                args = (list(submitted), args[1])
+                retry_save_only = not targets
         if pending is not None:
             if spec.key == "take_screenshot" and not any(
                 operation.kind == "screenshot"
@@ -86,6 +99,10 @@ class ActionFeedbackPresenter(QObject):
                     apps.on_monkey_stop_submission_rejected(args[1])
             return
         try:
+            if retry_save_only:
+                # 控制器已按设备登记保存任务。这里没有待停止的进程，空请求会误报取消。
+                handler(*args)
+                return
             store.run(
                 spec,
                 targets,
@@ -171,6 +188,10 @@ class ActionFeedbackPresenter(QObject):
             self._reports.present(result)
         if result.state != "running" and result.request_id not in self._ended:
             self._ended.add(result.request_id)
+            if result.spec.key == "stop_screen_record":
+                apps = self.frame.left_panel.app_panel
+                if apps is not None:
+                    apps.sync_recording_stops(self.frame.adb_controller.screen_records.is_stop_succeeded)
             if len(self._ended) > 160:
                 retained = self.frame.adb_controller.action_results.recent()
                 # 去重只保留仍在结果存储中的终态请求，不额外延长历史保留。

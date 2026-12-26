@@ -1,5 +1,7 @@
 """验证媒体职责归位后的旧入口、注册和完整协议链。"""
 
+import os
+import threading
 from collections import Counter
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -9,7 +11,10 @@ import pytest
 from controllers import ADBController
 from controllers._base import _ADBControllerBase
 from controllers._media import ADBMediaMixin
+from controllers.action_catalog import ACTION_SIGNALS
+from models.adb_advanced import ADBAdvanced
 from services.screen_record import ScreenRecordUseCase
+from services.tasks.action_results import ActionEnvelope
 from services.tasks.envelope import OperationMetadata
 from services.tasks.operations import OperationManager, OperationState
 
@@ -40,7 +45,50 @@ def _uninitialized(klass):
     return controller
 
 
+@pytest.fixture
+def recording_controller(isolated_app_settings, qt_application):
+    """保留真实命令信封和结果分派，受控队列与假进程阻断一切设备调用。"""
+    factory = Mock()
+    model = factory.return_value.advanced_model = ADBAdvanced()
+    model.thread_pool = Mock()
+    model._record_pool = Mock()
+    model._rec_procs = Mock()
+    model._rec_procs.start.return_value = SimpleNamespace(pid=123, poll=lambda: 0)
+    blocked = model._run = Mock(side_effect=AssertionError("No device commands expected"))
+    controller = ADBController(
+        Mock(), load_device_history=False, model_factory=factory,
+        apk_picker=Mock(), device_lifecycle=Mock(),
+    )
+    try:
+        yield controller
+    finally:
+        controller.action_results.close()
+        controller.executor.shutdown(wait=True, cancel_futures=True)
+        blocked.assert_not_called()
+
+
+def _record_action(controller, devices, batch, *, stop=False):
+    signal = "stop_screen_record_batch_requested" if stop else "screen_record_batch_requested"
+    handler = controller.stop_screen_record if stop else controller.start_screen_record
+    controller.action_results.run(
+        ACTION_SIGNALS[signal], tuple(devices), lambda: handler(devices, batch_id=batch),
+    )
+
+
+def _worker(task):
+    thread = threading.Thread(target=task.run)
+    thread.start()
+    return thread
+
+
+def _complete(thread, app):
+    thread.join(2)
+    assert not thread.is_alive()
+    app.processEvents()
+
+
 def test_recording_uses_current_output_directory_and_preserves_running_owner(
+    recording_controller, qt_application,
     isolated_app_settings, monkeypatch, tmp_path,
 ):
     """新任务读取最新目录，在途录屏仍交付到启动时的目录。"""
@@ -49,34 +97,334 @@ def test_recording_uses_current_output_directory_and_preserves_running_owner(
     first, second, fallback = tmp_path / "first", tmp_path / "second", tmp_path / "ADBLab"
     first.mkdir()
     second.mkdir()
-    controller = ADBController(
-        Mock(), load_device_history=False, model_factory=Mock(),
-        apk_picker=Mock(), device_lifecycle=Mock(),
-    )
-    try:
-        def start(device, expected):
-            controller.start_screen_record([device], 30, device)
-            controller.advanced_model.start_screen_record_async.assert_called_with(
-                device, str(expected), 30, batch_id=device,
-            )
-            assert expected.is_dir()
+    controller = recording_controller
+    model = controller.advanced_model
 
-        isolated_app_settings.set("save_directory", str(first))
-        start("before", first)
-        isolated_app_settings.set("save_directory", str(second))
-        start("after", second)
-        isolated_app_settings.reset(deferred=True)
-        start("reset", fallback)
-        external = tmp_path / "external"
-        isolated_app_settings.set("save_directory", str(external))
-        start("offline", fallback)
-        external.mkdir()
-        start("reconnected", external)
-        assert controller.screen_records.active("before")["save_dir"] == str(first)
-        assert controller.screen_records.active("after")["save_dir"] == str(second)
+    def start(device, expected):
+        _record_action(controller, [device], device)
+        _complete(_worker(model.thread_pool.start.call_args.args[0]), qt_application)
+        info = controller.screen_records.active(device)
+        assert info["save_dir"] == str(expected) and info["batch_id"] == device
+        pull = model._record_pool.start.call_args.args[0]
+        assert pull.args == (device, info["remote_path"], str(expected), info["filename"])
+        assert pull.kwargs["batch_id"] == device
+        assert expected.is_dir()
+
+    isolated_app_settings.set("save_directory", str(first))
+    start("before", first)
+    isolated_app_settings.set("save_directory", str(second))
+    start("after", second)
+    isolated_app_settings.reset(deferred=True)
+    start("reset", fallback)
+    external = tmp_path / "external"
+    isolated_app_settings.set("save_directory", str(external))
+    start("offline", fallback)
+    external.mkdir()
+    start("reconnected", external)
+    assert controller.screen_records.active("before")["save_dir"] == str(first)
+    assert controller.screen_records.active("after")["save_dir"] == str(second)
+
+
+def test_recording_resolves_frozen_directory_once_off_gui_and_reuses_it_for_retry(
+    recording_controller, qt_application, isolated_app_settings, tmp_path, monkeypatch,
+):
+    controller = recording_controller
+    model = controller.advanced_model
+    folder = tmp_path / "recordings"
+    folder.mkdir()
+    isolated_app_settings.set("save_directory", str(folder))
+    original = os.path.isdir
+    probes = []
+
+    def isdir(path):
+        if path == str(folder):
+            probes.append(threading.get_ident())
+        return original(path)
+
+    monkeypatch.setattr(os.path, "isdir", isdir)
+    _record_action(controller, ["a", "b"], "batch")
+    assert not probes
+    isolated_app_settings.set("save_directory", str(tmp_path))
+    queued = model.thread_pool.start.call_args_list
+    assert len(queued) == 2
+    threads = [_worker(call.args[0]) for call in queued]
+    for thread in threads:
+        _complete(thread, qt_application)
+    assert len(probes) == 1 and probes[0] != threading.get_ident()
+    assert model._rec_procs.start.call_count == 2
+    assert model._record_pool.start.call_count == 2
+    for call in list(model._record_pool.start.call_args_list):
+        pull = call.args[0]
+        assert pull.args[2] == str(folder)
+        failed = {"success": False, "retryable": True, "error": "mock failure",
+                  "device_ip": pull.args[0], "batch_id": "batch"}
+        controller._handle_async_response(
+            "pull_recorded_video_async", ActionEnvelope(failed, pull.action_job),
+        )
+        controller.stop_screen_record([pull.args[0]], "batch")
+        retry = model._record_pool.start.call_args.args[0]
+        assert retry is not pull and retry.args == pull.args
+        assert retry.kwargs["batch_id"] == "batch"
+    assert model._record_pool.start.call_count == 4 and len(probes) == 1
+
+
+@pytest.mark.parametrize("action", ["stop", "shutdown", "failed"])
+def test_recording_directory_blocked_does_not_start_after_cancel_or_strand_batch(
+    recording_controller, qt_application, monkeypatch, action, tmp_path,
+):
+    controller = recording_controller
+    model = controller.advanced_model
+    finished = []
+    controller.signals.record_target_finished.connect(lambda *target: finished.append(target))
+    entered, release = threading.Event(), threading.Event()
+    private = str(tmp_path / "sensitive-folder")
+
+    def slow(_configured):
+        entered.set()
+        assert release.wait(3)
+        if action == "failed":
+            raise PermissionError(private)
+        return str(tmp_path)
+
+    monkeypatch.setattr("services.media_directory.resolve_save_directory", slow)
+    _record_action(controller, ["a", "b"], "batch")
+    jobs = model.thread_pool.start.call_args_list
+    first = _worker(jobs[0].args[0])
+    second = None
+    try:
+        assert entered.wait(1)
+        second = _worker(jobs[1].args[0])
+        if action == "stop":
+            _record_action(controller, ["a", "b"], "batch", stop=True)
+            controller.stop_screen_record(["a", "b"], "batch")
+            assert len(jobs) == 2
+        elif action == "shutdown":
+            model.begin_shutdown()
+        if action != "failed":
+            _complete(second, qt_application)
+            assert finished == [("batch", "b")]
+            assert first.is_alive()
     finally:
-        controller.action_results.close()
-        controller.executor.shutdown(wait=True, cancel_futures=True)
+        release.set()
+        _complete(first, qt_application)
+        if second is not None:
+            _complete(second, qt_application)
+    model._rec_procs.start.assert_not_called()
+    model._record_pool.start.assert_not_called()
+    assert sorted(finished) == [("batch", "a"), ("batch", "b")]
+    assert not controller.screen_records.active_devices()
+    assert not any(controller.screen_records.stop_requested(ip, "batch") for ip in ("a", "b"))
+    results = {row.spec.key: row for row in controller.action_results.recent()}
+    assert private not in str(results)
+    assert results["start_screen_record"].state == ("failed" if action == "failed" else "cancelled")
+    if action == "stop":
+        assert results["stop_screen_record"].state == "succeeded"
+        assert len(results["stop_screen_record"].items) == 2
+
+
+def test_recording_queued_cancel_is_final_and_next_batch_starts(
+    recording_controller, qt_application, monkeypatch,
+):
+    controller = recording_controller
+    model = controller.advanced_model
+    probe = Mock(return_value="mock-output")
+    monkeypatch.setattr("services.media_directory.resolve_save_directory", probe)
+    _record_action(controller, ["a"], "queued")
+    controller.stop_screen_record(["a"], "old")
+    _record_action(controller, ["a"], "queued", stop=True)
+    assert model.thread_pool.start.call_count == 1
+    _complete(_worker(model.thread_pool.start.call_args.args[0]), qt_application)
+    probe.assert_not_called()
+    model._rec_procs.start.assert_not_called()
+    assert controller.screen_records.active("a") is None
+
+    _record_action(controller, ["a"], "next")
+    _complete(_worker(model.thread_pool.start.call_args.args[0]), qt_application)
+    assert model._rec_procs.start.call_count == 1
+    assert controller.screen_records.active("a")["batch_id"] == "next"
+    probe.assert_called_once()
+
+
+@pytest.mark.parametrize("fail", [True, False])
+def test_recording_stop_during_process_creation_never_blocks_or_waits_on_failed_start(
+    recording_controller, qt_application, fail, tmp_path,
+):
+    controller = recording_controller
+    model = controller.advanced_model
+    entered, release = threading.Event(), threading.Event()
+    private = str(tmp_path / "private" / "adb")
+    timed_out = []
+
+    def create(*_args, **_kwargs):
+        entered.set()
+        if not release.wait(2):
+            timed_out.append(True)
+        if fail:
+            raise OSError(private)
+        return SimpleNamespace(pid=123, poll=lambda: 0)
+
+    model._rec_procs.start.side_effect = create
+    model._shutdown_started.wait = Mock(side_effect=AssertionError("unexpected registration wait"))
+    _record_action(controller, ["a"], "batch")
+    jobs = model.thread_pool.start.call_args_list
+    first = _worker(jobs[0].args[0])
+    stop = None
+    try:
+        assert entered.wait(1)
+        _record_action(controller, ["a"], "batch", stop=True)
+        controller.stop_screen_record(["a"], "batch")
+        assert len(jobs) == 2 and first.is_alive()
+        stop = _worker(jobs[1].args[0])
+    finally:
+        release.set()
+        _complete(first, qt_application)
+        if stop is not None:
+            _complete(stop, qt_application)
+    assert not timed_out
+    model._shutdown_started.wait.assert_not_called()
+    results = {row.spec.key: row for row in controller.action_results.recent()}
+    assert private not in str(results)
+    for action in ("start_screen_record", "stop_screen_record"):
+        assert results[action].state == ("failed" if fail else "succeeded")
+    if fail:
+        assert controller.screen_records.active("a") is None
+        model._record_pool.start.assert_not_called()
+    else:
+        assert controller.screen_records.active("a")["batch_id"] == "batch"
+        assert model._record_pool.start.call_count == 1
+        assert model._record_pool.start.call_args.args[0].kwargs["batch_id"] == "batch"
+
+
+def test_recording_submission_rejection_releases_devices_once(recording_controller, tmp_path):
+    controller = recording_controller
+    model = controller.advanced_model
+    private = str(tmp_path / "private")
+    model.thread_pool.start.side_effect = RuntimeError(private)
+    finished = []
+    controller.signals.record_target_finished.connect(lambda *target: finished.append(target))
+    _record_action(controller, ["a", "b"], "batch")
+    assert finished == [("batch", "a"), ("batch", "b")]
+    assert not controller.screen_records.active_devices()
+    assert controller.action_results.recent()[0].state == "failed"
+    assert private not in str(controller.action_results.recent())
+
+
+@pytest.mark.parametrize("next_action", ["new", "retry"])
+def test_recording_late_stop_preserves_failed_save_until_user_decides(
+    recording_controller, qt_application, monkeypatch, next_action,
+):
+    """设备自然结束后，保存失败可以先于已提交的停止回执抵达。"""
+    controller = recording_controller
+    model = controller.advanced_model
+    retryable = []
+    controller.signals.record_target_retryable.connect(lambda *target: retryable.append(target))
+    _record_action(controller, ["a"], "batch")
+    _complete(_worker(model.thread_pool.start.call_args.args[0]), qt_application)
+    first_save = model._record_pool.start.call_args.args[0]
+    _record_action(controller, ["a"], "batch", stop=True)
+    stop = model.thread_pool.start.call_args.args[0]
+    with monkeypatch.context() as disk:
+        disk.setattr("models.adb_advanced.tempfile.mkstemp", Mock(side_effect=PermissionError))
+        _complete(_worker(first_save), qt_application)
+    assert retryable == [("batch", "a")]
+    _complete(_worker(stop), qt_application)
+    assert model._record_pool.start.call_count == 1
+    assert controller.screen_records.is_stop_succeeded("a", "batch")
+    assert controller.screen_records.active("a")["retryable"]
+    assert {r.spec.key: r.state for r in controller.action_results.recent()} == {
+        "start_screen_record": "succeeded",
+        "save_recording:batch:a": "failed",
+        "stop_screen_record": "succeeded",
+    }
+    if next_action == "new":
+        _record_action(controller, ["a"], "new")
+        _complete(_worker(model.thread_pool.start.call_args.args[0]), qt_application)
+        assert model._record_sessions["a"].batch_id == "new"
+        assert model._rec_procs.start.call_count == 2
+    else:
+        controller.stop_screen_record(["a"], "batch")
+        controller.stop_screen_record(["a"], "batch")
+        assert model._record_pool.start.call_args.args[0].args == first_save.args
+        assert model._rec_procs.start.call_count == 1
+    assert model._record_pool.start.call_count == 2
+
+
+@pytest.mark.parametrize("next_action", ["new", "retry"])
+def test_recording_save_rejection_keeps_stop_until_verified_then_allows_recovery(
+    recording_controller, qt_application, tmp_path, next_action,
+):
+    controller = recording_controller
+    model = controller.advanced_model
+    private = str(tmp_path / "private location")
+    model._record_pool.start.side_effect = RuntimeError(private)
+    finished, retryable = [], []
+    controller.signals.record_target_finished.connect(lambda *target: finished.append(target))
+    controller.signals.record_target_retryable.connect(lambda *target: retryable.append(target))
+    _record_action(controller, ["a"], "batch")
+    _complete(_worker(model.thread_pool.start.call_args.args[0]), qt_application)
+    info = controller.screen_records.active("a")
+    assert info and not info.get("retryable") and not info.get("pull_submitted")
+    assert not retryable and not finished
+    assert model._record_pool.start.call_count == 1
+    results = {row.spec.key: row for row in controller.action_results.recent()}
+    assert private not in str(results)
+    assert results["start_screen_record"].state == "succeeded"
+    assert results["save_recording:batch:a"].state == "failed"
+
+    _record_action(controller, ["a"], "batch", stop=True)
+    controller.stop_screen_record(["a"], "batch")
+    assert model.thread_pool.start.call_count == 2
+    _complete(_worker(model.thread_pool.start.call_args.args[0]), qt_application)
+    assert model._record_pool.start.call_count == 2
+    assert not finished and retryable == [("batch", "a")]
+    assert controller.screen_records.active("a")["retryable"]
+    assert private not in str(controller.action_results.recent())
+    assert next(r for r in controller.action_results.recent()
+                if r.spec.key == "stop_screen_record").state == "succeeded"
+    model._record_pool.start.side_effect = None
+    if next_action == "new":
+        _record_action(controller, ["a"], "new")
+        _complete(_worker(model.thread_pool.start.call_args.args[0]), qt_application)
+        assert model._rec_procs.start.call_count == 2
+        assert model._record_sessions["a"].batch_id == "new"
+    else:
+        _record_action(controller, ["a"], "batch", stop=True)
+        controller.stop_screen_record(["a"], "batch")
+        assert model._rec_procs.start.call_count == 1
+        assert model._record_pool.start.call_args.args[0].args[1] == info["remote_path"]
+    assert model._record_pool.start.call_count == 3
+
+
+@pytest.mark.parametrize("immediate", [False, True])
+def test_recording_rejected_save_and_failed_stop_release_only_exited_process(
+    recording_controller, qt_application, monkeypatch, immediate,
+):
+    controller = recording_controller
+    model = controller.advanced_model
+    model._record_pool.start.side_effect = RuntimeError("rejected")
+    exited = threading.Event()
+    if immediate:
+        model._rec_procs.stop.side_effect = lambda _key: exited.set()
+    model._rec_procs.start.return_value.poll = lambda: 1 if exited.is_set() else None
+    attempt = Mock(return_value={"success": False, "error": "failed stop"})
+    monkeypatch.setattr(model, "_run", attempt)
+    finished = []
+    controller.signals.record_target_finished.connect(lambda *target: finished.append(target))
+    _record_action(controller, ["a"], "batch")
+    _complete(_worker(model.thread_pool.start.call_args.args[0]), qt_application)
+    _record_action(controller, ["a"], "batch", stop=True)
+    _complete(_worker(model.thread_pool.start.call_args.args[0]), qt_application)
+    if not immediate:
+        assert not finished and controller.screen_records.active("a")
+        exited.set()
+        _record_action(controller, ["a"], "batch", stop=True)
+        _complete(_worker(model.thread_pool.start.call_args.args[0]), qt_application)
+    assert finished == [("batch", "a")]
+    assert controller.screen_records.active("a") is None
+    assert attempt.call_count == 1 and model._record_pool.start.call_count == 1
+    assert all(r.state == "failed" for r in controller.action_results.recent()
+               if r.spec.key == "stop_screen_record")
+    assert "a" not in model._record_sessions
 
 
 def test_media_facade_routes_each_registered_result_once():
@@ -229,7 +577,7 @@ def test_recording_owner_submits_deduplicated_capture_with_batch_identity(
     controller.advanced_model = Mock()
     controller.signals = Mock()
     controller._require_devices = lambda *_args: True
-    controller._get_screenshot_dir = lambda: str(tmp_path)
+    controller._settings = {"save_directory": str(tmp_path)}
     controller._emit_operation = Mock()
     controller.start_screen_record(["mock-device", "mock-device"], 30, batch_id)
     active = controller.screen_records.active("mock-device")
@@ -241,6 +589,8 @@ def test_recording_owner_submits_deduplicated_capture_with_batch_identity(
         assert all(char in "0123456789abcdef" for char in active["batch_id"])
     controller.advanced_model.start_screen_record_async.assert_called_once_with(
         "mock-device", str(tmp_path), 30, batch_id=active["batch_id"],
+        launch=active["launch"],
+        _result_context={"device_ip": "mock-device", "batch_id": active["batch_id"]},
     )
     controller._emit_operation.assert_not_called()
 

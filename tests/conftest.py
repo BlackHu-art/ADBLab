@@ -326,6 +326,7 @@ _INTEGRATION_TEST_FILES = frozenset(
     {
         "test_gui_bootstrap.py",
         "test_mobileperf_runner_concurrency.py",
+        "test_recording_action_admission.py",
         "test_ui_dpi_matrix.py",
         "test_test_collection.py",
     }

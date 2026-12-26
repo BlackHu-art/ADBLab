@@ -9,6 +9,42 @@ from __future__ import annotations
 
 import threading
 import time
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from services.media_directory import MediaDirectory
+
+
+class RecordingStart:
+    """每台设备独立决定撤销或创建进程，批次只共享保存目录。
+
+    只在锁内移交启动权，不持锁探盘或创建进程。界面因此能立即登记提前停止。
+    """
+
+    def __init__(self, directory: MediaDirectory) -> None:
+        self.directory = directory
+        self._lock = threading.Lock()
+        self._claimed = False
+        self._cancelled = threading.Event()
+
+    def cancel(self) -> bool:
+        """尚未创建进程时撤销，已交接的进程必须通过所属批次执行停止。"""
+        with self._lock:
+            if self._claimed:
+                return False
+            self._cancelled.set()
+            return True
+
+    def cancelled(self) -> bool:
+        return self._cancelled.is_set()
+
+    def claim(self) -> bool:
+        """仅允许所属启动任务在进程生命周期锁内认领一次。"""
+        with self._lock:
+            if self._claimed or self.cancelled():
+                return False
+            self._claimed = True
+            return True
 
 
 class ScreenRecordUseCase:
@@ -27,6 +63,7 @@ class ScreenRecordUseCase:
         duration: int,
         *,
         start_time: float | None = None,
+        launch: RecordingStart | None = None,
     ) -> bool:
         """登记新录屏；仅允许替换该设备已失败且未重试中的保存，不影响在途任务。"""
         with self._lock:
@@ -42,6 +79,8 @@ class ScreenRecordUseCase:
                 "save_dir": save_dir,
                 "batch_id": batch_id,
             }
+            if launch is not None:
+                self._records[device_ip]["launch"] = launch
             return True
 
     def active(self, device_ip: str) -> dict | None:
@@ -55,14 +94,18 @@ class ScreenRecordUseCase:
         batch_id: str,
         remote_path: str,
         filename: str,
+        save_dir: str = "",
     ) -> bool:
-        """补记录制远端路径与文件名；批次不匹配或记录已移除返回 False。"""
+        """同批次一次确认远端路径、文件名和实际保存目录，后续重试沿用回执。"""
         with self._lock:
             info = self._records.get(device_ip)
             if info is None or info.get("batch_id") != batch_id:
                 return False
             info["remote_path"] = remote_path
             info["filename"] = filename
+            if save_dir:
+                info["save_dir"] = save_dir
+            info.pop("launch", None)
             return True
 
     def mark_pull_submitted(self, device_ip: str, batch_id: str) -> bool:
@@ -84,6 +127,15 @@ class ScreenRecordUseCase:
                 return False
             info["stop_succeeded"] = True
             return True
+
+    def reject_pull(self, device_ip: str, batch_id: str) -> bool:
+        """提交被拒时放开保存入口。未确认录制结束的设备仍须允许停止，不能被新批次覆盖。"""
+        with self._lock:
+            info = self._records.get(device_ip)
+            if info is None or info.get("batch_id") != batch_id:
+                return False
+            info["pull_submitted"] = False
+            return bool(info.get("retryable") or info.get("stop_succeeded"))
 
     def mark_pull_failed(self, device_ip: str, batch_id: str) -> tuple[tuple[str, str], ...]:
         """保留最多 64 份最近失败的原目标；返回淘汰项，供控制器释放其界面状态。
@@ -125,6 +177,8 @@ class ScreenRecordUseCase:
             info = self._records.get(device_ip)
             if info is None or info.get("batch_id") != batch_id:
                 return None
+            if (launch := info.get("launch")) is not None:
+                launch.cancel()
             self._records.pop(device_ip, None)
             return info
 

@@ -5,11 +5,17 @@ from __future__ import annotations
 import re
 import time
 import uuid
+from typing import Any, cast
+
+from PySide6.QtCore import QCoreApplication
 
 from controllers._base import _ADBControllerBase
 from controllers.action_catalog import RECORDING_RESULT
 from controllers.signals import ADBControllerSignals
 from models.adb_advanced import ADBAdvanced
+from services.media_directory import MediaDirectory
+from services.screen_record import RecordingStart
+from services.tasks.action_results import capture_action_job
 
 
 def _emit_record_target_finished(controller, batch_id: str, device: str) -> None:
@@ -39,7 +45,7 @@ class ADBRecordingMixin(_ADBControllerBase):
     def start_screen_record(self, devices: list, duration: int = 30, batch_id: str = ""):
         """校验时长和批次标识后按设备提交录屏，逐台登记独立会话。
 
-        提交成功只表示本机进程已登记，设备端完成和文件保存由后台拉取确认。重复目标、
+        提交时只冻结配置，工作线程准备完目录后才创建进程。重复目标、
         参数非法或提交异常必须为对应设备发布 record_target_finished，不能留下半批锁。
         """
         devices = list(dict.fromkeys(device for device in devices if device))
@@ -66,36 +72,33 @@ class ADBRecordingMixin(_ADBControllerBase):
             for ip in devices:
                 _emit_record_target_finished(self, batch_id, ip)
             return
-        try:
-            save_dir = self._get_screenshot_dir()
-        except (OSError, RuntimeError, ValueError) as exc:
-            self._emit_operation(
-                "screen_record",
-                False,
-                f"Failed to prepare recording directory: {exc}",
-            )
-            for ip in devices:
-                _emit_record_target_finished(self, batch_id, ip)
-            return
+        directory = MediaDirectory(self._settings.get("save_directory", ""))
         now = time.time()
         for ip in devices:
-            if not self.screen_records.start(ip, batch_id, save_dir, duration, start_time=now):
+            launch = RecordingStart(directory)
+            if not self.screen_records.start(
+                ip, batch_id, directory.candidate, duration, start_time=now, launch=launch,
+            ):
                 self._emit_operation("screen_record", False, f"Recording is already active on {ip}")
                 _emit_record_target_finished(self, batch_id, ip)
                 continue
             try:
-                self.advanced_model.start_screen_record_async(
+                cast(Any, self.advanced_model).start_screen_record_async(
                     ip,
-                    save_dir,
+                    directory.candidate,
                     duration,
                     batch_id=batch_id,
+                    launch=launch,
+                    _result_context={"device_ip": ip, "batch_id": batch_id},
                 )
             except Exception as exc:
-                self.screen_records.finish(ip, batch_id)
+                # 线程池可能先同步交付带身份的拒绝结果，再抛出提交异常。
+                if self.screen_records.finish(ip, batch_id) is None:
+                    continue
                 self._emit_operation(
                     "screen_record",
                     False,
-                    f"Failed to submit recording for {ip}: {exc}",
+                    f"Failed to submit recording: {type(exc).__name__}",
                 )
                 _emit_record_target_finished(self, batch_id, ip)
 
@@ -107,9 +110,10 @@ class ADBRecordingMixin(_ADBControllerBase):
             return
         if result.get("success"):
             dur = result.get("duration", 30)
-            self.screen_records.mark_started(
-                ip, batch_id, result["remote_path"], result["filename"]
-            )
+            if not self.screen_records.mark_started(
+                ip, batch_id, result["remote_path"], result["filename"], result.get("save_dir", ""),
+            ):
+                return
             self._emit_operation(
                 "screen_record", True,
                 f"Recording request submitted ({dur}s) on {ip} → {result['filename']}"
@@ -119,9 +123,12 @@ class ADBRecordingMixin(_ADBControllerBase):
         else:
             self.screen_records.finish(ip, batch_id)
             self.screen_records.clear_stop_request(ip, batch_id)
-            self._emit_operation(
-                "screen_record", False, f"Failed to start recording on {ip}: {result.get('error')}"
-            )
+            if (stop_job := info.get("stop_job")) is not None:
+                self.action_results.complete(stop_job, {"success": True})
+            if not result.get("cancelled"):
+                self._emit_operation(
+                    "screen_record", False, f"Failed to start recording: {result.get('error')}"
+                )
             _emit_record_target_finished(self, batch_id, ip)
 
     def _submit_recording_pull(self, device_ip: str, info: dict) -> bool:
@@ -133,42 +140,39 @@ class ADBRecordingMixin(_ADBControllerBase):
         # Stop 结果和启动回调都在 GUI 线程进入此入口；use case 内原子标记阻断重入。
         if not self.screen_records.mark_pull_submitted(device_ip, batch_id):
             return False
-        try:
-            def submit():
+
+        def submit() -> bool:
+            try:
                 self.advanced_model.pull_recorded_video_async(
                     device_ip, info["remote_path"], info["save_dir"], info["filename"],
                     batch_id=batch_id,
                 )
-
-            results = getattr(self, "action_results", None)
-            if results is not None:
-                from dataclasses import replace
-
-                # 自动拉取没有按钮作用域；批次和设备共同标识一次独立保存。
-                spec = replace(RECORDING_RESULT, key=f"save_recording:{batch_id}:{device_ip}")
-                results.run(spec, (device_ip,), submit)
-            else:
-                submit()
+            except Exception:
+                # 只在独立保存任务内发布错误，不把保存失败归给已成功的启动或停止操作。
+                retryable = self.screen_records.reject_pull(device_ip, batch_id)
+                self._emit_operation(
+                    "pull_recording", False,
+                    QCoreApplication.translate(
+                        "ADBLab", "无法提交录屏保存任务，请稍后点击停止录屏或重试保存。",
+                    ),
+                )
+                if retryable:
+                    for old_device, old_batch in self.screen_records.mark_pull_failed(
+                        device_ip, batch_id,
+                    ):
+                        _emit_record_target_finished(self, old_batch, old_device)
+                    self.signals.record_target_retryable.emit(batch_id, device_ip)
+                return False
             return True
-        except Exception as exc:
-            retryable = bool(info.get("retryable"))
-            if retryable:
-                expired = self.screen_records.mark_pull_failed(device_ip, batch_id)
-                for old_device, old_batch in expired:
-                    _emit_record_target_finished(self, old_batch, old_device)
-            else:
-                self.screen_records.finish(device_ip, batch_id)
-            self.screen_records.clear_stop_request(device_ip, batch_id)
-            self._emit_operation(
-                "pull_recording",
-                False,
-                f"Failed to submit recording pull for {device_ip}: {exc}",
-            )
-            if retryable:
-                self.signals.record_target_retryable.emit(batch_id, device_ip)
-            else:
-                _emit_record_target_finished(self, batch_id, device_ip)
-            return False
+
+        results = getattr(self, "action_results", None)
+        if results is None:
+            return submit()
+        from dataclasses import replace
+
+        # 自动拉取没有按钮作用域；批次和设备共同标识一次独立保存。
+        spec = replace(RECORDING_RESULT, key=f"save_recording:{batch_id}:{device_ip}")
+        return bool(results.run(spec, (device_ip,), submit))
 
     def _auto_pull(self, device_ip: str, batch_id: str = ""):
         if getattr(self, "_shutting_down", False):
@@ -207,14 +211,25 @@ class ADBRecordingMixin(_ADBControllerBase):
                 continue
             if not self.screen_records.request_stop(ip, requested_batch):
                 continue
+            launch = info.get("launch")
+            if launch is not None and launch.cancel():
+                # 排队或探盘中的启动没有设备进程。由启动回执确认撤销，避免停止线程空等。
+                info["stop_job"] = capture_action_job("stop_screen_record", ip)
+                continue
             try:
-                self.advanced_model.stop_screen_record_async(ip, batch_id=requested_batch)
+                cast(Any, self.advanced_model).stop_screen_record_async(
+                    ip, batch_id=requested_batch, wait_for_start=False,
+                    release_exited=not info.get("pull_submitted"),
+                    _result_context={"device_ip": ip, "batch_id": requested_batch},
+                )
             except Exception as exc:
+                if not self.screen_records.stop_requested(ip, requested_batch):
+                    continue
                 self.screen_records.clear_stop_request(ip, requested_batch)
                 self._emit_operation(
                     "stop_recording",
                     False,
-                    f"Failed to submit recording stop for {ip}: {exc}",
+                    f"Failed to submit recording stop: {type(exc).__name__}",
                 )
 
     def _process_stop_screen_record_result(self, result: dict):
@@ -233,12 +248,16 @@ class ADBRecordingMixin(_ADBControllerBase):
             f"Recording on {ip}: {result.get('message', '')}",
         )
         if not result.get("success", False):
+            if result.get("process_exited") and not info.get("pull_submitted"):
+                # 保存队列拒绝时没有后续拉取回执可收口。失败的原进程确认退出后结束该目标。
+                if self.screen_records.finish(ip, current_batch) is not None:
+                    _emit_record_target_finished(self, current_batch, ip)
             return
-        # 主动停止录制后也要拉取已经生成的文件。
-        if info.get("remote_path"):
-            ADBRecordingMixin._submit_recording_pull(self, ip, info)
-        elif info:
+        if info:
             self.screen_records.mark_stop_succeeded(ip, current_batch)
+        # 补交先前未能入队的保存。已失败的下载须待用户重试，迟到的停止回执不能抢先下载。
+        if info.get("remote_path") and not info.get("retryable"):
+            ADBRecordingMixin._submit_recording_pull(self, ip, info)
 
     def _process_pull_recorded_video_result(self, result: dict):
         ip = result.get("device_ip", "")

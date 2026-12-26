@@ -2,6 +2,7 @@
 
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from PySide6.QtCore import QEvent, Qt, Signal
@@ -21,7 +22,7 @@ from gui.dialogs.lifecycle import is_qobject_alive
 from gui.i18n import tr
 from gui.panels.base_panel import BasePanel
 from gui.styles import BaseStyles, FontRole
-from gui.styles.fluent import apply_label_role
+from gui.styles.fluent import apply_label_role, set_function_tooltip
 from gui.widgets.category_stack import AdaptiveCategoryStack
 from gui.widgets.collapsible_tools import ContentReveal
 from gui.widgets.responsive_layout import (
@@ -654,7 +655,8 @@ class AppPanel(BasePanel):
         self._recording_active_devices = ()
         self._recording_pending_count = 0
         self._recording_pending_devices = set()
-        # 与 _on_record_start 的重置保持一致，回调不依赖启动时的赋值顺序。
+        # 保存期间即使某台设备再次失败，也不能向其他已停止的设备重复发送停止。
+        self._recording_saving_devices = set()
         self._recording_retryable_devices = set()
         self._recording_batch_id = ""
         self._recording_stopping = False
@@ -1026,6 +1028,7 @@ class AppPanel(BasePanel):
         self._recording_active_devices = devices
         self._recording_pending_count = len(devices)
         self._recording_pending_devices = set(devices)
+        self._recording_saving_devices = set()
         self._recording_retryable_devices = set()
         self._recording_batch_id = uuid.uuid4().hex
         self._recording_stopping = False
@@ -1038,18 +1041,52 @@ class AppPanel(BasePanel):
             self._recording_batch_id,
         )
 
+    def _recording_stop_targets(self) -> tuple[str, ...]:
+        """保留原顺序，仅提交仍需停止的设备和可以重试的保存。"""
+        return tuple(
+            device for device in getattr(self, "_recording_active_devices", ())
+            if device not in self._recording_saving_devices
+            or device in self._recording_retryable_devices
+        )
+
     def _on_record_stop(self):
         if getattr(self, "_recording_stopping", False):
             return
-        targets = tuple(getattr(self, "_recording_active_devices", ()))
+        targets = self._recording_stop_targets()
         batch_id = getattr(self, "_recording_batch_id", "")
         if not targets or not batch_id:
             return
-        # 提交后的目标重新进入等待态；一个目标失败不能把其他在途重试当作可替换历史。
-        self._recording_retryable_devices.difference_update(targets)
+        # 点击先阻止连击。其他设备可能还在停止，待结果入口确认受理再消费重试目标。
         self._recording_stopping = True
         self._update_action_states()
         self.signals.stop_screen_record_batch_requested.emit(list(targets), batch_id)
+
+    def admit_recording_stop(
+        self, batch_id: str, targets: tuple[str, ...], *, accepted: bool,
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """分开返回实际提交目标和停止任务的统计目标，拒绝时保留重试资格。"""
+        if not batch_id or batch_id != self._recording_batch_id:
+            return (), ()
+        actionable = set(self._recording_stop_targets()) if accepted else set()
+        pending = tuple(device for device in targets if device in actionable)
+        stopping = tuple(
+            device for device in pending if device not in self._recording_saving_devices
+        )
+        self._recording_retryable_devices.difference_update(pending)
+        # 重试仅锁定已受理的保存。排队期间其他设备也可能失败，其按钮仍须可用。
+        self._recording_stopping = bool(stopping)
+        self._update_action_states()
+        return pending, stopping
+
+    def sync_recording_stops(self, is_stopped: Callable[[str, str], bool]) -> None:
+        """按当前批次确认停止结果；首次保存回执到达前，已停止设备也不再响应停止。"""
+        stopped = {
+            device for device in self._recording_pending_devices - self._recording_saving_devices
+            if is_stopped(device, self._recording_batch_id) is True
+        }
+        if stopped:
+            self._recording_saving_devices.update(stopped)
+            self._update_action_states()
 
     def _recording_can_replace(self) -> bool:
         """全部待保存目标已失败且没有重试在途时，允许用户开始新录屏。"""
@@ -1059,11 +1096,42 @@ class AppPanel(BasePanel):
             and not getattr(self, "_recording_stopping", False)
         )
 
+    def _update_recording_actions(self, has_device: bool) -> None:
+        pending = getattr(self, "_recording_pending_devices", set())
+        saving_only = bool(pending and pending <= self._recording_saving_devices)
+        stopping = getattr(self, "_recording_stopping", False)
+        running = getattr(self, "_recording_running", False)
+        if saving_only:
+            if self._recording_retryable_devices:
+                title, hint = tr("重试保存"), tr("重新下载并保存原批次录屏")
+            else:
+                title, hint = tr("保存录屏"), tr("下载录屏")
+            reason = tr("进行中")
+        else:
+            title, hint = tr("停止录屏"), tr("停止正在进行的屏幕录制")
+            reason = tr("正在停止录屏") if stopping else tr("当前没有正在运行的录屏")
+        if self.btn_stop_record.text() != title:
+            self.btn_stop_record.setText(title)
+            self.btn_stop_record.setAccessibleName(title)
+            set_function_tooltip(self.btn_stop_record, hint)
+        self._set_action_enabled(
+            "btn_stop_record", running and not stopping and bool(self._recording_stop_targets()),
+            reason,
+        )
+        self._set_action_enabled(
+            "btn_screen_record",
+            has_device and (not running or self._recording_can_replace()),
+            tr("请先选择设备") if not has_device else (
+                tr("保存录屏") if saving_only else tr("屏幕录制已在运行")
+            ),
+        )
+
     def on_recording_target_retryable(self, batch_id: str, device: str) -> None:
         """只解锁当前批次待保存目标；不借用新选择，也不接受旧批次晚到失败。"""
         if (batch_id != getattr(self, "_recording_batch_id", "")
                 or device not in getattr(self, "_recording_pending_devices", set())):
             return
+        self._recording_saving_devices.add(device)
         self._recording_retryable_devices.add(device)
         self._recording_stopping = False
         self._update_action_states()
@@ -1077,6 +1145,7 @@ class AppPanel(BasePanel):
         if device not in pending_devices:
             return
         pending_devices.discard(device)
+        self._recording_saving_devices.discard(device)
         getattr(self, "_recording_retryable_devices", set()).discard(device)
         self._recording_pending_count = len(pending_devices)
         self._recording_active_devices = tuple(
@@ -1406,33 +1475,7 @@ class AppPanel(BasePanel):
             has_device and not self._screenshot_running,
             tr("请先选择设备") if not has_device else tr("正在截图，请稍候"),
         )
-        self._set_action_enabled(
-            "btn_screen_record",
-            has_device and (
-                not bool(getattr(self, "_recording_running", False))
-                or self._recording_can_replace()
-            ),
-            tr("请先选择设备") if not has_device else tr("屏幕录制已在运行"),
-        )
-        self._set_action_enabled(
-            "btn_stop_record",
-            bool(getattr(self, "_recording_active_devices", ()))
-            and bool(getattr(self, "_recording_running", False))
-            and not bool(getattr(self, "_recording_stopping", False)),
-            (
-                tr("正在停止录屏")
-                if getattr(self, "_recording_stopping", False)
-                else tr("当前没有正在运行的录屏")
-            ),
-        )
-        pending_recordings = getattr(self, "_recording_pending_devices", set())
-        retrying_save = bool(
-            pending_recordings
-            and pending_recordings <= getattr(self, "_recording_retryable_devices", set())
-        )
-        self.btn_stop_record.setText(tr("重试保存") if retrying_save else tr("停止录屏"))
-        if retrying_save:
-            self.btn_stop_record.setToolTip(tr("重新下载并保存原批次录屏"))
+        self._update_recording_actions(has_device)
         monkey_running = bool(getattr(self, "_monkey_running", False))
         preparing = self._monkey_preparation is not None
         query_enabled = (
