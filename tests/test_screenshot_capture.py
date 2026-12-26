@@ -7,18 +7,141 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from PySide6.QtCore import QCoreApplication
 from PySide6.QtGui import QImage
 
+from controllers.action_catalog import ACTION_SIGNALS
 from core import exec as execution
 from core.exec import CommandResult
 from models import adb_testing as module
 from models.adb_testing import ADBTesting
+from services.tasks.action_results import ActionResults
+from tests.test_phase2_screenshot_gate import _controller
+from utils import adb_artifacts
 
 
 def write_png(path):
     image = QImage(8, 6, QImage.Format.Format_RGB32)
     image.fill(0xFF123456)
     assert image.save(str(path), "PNG")
+
+
+def test_screenshot_destination_created_during_capture_is_not_overwritten(tmp_path, monkeypatch):
+    model = ADBTesting()
+    path = tmp_path / "shot.png"
+
+    def capture(cmd, staged, **kwargs):
+        write_png(staged)
+        path.write_bytes(b"other capture")
+        return CommandResult(True)
+
+    monkeypatch.setattr(module.CommandRunner, "run_to_file", capture)
+    result = model.take_screenshot_async.__wrapped__(model, "mock", str(path))
+    assert not result["success"] and result["error"]
+    assert path.read_bytes() == b"other capture"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        ("occupied", "保存目标已被占用，请重试或选择其他名称。"),
+        ("unavailable", "无法安全写入新文件，请选择其他保存目录。"),
+        ("raw", "Screenshot command failed"),
+        ("spoof", "Screenshot command failed"),
+        ("unknown", "Screenshot command failed"),
+    ],
+    ids=["occupied", "unavailable", "raw", "spoof", "unknown"],
+)
+def test_screenshot_task_only_displays_local_publication_errors(
+    tmp_path, monkeypatch, failure, expected,
+):
+    """贯通采集、操作身份校验和任务卡，不能仅凭 ADB 文字猜测本机故障。"""
+    tasks, results = [], []
+    model = ADBTesting()
+    model.long_pool = SimpleNamespace(start=tasks.append)
+    controller = _controller(tmp_path)
+    controller.testing_model = model
+    controller._settings = Mock()
+    controller._settings.get.return_value = 100
+    controller._build_handler_map()
+    controller.action_results = ActionResults(results.append)
+    model.command_finished.connect(controller._handle_async_response)
+
+    def capture(cmd, staged, **kwargs):
+        if failure == "raw":
+            return CommandResult(False, error="device output: private path")
+        if failure == "spoof":
+            return CommandResult(False, error="保存目标已被占用，请重试或选择其他名称。")
+        write_png(staged)
+        return CommandResult(True)
+
+    monkeypatch.setattr(module.CommandRunner, "run_to_file", capture)
+    denied = FileExistsError if failure == "occupied" else PermissionError
+    exception = adb_artifacts.ArtifactError if failure == "unknown" else denied
+    publish = Mock(side_effect=exception("private path"))
+    monkeypatch.setattr(adb_artifacts, "os", SimpleNamespace(name="posix", link=publish))
+    controller.action_results.run(
+        ACTION_SIGNALS["screenshot_requested"],
+        ("mock-target",),
+        lambda: controller.take_screenshot(["mock-target"]),
+    )
+    task, = tasks
+    task.run()
+    assert controller.operation_manager.active_count == 0
+    assert results[-1].state == "failed"
+    item, = results[-1].items
+    assert item.detail == QCoreApplication.translate("ADBLab", expected)
+    assert not item.artifacts
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("platform,exception", [("nt", FileExistsError), ("posix", OSError)])
+def test_unavailable_exclusive_publication_never_falls_back_to_overwrite(
+    tmp_path, monkeypatch, platform, exception,
+):
+    model = ADBTesting()
+    path = tmp_path / "shot.png"
+    publish = Mock(side_effect=exception("local path"))
+
+    def capture(cmd, staged, **kwargs):
+        write_png(staged)
+        return CommandResult(True)
+
+    monkeypatch.setattr(module.CommandRunner, "run_to_file", capture)
+    fake_os = SimpleNamespace(name=platform)
+    setattr(fake_os, "rename" if platform == "nt" else "link", publish)
+    monkeypatch.setattr(adb_artifacts, "os", fake_os)
+    result = model.take_screenshot_async.__wrapped__(model, "mock", str(path))
+    publish.assert_called_once()
+    assert not result["success"] and "local path" not in result["error"]
+    assert ("占用" if platform == "nt" else "目录") in result["error"]
+    assert not list(tmp_path.iterdir())
+
+
+def test_concurrent_capture_to_one_destination_publishes_one_image(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    model = ADBTesting()
+    path = tmp_path / "shot.png"
+    barrier = threading.Barrier(2)
+    colors = {"first": 0xFF123456, "second": 0xFF876543}
+
+    def capture(cmd, staged, **kwargs):
+        image = QImage(4, 4, QImage.Format.Format_RGB32)
+        image.fill(colors[cmd[2]])
+        assert image.save(staged, "PNG")
+        barrier.wait(5)
+        return CommandResult(True)
+
+    monkeypatch.setattr(module.CommandRunner, "run_to_file", capture)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(
+            lambda name: model.take_screenshot_async.__wrapped__(model, name, str(path)), colors
+        ))
+    winner, = [result for result in results if result["success"]]
+    assert QImage(str(path)).pixel(0, 0) == colors[winner["device_ip"]]
+    assert list(tmp_path.iterdir()) == [path]
 
 
 @pytest.mark.parametrize("failure", ["cancelled", "shutdown", "timeout", "partial", "save"])
@@ -49,7 +172,7 @@ def test_capture_failure_preserves_previous_file_and_removes_staging(
     native = Mock(side_effect=AssertionError("unexpected capture replay"))
     monkeypatch.setattr(module.CommandRunner, "run", native)
     if failure == "save":
-        monkeypatch.setattr(module.os, "replace", Mock(side_effect=PermissionError))
+        monkeypatch.setattr(module, "publish_new_file", Mock(side_effect=PermissionError))
     result = model.take_screenshot_async.__wrapped__(
         model, "test-device", str(path), cancelled=stop.is_set,
     )

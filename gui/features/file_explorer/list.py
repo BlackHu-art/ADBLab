@@ -1,20 +1,28 @@
 """提供文件浏览器页的导航、列表解析与渲染控制器。"""
 
+import heapq
 import os
+import sys
 from collections.abc import Generator
 from time import perf_counter
 from typing import cast
 
-from PySide6.QtCore import QItemSelection, QItemSelectionModel, QModelIndex, Qt, QTimer
-from PySide6.QtGui import QFontMetrics, QIcon
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, QModelIndex, Qt, QTimer, Signal
+from PySide6.QtGui import QFontMetrics, QIcon, QKeyEvent
 from PySide6.QtWidgets import QTableWidgetItem, QWidget
-from qfluentwidgets import TableItemDelegate
+from qfluentwidgets import TableItemDelegate, TableWidget
 
 from gui.dialogs.lifecycle import QThreadGroupShutdownTask
 from gui.i18n import tr
 from gui.styles.icon_loader import get_fluent_icon
 from gui.workers.file_explorer import ADBWorker, DirectoryListWorker
 from services import file_explorer as explorer_service
+
+_DISPLAY = Qt.ItemDataRole.DisplayRole
+_ICON = Qt.ItemDataRole.DecorationRole
+_USER = Qt.ItemDataRole.UserRole
+_ACCESSIBLE = Qt.ItemDataRole.AccessibleTextRole
+_CELL_ROLES = frozenset((_DISPLAY, _ICON, _USER, _ACCESSIBLE))
 
 
 def file_explorer_icon(name: str) -> QIcon:
@@ -97,6 +105,86 @@ class FileModifiedItem(QTableWidgetItem):
         return self._key[1:] < other._key[1:]
 
 
+class _DirectoryCell(QTableWidgetItem):
+    """大目录行号固定，滚动、排序及主题切换时按当前快照读取单元格。"""
+
+    def data(self, role):
+        if role not in _CELL_ROLES:
+            return None
+        table = self.tableWidget()
+        if not isinstance(table, DirectoryTable) or not 0 <= self.row() < len(table.entries):
+            return None
+        entry = table.entries[self.row()]
+        col = self.column()
+        if role == _USER:
+            if col == 0:
+                return entry.file_type
+            if col == 1 and entry.name != "..":
+                return entry
+        elif role == _ICON:
+            if col == 0:
+                return table.icon_for(entry)
+        elif col == 0:
+            kind = entry.file_type
+            return tr(kind) if kind in {"Folder", "File", "Link"} else kind
+        elif role == _DISPLAY:
+            return (entry.name, entry.size_text, entry.modified)[col - 1]
+        return None
+
+
+class DirectoryTable(TableWidget):
+    """保留原生表格的选择、辅助功能和小目录行为；大目录只替换一次展示顺序。"""
+
+    order_requested = Signal(int, Qt.SortOrder)
+
+    def __init__(self, parent, icon_name):
+        super().__init__(parent)
+        self.entries: tuple[explorer_service.FileEntry, ...] = ()
+        self.allocated_rows = 0
+        self._icon_name = icon_name
+        self._icons: dict[str, QIcon] = {}
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        # Cocoa 的默认表格不响应 Command+方向键跳至首末行。保留当前列，沿用
+        # Qt 原有选择和滚动逻辑，浏览缓存也不依赖设备的在线状态。
+        if (sys.platform == "darwin" and self.rowCount()
+                and event.modifiers() == Qt.KeyboardModifier.ControlModifier):
+            if event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Home, Qt.Key.Key_Down, Qt.Key.Key_End):
+                start = event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Home)
+                # 筛选仅隐藏原始行。用表头的可见区间定位，避免逐行查找或落在隐藏项上。
+                header = self.verticalHeader()
+                edge = 0 if start else header.length() - 1
+                row = header.logicalIndexAt(edge - header.offset())
+                if row >= 0:
+                    self.setCurrentCell(
+                        row, max(0, self.currentColumn()),
+                        QItemSelectionModel.SelectionFlag.ClearAndSelect
+                        | QItemSelectionModel.SelectionFlag.Rows,
+                    )
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+    def icon_for(self, entry: explorer_service.FileEntry) -> QIcon:
+        """图标仅按当前主题和实际可见的图标种类缓存，不为每个文件各自创建。"""
+        name = self._icon_name(entry.name, entry.file_type)
+        if name not in self._icons:
+            self._icons[name] = file_explorer_icon(name)
+        return self._icons[name]
+
+    def refresh_icons(self):
+        self._icons.clear()
+        self.viewport().update()
+
+    def sortByColumn(self, column, order):
+        """大目录禁用控件内部逐单元格比较，程序化排序也须经过目录提交边界。"""
+        if self.entries:
+            self.order_requested.emit(column, order)
+        else:
+            super().sortByColumn(column, order)
+            self.updateSelectedRows()
+
+
 class FileExplorerList:
     """组合进 FileExplorerPage 的列表控制器，通过 ``self._frame`` 访问页面。"""
 
@@ -107,15 +195,21 @@ class FileExplorerList:
         self._work_timer: QTimer | None = None
         self._paused = False
         self._uncommitted = False
+        self._reordering = False
         self._committed_listing = explorer_service.DirectoryListing((), {})
         self._saved_selection: tuple[set[str], tuple[str, int] | None] = (set(), None)
         self._filter_text = ""
-        self._filter_revision = 0
+        self._revision = 0
 
     @property
     def populating(self) -> bool:
-        """未提交或正在恢复的快照不得作为文件命令的目标。"""
-        return self._uncommitted
+        """目录读取、重排或筛选期间，可见行和选择都不能作为新的命令目标。"""
+        return self._uncommitted or self._frame._directory_loading or self._work is not None
+
+    @property
+    def revision(self) -> int:
+        """快照、排序和搜索的任一变化都会使已打开的行菜单失效。"""
+        return self._revision
 
     def pause_population(self) -> None:
         """离开页面只暂停 GUI 构建，保留后台读取与原请求身份。"""
@@ -129,6 +223,7 @@ class FileExplorerList:
         self._schedule_work()
 
     def _stop_work(self) -> None:
+        self._reordering = False
         if self._work_timer is not None:
             self._work_timer.stop()
         if self._work is not None:
@@ -147,10 +242,17 @@ class FileExplorerList:
     def _continue_work(self) -> None:
         if self._paused or self._work is None or getattr(self._frame, "_closing", False):
             return
+        populating = self._uncommitted
         try:
             next(self._work)
         except StopIteration:
             self._work = None
+            # 排序会改变行号，筛选会改变可见选区。同步高亮后再开放文件命令。
+            self._frame.table.updateSelectedRows()
+            if populating:
+                self._set_loading(False)
+            else:
+                self._frame._sync_directory_actions()
         self._schedule_work()
 
     def cancel_refresh(self, *, restore: bool = True) -> None:
@@ -170,8 +272,7 @@ class FileExplorerList:
             )
         elif restore:
             self._set_loading(False)
-            self._work = self._filter_rows()
-            self._continue_work()
+            self._filter(self._frame.search_field.text())
         else:
             self._frame.table.setUpdatesEnabled(True)
 
@@ -333,63 +434,144 @@ class FileExplorerList:
             output = explorer_service.DirectoryListing(tuple(rows), targets)
         self._start_population(output, requested_path, request_id)
 
-    def _start_population(self, listing, path, request_id, *, restoring=False) -> None:
+    def _start_population(
+        self, listing, path, request_id, *, restoring=False, reordering=False,
+    ) -> None:
         self._stop_work()
         table = self._frame.table
         if not self._uncommitted:
+            # 保留筛选隐藏的选中项。Qt 对大量分散选区调用 selectedRows() 会反复查找区间。
             names = {
-                self._file_name_at(index.row()) for index in table.selectionModel().selectedRows()
+                self._file_name_at(row)
+                for span in table.selectedRanges()
+                for row in range(span.topRow(), span.bottomRow() + 1)
             }
             current = None if table.currentItem() is None else (
                 self._file_name_at(table.currentRow()), table.currentColumn(),
             )
             self._saved_selection = (names, current)
         self._uncommitted = True
+        self._reordering = reordering
+        self._revision += 1
         self._set_loading(True)
         self._filter_text = self._frame.search_field.text().strip().lower()
-        self._work = self._populate(listing, path, request_id, restoring=restoring)
+        self._work = self._populate(
+            listing, path, request_id, restoring=restoring, reordering=reordering,
+        )
         self._continue_work()
 
-    def _populate(self, listing, path, request_id, *, restoring) -> Generator[None, None, None]:
-        """每批最多创建 64 行或占用约 6ms；最终 Qt 排序仍是一次原生调用。"""
-        table = self._frame.table
-        rows = listing.entries
-        large = len(rows) > 128
-        table.setUpdatesEnabled(False)
-        table.setSortingEnabled(False)
-        # 重用行位置不能继承旧选择；快照未提交时也不公开链接元数据。
-        table.selectionModel().clear()
-        table.clearContents()
-        parent_offset = int(path != "/")
-        table.setRowCount(len(rows) + parent_offset)
-        if parent_offset:
-            self._set_file_row(0, "..", "Folder", "-", "-")
-        started = perf_counter()
-        folders = 0
-        for index, entry in enumerate(rows, parent_offset):
-            self._set_file_row(
-                index, entry.name, entry.file_type, entry.size_text, entry.modified,
-                size_bytes=entry.size,
+    def _sorted_entries(self, rows, col, order):
+        """先分段计算纯数据键，再稳定排序；目录和未知日期分组不随方向颠倒。"""
+        descending = order == Qt.SortOrder.DescendingOrder
+        sign = -1 if descending else 1
+        # 文件名沿用 Qt 本地化比较。批量合并前只创建不挂到控件上的名称键。
+        block = 512 if col == self._frame.NAME_COL else 8192
+        runs = []
+        keys = []
+        dates = {}
+        for index, entry in enumerate(rows):
+            group = 0 if entry.name == ".." else 1 if entry.is_dir else 2
+            if col == self._frame.TYPE_COL:
+                keys.append(entry.file_type)
+            elif col == self._frame.NAME_COL:
+                keys.append(QTableWidgetItem(entry.name))
+            elif col == self._frame.SIZE_COL:
+                keys.append((sign * group, entry.size))
+            else:
+                if entry.modified not in dates:
+                    dates[entry.modified] = explorer_service.modified_sort_key(entry.modified)
+                kind, date, text = dates[entry.modified]
+                keys.append((sign * group, sign * kind, date, text))
+            end = index + 1
+            if end % block == 0 or end == len(rows):
+                start = len(runs) * block
+                runs.append(sorted(range(start, end), key=keys.__getitem__, reverse=descending))
+                yield
+            elif end % 512 == 0:
+                yield
+        if len(runs) == 1:
+            return tuple(rows[i] for i in runs[0])
+        ordered = []
+        for position in heapq.merge(*runs, key=keys.__getitem__, reverse=descending):
+            ordered.append(rows[position])
+            if len(ordered) % 512 == 0:
+                yield
+        return tuple(ordered)
+
+    def _show_large_directory(self, table: DirectoryTable, rows, path, reordering):
+        """先绘制可见内容，后续只补新行；刷新与排序复用已分配的单元格。"""
+        header = table.horizontalHeader()
+        if reordering:
+            entries = table.entries
+        else:
+            parent = explorer_service.FileEntry("..", "Folder", "-", "-", 0, True)
+            entries = (parent, *rows) if path != "/" else rows
+        sort_column = header.sortIndicatorSection()
+        if table.entries or sort_column in range(table.columnCount()):
+            # 保留上一个稳定画面，让连续刷新的新请求有机会取代本次尚未提交的快照。
+            yield
+        if sort_column in range(table.columnCount()):
+            entries = yield from self._sorted_entries(
+                entries, sort_column, header.sortIndicatorOrder(),
             )
-            table.item(index, self._frame.NAME_COL).setData(Qt.ItemDataRole.UserRole, entry)
-            folders += entry.is_dir
-            if large and (
-                (index - parent_offset + 1) % 64 == 0 or perf_counter() - started >= .006
-            ):
+        table.setSortingEnabled(False)
+        header.setSortIndicatorShown(True)
+        header.setSectionsClickable(True)
+        table.selectionModel().clear()
+        if not table.entries:
+            table.clearContents()
+        table.allocated_rows = min(table.allocated_rows, len(entries))
+        table.setRowCount(len(entries))
+        table.entries = entries
+        table.viewport().update()
+        started = perf_counter()
+        for row in range(table.allocated_rows, len(entries)):
+            for col in range(4):
+                table.setItem(row, col, _DirectoryCell())
+            table.allocated_rows = row + 1
+            if row == 63 or row % 256 == 255 or perf_counter() - started >= .004:
                 yield
                 started = perf_counter()
-        table.setSortingEnabled(True)
-        # 隐藏状态属于行位置，必须在最终排序后重算；筛选变化会重新开始这一分批扫描。
-        yield from self._filter_rows()
-        filtered_revision = self._filter_revision
+
+    def _populate(self, listing, path, request_id, *, restoring, reordering):
+        """大目录保留重绘，完整排序、选择与筛选均就绪后才允许设备动作。"""
+        table = self._frame.table
+        rows = listing.entries
+        if isinstance(table, DirectoryTable) and table.entries:
+            # 逐段释放多余行，避免从大目录进入小目录时在一次 Qt 调用中析构全部单元格。
+            desired = len(rows) + int(path != "/")
+            while table.rowCount() - desired > 1024:
+                table.setRowCount(table.rowCount() - 1024)
+                table.allocated_rows = min(table.allocated_rows, table.rowCount())
+                yield
+        if len(rows) > 128 and isinstance(table, DirectoryTable):
+            yield from self._show_large_directory(table, rows, path, reordering)
+        else:
+            table.setUpdatesEnabled(False)
+            table.setSortingEnabled(False)
+            table.selectionModel().clear()
+            table.clearContents()
+            if isinstance(table, DirectoryTable):
+                table.entries = ()
+                table.allocated_rows = 0
+            parent_offset = int(path != "/")
+            table.setRowCount(len(rows) + parent_offset)
+            if parent_offset:
+                self._set_file_row(0, "..", "Folder", "-", "-")
+            for index, entry in enumerate(rows, parent_offset):
+                self._set_file_row(
+                    index, entry.name, entry.file_type, entry.size_text, entry.modified,
+                    size_bytes=entry.size, entry=entry,
+                )
+            table.setSortingEnabled(True)
         names, current = (
             self._saved_selection if path == self._frame.current_path else (set(), None)
         )
         yield from self._restore_selection(names, current)
-        # 恢复选择也可能让出事件循环，提交前再确认搜索词未被用户更新。
-        if filtered_revision != self._filter_revision:
-            yield from self._filter_rows()
+        # 隐藏状态属于行位置，必须在最终排序后重算；筛选变化会重新开始这一分批扫描。
+        yield from self._filter_rows()
         if not restoring:
+            folders = sum(entry.is_dir for entry in rows)
             pending = getattr(self._frame, "_pending_navigation", None)
             if request_id is not None and pending is not None and pending[0] == request_id:
                 self._commit_navigation(pending[1], path)
@@ -404,8 +586,8 @@ class FileExplorerList:
             )
         self._frame.symlink_targets = listing.symlink_targets
         self._uncommitted = False
+        self._reordering = False
         table.setUpdatesEnabled(True)
-        self._set_loading(False)
 
     def _restore_selection(
         self, selected_names: set[str], current_cell: tuple[str, int] | None,
@@ -416,20 +598,28 @@ class FileExplorerList:
         selection = QItemSelection()
         current_index = QModelIndex()
         started = perf_counter()
-        for row in range(table.rowCount() if selected_names or current_cell is not None else 0):
+        count = table.rowCount() if selected_names or current_cell is not None else 0
+        last_column = table.columnCount() - 1
+        start = None
+        for row in range(count):
             name = self._file_name_at(row)
             if name in selected_names:
-                selection.select(model.index(row, 0), model.index(row, table.columnCount() - 1))
+                if start is None:
+                    start = row
+            elif start is not None:
+                selection.select(model.index(start, 0), model.index(row - 1, last_column))
+                start = None
             if current_cell is not None and name == current_cell[0]:
                 current_index = model.index(row, current_cell[1])
             if table.rowCount() > 128 and (row % 64 == 63 or perf_counter() - started >= .006):
                 yield
                 started = perf_counter()
+        if start is not None:
+            selection.select(model.index(start, 0), model.index(count - 1, last_column))
         selection_model = table.selectionModel()
         # 当前单元格可以不属于多选集合，直接使用 Qt 选择模型避免控件隐式选中当前行。
         selection_model.setCurrentIndex(current_index, QItemSelectionModel.SelectionFlag.NoUpdate)
         selection_model.select(selection, QItemSelectionModel.SelectionFlag.ClearAndSelect)
-        table.updateSelectedRows()
 
     def _commit_navigation(self, action: str, target: str) -> None:
         """仅在目录读取成功后原子提交路径和前进/后退历史。"""
@@ -456,7 +646,7 @@ class FileExplorerList:
 
     def _set_file_row(
         self, row: int, name: str, file_type: str, size: str, modified: str,
-        *, size_bytes: int = 0,
+        *, size_bytes: int = 0, entry: explorer_service.FileEntry | None = None,
     ):
         display_type = tr(file_type) if file_type in {"Folder", "File", "Link"} else file_type
         type_item = FileTypeItem(display_type, file_type)
@@ -465,6 +655,8 @@ class FileExplorerList:
         type_item.setIcon(self._file_type_icon(name, file_type))
         type_item.setData(Qt.ItemDataRole.AccessibleTextRole, display_type)
         name_item = QTableWidgetItem(name)
+        if entry is not None:
+            name_item.setData(Qt.ItemDataRole.UserRole, entry)
         self._frame.table.setItem(row, self._frame.TYPE_COL, type_item)
         self._frame.table.setItem(row, self._frame.NAME_COL, name_item)
         group = 0 if name == ".." else 1 if file_type == "Folder" else 2
@@ -472,10 +664,16 @@ class FileExplorerList:
         self._frame.table.setItem(row, self._frame.MODIFIED_COL, FileModifiedItem(modified, group))
 
     def _file_name_at(self, row: int) -> str:
+        table = self._frame.table
+        if isinstance(table, DirectoryTable) and table.entries:
+            return table.entries[row].name if 0 <= row < len(table.entries) else ""
         item = self._frame.table.item(row, self._frame.NAME_COL)
         return item.text() if item else ""
 
     def _file_type_at(self, row: int) -> str:
+        table = self._frame.table
+        if isinstance(table, DirectoryTable) and table.entries:
+            return table.entries[row].file_type if 0 <= row < len(table.entries) else ""
         item = self._frame.table.item(row, self._frame.TYPE_COL)
         return str(item.data(Qt.ItemDataRole.UserRole) or item.text()) if item else ""
 
@@ -542,7 +740,9 @@ class FileExplorerList:
     # ── 双击操作 ────────────────────────────────────────────────────────
 
     def _on_double_click(self, row, col):
-        if not self._frame._can_use_directory_snapshot():
+        if (not self._frame._can_use_directory_snapshot()
+                or not 0 <= row < self._frame.table.rowCount()
+                or self._frame.table.isRowHidden(row)):
             return
         name = self._file_name_at(row)
         ftype = self._file_type_at(row)
@@ -627,34 +827,52 @@ class FileExplorerList:
 
     def _filter(self, text):
         self._filter_text = text.strip().lower()
-        self._filter_revision += 1
+        self._revision += 1
         if self._uncommitted or getattr(self._frame, "_closing", False):
             return
         self._stop_work()
         self._work = self._filter_rows()
         self._continue_work()
+        if self._work is not None:
+            self._frame._sync_directory_actions()
 
     def _filter_rows(self) -> Generator[None, None, None]:
         table = self._frame.table
+        count = table.rowCount()
+        entries = table.entries if isinstance(table, DirectoryTable) else ()
         while True:
-            revision = self._filter_revision
+            revision = self._revision
             text = self._filter_text
+            if not text and not table.verticalHeader().hiddenSectionCount():
+                return
             started = perf_counter()
-            for row in range(table.rowCount()):
-                name = self._file_name_at(row)
+            for row in range(count):
+                name = entries[row].name if entries else self._file_name_at(row)
                 hidden = name != ".." and text not in name.lower()
                 if table.isRowHidden(row) != hidden:
                     table.setRowHidden(row, hidden)
-                if table.rowCount() > 128 and (row % 64 == 63 or perf_counter() - started >= .006):
+                if count > 128 and (row % 512 == 511 or perf_counter() - started >= .004):
                     yield
                     started = perf_counter()
-                    if revision != self._filter_revision:
+                    if revision != self._revision:
                         break
-            if revision == self._filter_revision:
+            if revision == self._revision:
                 return
 
+    def reorder(self, col, order):
+        """排序期间保留目录身份、选择及当前单元格，旧顺序不再用于发起设备命令。"""
+        if ((self._uncommitted and not self._reordering)
+                or self._frame._closing or self._frame._active_refresh is not None):
+            return
+        self._frame._sort_col, self._frame._sort_order = col, order
+        self._frame.table.horizontalHeader().setSortIndicator(col, order)
+        self._start_population(
+            self._committed_listing, self._frame.current_path, None,
+            restoring=True, reordering=True,
+        )
+
     def _header_clicked(self, col):
-        if self._uncommitted:
+        if self._uncommitted and not self._reordering:
             return
         if col == self._frame._sort_col:
             self._frame._sort_order = (
@@ -666,4 +884,5 @@ class FileExplorerList:
             self._frame._sort_col = col
             self._frame._sort_order = Qt.SortOrder.AscendingOrder
         self._frame.table.sortByColumn(col, self._frame._sort_order)
-        self._filter(self._frame.search_field.text())
+        if not self._uncommitted:
+            self._filter(self._frame.search_field.text())

@@ -79,6 +79,11 @@ class ActionFeedbackPresenter(QObject):
                 apps = self.frame.left_panel.app_panel
                 if apps is not None:
                     apps.on_screenshot_submission_rejected()
+            elif spec.key == "kill_monkey" and len(args) == 2:
+                # 某台停止失败会先开放重试，其他设备仍在返回时本次点击并未提交。
+                apps = self.frame.left_panel.app_panel
+                if apps is not None:
+                    apps.on_monkey_stop_submission_rejected(args[1])
             return
         try:
             store.run(

@@ -8,6 +8,7 @@ import time
 from concurrent.futures import CancelledError
 from datetime import datetime
 from threading import Event, RLock
+from typing import Literal
 
 import yaml
 
@@ -28,8 +29,8 @@ class DeviceStore:
     _lock = RLock()
     # 状态锁只保护内存快照；持久化锁串行化慢 I/O，避免 GUI 读取等待 fsync。
     _persist_lock = RLock()
-    # 按来源路径保留未读取且未保全的文件，切换存储路径不能解除旧文件保护。
-    _protected_paths: set[str] = set()
+    # 未保全时必须显式重载。只完成备份但未读到内容时，写前可再核实一次正本。
+    _protected_paths: dict[str, Literal["blocked", "recheck"]] = {}
     _devices = {}
     _file_path = user_config_path("connected_devices.yaml")
     _legacy_file_path = resource_path("resources/connected_devices.yaml")
@@ -73,12 +74,21 @@ class DeviceStore:
         source_path = None
         try:
             cls._check_cancelled(cancel_event)
-            source_path = cls._file_path
-            if not os.path.exists(source_path) and os.path.exists(cls._legacy_file_path):
-                source_path = cls._legacy_file_path
-            if not os.path.exists(source_path):
+            # 只有明确缺失才能回退旧文件。属性读取被拒时也要保留主路径写保护。
+            for source_path in (cls._file_path, cls._legacy_file_path):
+                try:
+                    os.stat(source_path)
+                except FileNotFoundError:
+                    continue
+                except OSError as error:
+                    cls._protected_paths[os.path.normcase(os.path.abspath(source_path))] = "blocked"
+                    cls._check_cancelled(cancel_event)
+                    cls._note_load_failure(type(error).__name__)
+                    return
+                break
+            else:
                 return
-            cls._protected_paths.add(os.path.normcase(os.path.abspath(source_path)))
+            cls._protected_paths[os.path.normcase(os.path.abspath(source_path))] = "blocked"
             loaded = cls._read_snapshot(source_path, cancel_event)
             if loaded is None:
                 return
@@ -96,7 +106,7 @@ class DeviceStore:
             # 解析后的临时解锁仅供本轮规范化回写；未发布快照就退出时恢复保护，
             # 避免取消后仍由旧内存覆盖文件。持久化锁保证其他保存看不到临时解锁。
             if source_path is not None:
-                cls._protected_paths.add(os.path.normcase(os.path.abspath(source_path)))
+                cls._protected_paths[os.path.normcase(os.path.abspath(source_path))] = "blocked"
             raise
         finally:
             cls._lock.release()
@@ -136,7 +146,7 @@ class DeviceStore:
             cls._check_cancelled(cancel_event)
             snapshot = cls._parse_snapshot(raw, strict=True)
             cls._check_cancelled(cancel_event)
-            cls._protected_paths.discard(os.path.normcase(os.path.abspath(source_path)))
+            cls._protected_paths.pop(os.path.normcase(os.path.abspath(source_path)), None)
             return snapshot
         except (yaml.YAMLError, ValueError) as exc:
             cls._note_load_failure(type(exc).__name__)
@@ -152,7 +162,7 @@ class DeviceStore:
             # 文件尾部带监控附加块但首个文档合法：采用数据并回写规范化文件，
             # 不产生 corrupt 备份，避免干扰反复出现时备份文件堆积。
             cls._check_cancelled(cancel_event)
-            cls._protected_paths.discard(os.path.normcase(os.path.abspath(source_path)))
+            cls._protected_paths.pop(os.path.normcase(os.path.abspath(source_path)), None)
             try:
                 cls._persist_snapshot(copy.deepcopy(tolerant), cancel_event=cancel_event)
             except OSError:
@@ -178,7 +188,7 @@ class DeviceStore:
         cls._check_cancelled(cancel_event)
         cls._note_load_failure(type(last_error).__name__ if last_error is not None else "Unknown")
         if path == cls._file_path and os.path.isfile(path):
-            cls._backup_corrupt_file(path)
+            cls._backup_corrupt_file(path, read_error=isinstance(last_error, OSError))
         return None
 
     @staticmethod
@@ -218,9 +228,28 @@ class DeviceStore:
             LogService.write_developer_console("ERROR", message)
 
     @classmethod
+    def _recheck_history_for_write(cls) -> None:
+        """持久化锁内核实当前正本，保留内存中的 USB 属性，不合并过期的 IP 记录。"""
+        key = os.path.normcase(os.path.abspath(cls._file_path))
+        if cls._protected_paths.get(key) != "recheck":
+            return
+        try:
+            with open(cls._file_path, encoding="utf-8") as file:
+                history = cls._connection_snapshot(cls._parse_snapshot(file.read(), strict=True))
+        except (OSError, yaml.YAMLError, ValueError) as error:
+            # 正本也可能在备份后被替换。仅允许加载流程确认损坏、备份并解除保护。
+            raise OSError("设备历史仍不可读，拒绝覆盖；请重新加载后重试") from error
+        with cls._lock:
+            stale = cls._connection_snapshot(cls._devices)
+            live = {alias: info for alias, info in cls._devices.items() if alias not in stale}
+            cls._devices = {**live, **history}
+            del cls._protected_paths[key]
+
+    @classmethod
     def save(cls):
         """保存 IP 连接历史；落盘期间不持有内存状态锁。"""
         with cls._persist_lock:
+            cls._recheck_history_for_write()
             with cls._lock:
                 snapshot = copy.deepcopy(cls._devices)
             cls._persist_snapshot(snapshot)
@@ -248,7 +277,7 @@ class DeviceStore:
 
     @classmethod
     def initialize_empty(cls):
-        with cls._lock:
+        with cls._persist_lock, cls._lock:
             cls._devices = {}
 
     @classmethod
@@ -275,15 +304,19 @@ class DeviceStore:
             raise
 
     @classmethod
-    def _backup_corrupt_file(cls, path: str):
-        """尽力备份损坏文件；备份失败不覆盖原始加载失败结果。"""
+    def _backup_corrupt_file(cls, path: str, *, read_error: bool = False):
+        """保全原文件。读取失败不代表文件损坏，成功复制仍须先验证正本。"""
         timestamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
         backup_path = f"{path}.corrupt-{timestamp}"
         try:
             shutil.copy2(path, backup_path)
         except OSError:
             return
-        cls._protected_paths.discard(os.path.normcase(os.path.abspath(path)))
+        key = os.path.normcase(os.path.abspath(path))
+        if read_error:
+            cls._protected_paths[key] = "recheck"
+        else:
+            cls._protected_paths.pop(key, None)
 
     @classmethod
     def add_device(
@@ -308,33 +341,59 @@ class DeviceStore:
 
     @classmethod
     def upsert_devices(cls, devices: list[dict]):
-        """批量更新属性；涉及 IP 记录时落盘一次，USB 属性保留在内存。"""
+        """独立的非 IP 属性立即发布；涉及新增或移除 IP 的别名只在落盘成功后发布。"""
+        changes = {}
+        for device in devices:
+            if not isinstance(device, dict):
+                continue
+            ip = str(device.get("ip", "")).strip()
+            if not ip:
+                continue
+            alias = str(device.get("alias") or f"device_{ip}")
+            # 概览查询失败也可能回传占位值，不能据此清掉同一端点的已知属性。
+            info = {"ip": ip}
+            for key in ("Brand", "Model", "Aversion"):
+                value = device.get(key)
+                if isinstance(value, str) and value.strip().casefold() not in ("", "unknown"):
+                    info[key] = value
+            changes[alias] = info
+        if not changes:
+            return
         with cls._persist_lock:
             with cls._lock:
-                changed = False
-                snapshot = None
-                for device in devices:
-                    if not isinstance(device, dict):
-                        continue
-                    ip = str(device.get("ip", "")).strip()
-                    if not ip:
-                        continue
-                    alias = str(device.get("alias") or f"device_{ip}")
-                    info = {
-                        "ip": ip,
-                        "Brand": device.get("Brand", "Unknown"),
-                        "Model": device.get("Model", "Unknown"),
-                        "Aversion": str(device.get("Aversion", "")),
-                    }
-                    previous = cls._devices.get(alias)
-                    cls._devices[alias] = info
-                    # 同一别名从 IP 改为 USB 时，也要删除磁盘中的旧连接地址。
-                    if cls._connection_snapshot({"old": previous, "new": info}):
-                        changed = True
-                if changed:
-                    snapshot = copy.deepcopy(cls._devices)
-            if snapshot is not None:
-                cls._persist_snapshot(snapshot)
+                # 同一别名从 IP 改为 USB 时，也要删除磁盘中的旧连接地址。
+                previous_entries = {alias: cls._devices.get(alias) for alias in changes}
+            history_aliases = (
+                cls._connection_snapshot(changes).keys()
+                | cls._connection_snapshot(previous_entries).keys()
+            )
+            # 概览会把 USB 和无线设备一起送来。历史重读或写盘失败不能阻断 USB 更新。
+            memory_updates = {
+                alias: cls._merge_device_info(previous_entries[alias], info)
+                for alias, info in changes.items() if alias not in history_aliases
+            }
+            if memory_updates:
+                with cls._lock:
+                    cls._devices = {**cls._devices, **memory_updates}
+            if not history_aliases:
+                return
+            cls._recheck_history_for_write()
+            with cls._lock:
+                snapshot = cls._devices.copy()
+                # 重读可能恢复和非 IP 设备同名的旧历史，要基于正本重新应用本次变更。
+                for alias, info in changes.items():
+                    snapshot[alias] = cls._merge_device_info(snapshot.get(alias), info)
+            cls._persist_snapshot(snapshot)
+            # 只有成功落盘的 IP 更新才能进入后续保存使用的内存快照。
+            with cls._lock:
+                cls._devices = snapshot
+
+    @staticmethod
+    def _merge_device_info(previous: dict | None, info: dict) -> dict:
+        """同一端点保留尚未重新读到的属性；别名换用其他端点时不沿用旧属性。"""
+        if isinstance(previous, dict) and previous.get("ip") == info["ip"]:
+            return {**previous, **info}
+        return {"Brand": "Unknown", "Model": "Unknown", "Aversion": "", **info}
 
     @classmethod
     def get_all(cls):

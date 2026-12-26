@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import sys
+from bisect import bisect_right
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 
 from PySide6.QtCore import QEvent, QPointF, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QKeyEvent, QKeySequence, QPainter, QPen, QShortcut
-from PySide6.QtWidgets import QFrame, QGridLayout, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QGridLayout, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
     SmoothScrollArea,
@@ -57,6 +59,23 @@ class TaskRowData:
     def status_text(self) -> str:
         """百分比仅来自 Operation 快照，不为普通命令估算进度。"""
         return self.state if self.progress is None else f"{self.state} {self.progress}%"
+
+
+@dataclass(frozen=True, slots=True)
+class _HeaderLayout:
+    """同一份测量用于累计滚动高度和摆放真实卡片。"""
+
+    height: int
+    left: int
+    right: int
+    separate: bool
+    title: QRect
+    unread: QRect
+    time: QRect
+    target: QRect
+    status: QRect
+    scope: QRect
+    cancel: QRect
 
 
 def _set_weight(widget: QWidget, weight: QFont.Weight) -> None:
@@ -115,8 +134,9 @@ class _TaskStatus(_ElidingLabel):
     def _text_rect(self) -> QRect:
         return self.rect().adjusted(self._TEXT_LEFT, 0, 0, 0)
 
-    def required_width(self) -> int:
-        text_width = self.fontMetrics().horizontalAdvance(self._full_text)
+    def required_width(self, text: str | None = None) -> int:
+        value = self._full_text if text is None else text
+        text_width = self.fontMetrics().horizontalAdvance(value)
         return self._TEXT_LEFT + text_width + 2
 
     def paintEvent(self, event) -> None:
@@ -252,12 +272,13 @@ class TaskRow(QWidget):
             self.reveal,
         ):
             surface.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
-        self.title.clicked.connect(lambda: self.activated.emit(self.data.key))
         for button in (self.title, self.cancel):
             # Cocoa 默认键盘导航会跳过仅有 TabFocus 的按钮，行内动作需真实可达。
             button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             button.pressed.connect(lambda: self.selected.emit(self.data.key))
             button.installEventFilter(self)
+        self._title_gesture = TaskActionGesture(self.title, lambda: (self.data.key, False, ""))
+        self._title_gesture.activated.connect(lambda key, *_: self.activated.emit(key))
         self._cancel_gesture = TaskActionGesture(
             self.cancel,
             lambda: (self.data.key, self.data.stop_action, self.data.stop_revision),
@@ -286,8 +307,7 @@ class TaskRow(QWidget):
         self.time.setText(data.time_text)
         self.time.setToolTip(data.time_hint or data.time_text)
         self.time.setAccessibleDescription(data.time_hint)
-        if data.cancellable:
-            self.cancel.setText(tr("停止") if data.stop_action else tr("取消"))
+        self.cancel.setText(tr("停止") if data.stop_action else tr("取消"))
         self.cancel.setVisible(data.cancellable)
         self.cancel.setEnabled(data.cancellable and not data.cancelling)
         self.cancel.setAccessibleName(tr("停止会话") if data.stop_action else tr("取消任务"))
@@ -331,7 +351,11 @@ class TaskRow(QWidget):
         )
         _set_weight(self.status, status)
         side = max(30, self.title.fontMetrics().height() + 8)
-        self.cancel.setFixedSize(max(side, self.cancel.sizeHint().width()), side)
+        # 测量用的首行可能不带操作。两种动作统一按较长译文留位，任意首行高度都一致。
+        fm = self.cancel.fontMetrics()
+        padding = self.cancel.sizeHint().width() - fm.horizontalAdvance(self.cancel.text())
+        text_w = max(fm.horizontalAdvance(tr("取消")), fm.horizontalAdvance(tr("停止")))
+        self.cancel.setFixedSize(max(side, text_w + padding), side)
         self.update()
 
     def set_presentation(self, *, selected: bool, last: bool | None = None) -> None:
@@ -343,19 +367,19 @@ class TaskRow(QWidget):
             self.card.update()
             self.update()
 
-    def arrange(self, width: int) -> None:
-        """优先保留标题与时间，窄窗将状态移至下一行，操作按钮始终单独命中。"""
+    def measure_header(self, data: TaskRowData, width: int) -> _HeaderLayout:
+        """用当前字体一次计算卡头各区域，未显示的记录也复用相同测量。"""
         fm = self.time.fontMetrics()
         text_h = fm.height() + 4
         title_fm = self.title.fontMetrics()
         line_h = max(22, title_fm.height() + 5, text_h + 2)
         left, right = (12, 12) if width < 400 else (14, 16)
         end = max(left, width - self._TIMELINE_WIDTH - right)
-        cancel_w = self.cancel.width() + 6 if self.data.cancellable else 0
-        badge_w = self.status.required_width()
-        time_w = fm.horizontalAdvance(self.data.time_text) + 4 if self.data.time_text else 0
-        unread_w = self.unread.sizeHint().width() + 4 if self.data.unread else 0
-        title_w = title_fm.horizontalAdvance(self.data.title) + 10
+        cancel_w = self.cancel.width() + 6 if data.cancellable else 0
+        badge_w = self.status.required_width(data.status_text)
+        time_w = fm.horizontalAdvance(data.time_text) + 4 if data.time_text else 0
+        unread_w = self.unread.sizeHint().width() + 4 if data.unread else 0
+        title_w = title_fm.horizontalAdvance(data.title) + 10
         natural = min(title_w, title_fm.horizontalAdvance(tr("任务名称")) + 12)
         room = max(0, end - left)
         separate = room < natural + unread_w + time_w + badge_w + cancel_w + 26
@@ -366,58 +390,83 @@ class TaskRow(QWidget):
         reserved = 0 if stacked_time or not time_w else time_w + 6
         name_w = min(title_w, max(0, first_end - left - reserved - unread_w))
         # 标题按钮的透明键盘焦点边距为 2，文字起点与下方设备说明对齐。
-        self.title.setGeometry(left - 2, top, name_w, line_h)
+        title = QRect(left - 2, top, name_w, line_h)
         x = left + name_w
-        self.unread.setGeometry(x, top, unread_w, line_h)
+        unread = QRect(x, top, unread_w, line_h)
         x += unread_w
         y = top + line_h
         if stacked_time and time_w:
-            self.time.setGeometry(left, y, min(room, time_w), text_h)
+            clock = QRect(left, y, min(room, time_w), text_h)
             y += text_h
         else:
-            self.time.setGeometry(x + 6, top, time_w, line_h)
-        self.time.setVisible(bool(time_w))
-        scope_w = fm.horizontalAdvance(self.data.scope) + 4 if self.data.scope else 0
+            clock = QRect(x + 6, top, time_w, line_h)
+        scope_w = fm.horizontalAdvance(data.scope) + 4 if data.scope else 0
         if separate:
             badge_y = y + text_h + 6
-            self.target.setGeometry(left, y, room, text_h)
+            target = QRect(left, y, room, text_h)
             y = badge_y + line_h
         else:
             if not scope_w:
                 badge_y += text_h // 2
             trailing = scope_w or (badge_w + cancel_w)
-            self.target.setGeometry(left, y, max(0, room - trailing - 12), text_h)
+            target = QRect(left, y, max(0, room - trailing - 12), text_h)
             y += text_h
+        cancel = QRect()
         if cancel_w and room < badge_w + cancel_w:
-            self.cancel.move(end - self.cancel.width(), y + 3)
+            cancel = QRect(end - self.cancel.width(), y + 3,
+                           self.cancel.width(), self.cancel.height())
             y += self.cancel.height() + 4
             cancel_w = 0
         badge_w = min(badge_w, max(0, room - cancel_w))
         badge_x = end - cancel_w - badge_w
-        self.status.setGeometry(badge_x, badge_y, badge_w, line_h)
+        status = QRect(badge_x, badge_y, badge_w, line_h)
         if cancel_w:
-            self.cancel.move(end - self.cancel.width(),
-                             badge_y + (line_h - self.cancel.height()) // 2)
-        self.scope.setAlignment(Qt.AlignmentFlag.AlignVCenter | (
-            Qt.AlignmentFlag.AlignLeft if separate else Qt.AlignmentFlag.AlignRight
-        ))
+            cancel = QRect(end - self.cancel.width(),
+                           badge_y + (line_h - self.cancel.height()) // 2,
+                           self.cancel.width(), self.cancel.height())
         if separate and scope_w:
             scope_room = max(0, badge_x - left - 6)
             if scope_room < scope_w:
-                self.scope.setGeometry(left, badge_y + line_h, max(0, room - (
-                    self.cancel.width() + 4 if not cancel_w and self.data.cancellable else 0
+                scope = QRect(left, badge_y + line_h, max(0, room - (
+                    self.cancel.width() + 4 if not cancel_w and data.cancellable else 0
                 )), text_h)
                 y = max(y, badge_y + line_h + text_h)
             else:
-                self.scope.setGeometry(left, badge_y, scope_room, line_h)
+                scope = QRect(left, badge_y, scope_room, line_h)
         else:
-            self.scope.setGeometry(end - scope_w, y - text_h, scope_w, text_h)
-        self.header.setFixedHeight(y + top)
+            scope = QRect(end - scope_w, y - text_h, scope_w, text_h)
+        return _HeaderLayout(
+            y + top, left, right, separate, title, unread, clock, target, status, scope, cancel,
+        )
+
+    def arrange(self, parts: _HeaderLayout) -> None:
+        """只为真实卡片更新控件，时间和状态独占区域，窄窗按钮保留独立命中。"""
+        left, right = parts.left, parts.right
+        self.header.setFixedHeight(parts.height)
+        self.time.setVisible(bool(self.data.time_text))
+        self.scope.setAlignment(Qt.AlignmentFlag.AlignVCenter | (
+            Qt.AlignmentFlag.AlignLeft if parts.separate else Qt.AlignmentFlag.AlignRight
+        ))
+        self.title.setGeometry(parts.title)
+        self.unread.setGeometry(parts.unread)
+        self.time.setGeometry(parts.time)
+        self.target.setGeometry(parts.target)
+        self.status.setGeometry(parts.status)
+        self.scope.setGeometry(parts.scope)
+        if self.data.cancellable:
+            self.cancel.setGeometry(parts.cancel)
         # 卡头下方已有留白，展开正文只补底部间距，避免两个布局叠加。
         if self.detail_layout.contentsMargins().left() != left:
             self.detail_layout.setContentsMargins(left, 0, right, spacing("md"))
         date_h = 0 if self.date_label.isHidden() else self.date_label.sizeHint().height()
         self.setFixedHeight(date_h + self.header.height() + self.reveal.height() + 9)
+
+    def park(self) -> None:
+        """临时移出视口时撤销旧手势，筛选恢复后只能响应新的按压。"""
+        self._pointer_pressed = False
+        self._title_gesture.cancel_pending()
+        self._cancel_gesture.cancel_pending()
+        self.hide()
 
     def leaveEvent(self, event) -> None:
         self._pointer_pressed = False
@@ -494,6 +543,25 @@ class TaskRow(QWidget):
         paint_task_status(painter, x, y, self.status.tone, color, selected=self.card.selected)
 
 
+class _TimelineRows(Mapping[str, TaskRow]):
+    """列表的逻辑顺序始终完整，显式读取某行时才向视口申请真实控件。"""
+
+    def __init__(self, table: TaskTable):
+        self._table = table
+
+    def __len__(self) -> int:
+        return len(self._table.record_keys)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._table.record_keys)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._table._records
+
+    def __getitem__(self, key: str) -> TaskRow:
+        return self._table._ensure_row(key)
+
+
 class TaskTable(QWidget):
     """按日期分组的单列时间线，保留可访问按钮和原有的阅读、停止信号。"""
 
@@ -504,7 +572,13 @@ class TaskTable(QWidget):
 
     def __init__(self, parent=None, *, external_details: bool = False):
         super().__init__(parent)
-        self.rows: dict[str, TaskRow] = {}
+        self.rows = _TimelineRows(self)
+        self._records: dict[str, TaskRowData] = {}
+        self._cards: dict[str, TaskRow] = {}
+        self._index: dict[str, int] = {}
+        self._offsets: list[int] = []
+        self._tab_keys: tuple[str, ...] = ()
+        self._headers: dict[str, _HeaderLayout] = {}
         self.expanded_key = ""
         self._external_details = external_details
         self._detail: QWidget | None = None
@@ -530,14 +604,11 @@ class TaskTable(QWidget):
         self.content = QWidget()
         self.content.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
         self.content.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self._rows_layout = QVBoxLayout(self.content)
-        self._rows_layout.setContentsMargins(0, 0, 0, 0)
-        self._rows_layout.setSpacing(0)
-        self._rows_layout.addStretch(1)
         self.view.setWidget(self.content)
         # setWidget 会自动开启正文填底，须恢复透明以透出宿主的主题材质。
         self.content.setAutoFillBackground(False)
         self.view.viewport().setAutoFillBackground(False)
+        self.view.verticalScrollBar().valueChanged.connect(self._fill_viewport)
         self.view.installEventFilter(self)
         self.view.viewport().installEventFilter(self)
         self._layout.addWidget(self.view, 1)
@@ -560,87 +631,132 @@ class TaskTable(QWidget):
         """返回本表当前选择，和外部阅读器独立保留的任务身份无关。"""
         return self._selected_key
 
-    def set_rows(self, records: tuple[TaskRowData, ...]) -> None:
-        """按身份原位更新与移动；移除行前先归还共享阅读器，再延迟销毁行。"""
-        if (tuple(record.key for record in records) == self._order
-                and all(self.rows[record.key].data == record for record in records)):
+    def set_rows(
+        self, records: tuple[TaskRowData, ...], *, retained_keys: Collection[str] = (),
+    ) -> None:
+        """筛选只收回暂时不可见的卡片，真正淘汰记录时释放其控件和输入身份。"""
+        keys = tuple(record.key for record in records)
+        if keys == self._order and all(self._records[item.key] == item for item in records):
+            self._discard_expired(retained_keys)
             return
-        keys = {record.key for record in records}
-        # 跨日期插入、移除上方卡片时保持正在阅读的卡头在视口中的纵向位置。
-        anchor = self.rows.get(self.expanded_key) if self.expanded_key in keys else None
+        index = {key: i for i, key in enumerate(keys)}
+        if self.expanded_key and self.expanded_key not in index:
+            self.set_expanded("", None)
+        anchor = self._cards.get(self.expanded_key)
         viewport = self.view.viewport()
         old_y = anchor.header.mapTo(viewport, anchor.header.rect().topLeft()).y() if anchor else 0
-        if self.expanded_key and self.expanded_key not in keys:
-            self.set_expanded("", None)
-        for key in self.rows.keys() - keys:
-            row = self.rows.pop(key)
-            self._rows_layout.removeWidget(row)
-            row.hide()
-            row.deleteLater()
-        if self._selected_key not in keys:
+        if self._selected_key not in index:
             self._selected_key = ""
-        for index, record in enumerate(records):
-            row = self.rows.get(record.key)
-            if row is None:
-                row = TaskRow(record, self.content)
-                row.title.setCheckable(not self._external_details)
-                row.title.setAccessibleDescription(
-                    tr("查看任务详情") if self._external_details else tr("展开任务详情")
-                )
-                row.activated.connect(self._toggle)
-                row.selected.connect(self.select_row)
-                row.navigate_requested.connect(self._navigate)
-                row.cancel_requested.connect(self.cancel_requested)
-                row.stop_requested.connect(self.stop_requested)
-                row.reveal.geometry_changed.connect(self._reflow)
-                self.rows[record.key] = row
-            elif row.data != record:
-                row.update_data(record)
-            if self._rows_layout.indexOf(row) != index:
-                self._rows_layout.insertWidget(index, row)
-            row.date_label.setVisible(
-                bool(record.day) and (index == 0 or record.day != records[index - 1].day)
-            )
-            row.set_presentation(
-                selected=record.key == self._selected_key,
-                last=index + 1 == len(records) or records[index + 1].day != record.day,
-            )
-            row.show()
-        self._order = tuple(record.key for record in records)
+        self._records = {record.key: record for record in records}
+        self._order, self._index = keys, index
+        self._discard_expired(retained_keys)
         self._reflow()
         if anchor is not None:
             bar = self.view.verticalScrollBar()
             offset = anchor.header.mapTo(viewport, anchor.header.rect().topLeft()).y() - old_y
             if offset:
                 bar.setValue(bar.value() + offset)
-        # 原生 Tab 顺序跟随当前行顺序，真实按钮仍由 Qt 提供可访问操作。
-        controls = [
-            button
-            for key in self._order
-            for button in (
-                self.rows[key].title,
-                self.rows[key].cancel,
-            )
-        ]
-        for first, second in zip(controls, controls[1:]):
-            QWidget.setTabOrder(first, second)
+
+    def _discard_expired(self, retained: Collection[str]) -> None:
+        for key in self._cards.keys() - self._records.keys():
+            row = self._cards[key]
+            if not row.isHidden():
+                row.park()
+            if key not in retained:
+                self._cards.pop(key).deleteLater()
+
+    def _create_row(self, record: TaskRowData) -> TaskRow:
+        row = TaskRow(record, self.content)
+        row.title.setCheckable(not self._external_details)
+        row.title.setAccessibleDescription(
+            tr("查看任务详情") if self._external_details else tr("展开任务详情")
+        )
+        row.activated.connect(self._toggle)
+        row.selected.connect(self.select_row)
+        row.navigate_requested.connect(self._navigate)
+        row.cancel_requested.connect(self.cancel_requested)
+        row.stop_requested.connect(self.stop_requested)
+        row.reveal.geometry_changed.connect(self._reflow)
+        self._cards[record.key] = row
+        return row
+
+    def _first_in_day(self, index: int) -> bool:
+        day = self._records[self._order[index]].day
+        return bool(day) and (index == 0 or day != self._records[self._order[index - 1]].day)
+
+    def _ensure_row(self, key: str) -> TaskRow:
+        record = self._records[key]
+        index = self._index[key]
+        row = self._cards.get(key) or self._create_row(record)
+        if row.data != record:
+            row.update_data(record)
+        row.date_label.setVisible(self._first_in_day(index))
+        row.set_presentation(
+            selected=key == self._selected_key,
+            last=(index + 1 == len(self._order)
+                  or self._records[self._order[index + 1]].day != record.day),
+        )
+        width = self.view.viewport().width()
+        row.arrange(self._headers.get(key) or row.measure_header(record, width))
+        y = self._offsets[index] if index < len(self._offsets) else 0
+        row.setGeometry(0, y, width, row.height())
+        row.show()
+        return row
+
+    def _fill_viewport(self, *_args) -> None:
+        """保留首尾预取和正在操作的控件。按任务身份缓存，不把旧按压转给新任务。"""
+        if not self.isVisible() or len(self._offsets) != len(self._order):
+            return
+        top = self.view.verticalScrollBar().value()
+        bottom = top + self.view.viewport().height()
+        start = max(0, bisect_right(self._offsets, top) - 3)
+        end = bisect_right(self._offsets, bottom) + 2
+        needed = set(self._order[start:end])
+        if self.expanded_key:
+            needed.add(self.expanded_key)
+        focus = QApplication.focusWidget()
+        for key, row in self._cards.items():
+            if key not in self._records:
+                continue
+            if (row is focus or (focus is not None and row.isAncestorOf(focus))
+                    or row.cancel.isDown() or row.title.isDown()):
+                needed.add(key)
+            if key not in needed and not row.isHidden():
+                row.park()
+        visible = tuple(sorted(needed, key=self._index.__getitem__))
+        for key in visible:
+            row = self._cards.get(key)
+            if self._reflowing or row is None or row.isHidden():
+                self._ensure_row(key)
+        if self._tab_keys != visible:
+            self._tab_keys = visible
+            controls = [button for key in visible
+                        for button in (self._cards[key].title, self._cards[key].cancel)]
+            for first, second in zip(controls, controls[1:]):
+                QWidget.setTabOrder(first, second)
+        # 只留最近的两屏左右，频繁输入不会反复创建首屏，也不积累整份归档的控件。
+        for key in tuple(self._cards):
+            if len(self._cards) <= len(visible) + 16:
+                break
+            if key not in needed:
+                self._cards.pop(key).deleteLater()
 
     def select_row(self, key: str, *, focus: bool = False) -> None:
         """只更新表内选择；聚焦导航时确保入口可见，不执行任务或停止动作。"""
         if key not in self.rows:
             return
         self._selected_key = key
-        for name in self._order:
-            self.rows[name].set_presentation(selected=name == key)
+        for name, card in self._cards.items():
+            card.set_presentation(selected=name == key)
         if focus:
             row = self.rows[key]
             row.setFocus(Qt.FocusReason.OtherFocusReason)
-            self.view.ensureWidgetVisible(row.title, 0, 4)
+            self.view.ensureWidgetVisible(row.header, 0, 4)
 
     def _navigate(self, key: str, direction: int) -> None:
         if not self._order:
             return
-        index = self._order.index(key) if key in self._order else -1
+        index = self._index.get(key, -1)
         if direction == Qt.Key.Key_Home:
             index = 0
         elif direction == Qt.Key.Key_End:
@@ -715,8 +831,12 @@ class TaskTable(QWidget):
         self._reflow()
 
     def _sync_theme_state(self, *_args) -> None:
-        for row in self.rows.values():
+        for row in self._cards.values():
             row.sync_style()
+        self._reflow()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
         self._reflow()
 
     def _reflow(self) -> None:
@@ -724,10 +844,38 @@ class TaskTable(QWidget):
             return
         self._reflowing = True
         try:
+            self._headers.clear()
+            if not self._order:
+                self._offsets = []
+                self._tab_keys = ()
+                self.content.setMinimumHeight(0)
+                return
+            if not self.isVisible():
+                self._offsets = []
+                for key in self._cards.keys() & self._records.keys():
+                    row = self._cards[key]
+                    if not row.isHidden() and row.data != self._records[key]:
+                        row.update_data(self._records[key])
+                return
             width = self.view.viewport().width()
-            for row in self.rows.values():
-                row.arrange(width)
-            self.content.setMinimumHeight(sum(row.height() for row in self.rows.values()))
-            self._rows_layout.activate()
+            # 由真实卡片提供当前字体和控件尺寸，未显示的卡片只占一段滚动高度。
+            sample = next(iter(self._cards.values()), None)
+            if sample is None:
+                sample = self._create_row(self._records[self._order[0]])
+            offsets = []
+            total = 0
+            date_height = sample.date_label.sizeHint().height()
+            for i, key in enumerate(self._order):
+                offsets.append(total)
+                header = sample.measure_header(self._records[key], width)
+                self._headers[key] = header
+                total += header.height + 9
+                if self._first_in_day(i):
+                    total += date_height
+                if key == self.expanded_key and key in self._cards:
+                    total += self._cards[key].reveal.height()
+            self._offsets = offsets
+            self.content.setMinimumHeight(total)
+            self._fill_viewport()
         finally:
             self._reflowing = False

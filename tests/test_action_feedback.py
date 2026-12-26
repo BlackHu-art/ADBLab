@@ -20,6 +20,7 @@ from services.tasks.action_results import (
 )
 from tests.test_logging_contract import create_log_service  # noqa: F401  复用隔离单例的 fixture。
 from tests.test_main_window_layout import build_main_frame
+from tests.ui_geometry_helpers import activate_test_window
 
 pytestmark = pytest.mark.ui
 
@@ -205,16 +206,16 @@ def test_apk_signals_preserve_cancel_and_exception_results(apk_actions, operatio
     ctx.emit(operation)
     results = ctx.store.recent()
     assert len(results) == 1
-    assert results[0].state == (
-        "failed" if raises or operation == "batch_install" else "cancelled"
-    )
+    assert results[0].state == ("failed" if raises else "cancelled")
     if raises:
         assert "picker failed" in results[0].message
         ctx.log.assert_any_call("ERROR", "Action submission failed: RuntimeError")
-    elif operation == "batch_install":
-        assert "APK selection canceled" in results[0].message
     else:
         assert ctx.operations.count() == 0
+        assert not results[0].message
+        key = f"action:{results[0].request_id}"
+        assert not ctx.frame._task_page.allows_automatic_details(key)
+        assert not ctx.frame._task_page._entries[key].row.unread
     assert ctx.jobs == []
     assert ctx.submissions == []
     ctx.controller.app_model.parse_apk_info_async.assert_not_called()
@@ -599,7 +600,9 @@ def test_result_search_button_and_enter_find_once_and_clear_preserves_output(qt_
         qt_application.processEvents()
         assert isinstance(view.search, SearchLineEdit)
         assert view.search.isVisible()
+        activate_test_window(view.window())
         view.search.setFocus()
+        assert view.search.hasFocus()
         QTest.keyClicks(view.search, query)
         assert not view.output.textCursor().hasSelection()
         QTest.mouseClick(view.search.searchButton, Qt.MouseButton.LeftButton)

@@ -1,9 +1,13 @@
 """大目录在事件循环分批提交，未完成的行不能成为文件操作目标。"""
 
+from unittest.mock import Mock
+
 import pytest
 from PySide6.QtCore import QItemSelectionModel, QObject, Qt, QTimer, Signal
+from PySide6.QtTest import QTest
 
 from gui.dialogs.file_explorer import FileExplorerPage
+from gui.i18n import tr
 from models.file_explorer_worker import ADBWorker, DirectoryListWorker, TransferWorker
 from services.file_explorer import DirectoryListing, FileEntry
 
@@ -90,6 +94,104 @@ def visible(page):
         page._file_name_at(row) for row in range(page.table.rowCount())
         if not page.table.isRowHidden(row)
     }
+
+
+def test_large_directory_paints_before_actions_open_and_reuses_rows(page, qt_application):
+    page.resize(1000, 700)
+    page.show()
+    qt_application.processEvents()
+    respond(page, listing(4096))
+    assert page._directory_loading and not page._can_use_directory_snapshot()
+    assert page.table.updatesEnabled()
+    assert page.table.model().index(1, page.NAME_COL).data() == "file-00000.txt"
+    assert page.table.model().index(1, page.TYPE_COL).data(Qt.ItemDataRole.AccessibleTextRole)
+    first = page.table.item(1, page.NAME_COL)
+    drain(qt_application, lambda: not page._directory_loading)
+    assert page._file_name_at(4096) == "file-04095.txt"
+    assert not page.table.item(4096, page.TYPE_COL).icon().isNull()
+    assert page.table.item(4096, page.NAME_COL).data(Qt.ItemDataRole.UserRole).size == 1024
+    respond(page, listing(4096, "new"))
+    assert page.table.updatesEnabled() and page._directory_loading
+    drain(qt_application, lambda: not page._directory_loading)
+    assert page.table.item(1, page.NAME_COL) is first
+    assert page._file_name_at(1) == "new-00000.txt"
+
+
+def test_large_sort_yields_and_selection_follows_new_order_and_actions(
+    page, qt_application, monkeypatch, tmp_path,
+):
+    rows = tuple(
+        FileEntry(f"note-{index:04}.txt", "TXT", "1 KB", f"2026-09-10 08:{index % 60:02}",
+                  2048 - index, False)
+        for index in range(2048)
+    )
+    respond(page, DirectoryListing(rows, {}))
+    drain(qt_application, lambda: not page._directory_loading)
+    select(page, "note-0005.txt")
+    previous = page.table.currentRow()
+    page._header_clicked(page.SIZE_COL)
+    assert not page._can_use_directory_snapshot()
+    assert page.table.updatesEnabled()
+    drain(qt_application, lambda: not page._directory_loading)
+    assert page._file_name_at(0) == ".."
+    assert page._file_name_at(1) == "note-2047.txt"
+    assert page.table.currentRow() != previous
+    assert page._file_name_at(page.table.currentRow()) == "note-0005.txt"
+    assert selected(page) == {"note-0005.txt"}
+    queued = []
+    monkeypatch.setattr(page._ops_controller, "_global_save_dir", lambda: "")
+    monkeypatch.setattr(
+        "gui.dialogs.file_explorer_ops.QFileDialog.getExistingDirectory",
+        lambda *_: str(tmp_path),
+    )
+    monkeypatch.setattr(page._ops_controller, "_enqueue_batch", lambda *args: queued.append(args))
+    page._pull_selected()
+    assert queued == [("pull", [
+        ("note-0005.txt", "/storage/emulated/0/note-0005.txt", str(tmp_path / "note-0005.txt"))
+    ], page.current_path)]
+
+
+@pytest.mark.parametrize("column", [
+    FileExplorerPage.NAME_COL, FileExplorerPage.SIZE_COL,
+    FileExplorerPage.TYPE_COL, FileExplorerPage.MODIFIED_COL,
+])
+@pytest.mark.parametrize("order", [Qt.SortOrder.AscendingOrder, Qt.SortOrder.DescendingOrder])
+def test_large_order_matches_native_small_directory_groups(page, qt_application, column, order):
+    sample = (
+        FileEntry("中文", "Folder", "-", "Jan 08 12:15", 0, True),
+        FileEntry("Apple.txt", "TXT", "2 KB", "2025-01-04 12:22", 2048, False),
+        FileEntry("apple.txt", "TXT", "1 KB", "Sep 10 12:16", 1024, False),
+        FileEntry("_file.zip", "ZIP", "0 B", "unknown", 0, False),
+        FileEntry("á.png", "PNG", "4 KB", "2025-01-03 12:23", 4096, False),
+        FileEntry("日本", "Link", "-", "Nov 03 11:08", 1, False, True),
+    )
+    respond(page, DirectoryListing(sample, {}))
+    page.table.sortByColumn(column, order)
+    expected = [page._file_name_at(i) for i in range(page.table.rowCount())]
+    respond(page, DirectoryListing((*sample, *listing(1500).entries), {}))
+    drain(qt_application, lambda: not page._directory_loading)
+    assert [page._file_name_at(i) for i in range(page.table.rowCount())
+            if page._file_name_at(i) in expected] == expected
+
+
+def test_large_sort_replacement_then_navigation_keeps_only_current_actions(page, qt_application):
+    respond(page, listing(2048))
+    drain(qt_application, lambda: not page._directory_loading)
+    select(page, "file-00009.txt")
+    page._header_clicked(page.SIZE_COL)
+    page._header_clicked(page.NAME_COL)
+    page._header_clicked(page.NAME_COL)
+    page.search_field.setText("00009")
+    drain(qt_application, lambda: not page._directory_loading)
+    assert selected(page) == {"file-00009.txt"}
+    assert visible(page) == {"..", "file-00009.txt"}
+    assert page._file_name_at(0) == "file-02047.txt"
+    page._header_clicked(page.MODIFIED_COL)
+    respond(page, listing(3, "new"), path="/new")
+    drain(qt_application, lambda: not page._directory_loading)
+    assert page.current_path == "/new"
+    assert not selected(page)
+    assert visible(page) == {"..", "new-00000.txt", "new-00001.txt", "new-00002.txt"}
 
 
 def test_large_population_yields_and_commits_latest_filter_and_selection(page, qt_application):
@@ -202,6 +304,232 @@ def test_large_filter_yields_and_latest_query_wins_after_sort(page, qt_applicati
     page.search_field.setText("00007")
     drain(qt_application, lambda: visible(page) == {"..", "file-00007.txt"})
     assert selected(page) == {"file-00007.txt"}
+
+
+def test_filter_blocks_partial_selection_then_uses_only_visible_files(
+    page, qt_application, monkeypatch, tmp_path,
+):
+    respond(page, listing(2048))
+    drain(qt_application, lambda: not page._directory_loading)
+    select(page, "file-00002.txt", "file-02047.txt")
+    page.clipboard = ["/keep.txt"]
+    queued = []
+    monkeypatch.setattr(page._ops_controller, "_enqueue_batch", lambda *args: queued.append(args))
+    monkeypatch.setattr(page._ops_controller, "_global_save_dir", lambda: "")
+    picker = Mock(return_value=str(tmp_path))
+    monkeypatch.setattr("gui.dialogs.file_explorer_ops.QFileDialog.getExistingDirectory", picker)
+    create_menu = Mock()
+    monkeypatch.setattr(page, "_create_context_menu", create_menu)
+
+    page.search_field.setText("02047")
+    page.search_field.setText("00002")
+    assert len(visible(page)) > 2
+    page._delete_selected()
+    page._pull_selected()
+    page._copy_items(False)
+    page._context_menu(page.table.visualItemRect(page.table.item(3, page.NAME_COL)).center())
+    assert not queued and page.clipboard == ["/keep.txt"]
+    picker.assert_not_called()
+    create_menu.assert_not_called()
+    assert not page.delete_action.isEnabled() and not page.pull_action.isEnabled()
+    assert page.table.isEnabled() and page.refresh_action.isEnabled()
+    assert page.search_field.isEnabled()
+
+    page._header_clicked(page.NAME_COL)
+    page._header_clicked(page.NAME_COL)
+    drain(qt_application, lambda: page.delete_action.isEnabled())
+    assert visible(page) == {"..", "file-00002.txt"}
+    assert selected(page) == {"file-00002.txt", "file-02047.txt"}
+    page.delete_action.trigger()
+    page.pull_action.trigger()
+    page._copy_items(True)
+    origin = page.current_path
+    path = f"{origin}/file-00002.txt"
+    assert queued == [
+        ("delete", [("file-00002.txt", path, "")], origin),
+        ("pull", [("file-00002.txt", path, str(tmp_path / "file-00002.txt"))], origin),
+    ]
+    assert page.clipboard == [path]
+
+
+def test_pending_navigation_rejects_old_selection_until_failure_restores_cache(
+    page, qt_application, monkeypatch,
+):
+    respond(page, listing(2048))
+    drain(qt_application, lambda: not page._directory_loading)
+    select(page, "file-00002.txt")
+    queued = []
+    monkeypatch.setattr(page._ops_controller, "_enqueue_batch", lambda *args: queued.append(args))
+    page._navigate("/other")
+    request_id, path = page._active_refresh
+    page._delete_selected()
+    page._copy_items(True)
+    assert not queued and not page.clipboard
+    page._on_ls_result("denied", True, request_id=request_id, requested_path=path)
+    drain(qt_application, lambda: page.delete_action.isEnabled())
+    page._delete_selected()
+    assert queued == [
+        ("delete", [("file-00002.txt", f"{page.current_path}/file-00002.txt", "")],
+         page.current_path)
+    ]
+
+
+@pytest.mark.parametrize("count", [12, 2048])
+def test_sort_and_clear_filter_keep_highlight_on_actual_operation_target(
+    page, qt_application, count,
+):
+    respond(page, listing(count))
+    drain(qt_application, lambda: not page._directory_loading)
+    table = page.table
+    table.setCurrentCell(4, page.NAME_COL)
+    name = page._file_name_at(4)
+    page.search_field.setText("00001")
+    drain(qt_application, lambda: page._can_use_directory_snapshot())
+    page._header_clicked(page.NAME_COL)
+    page._header_clicked(page.NAME_COL)
+    page._apply_theme()
+    drain(qt_application, lambda: page._can_use_directory_snapshot())
+    page.search_field.clear()
+    drain(qt_application, lambda: page._can_use_directory_snapshot())
+    page._copy_items(True)
+    assert page.clipboard == [f"{page.current_path}/{name}"]
+    assert page._file_name_at(table.currentRow()) == name
+    assert table.itemDelegate().selectedRows == {table.currentRow()}
+
+
+def test_whole_directory_selection_stays_contiguous_across_repeated_sort(
+    page, qt_application,
+):
+    respond(page, listing(2048))
+    drain(qt_application, lambda: not page._directory_loading)
+    page.table.selectAll()
+    for col in (page.SIZE_COL, page.NAME_COL):
+        page._header_clicked(col)
+        drain(qt_application, lambda: page._can_use_directory_snapshot())
+        assert selected(page) == visible(page)
+        # 逐行分片会令 Qt 下次查询 selectedRows() 退化成平方级别的逐区间匹配。
+        assert len(page.table.selectedRanges()) == 1
+
+
+@pytest.mark.parametrize("change", [
+    "none", "refresh", "navigate", "filter", "filter-visible", "sort", "root", "selection",
+])
+def test_context_menu_uses_only_the_original_visible_file(
+    page, qt_application, monkeypatch, change,
+):
+    page.resize(960, 640)
+    page.show()
+    respond(page, listing(2048))
+    drain(qt_application, lambda: not page._directory_loading)
+    queued = []
+    menu = page._create_context_menu()
+    monkeypatch.setattr(page, "_create_context_menu", lambda: menu)
+    monkeypatch.setattr(menu, "exec", Mock())
+    monkeypatch.setattr(page._ops_controller, "_enqueue_batch", lambda *args: queued.append(args))
+    page.table.setCurrentCell(2, page.NAME_COL)
+    page._context_menu(page.table.visualItemRect(page.table.item(1, page.NAME_COL)).center())
+    origin = page.current_path
+    if change == "navigate":
+        respond(page, listing(2048), path="/other")
+    elif change == "refresh":
+        respond(page, listing(2048))
+    elif change == "sort":
+        page.table.sortByColumn(page.NAME_COL, Qt.SortOrder.DescendingOrder)
+    elif change == "filter":
+        page.search_field.setText("02047")
+    elif change == "filter-visible":
+        page.search_field.setText("00000")
+    elif change == "root":
+        page.root_cb.setChecked(True)
+    elif change == "selection":
+        page.table.setCurrentCell(2, page.NAME_COL)
+    drain(qt_application, lambda: page._can_use_directory_snapshot())
+    actions = {action.text(): action for action in menu.actions()}
+    actions[tr("Copy")].trigger()
+    actions[tr("Delete")].trigger()
+    if change == "none":
+        path = f"{origin}/file-00000.txt"
+        assert page.clipboard == [path]
+        assert queued == [("delete", [("file-00000.txt", path, "")], origin)]
+    else:
+        assert not queued and not page.clipboard
+
+
+@pytest.mark.parametrize("change", ["refresh", "navigate", "filter", "root"])
+def test_double_click_menu_rechecks_directory_before_both_commands(
+    page, qt_application, monkeypatch, change,
+):
+    respond(page, listing(2048))
+    drain(qt_application, lambda: not page._directory_loading)
+    menu = page._create_context_menu()
+    monkeypatch.setattr(page, "_create_context_menu", lambda: menu)
+    monkeypatch.setattr(menu, "exec", Mock())
+    pull, view = Mock(), Mock()
+    monkeypatch.setattr(page, "_pull_file", pull)
+    monkeypatch.setattr(page, "_view_file", view)
+    page.table.setCurrentCell(3, page.NAME_COL)
+    page._on_double_click(3, page.NAME_COL)
+    assert len(menu.actions()) == 2
+    if change == "filter":
+        page.search_field.setText("00002")
+    elif change == "root":
+        page.root_cb.setChecked(True)
+    else:
+        respond(page, listing(2048), path="/other" if change == "navigate" else None)
+    drain(qt_application, lambda: page._can_use_directory_snapshot())
+    for action in menu.actions():
+        action.trigger()
+    pull.assert_not_called()
+    view.assert_not_called()
+
+
+@pytest.mark.parametrize("action,args", [
+    ("_mkdir", ()), ("_touch", ()), ("_rename_item", ("file-00002.txt",)),
+])
+def test_file_prompt_cannot_retarget_a_new_directory(page, monkeypatch, action, args):
+    respond(page, listing(6))
+
+    def change_directory(*_args, **_kwargs):
+        respond(page, listing(6), path="/other")
+        return "new-name.txt", True
+
+    monkeypatch.setattr(
+        "gui.dialogs.file_explorer_ops.FluentInputDialog.getText", change_directory,
+    )
+    command = Mock(return_value=None)
+    monkeypatch.setattr(page, "_run_adb", command)
+    getattr(page, action)(*args)
+    assert page.current_path == "/other"
+    command.assert_not_called()
+
+
+def test_filtered_cached_directory_skips_hidden_rows_on_keyboard_jumps(
+    page, qt_application, monkeypatch,
+):
+    monkeypatch.setattr("gui.features.file_explorer.list.sys", Mock(platform="darwin"))
+    page.resize(960, 640)
+    page.show()
+    directory = listing(2048)
+    respond(page, directory, path="/")
+    drain(qt_application, lambda: not page._directory_loading)
+    page.set_device_selected(False)
+    page.search_field.setText("001")
+    matches = {entry.name for entry in directory.entries if "001" in entry.name}
+    drain(qt_application, lambda: visible(page) == matches)
+    table = page.table
+    table.setCurrentCell(1, page.SIZE_COL)
+    for key, expected in [
+        (Qt.Key.Key_End, "file-02001.txt"), (Qt.Key.Key_Home, "file-00001.txt"),
+        (Qt.Key.Key_Down, "file-02001.txt"), (Qt.Key.Key_Up, "file-00001.txt"),
+    ]:
+        QTest.keyClick(table, key, Qt.KeyboardModifier.ControlModifier)
+        qt_application.processEvents()
+        assert not table.isRowHidden(table.currentRow())
+        assert page._file_name_at(table.currentRow()) == expected
+        assert selected(page) == {expected}
+        assert table.currentColumn() == page.SIZE_COL
+        assert table.viewport().rect().intersects(table.visualItemRect(table.currentItem()))
+    assert table.isEnabled() and not page._can_use_directory_snapshot()
 
 
 def test_partial_rows_cannot_be_used_for_device_actions_or_clipboard(page, monkeypatch):

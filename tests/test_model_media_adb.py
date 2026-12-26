@@ -1637,6 +1637,8 @@ def test_recording_pull_waits_for_owned_process_natural_exit(tmp_path):
         pulled.set()
         if command[3] == "pull":
             Path(command[-1]).write_bytes(b"complete video")
+        elif "stat " in command[-1]:
+            return {"success": True, "output": str(len(b"complete video"))}
         return {"success": True}
     with patch.object(model, "_run", side_effect=run):
         worker = threading.Thread(target=lambda: result.append(

@@ -2,7 +2,7 @@
 
 import weakref
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QItemSelectionModel, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QPainter
 from PySide6.QtWidgets import (
     QFrame,
@@ -57,6 +57,7 @@ from services import file_explorer as explorer_service
 
 from .image import FileExplorerImagePreview
 from .list import (
+    DirectoryTable,
     FileExplorerItemDelegate,
     FileExplorerList,
     file_explorer_icon,
@@ -359,7 +360,10 @@ class FileExplorerPage(QWidget):
         browser_layout.setContentsMargins(0, 0, 0, 0)
         browser_layout.setSpacing(4)
 
-        self.table = use_smooth_scroll(TableWidget(self.browser_panel))
+        self.table = use_smooth_scroll(
+            DirectoryTable(self.browser_panel, self._file_type_icon_name)
+        )
+        self.table.order_requested.connect(self._list_controller.reorder)
         self.table.setObjectName("fileExplorerTable")
         self.table.setItemDelegate(FileExplorerItemDelegate(self.table))
         self.table.setFrameShape(QFrame.Shape.NoFrame)
@@ -671,6 +675,13 @@ class FileExplorerPage(QWidget):
         self._directory_loading = bool(loading)
         self._sync_directory_controls()
 
+    def _sync_directory_actions(self) -> None:
+        """筛选分批更新时只锁定目录命令，搜索、浏览和替换刷新仍可使用。"""
+        interactive = self._can_use_directory_snapshot() and not self._ops_controller.mutating
+        for action in self.command_bar.actions():
+            if action is not self.refresh_action:
+                action.setEnabled(interactive)
+
     def _sync_directory_controls(self) -> None:
         """根据设备和目录请求状态统一维护文件操作可用性。"""
 
@@ -683,8 +694,7 @@ class FileExplorerPage(QWidget):
         self.path_field.setEnabled(interactive)
         self.root_cb.setEnabled(interactive)
         self.up_btn.setEnabled(interactive)
-        for action in self.command_bar.actions():
-            action.setEnabled(interactive)
+        self._sync_directory_actions()
         self.back_btn.setEnabled(interactive and bool(self.history))
         self.fwd_btn.setEnabled(interactive and bool(self.forward_stack))
         self.refresh_action.setEnabled(available)
@@ -754,6 +764,9 @@ class FileExplorerPage(QWidget):
             (self.preview_image.image_close, "x.svg"),
         ):
             button.setIcon(file_explorer_icon(name))
+        self.table.refresh_icons()
+        if self.table.entries:
+            return
         for row in range(self.table.rowCount()):
             item = self.table.item(row, self.TYPE_COL)
             if item is not None:
@@ -1115,44 +1128,81 @@ class FileExplorerPage(QWidget):
     def _show_chmod(self, name: str, is_dir: bool):
         return self._directory_action(self._ops_controller._show_chmod, name, is_dir)
 
-    # ── 右键菜单 ────────────────────────────────────────────────────────
+    # ── 文件菜单 ────────────────────────────────────────────────────────
+
+    def _directory_context(self) -> tuple[str, str, bool, int] | None:
+        """菜单和输入框返回时，权限、目录或所见内容发生变化即拒绝新的提交。"""
+        if not self._can_use_directory_snapshot() or self._ops_controller.mutating:
+            return None
+        return (
+            self.device_ip, self.current_path, self.root_cb.isChecked(),
+            self._list_controller.revision,
+        )
+
+    def _file_menu_actions(self, menu, row, name, add_action):
+        """双击和右键菜单均为非阻塞控件，动作触发时仍须匹配打开时的行和选择。"""
+        context = self._directory_context()
+        model = self.table.selectionModel()
+        selection = model.selection()
+        file_type = self._file_type_at(row)
+
+        def add(text, callback):
+            def trigger():
+                if (context is not None and context == self._directory_context()
+                        and not self.table.isRowHidden(row)
+                        and name == self._file_name_at(row) and file_type == self._file_type_at(row)
+                        and selection == model.selection()):
+                    callback()
+
+            add_action(menu, text, callback=trigger)
+
+        return add
 
     def _context_menu(self, pos):
-        if not self._can_use_directory_snapshot():
+        if self._directory_context() is None:
             return
         idx = self.table.indexAt(pos)
         if not idx.isValid():
             return
         row = idx.row()
         name = self._file_name_at(row)
-        if name == "..":
+        if not name or name == ".." or self.table.isRowHidden(row):
             return
-        is_dir = self._file_type_at(row) == "Folder"
+        # 键盘或空选区打开菜单时，复制/剪切也要以菜单所在行为准；右击原多选项保留整组选区。
+        if not self.table.selectionModel().isSelected(idx):
+            self.table.setCurrentCell(
+                row, idx.column(),
+                QItemSelectionModel.SelectionFlag.ClearAndSelect
+                | QItemSelectionModel.SelectionFlag.Rows,
+            )
+        file_type = self._file_type_at(row)
+        is_dir = file_type == "Folder"
         menu = self._create_context_menu()
-        if is_dir or self._file_type_at(row) == "Link":
-            add_menu_action(menu, tr("Open"), callback=lambda: self._on_double_click(row, 0))
+        add = self._file_menu_actions(menu, row, name, add_menu_action)
+        if is_dir or file_type == "Link":
+            add(tr("Open"), lambda: self._on_double_click(row, 0))
         else:
             is_image = self._ext(name).lower() in self.IMAGE_EXTS
-            add_menu_action(menu, tr("View"), callback=lambda: self._view_file(name, is_image))
+            add(tr("View"), lambda: self._view_file(name, is_image))
         menu.addSeparator()
-        add_menu_action(menu, tr("Pull"), callback=lambda: self._pull_file(name))
+        add(tr("Pull"), lambda: self._pull_file(name))
         if not is_dir:
-            add_menu_action(menu, tr("Push Here"), callback=self._push_file)
+            add(tr("Push Here"), self._push_file)
         if not is_dir and name.endswith(".apk"):
-            add_menu_action(menu, tr("Install APK"), callback=lambda: self._install_apk(name))
+            add(tr("Install APK"), lambda: self._install_apk(name))
         if not is_dir and name.endswith(".sh"):
-            add_menu_action(menu, tr("Execute Script"), callback=lambda: self._exec_script(name))
-        add_menu_action(menu, tr("Permissions"), callback=lambda: self._show_chmod(name, is_dir))
+            add(tr("Execute Script"), lambda: self._exec_script(name))
+        add(tr("Permissions"), lambda: self._show_chmod(name, is_dir))
         menu.addSeparator()
-        add_menu_action(menu, tr("Rename"), callback=lambda: self._rename_item(name))
-        add_menu_action(menu, tr("Delete"), callback=lambda: self._request_delete(name))
+        add(tr("Rename"), lambda: self._rename_item(name))
+        add(tr("Delete"), lambda: self._request_delete(name))
         menu.addSeparator()
-        add_menu_action(menu, tr("Copy"), callback=lambda: self._copy_items(True))
-        add_menu_action(menu, tr("Cut"), callback=lambda: self._copy_items(False))
+        add(tr("Copy"), lambda: self._copy_items(True))
+        add(tr("Cut"), lambda: self._copy_items(False))
         if self.clipboard:
-            add_menu_action(menu, tr("Paste"), callback=self._paste_items)
+            add(tr("Paste"), self._paste_items)
         menu.addSeparator()
-        add_menu_action(menu, tr("Properties"), callback=lambda: self._show_props(name, is_dir))
+        add(tr("Properties"), lambda: self._show_props(name, is_dir))
         menu.exec(self.table.mapToGlobal(pos))
 
     def _install_apk(self, name: str):

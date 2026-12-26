@@ -144,6 +144,11 @@ def normalise_setting(key: str, value: Any) -> Any:
         count = _normalise_integer(value, DEFAULTS[key])
         return count if count > 0 else DEFAULTS[key]
 
+    if key == "device_scan_interval_ms":
+        # 两种设备共用三秒下限，Qt 的毫秒定时器还要求有符号 32 位整数。
+        interval = _normalise_integer(value, DEFAULTS[key])
+        return max(3000, interval) if 0 < interval < 2**31 else DEFAULTS[key]
+
     if key == "logcat_max_lines":
         count = _normalise_integer(value, DEFAULTS[key])
         return count if count in LOGCAT_LINE_OPTIONS else DEFAULTS[key]

@@ -575,3 +575,30 @@ def test_callbacks_keep_original_oserror_boundary(
                 )
         assert results == [("OK", False)]
     assert all(not path.exists() for path in temporary_scope["paths"])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="该探针通过 POSIX shell 运行设备脚本")
+def test_resolve_text_target_does_not_consume_filename_newline_as_output_delimiter(tmp_path):
+    """有些 readlink 在路径已有换行时不追加分隔符，不能把同名邻居当成目标。"""
+    from services import file_explorer, file_operations
+
+    alias = tmp_path / "alias"
+    alias.write_bytes(b"old")
+    neighbor = tmp_path / "nearby"
+    neighbor.write_bytes(b"unchanged")
+    # 仅替换设备工具的输出，路径严格以一个换行结尾。生产脚本必须自行界定字段。
+    prefix = f"""readlink() {{ printf '%s\\n' {file_explorer.shell_quote(str(neighbor))}; }}
+"""
+
+    def capture(argv, path, **_kwargs):
+        completed = subprocess.run(
+            ["sh", "-c", prefix + argv[-1]], capture_output=True, timeout=5, check=True,
+        )
+        Path(path).write_bytes(completed.stdout)
+        return CommandResult(success=True)
+
+    with pytest.raises(OSError, match="Invalid text file target"):
+        file_operations._resolve_text_target(
+            "synthetic", str(alias), False, capture=capture, cancelled=lambda: False,
+        )
+    assert neighbor.read_bytes() == b"unchanged"

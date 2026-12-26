@@ -1,4 +1,5 @@
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -7,6 +8,55 @@ import pytest
 from models.file_explorer_worker import TransferWorker
 
 pytestmark = pytest.mark.ui
+
+
+@pytest.mark.parametrize("names", [
+    ("Test.txt", "test.txt"), ("é.txt", "e\u0301.txt"), ("one.txt", "two.txt"),
+])
+def test_batch_checks_all_names_on_destination_volume_before_transfer(
+    qt_application, monkeypatch, tmp_path, names,
+):
+    from gui.dialogs.file_explorer import FileExplorerPage
+    from services.file_download import SafeFileDownload
+    from tests.ui_geometry_helpers import wait_until
+
+    root = tmp_path / "destination"
+    root.mkdir()
+    first, second = (root / name for name in names)
+    first.write_bytes(b"old")
+    same_file = second.exists()
+    starts = []
+
+    def capture(self, command, path, **kwargs):
+        assert threading.current_thread() is not threading.main_thread()
+        starts.append(command)
+        if "cat --" in command:
+            name = next(name for name in names if name in command)
+            Path(path).write_bytes(name.encode())
+        else:
+            Path(path).write_bytes(b"FILE")
+
+    monkeypatch.setattr(SafeFileDownload, "_capture", capture)
+    monkeypatch.setattr("gui.dialogs.file_explorer_ops.report_feedback", lambda *a, **k: None)
+    page = FileExplorerPage(device_ip="device-test")
+    try:
+        page._ops_controller._enqueue_batch(
+            "pull", [(name, f"/{name}", str(root / name)) for name in names], page.current_path,
+        )
+        wait_until(qt_application, lambda: not page._workers)
+        results = page._ops_controller._last_batch_results
+        assert [name for name, *_ in results] == list(names)
+        if same_file:
+            assert not starts
+            assert all(state == "failed" and "重名" in detail for _, state, detail in results)
+            assert list(root.iterdir()) == [first]
+            assert first.read_bytes() == b"old"
+        else:
+            assert [state for _, state, _ in results] == ["succeeded", "succeeded"]
+            assert [first.read_bytes(), second.read_bytes()] == [name.encode() for name in names]
+            assert len(list(root.iterdir())) == 2
+    finally:
+        page.close()
 
 
 def test_cancel_only_requests_stop(monkeypatch):

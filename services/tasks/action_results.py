@@ -137,6 +137,14 @@ def capture_action_job(
     return store.add_job(request_id, method, str(target), operation_id=operation_id)
 
 
+def bind_action_operation(operation_id: str) -> None:
+    """在首条进度消息前固定批次归属，避免同次提交短暂出现两张任务卡。"""
+    scope = _scope.get()
+    if scope is not None:
+        store, request_id, _job = scope
+        store.bind_operation(request_id, operation_id)
+
+
 def report_action_message(success: bool, message: str) -> bool:
     """兼容 handler 的语义失败；过程成功消息只更新说明，不生成终态。"""
     scope = _scope.get()
@@ -240,6 +248,16 @@ class ActionResults:
                 request.sealed = True
                 self._settle(request_id)
 
+    def bind_operation(self, request_id: str, operation_id: str) -> None:
+        """批次编号和下一次进度或命令登记一起发布，不产生额外重绘。"""
+        request = self._requests.get(request_id)
+        if request is None or self._closed or request.result.state != "running":
+            return
+        if operation_id not in request.result.operation_ids:
+            request.result = replace(
+                request.result, operation_ids=(*request.result.operation_ids, operation_id),
+            )
+
     def add_job(
         self, request_id: str, method: str, target: str, *, operation_id: str | None = None,
     ) -> ActionJob:
@@ -247,10 +265,8 @@ class ActionResults:
         request = self._requests[request_id]
         job = ActionJob(request_id, uuid.uuid4().hex, target, method.removesuffix("_async"))
         request.jobs[job.job_id] = job
-        if operation_id is not None and operation_id not in request.result.operation_ids:
-            request.result = replace(
-                request.result, operation_ids=(*request.result.operation_ids, operation_id),
-            )
+        if operation_id is not None:
+            self.bind_operation(request_id, operation_id)
         self._update(request_id)
         return job
 
@@ -279,7 +295,7 @@ class ActionResults:
                 and not snapshot.cancel_requested
                 and len(snapshot.unit_results) == len(outcome.units) == len(request.jobs)
                 and all(unit.request.device_id in result.targets for unit in outcome.units)
-                and outcome.failed_units):
+                and outcome.retryable_units):
             request.install_outcome = outcome
 
     def _retryable_install(self, request_id: str) -> InstallBatchOutcome | None:
@@ -307,7 +323,7 @@ class ActionResults:
         return tuple(
             f"{self.target_label(result, unit.request.device_id)} · "
             f"{self.safe_text(result, Path(unit.request.apk_name).name)}"
-            for unit in outcome.failed_units
+            for unit in outcome.retryable_units
         )
 
     def retry_install(
@@ -319,7 +335,7 @@ class ActionResults:
             return None
         request = self._requests[request_id]
         result = request.result
-        targets = tuple(dict.fromkeys(unit.request.device_id for unit in outcome.failed_units))
+        targets = tuple(dict.fromkeys(unit.request.device_id for unit in outcome.retryable_units))
         request.install_outcome = None
         return self.run(
             replace(result.spec, title="重试安装"), targets, lambda: submit(outcome),

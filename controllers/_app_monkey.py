@@ -146,10 +146,13 @@ class ADBAppMonkeyMixin(_ADBControllerBase):
             if requested_batch is None:
                 continue
             try:
+                # 短命令池可能还在排队，停止意图须先于长任务池中的启动或恢复操作生效。
+                expected_state = self.testing_model.request_monkey_stop(device_ip, requested_batch)
                 self.testing_model.kill_monkey_async(
                     device_ip,
                     idx,
                     batch_id=requested_batch,
+                    expected_state=expected_state,
                 )
             except Exception as exc:
                 self.monkey_batches.stop_submission_failed(device_ip, requested_batch)
@@ -360,6 +363,8 @@ class ADBAppMonkeyMixin(_ADBControllerBase):
         monkey_log = result.get("monkey_log", "")
         logcat_log = result.get("logcat_log", "")
         error = str(result.get("error", "None"))
+        if result.get("cleanup_error"):
+            error = "Monkey or Logcat stop is not confirmed. Please retry stopping Monkey."
         if result.get("success"):
             message = (
                 "\n╔════════════════════════════════════════════════════════════════╗\n"

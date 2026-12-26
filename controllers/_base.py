@@ -82,7 +82,6 @@ class _ADBControllerBase:
         self._connect_model_signals()
         # 由界面组装根注入，只负责生命周期托管，不建立 Qt 原生父子关系。
         self.window_owner = None
-        self.last_save_dir = None
         self.monkey_batches = MonkeyBatchCoordinator()
         self._monkey_lock = threading.RLock()
         self.executor = ThreadPoolExecutor(max_workers=4)
@@ -140,11 +139,12 @@ class _ADBControllerBase:
 
     def _emit_operation(
         self, operation: str, success: bool, message: str, *, record_action: bool = True,
+        cancelled: bool = False,
     ):
         """发布兼容反馈；批次摘要可只发信号与日志，避免归入最后一台设备的结果。"""
         if getattr(self, "_shutting_down", False):
             return
-        level = "INFO" if success else "ERROR"
+        level = "INFO" if success or cancelled else "ERROR"
         if not message.strip():
             return
         has_result = record_action and report_action_message(success, message)
@@ -256,9 +256,10 @@ class _ADBControllerBase:
             payload.update(
                 _validated_unit=True,
                 success=unit is not None and unit.state is OperationState.SUCCEEDED,
-                cancelled=(unit is not None and unit.state is OperationState.CANCELLED)
-                or terminal_cancelled
-                or bool(payload.get("cancelled")),
+                cancelled=(
+                    unit.state is OperationState.CANCELLED if unit is not None
+                    else terminal_cancelled or bool(payload.get("cancelled"))
+                ),
             )
             if not payload["success"]:
                 if unit is not None:
@@ -586,12 +587,9 @@ class _ADBControllerBase:
         return "\n".join(f"{prefix}{line}" for line in text.splitlines() if line.strip())
 
     def _get_screenshot_dir(self) -> str:
-        if self.last_save_dir and os.path.exists(self.last_save_dir):
-            return self.last_save_dir
-        settings = AppSettings.instance()
-        default_dir = settings.save_directory
+        """每批按当前设置选择输出目录，临时离线的目录恢复后也能重新生效。"""
+        default_dir = AppSettings.instance().save_directory
         os.makedirs(default_dir, exist_ok=True)
-        self.last_save_dir = default_dir
         return default_dir
 
     def shutdown(self):

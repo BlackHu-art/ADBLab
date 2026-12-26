@@ -1,8 +1,10 @@
 """文本预览字节完整性、后台保存及资源归属回归。"""
 
+import errno
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import threading
 from pathlib import Path
@@ -587,6 +589,7 @@ def text_save_device(tmp_path, monkeypatch, request):
     staging = tmp_path / "staging"
     staging.mkdir()
     calls, captures = [], []
+    device_paths = {}
 
     def script(argv):
         assert argv[:3] == ["adb", "-s", "synthetic-device"]
@@ -622,6 +625,11 @@ def text_save_device(tmp_path, monkeypatch, request):
             ["sh", "-c", script(argv)], capture_output=True, timeout=5, check=False,
         )
         raw = completed.stdout
+        # 宿主卷若不能创建设备原始字节名，保留真实命令的边界，只替换目标名。
+        for local, remote in device_paths.items():
+            assert completed.returncode == 0
+            assert raw == b"ADBLAB_TARGET:" + local + b"\n:END"
+            raw = raw.replace(local, remote)
         # 旧 shell 通道会改写 readlink 的分隔符，exec-out 必须绕开该转换。
         if request.param and argv[3] == "shell":
             raw = raw.replace(b"\n", b"\r\n")
@@ -630,7 +638,7 @@ def text_save_device(tmp_path, monkeypatch, request):
 
     monkeypatch.setattr(workers.CommandRunner, "run", run)
     monkeypatch.setattr(workers.CommandRunner, "run_to_file", capture)
-    return calls, captures
+    return calls, captures, device_paths
 
 
 @pytest.mark.parametrize("use_root", [False, True])
@@ -642,12 +650,22 @@ def test_text_save_rejects_unrepresentable_target_without_touching_similar_file(
 
     neighbor = tmp_path / "report"
     neighbor.write_bytes(b"neighbor original")
+    calls, captures, device_paths = text_save_device
     target = os.fsencode(neighbor) + suffix
-    with open(target, "wb") as stream:
+    try:
+        stream = open(target, "wb")
+    except OSError as exc:
+        if exc.errno != errno.EILSEQ or suffix != b"\xff":
+            raise
+        # APFS 拒绝非 UTF-8 文件名。代理文件和相似文件都真实落盘，只有
+        # 设备端返回的原始路径字节由替身提供，仍由生产解析器决定能否保存。
+        target = os.fsencode(tmp_path / "device-report")
+        device_paths[os.path.realpath(target)] = os.fsencode(neighbor.resolve()) + suffix
+        stream = open(target, "wb")
+    with stream:
         stream.write(b"target original")
     alias = tmp_path / "alias.txt"
     os.symlink(target, alias)
-    calls, captures = text_save_device
     results = []
     worker = TextSaveWorker("synthetic-device", str(alias), b"edited", use_root)
     worker.result_ready.connect(lambda *args: results.append(args))
@@ -655,13 +673,14 @@ def test_text_save_rejects_unrepresentable_target_without_touching_similar_file(
     worker.run()
 
     assert results and results[-1][1] is True
+    assert results[-1][0] == "Invalid text file target"
     assert neighbor.read_bytes() == b"neighbor original"
     with open(target, "rb") as stream:
         assert stream.read() == b"target original"
     assert alias.is_symlink()
     assert not any(argv[3] == "push" for argv in calls)
     assert not list(tmp_path.rglob("*adblab-save-*"))
-    assert all(not path.exists() for path in captures)
+    assert captures and all(not path.exists() for path in captures)
 
 
 def test_text_save_cleanup_failure_keeps_success_result(monkeypatch):
@@ -732,7 +751,9 @@ def test_real_shell_publish_preserves_link_and_target_permissions(local_shell, t
             pytest.skip("Windows account lacks native symlink creation privilege")
         assert created.returncode == 0, created.stderr
     assert local_shell(f"chmod 640 {quote(target.as_posix())}").returncode == 0
-    original_mode = local_shell(f"stat -c %a {quote(target.as_posix())}").stdout
+    # macOS 的 stat 不支持 GNU 的 -c。直接核对权限位，避免命令两次失败后空值相等。
+    original_mode = stat.S_IMODE(target.stat().st_mode)
+    assert original_mode == 0o640
     resolved = local_shell(service.resolve_text_target_command(
         (link if linked else target).as_posix(),
     ))
@@ -749,7 +770,7 @@ def test_real_shell_publish_preserves_link_and_target_permissions(local_shell, t
     if linked:
         assert link.is_symlink()
         assert link.read_bytes() == b"  new\r\n"
-    assert local_shell(f"stat -c %a {quote(target.as_posix())}").stdout == original_mode
+    assert stat.S_IMODE(target.stat().st_mode) == original_mode
     cleaned = local_shell(service.cleanup_text_directory_command(directory.as_posix()))
     assert cleaned.returncode == 0, cleaned.stderr
     assert not directory.exists()

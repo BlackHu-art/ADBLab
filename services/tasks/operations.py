@@ -66,6 +66,7 @@ class OperationUnitResult:
     unit_id: str
     state: OperationState
     message: str = ""
+    result_unknown: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.unit_id, str) or not self.unit_id.strip():
@@ -118,6 +119,29 @@ class OperationSnapshot:
 class _OperationEntry:
     snapshot: OperationSnapshot
     token: CancellationToken
+    executing: set[str] = field(default_factory=set)
+
+
+@dataclass(frozen=True)
+class OperationUnitGate:
+    """绑定一次批次和单元的执行许可，排队项不能借用同名新批次的许可。"""
+
+    manager: OperationManager = field(repr=False)
+    operation_id: str
+    kind: str
+    unit_id: str
+    generation: object = field(repr=False)
+
+    def try_start(self) -> bool:
+        """只在工作线程即将执行第一条命令时申请一次。"""
+        return self.manager.try_start_unit(self)
+
+    def cancelled(self) -> bool:
+        """多阶段命令在每个可停止的阶段之间复核原批次。"""
+        snapshot = self.manager.get(
+            self.operation_id, expected_kind=self.kind, expected_generation=self.generation,
+        )
+        return snapshot is None or snapshot.cancel_requested
 
 
 class OperationManager:
@@ -274,6 +298,21 @@ class OperationManager:
             expected_generation=expected_generation,
         )
 
+    def try_start_unit(self, gate: OperationUnitGate) -> bool:
+        """与取消请求共用锁，区分仍可撤销的排队项和必须等待实际返回的执行项。"""
+        with self._lock:
+            entry = self._matching_entry_locked(
+                gate.operation_id, expected_kind=gate.kind, expected_generation=gate.generation,
+            )
+            if entry is None or entry.snapshot.state is not OperationState.RUNNING:
+                return False
+            if (entry.token.is_cancelled or gate.unit_id not in entry.snapshot.unit_ids
+                    or gate.unit_id in entry.executing
+                    or any(item.unit_id == gate.unit_id for item in entry.snapshot.unit_results)):
+                return False
+            entry.executing.add(gate.unit_id)
+            return True
+
     def request_cancel(
         self,
         operation_id: str,
@@ -309,7 +348,7 @@ class OperationManager:
         expected_kind: str | None = None,
         expected_generation: object | None = None,
     ) -> OperationSnapshot | None:
-        """原子取消未完成单元、汇总终态并移除活动操作。"""
+        """原子取消排队单元。存在已获执行许可的命令时保留活动快照，等真实结果。"""
         with self._lock:
             entry = self._matching_entry_locked(
                 operation_id,
@@ -330,7 +369,7 @@ class OperationManager:
                     str(unit_message),
                 )
                 for unit_id in current.unit_ids
-                if unit_id not in completed_units
+                if unit_id not in completed_units and unit_id not in entry.executing
             )
             entry.snapshot = replace(
                 current,
@@ -338,6 +377,8 @@ class OperationManager:
                 unit_results=(*current.unit_results, *cancelled),
                 updated_at=self._clock(),
             )
+            if entry.executing:
+                return entry.snapshot
             return self._finish_from_unit_results_locked(entry, str(message))
 
     def update_progress(
@@ -409,6 +450,7 @@ class OperationManager:
                 raise ConflictingOperationResultError(
                     f"Conflicting result for unit: {result.unit_id}"
                 )
+            entry.executing.discard(result.unit_id)
             entry.snapshot = replace(
                 current,
                 unit_results=(*current.unit_results, result),

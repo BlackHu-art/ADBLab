@@ -42,8 +42,10 @@ class ScanThread(QThread):
     def __init__(self):
         super().__init__()
         self._stop = threading.Event()
+        self.stop_requests = 0
 
     def stop(self):
+        self.stop_requests += 1
         self._stop.set()
 
     def run(self):
@@ -608,7 +610,10 @@ def test_application_close_waits_for_logcat_export(qt_application):
 
 
 @pytest.mark.ui
-def test_native_child_join_blocks_close_after_deadline_without_repeating_finalizer(qt_application):
+@pytest.mark.parametrize("unparented_scan", [False, True])
+def test_native_child_join_blocks_close_after_deadline_without_repeating_finalizer(
+    qt_application, unparented_scan,
+):
     release = threading.Event()
 
     class Export(QThread):
@@ -616,9 +621,9 @@ def test_native_child_join_blocks_close_after_deadline_without_repeating_finaliz
             release.wait(3)
 
     worker = Export()
-    frame = _frame(lambda: None)
+    frame = _frame(lambda: None, scan_thread=worker if unparented_scan else None)
     frame._close_started = True
-    frame.findChildren.return_value = [worker]
+    frame.findChildren.return_value = [] if unparented_scan else [worker]
     frame._handoff = Mock(prepared=True)
     pending = []
     residual = (SimpleNamespace(kind="logcat_export"),)
@@ -773,6 +778,7 @@ def test_mainframe_two_stage_close_is_nonblocking_broadcast_first_and_idempotent
     assert events[:first_wait] == [("request", "one"), ("request", "two")]
     assert controller_threads and controller_threads[0] != gui_thread
     assert not scan.isRunning()
+    assert scan.stop_requests == 1
     assert frame.task_supervisor.supervisor.active_count == 0
     assert frame._shutdown_residual == ()
     assert len(ticks) >= 5
@@ -1069,6 +1075,8 @@ def test_closing_window_ignores_late_theme_signal(
     frame = ThemeWindow()
     frame._closing = closing
     frame._refresh_save_path = Mock()
+    frame._sync_mac_material = Mock()
+    frame._sync_sidebar_toggle = Mock()
     frame._refresh_window_chrome_theme = Mock()
     frame._sync_title_bar_typography = Mock()
     frame._theme_navigation_widget = Mock()

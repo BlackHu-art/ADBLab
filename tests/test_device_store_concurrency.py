@@ -1,6 +1,8 @@
 import io
+import os
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import pytest
@@ -23,6 +25,40 @@ class _DeviceStoreState:
         DeviceStore._legacy_file_path = self.legacy_path
         DeviceStore._devices = self.devices
         DeviceStore._protected_paths = self.protected_paths
+
+
+@pytest.mark.parametrize("with_legacy", [False, True])
+def test_history_metadata_failure_blocks_migration_and_save_until_reload(tmp_path, with_legacy):
+    """拒绝访问与确实不存在不同，正常重读之前不能写入主文件。"""
+    with _DeviceStoreState(), patch("models.device_store.LogService") as logger:
+        target = tmp_path / "history.yaml"
+        legacy = tmp_path / "legacy.yaml"
+        original = b"original:\n  ip: 192.0.2.1:5555\n"
+        target.write_bytes(original)
+        if with_legacy:
+            legacy.write_text("obsolete:\n  ip: 192.0.2.2:5555\n", encoding="utf-8")
+        DeviceStore._file_path = str(target)
+        DeviceStore._legacy_file_path = str(legacy)
+        DeviceStore.initialize_empty()
+        real_stat = os.stat
+
+        def unavailable(path, *args, **kwargs):
+            if str(path) == str(target):
+                raise PermissionError("temporarily locked")
+            return real_stat(path, *args, **kwargs)
+
+        with patch("models.device_store.os.stat", side_effect=unavailable):
+            DeviceStore.load()
+        assert target.read_bytes() == original
+        assert not DeviceStore.get_all()
+        logger.return_value.log.assert_called_once()
+        with pytest.raises(OSError, match="拒绝覆盖"):
+            DeviceStore.add_device("new", "192.0.2.3:5555")
+        assert target.read_bytes() == original
+        assert not DeviceStore.get_all()
+        DeviceStore.load()
+        DeviceStore.add_device("new", "192.0.2.3:5555")
+        assert set(yaml.safe_load(target.read_bytes())) == {"original", "new"}
 
 
 def test_cancelled_load_does_not_replace_memory_or_repair_disk(tmp_path, monkeypatch):
@@ -137,6 +173,104 @@ def test_history_persists_only_ip_targets_but_keeps_usb_metadata_in_memory(tmp_p
             "192.0.2.10:5555", "[2001:db8::1]:5555",
         }
         assert DeviceStore.get_full_devices_info(["usb-demo"])[0]["Model"] == "USB Phone"
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_mixed_batch_publishes_only_independent_usb_before_history_commit(
+    tmp_path, monkeypatch, fail,
+):
+    """混合批次中，只有涉及新旧 IP 的别名需要等待原子替换。"""
+    with _DeviceStoreState():
+        target = tmp_path / "history.yaml"
+        original = b"wifi:\n  ip: 192.0.2.10:5555\n  Model: Previous\n"
+        target.write_bytes(original)
+        DeviceStore._file_path = str(target)
+        DeviceStore.load()
+        DeviceStore.upsert_devices([
+            {"alias": "usb", "ip": "usb-demo", "Model": "Old", "Brand": "Known"},
+            {"alias": "wired", "ip": "usb-wired", "Model": "Wired"},
+        ])
+        before = dict(DeviceStore.get_all())
+        changes = [
+            {"alias": "wifi", "ip": "usb-replacement", "Model": "Replacement"},
+            {"alias": "wired", "ip": "192.0.2.11:5555", "Model": "Wireless"},
+            {"alias": "usb", "ip": "usb-demo", "Model": "New", "Brand": "Unknown"},
+            {"alias": "emulator", "ip": "emulator-5554", "Model": "Virtual"},
+        ]
+        expected = {
+            **before,
+            "usb": {**before["usb"], "Model": "New"},
+            "emulator": {
+                "ip": "emulator-5554", "Brand": "Unknown", "Model": "Virtual", "Aversion": "",
+            },
+        }
+        entered, release = threading.Event(), threading.Event()
+        replace = os.replace
+
+        def delayed_replace(source, destination):
+            entered.set()
+            assert release.wait(5)
+            if fail:
+                raise OSError("disk full")
+            replace(source, destination)
+
+        monkeypatch.setattr(DeviceStore, "_SAVE_RETRIES", 0)
+        with (
+            patch("models.device_store.os.replace", delayed_replace),
+            ThreadPoolExecutor(1) as pool,
+        ):
+            pending = pool.submit(DeviceStore.upsert_devices, changes)
+            try:
+                assert entered.wait(3)
+                assert dict(DeviceStore.get_all()) == expected
+                assert target.read_bytes() == original
+            finally:
+                release.set()
+            if fail:
+                with pytest.raises(OSError, match="disk full"):
+                    pending.result(timeout=3)
+                assert dict(DeviceStore.get_all()) == expected
+                assert target.read_bytes() == original
+            else:
+                pending.result(timeout=3)
+                after = dict(DeviceStore.get_all())
+                assert after["wifi"]["ip"] == "usb-replacement"
+                assert after["wired"]["ip"] == "192.0.2.11:5555"
+                assert after["usb"] == expected["usb"]
+                assert after["emulator"] == expected["emulator"]
+                assert yaml.safe_load(target.read_bytes()) == {"wired": after["wired"]}
+        assert not list(tmp_path.glob(".connected_devices_*.yaml.tmp"))
+
+
+@pytest.mark.parametrize("backup_available", [False, True])
+def test_mixed_batch_keeps_usb_metadata_when_history_cannot_be_read(
+    tmp_path, monkeypatch, backup_available,
+):
+    """无论禁止写入还是写前重读失败，独立 USB 属性都只更新内存。"""
+    with _DeviceStoreState(), patch("models.device_store.LogService"):
+        target = tmp_path / "history.yaml"
+        original = b"saved:\n  ip: 192.0.2.1:5555\n"
+        target.write_bytes(original)
+        DeviceStore._file_path = str(target)
+        DeviceStore.initialize_empty()
+        monkeypatch.setattr(DeviceStore, "_LOAD_RETRIES", 0)
+        if not backup_available:
+            monkeypatch.setattr(DeviceStore, "_backup_corrupt_file", lambda *_a, **_kw: None)
+        with patch("models.device_store.open", side_effect=PermissionError("busy"), create=True):
+            DeviceStore.load()
+            with pytest.raises(OSError, match="拒绝覆盖"):
+                DeviceStore.upsert_devices([
+                    {"alias": "failed", "ip": "192.0.2.2:5555"},
+                    {"alias": "usb", "ip": "usb-demo", "Model": "USB"},
+                ])
+        assert target.read_bytes() == original
+        assert dict(DeviceStore.get_all()) == {
+            "usb": {"ip": "usb-demo", "Brand": "Unknown", "Model": "USB", "Aversion": ""},
+        }
+        if backup_available:
+            DeviceStore.add_device("current", "192.0.2.3:5555")
+            assert set(yaml.safe_load(target.read_bytes())) == {"saved", "current"}
+            assert set(dict(DeviceStore.get_all())) == {"saved", "current", "usb"}
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -466,10 +600,75 @@ def test_protected_history_unlocks_only_after_reload_or_backup(tmp_path, monkeyp
         DeviceStore.add_device("new", "192.0.2.12:5555")
         stored = yaml.safe_load(target.read_text("utf-8"))
         assert "new" in stored
-        if recovery == "reload":
-            assert stored["original"] == original["original"]
-            assert "stale" not in stored
+        assert stored["original"] == original["original"]
+        assert "stale" not in stored
         assert not list(tmp_path.glob(".connected_devices_*.yaml.tmp"))
+
+
+@pytest.mark.parametrize("entry", ["save", "add", "add_existing", "upsert"])
+def test_backed_up_io_failure_rechecks_current_history_before_write(tmp_path, monkeypatch, entry):
+    """备份时主文件可能已可读，但旧内存不能直接取代此后恢复或更新的主文件。"""
+    with _DeviceStoreState(), patch("models.device_store.LogService"):
+        target = tmp_path / "history.yaml"
+        before = b"first:\n  ip: 192.0.2.1:5555\n"
+        target.write_bytes(before)
+        DeviceStore._file_path = str(target)
+        DeviceStore._devices = {"stale": {"ip": "192.0.2.2:5555"}}
+        monkeypatch.setattr(DeviceStore, "_LOAD_RETRIES", 0)
+        with patch("models.device_store.open", side_effect=PermissionError("busy"), create=True):
+            DeviceStore.load()
+            DeviceStore.upsert_devices([{"ip": "usb-test", "Model": "USB"}])
+            with pytest.raises(OSError):
+                DeviceStore.add_device("failed", "192.0.2.3:5555")
+            with pytest.raises(OSError):
+                DeviceStore.save()
+        assert target.read_bytes() == before
+        backups = list(tmp_path.glob("history.yaml.corrupt-*"))
+        assert [item.read_bytes() for item in backups] == [before]
+        current = {"ip": "192.0.2.5:5555", "custom": "retained", "Brand": "Known", "Model": "A"}
+        target.write_text(yaml.safe_dump({"current": current}), "utf-8")
+        if entry == "save":
+            DeviceStore.save()
+        elif entry == "add":
+            DeviceStore.add_device("added", "192.0.2.7:5555")
+        elif entry == "add_existing":
+            DeviceStore.add_device("current", current["ip"], model="B")
+            current["Model"] = "B"
+        else:
+            DeviceStore.upsert_devices([{"alias": "current", "ip": current["ip"], "Model": "B"}])
+            current["Model"] = "B"
+        stored = yaml.safe_load(target.read_bytes())
+        assert stored["current"] == current
+        assert set(stored) == ({"current", "added"} if entry == "add" else {"current"})
+        assert dict(DeviceStore.get_all()) == {**stored, "device_usb-test": {
+            "ip": "usb-test", "Model": "USB", "Brand": "Unknown", "Aversion": "",
+        }}
+
+
+def test_unconfirmed_history_update_does_not_follow_path_change(tmp_path, monkeypatch):
+    with _DeviceStoreState(), patch("models.device_store.LogService"):
+        first, other = tmp_path / "first.yaml", tmp_path / "other.yaml"
+        raw = b"first:\n  ip: 192.0.2.1:5555\n"
+        first.write_bytes(raw)
+        DeviceStore._file_path = str(first)
+        DeviceStore.initialize_empty()
+        monkeypatch.setattr(DeviceStore, "_LOAD_RETRIES", 0)
+        with patch("models.device_store.open", side_effect=PermissionError("busy"), create=True):
+            DeviceStore.load()
+            with pytest.raises(OSError):
+                DeviceStore.add_device("failed", "192.0.2.4:5555")
+        DeviceStore._file_path = str(other)
+        DeviceStore.add_device("elsewhere", "192.0.2.2:5555")
+        assert set(yaml.safe_load(other.read_bytes())) == {"elsewhere"}
+        DeviceStore._file_path = str(first)
+        monkeypatch.setattr(DeviceStore, "_SAVE_RETRIES", 0)
+        with patch("models.device_store.os.replace", side_effect=OSError("disk full")):
+            with pytest.raises(OSError, match="disk full"):
+                DeviceStore.add_device("replace_failed", "192.0.2.5:5555")
+        assert first.read_bytes() == raw
+        assert "replace_failed" not in dict(DeviceStore.get_all())
+        DeviceStore.add_device("here", "192.0.2.3:5555")
+        assert set(yaml.safe_load(first.read_bytes())) == {"first", "here"}
 
 
 def test_protection_survives_path_switch_and_empty_memory_reset(tmp_path, monkeypatch):

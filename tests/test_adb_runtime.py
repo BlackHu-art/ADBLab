@@ -1,6 +1,7 @@
 """应用 ADB 自动选择、代次隔离、故障不重放和关闭契约。"""
 
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -581,7 +582,8 @@ def test_shutdown_cancels_slow_initial_service_bootstrap(host_transport, monkeyp
         release.set()
         wait_for_probe(runtime)
     assert proc.killed and proc.drained
-    assert commands == [[str(Path(ADB).with_name("adblab-adb.exe")), "start-server"]]
+    client = str(Path(ADB).with_name("adblab-adb.exe")) if sys.platform == "win32" else ADB
+    assert commands == [[client, "start-server"]]
     assert server.budgets == [0.4]
     assert not runtime.snapshot().checking
     assert runtime.snapshot().status != "starting_server"
@@ -1291,6 +1293,117 @@ def test_refused_connection_falls_back_once(backend, monkeypatch):
     assert result.success and result.output == "ok"
     native.assert_called_once()
     assert 0 < native.call_args.kwargs["timeout"] <= 30
+
+
+@pytest.mark.parametrize("phase,exit_code,expected", [
+    ("transport", 0, "cancelled"),
+    ("shell", 0, "succeeded"),
+    ("shell", 1, "failed"),
+    ("shell", None, "timed_out"),
+    ("shutdown", 0, "succeeded"),
+    ("read", 0, "cancelled"),
+])
+def test_fast_shell_write_cancels_only_before_device_request(
+    backend, monkeypatch, phase, exit_code, expected,
+):
+    """传输握手可取消，写请求发出后仍须等退出帧，只读请求保留原有执行中取消能力。"""
+    runtime, _, _, _ = backend
+    prepare(runtime)
+    execution.install_adb_runtime(runtime)
+    stopped = threading.Event()
+    sent = []
+    replies = [b"OKAY", b"OKAY", b"\x03\x01\0\0\0", bytes([exit_code or 0])]
+
+    def send(payload):
+        sent.append(payload)
+        if len(sent) == 1 and phase == "transport":
+            stopped.set()
+        if len(sent) == 2:
+            if phase == "shutdown":
+                runtime.prepare_shutdown()
+            else:
+                stopped.set()
+
+    def receive(size):
+        if exit_code is None and len(sent) > 1:
+            raise TimeoutError
+        data = replies.pop(0)
+        assert len(data) == size
+        return data
+
+    sock = Mock(sendall=send, recv=receive)
+    monkeypatch.setattr(adb_transport.socket, "create_connection", lambda *_a, **_kw: sock)
+    monkeypatch.setattr(module, "capture", adb_transport.capture)
+    native = Mock(side_effect=AssertionError("禁止重放已发送的设备命令"))
+    monkeypatch.setattr(execution, "run_native", native)
+    options = {"cancelled" if phase == "read" else "cancel_before_start": stopped.is_set}
+    command = "echo ok" if phase == "read" else "pm clear com.example.demo"
+    result = execution.CommandRunner.run([ADB, "-s", "fake-device", "shell", command], **options)
+    assert result.outcome == expected
+    assert sum(b"shell,v2,raw:" in item for item in sent) == (0 if phase == "transport" else 1)
+    sock.close.assert_called_once()
+    native.assert_not_called()
+
+
+@pytest.mark.parametrize("replies,sent_writes,unknown,timeout", [
+    ([b""], 0, False, False),
+    ([b"FAIL", b"0007", b"offline"], 0, False, False),
+    ([b"OKAY", b"FAIL", b"0007", b"offline"], 1, False, False),
+    ([b"OKAY", b"FAIL", b""], 1, False, False),
+    ([b"OKAY", b"OKAY", b"\x03\x01\0\0\0", b"\x01"], 1, False, False),
+    ([b"OKAY", b""], 1, True, False),
+    ([b"OKAY", b"OKAY", b""], 1, True, False),
+    ([b"OKAY", b"OKAY", ConnectionResetError("fixture")], 1, True, False),
+    ([b"OKAY", b"OKAY", b"\x03\x01\0\0\0", b""], 1, True, False),
+    ([b"OKAY", b"OKAY", TimeoutError()], 1, True, True),
+])
+def test_write_requires_confirmation_only_for_unanswered_shell_requests(
+    backend, monkeypatch, replies, sent_writes, unknown, timeout,
+):
+    """传输选择失败或明确拒绝允许按普通失败处理，发出后缺失退出帧不能假定未执行。"""
+    runtime, _, _, _ = backend
+    prepare(runtime)
+    execution.install_adb_runtime(runtime)
+    sock = Mock()
+    sock.recv.side_effect = replies
+    monkeypatch.setattr(adb_transport.socket, "create_connection", lambda *_a, **_kw: sock)
+    monkeypatch.setattr(module, "capture", adb_transport.capture)
+    native = Mock(side_effect=AssertionError("禁止重放"))
+    monkeypatch.setattr(execution, "run_native", native)
+    result = execution.CommandRunner.run(
+        [ADB, "-s", "fake-device", "shell", "pm clear com.example.demo"],
+        cancel_before_start=lambda: False,
+    )
+    assert not result.success and not result.cancelled
+    assert result.timed_out is timeout
+    assert result.result_unknown is unknown
+    assert sum(b"shell,v2,raw:" in c.args[0] for c in sock.sendall.call_args_list) == sent_writes
+    sock.close.assert_called_once()
+    native.assert_not_called()
+
+
+def test_fast_shell_write_expired_before_dispatch_never_sends(backend, monkeypatch):
+    """开发日志的等待计入总预算，已耗尽时不能借用最小连接超时发送写命令。"""
+    runtime, clock, _, _ = backend
+    prepare(runtime)
+    execution.install_adb_runtime(runtime)
+
+    def log(*_args, **_kwargs):
+        clock[0] += 1
+
+    capture = Mock(return_value=ExecutionResult())
+    native = Mock(side_effect=AssertionError("禁止重放"))
+    monkeypatch.setattr(module, "capture", capture)
+    monkeypatch.setattr(module.adb_debug, "command", log)
+    monkeypatch.setattr(execution, "run_native", native)
+    result = execution.CommandRunner.run(
+        [ADB, "-s", "fake-device", "shell", "pm clear com.example.demo"],
+        timeout=0.5, cancel_before_start=lambda: False,
+    )
+    assert result.timed_out and not result.result_unknown
+    capture.assert_not_called()
+    native.assert_not_called()
+    assert runtime.wait(0)
 
 
 @pytest.mark.parametrize(

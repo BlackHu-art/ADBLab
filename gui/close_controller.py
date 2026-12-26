@@ -11,9 +11,17 @@ from core.tasks.supervision import (
     TaskStopResult,
     ThreadedShutdownTask,
 )
+from gui.adapters.thread_lifecycle import thread_active
 from gui.dialogs.lifecycle import is_qobject_alive
 from gui.i18n import tr
 from gui.widgets.settings_scroll import SettingsWheelScroll
+
+
+def request_scan_stop(frame, scan) -> None:
+    """开关、关闭准备和监督器只停止各自捕获的扫描，停止失败时允许后续补发。"""
+    if scan is frame._scan_thread and getattr(frame, "_scan_stop_requested", None) is not scan:
+        scan.stop()
+        frame._scan_stop_requested = scan
 
 
 class CloseController:
@@ -124,26 +132,18 @@ class CloseController:
                 ),
             )
         thread = self._frame._scan_thread
-        if thread is not None:
-
-            def scan_running():
-                try:
-                    return thread.isRunning()
-                except RuntimeError:
-                    return False
-
-            if scan_running():
-                self._attempt_shutdown_registration(
-                    "device_scan_registration",
-                    lambda: supervisor.register(
-                        f"{self._frame._shutdown_owner_id}-scan",
-                        owner_id=self._frame._shutdown_owner_id,
-                        kind="device_scan",
-                        request_stop=thread.stop,
-                        wait=lambda timeout: thread.wait(max(0, int(timeout * 1000))),
-                        is_running=scan_running,
-                    ),
-                )
+        if thread is not None and thread_active(thread):
+            self._attempt_shutdown_registration(
+                "device_scan_registration",
+                lambda: supervisor.register(
+                    f"{self._frame._shutdown_owner_id}-scan",
+                    owner_id=self._frame._shutdown_owner_id,
+                    kind="device_scan",
+                    request_stop=lambda: request_scan_stop(self._frame, thread),
+                    wait=lambda timeout: thread.wait(max(0, int(timeout * 1000))),
+                    is_running=lambda: thread_active(thread),
+                ),
+            )
 
         register_panel_tasks = getattr(self._frame.left_panel, "register_shutdown_tasks", None)
         if callable(register_panel_tasks):
@@ -324,7 +324,7 @@ class CloseController:
         if self._frame._scan_refresh_timer.isActive():
             self._frame._scan_refresh_timer.stop()
         if self._frame._scan_thread is not None:
-            self._frame._scan_thread.stop()
+            request_scan_stop(self._frame, self._frame._scan_thread)
             devices_changed = getattr(self._frame._scan_thread, "devices_changed", None)
             discovery_state_changed = getattr(
                 self._frame._scan_thread,
@@ -536,7 +536,12 @@ class CloseController:
 
         普通残留沿用原有截止时间语义；只复核 QThread，不重跑停止、收尾或升级授权。
         """
-        for worker in self._frame.findChildren(QThread):
+        # 扫描线程由窗口的 Python 属性持有，不在 QObject 子树中。
+        workers = self._frame.findChildren(QThread)
+        scan = getattr(self._frame, "_scan_thread", None)
+        if isinstance(scan, QThread) and scan not in workers:
+            workers = [*workers, scan]
+        for worker in workers:
             if is_qobject_alive(worker) and not worker.wait(0):
                 QTimer.singleShot(
                     50, self._frame, lambda: self._finish_close_after_native_join(result),

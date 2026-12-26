@@ -160,6 +160,7 @@ def test_adapter_recheck_discovers_new_macos_tool_through_both_path_caches(
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setattr(adb_resolver.sys, "platform", "darwin")
+    monkeypatch.setattr(adb_resolver, "_bundled_candidate", lambda: None)
     monkeypatch.setattr(adb_resolver.shutil, "which", lambda _name: None)
     monkeypatch.setattr(adb_resolver, "macos_tool_candidates", lambda _tool: [])
     monkeypatch.setattr(adb_resolver, "_client_preference", "auto")
@@ -785,11 +786,16 @@ def test_settings_translated_runtime_status_fits_narrow_large_font_page(
         page.update_adb_environment(
             RuntimeSnapshot(status == "starting_server", False, False, False, 0, 0, status=status)
         )
-        cards = (page.adb_check_card, page.adb_check_card)
+        cards = (page.adb_check_card, page.adb_check_card.card, page.adb_check_card.contentLabel)
         wait_for_stable_geometry(qt_application, (page, *cards))
         content = page.adb_check_card.contentLabel.text()
         assert mode_label in content
-        assert reason in content
+        assert reason in content.splitlines()[0]
+        status_label = page.adb_check_card.contentLabel
+        assert status_label.wordWrap()
+        assert status_label.toolTip() == status_label.accessibleDescription() == content
+        required = status_label.heightForWidth(status_label.width())
+        assert status_label.height() >= required > status_label.fontMetrics().height()
         assert page.adb_check_card.button.isEnabled() is (status != "starting_server")
         assert page.horizontalScrollBar().maximum() == 0
         # 执行模式卡在窄屏大字号下也必须保持展开按钮可达。

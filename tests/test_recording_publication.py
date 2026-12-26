@@ -30,6 +30,81 @@ def _save(model, started, tmp_path):
     )
 
 
+@pytest.mark.parametrize("reason", ["truncated", "offline", "malformed", "shutdown"])
+def test_recording_checks_device_size_before_publishing_or_deleting(tmp_path, reason):
+    """模拟真实 ADB 成功拉取但未将传输统计写到标准输出。"""
+    model, started = _recording(tmp_path)
+    target = tmp_path / started["filename"]
+    target.write_bytes(b"previous video")
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        if command[3] == "pull":
+            Path(command[-1]).write_bytes(b"cut")
+            return {"success": True, "output": ""}
+        assert command[:4] == ["adb", "-s", "mock-device", "shell"]
+        assert "stat " in command[-1] and started["remote_path"] in command[-1]
+        assert not kwargs["cancelled"]()
+        if reason == "shutdown":
+            model.begin_shutdown()
+            assert kwargs["cancelled"]()
+            return {"success": True, "output": "3"}
+        if reason == "offline":
+            return {"success": False, "error": "device unavailable"}
+        return {"success": True, "output": "400" if reason == "truncated" else "3\nDENIED"}
+
+    with patch.object(model, "_run", side_effect=run):
+        result = _save(model, started, tmp_path)
+    assert not result["success"] and result["error"]
+    assert result["retryable"] is (reason != "shutdown")
+    assert bool(result.get("cancelled")) is (reason == "shutdown")
+    assert len(calls) == 2 and "stat " in calls[1][-1]
+    assert target.read_bytes() == b"previous video"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.parametrize("bad_pull", ["empty", "short", "link"])
+def test_recording_invalid_success_keeps_remote_and_same_retry(tmp_path, bad_pull):
+    model, started = _recording(tmp_path)
+    target = tmp_path / started["filename"]
+    target.write_bytes(b"previous video")
+    commands = []
+
+    def run(command, **_kwargs):
+        commands.append(command)
+        if len(commands) == 1:
+            staged = Path(command[-1])
+            if bad_pull == "short":
+                staged.write_bytes(b"cut")
+                return {"success": True, "output": "1 file pulled. 1.0 MB/s (6 bytes in 0.001s)"}
+            if bad_pull == "link":
+                staged.unlink()
+                try:
+                    staged.symlink_to(target)
+                except OSError:
+                    pytest.skip("Creating symlinks requires local privileges")
+        elif command[3] == "pull":
+            Path(command[-1]).write_bytes(b"retried video")
+        elif "stat " in command[-1]:
+            return {"success": True, "output": str(len(b"retried video"))}
+        return {"success": True}
+
+    with patch.object(model, "_run", side_effect=run):
+        failed = _save(model, started, tmp_path)
+        assert not failed["success"] and failed["retryable"] and failed["error"]
+        assert [cmd[3] for cmd in commands] == ["pull"]
+        assert list(tmp_path.iterdir()) == [target]
+        assert target.read_bytes() == b"previous video"
+        retried = _save(model, started, tmp_path)
+    assert retried["success"] and not retried["retryable"]
+    assert [cmd[3] for cmd in commands] == ["pull", "pull", "shell", "shell"]
+    assert commands[0][4] == commands[1][4] == commands[3][-1] == started["remote_path"]
+    assert started["remote_path"] in commands[2][-1] and "stat " in commands[2][-1]
+    assert target.read_bytes() == b"retried video"
+    assert list(tmp_path.iterdir()) == [target]
+
+
 @pytest.mark.parametrize("failure", ["transfer", "cancelled", "shutdown", "publish"])
 @pytest.mark.parametrize("previous_exists", [True, False])
 def test_recording_failed_save_preserves_previous_file_and_cleans_partial(
@@ -43,6 +118,8 @@ def test_recording_failed_save_preserves_previous_file_and_cleans_partial(
 
     def run(command, **_kwargs):
         commands.append(command)
+        if command[3] == "shell" and "stat " in command[-1]:
+            return {"success": True, "output": str(len(b"partial video"))}
         assert command[3] == "pull"
         Path(command[-1]).write_bytes(b"partial video")
         if failure == "shutdown":
@@ -62,7 +139,7 @@ def test_recording_failed_save_preserves_previous_file_and_cleans_partial(
     assert list(tmp_path.iterdir()) == ([target] if previous_exists else [])
     assert not result["success"]
     assert result.get("retryable", False) is (failure != "shutdown")
-    assert len(commands) == 1
+    assert len(commands) == (2 if failure == "publish" else 1)
     if failure in {"cancelled", "shutdown"}:
         assert result["cancelled"]
     if failure == "shutdown":
@@ -84,6 +161,9 @@ def test_recording_success_publishes_only_complete_file_before_remote_cleanup(
             assert staging.parent == target.parent and staging != target
             staging.write_bytes(b"complete video")
             return {"success": True}
+        if "stat " in command[-1]:
+            assert target.read_bytes() == b"previous video"
+            return {"success": True, "output": str(len(b"complete video"))}
         assert target.read_bytes() == b"complete video"
         if cleanup_failure == "exception":
             raise OSError("cleanup unavailable")
@@ -112,6 +192,8 @@ def test_recording_failed_save_can_retry_same_artifact_and_reject_wrong_identity
         if command[3] == "pull":
             assert command[4] == started["remote_path"]
             Path(command[-1]).write_bytes(b"retried video")
+        elif "stat " in command[-1]:
+            return {"success": True, "output": str(len(b"retried video"))}
         return {"success": True}
 
     with patch.object(model, "_run", side_effect=run) as execute:
@@ -207,6 +289,8 @@ def test_recording_model_deduplicates_download_and_blocks_new_capture_until_done
             entered.set()
             assert release.wait(2)
             Path(command[-1]).write_bytes(b"video")
+        elif "stat " in command[-1]:
+            return {"success": True, "output": str(len(b"video"))}
         return {"success": True}
 
     with patch.object(model, "_run", side_effect=run) as execute:

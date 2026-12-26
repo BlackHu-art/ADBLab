@@ -1,15 +1,20 @@
-import ntpath
 import os
 import re
 import subprocess
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from core.exec import CommandResult
-from services.file_download import SafeFileDownload, default_save_path, local_child_path
+from services.file_download import (
+    DownloadBatch,
+    SafeFileDownload,
+    default_save_path,
+    local_child_path,
+)
 
 
 @pytest.mark.parametrize("name", [
@@ -28,6 +33,217 @@ def test_valid_download_names_are_not_silently_renamed(tmp_path, name):
 
 def test_unsafe_dialog_default_stays_inside_selected_directory(tmp_path):
     assert default_save_path(str(tmp_path), "../escape") == str(tmp_path) + os.sep
+
+
+@pytest.mark.parametrize("case_sensitive", [True, False])
+def test_batch_probe_uses_volume_rules_and_is_shared_across_transfers(
+    tmp_path, monkeypatch, case_sensitive,
+):
+    """模拟两类 Windows 目录的独占创建规则，不依赖测试机本身的大小写设置。"""
+    names = ("A.txt", "a.txt")
+    paths = [tmp_path / name for name in names]
+    created = []
+
+    def touch(path, *, exist_ok):
+        assert not exist_ok and path.parent.parent == tmp_path
+        key = path.name if case_sensitive else path.name.lower()
+        if key in created:
+            raise FileExistsError
+        created.append(key)
+
+    monkeypatch.setattr(Path, "touch", touch)
+    batch = DownloadBatch(names)
+    if case_sensitive:
+        assert [batch.target(path, lambda: False).path.name for path in paths] == list(names)
+        assert created == list(names)
+    else:
+        for path in paths:
+            with pytest.raises(ValueError, match="重名"):
+                batch.target(path, lambda: False)
+        assert created == ["a.txt"]
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("cause", ["cancel", "denied"])
+def test_batch_preflight_cleans_probe_and_never_transfers(tmp_path, monkeypatch, cause):
+    names = ("first", "second")
+    stopped = threading.Event()
+    original = Path.touch
+    batch = DownloadBatch(names)
+
+    def touch(path, *, exist_ok):
+        original(path, exist_ok=exist_ok)
+        if cause == "cancel":
+            stopped.set()
+        else:
+            raise PermissionError("private path")
+
+    monkeypatch.setattr(Path, "touch", touch)
+    monkeypatch.setattr(SafeFileDownload, "_capture", lambda *_a, **_k: pytest.fail("ADB called"))
+    download = SafeFileDownload("mock", stopped.is_set, lambda _: None)
+    for name in names:
+        with pytest.raises(InterruptedError if cause == "cancel" else ValueError) as error:
+            download.download(f"/{name}", str(tmp_path / name), batch=batch)
+        assert "private path" not in str(error.value)
+    assert not list(tmp_path.iterdir())
+
+
+def test_batch_preflight_rejects_newly_created_later_target(tmp_path, monkeypatch):
+    names = ("first", "second")
+    batch = DownloadBatch(names)
+    first, second = [tmp_path / name for name in names]
+
+    def capture(self, command, path, **kwargs):
+        assert "second" not in command
+        path.write_bytes(b"" if "cat --" in command else b"FILE")
+
+    monkeypatch.setattr(SafeFileDownload, "_capture", capture)
+    download = SafeFileDownload("mock", lambda: False, lambda _: None)
+    download.download("/first", str(first), batch=batch)
+    second.write_bytes(b"external")
+    with pytest.raises(ValueError, match="变化"):
+        download.download("/second", str(second), batch=batch)
+    assert first.read_bytes() == b"" and second.read_bytes() == b"external"
+    assert set(tmp_path.iterdir()) == {first, second}
+
+
+@pytest.mark.parametrize("before", [None, b"old file"])
+def test_download_rejects_an_external_target_change_during_transfer(tmp_path, monkeypatch, before):
+    destination = tmp_path / "saved"
+    if before:
+        destination.write_bytes(before)
+
+    def capture(self, command, path, **kwargs):
+        if "cat --" not in command:
+            path.write_bytes(b"FILE")
+            return
+        path.write_bytes(b"downloaded")
+        external = tmp_path / "external"
+        external.write_bytes(b"external content")
+        os.replace(external, destination)
+
+    monkeypatch.setattr(SafeFileDownload, "_capture", capture)
+    with pytest.raises((ValueError, OSError)):
+        SafeFileDownload("mock", lambda: False, lambda _: None).download("/file", str(destination))
+    assert destination.read_bytes() == b"external content"
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+def test_download_detects_same_size_replacement_with_original_time(tmp_path, monkeypatch):
+    destination = tmp_path / "saved.bin"
+    destination.write_bytes(b"old data")
+    original = destination.stat()
+
+    def capture(self, command, path, **kwargs):
+        if "cat --" not in command:
+            path.write_bytes(b"FILE")
+            return
+        path.write_bytes(b"downloaded")
+        external = tmp_path / "external"
+        external.write_bytes(b"new data")
+        os.utime(external, ns=(original.st_atime_ns, original.st_mtime_ns))
+        os.replace(external, destination)
+
+    monkeypatch.setattr(SafeFileDownload, "_capture", capture)
+    with pytest.raises(ValueError, match="变化"):
+        SafeFileDownload("mock", lambda: False, lambda _: None).download("/file", str(destination))
+    assert destination.read_bytes() == b"new data"
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+def test_two_downloads_cannot_both_replace_the_same_original(tmp_path, monkeypatch):
+    """两个设备页面独立调度，提交同一已有文件时仅允许一个成功，不阻塞其他目录。"""
+    destination = tmp_path / "saved.bin"
+    destination.write_bytes(b"previous")
+    other = tmp_path / "other" / "saved.bin"
+    other.parent.mkdir()
+    other.write_bytes(b"previous")
+    original_replace = os.replace
+    publishing, release = threading.Event(), threading.Event()
+
+    def capture(self, command, path, **kwargs):
+        path.write_bytes(self.device.encode() if "cat --" in command else b"FILE")
+
+    def delayed_replace(source, target):
+        if Path(source).read_bytes() == b"first":
+            publishing.set()
+            assert release.wait(5)
+        original_replace(source, target)
+
+    def download(device, target):
+        SafeFileDownload(device, lambda: False, lambda _: None).download("/file", str(target))
+
+    monkeypatch.setattr(SafeFileDownload, "_capture", capture)
+    monkeypatch.setattr(os, "replace", delayed_replace)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        first = pool.submit(download, "first", destination)
+        try:
+            assert publishing.wait(2)
+            second = pool.submit(download, "second", destination)
+            pool.submit(download, "third", other).result(timeout=2)
+            with pytest.raises(ValueError, match="占用|变化"):
+                second.result(timeout=2)
+        finally:
+            release.set()
+        first.result(timeout=2)
+    assert destination.read_bytes() == b"first"
+    assert other.read_bytes() == b"third"
+    assert not list(tmp_path.rglob(".adblab-pull-*"))
+
+
+def test_failed_download_publication_releases_original_for_retry(tmp_path, monkeypatch):
+    destination = tmp_path / "saved.bin"
+    destination.write_bytes(b"previous")
+
+    def capture(self, command, path, **kwargs):
+        path.write_bytes(b"retried" if "cat --" in command else b"FILE")
+
+    def fail(*_args):
+        raise PermissionError("destination busy")
+
+    monkeypatch.setattr(SafeFileDownload, "_capture", capture)
+    attempt = SafeFileDownload("mock", lambda: False, lambda _: None)
+    with monkeypatch.context() as blocked:
+        blocked.setattr(os, "replace", fail)
+        with pytest.raises(PermissionError):
+            attempt.download("/file", str(destination))
+    assert destination.read_bytes() == b"previous"
+    attempt.download("/file", str(destination))
+    assert destination.read_bytes() == b"retried"
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+@pytest.mark.parametrize("names", [("Name.txt", "name.txt"), ("é.txt", "e\u0301.txt")])
+def test_directory_download_honors_destination_volume_aliases(tmp_path, monkeypatch, names):
+    destination = tmp_path / "download"
+    destination.mkdir()
+    first = destination / names[0]
+    second = destination / names[1]
+    first.write_bytes(b"old")
+    aliases = second.exists()
+    progress = []
+
+    def capture(self, command, path, **kwargs):
+        if command.startswith("find "):
+            payload = b"".join(f"/device/{name}\0".encode() for name in names)
+        elif "cat --" in command:
+            payload = next(name for name in names if name in command).encode()
+        else:
+            payload = b"FILE" if ".txt" in command else b"/device\n"
+        path.write_bytes(payload)
+
+    monkeypatch.setattr(SafeFileDownload, "_capture", capture)
+    transfer = SafeFileDownload("mock", lambda: False, progress.append)
+    if aliases:
+        with pytest.raises(ValueError, match="重名"):
+            transfer.download("/device", str(destination))
+        assert not progress and first.read_bytes() == b"old"
+        assert list(destination.iterdir()) == [first]
+    else:
+        transfer.download("/device", str(destination))
+        assert len(progress) == 2
+        assert [first.read_bytes(), second.read_bytes()] == [name.encode() for name in names]
+        assert len(list(destination.iterdir())) == 2
 
 
 def test_download_preserves_binary_bytes_when_legacy_shell_expands_linefeeds(tmp_path, monkeypatch):
@@ -262,9 +478,7 @@ def test_gui_download_entries_never_submit_untrusted_default_paths(
     from gui.dialogs.file_explorer_ops import FileExplorerOps
 
     root = str(tmp_path)
-    names = ["A.txt", "a.txt"] if operation == "batch-collision" else ["normal.txt", "../outside"]
-    if operation == "batch-collision":
-        monkeypatch.setattr("gui.dialogs.file_explorer_ops.os", SimpleNamespace(path=ntpath))
+    names = ["a.txt", "a.txt"] if operation == "batch-collision" else ["normal.txt", "../outside"]
     frame = SimpleNamespace(
         _closing=False, _can_operate=lambda: True, device_ip="synthetic-device",
         current_path="/device", _dpath=lambda *parts: "/".join(parts),

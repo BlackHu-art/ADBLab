@@ -832,6 +832,46 @@ def test_transient_settings_io_error_is_not_renamed_as_corrupt(
     assert isolated_settings.read_text(encoding="utf-8") == original
 
 
+@pytest.mark.parametrize("with_legacy", [False, True])
+def test_inaccessible_settings_metadata_never_selects_legacy_or_writes_defaults(
+    isolated_settings, monkeypatch, with_legacy,
+):
+    """属性读取失败后，延迟、即时和退出保存都不能用旧配置覆盖主文件。"""
+    isolated_settings.parent.mkdir(parents=True)
+    original = b'{"theme":"Dark","language":"en_US","schema_version":3}'
+    isolated_settings.write_bytes(original)
+    if with_legacy:
+        legacy = Path(settings_manager.LEGACY_SETTINGS_FILE)
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text('{"theme":"Light","language":"zh_HK"}', encoding="utf-8")
+    real_stat = settings_manager.os.stat
+
+    def unavailable(path, *args, **kwargs):
+        if str(path) == str(isolated_settings):
+            raise PermissionError("temporarily locked")
+        return real_stat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(settings_manager.os, "stat", unavailable)
+        settings = settings_manager.AppSettings.instance(defer_migration_save=True)
+    assert settings.get("theme") == settings_manager.DEFAULTS["theme"]
+    settings.set("log_font_size", 13)
+    settings._save_timer.join(3)
+    assert not settings._save_timer.is_alive()
+    assert isolated_settings.read_bytes() == original
+    assert not settings._save_atomic()
+    assert not settings.close()
+    assert isolated_settings.read_bytes() == original
+    assert not list(isolated_settings.parent.glob("*.corrupt-*"))
+
+    settings_manager.AppSettings._instance = None
+    recovered = settings_manager.AppSettings.instance()
+    recovered.set("log_font_size", 13)
+    assert recovered.close()
+    stored = json.loads(isolated_settings.read_bytes())
+    assert (stored["theme"], stored["language"], stored["log_font_size"]) == ("Dark", "en_US", 13)
+
+
 def test_unreadable_legacy_settings_still_creates_main_file(
     isolated_settings, monkeypatch,
 ):

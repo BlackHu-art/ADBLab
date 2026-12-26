@@ -20,8 +20,9 @@ from services.apps.install_batch import (
     InstallUnit,
 )
 from services.devices.device_batch import DeviceBatchStart, DeviceBatchUseCase
+from services.tasks.action_results import bind_action_operation
 from services.tasks.envelope import OperationMetadata
-from services.tasks.operations import OperationState, OperationTransitionError
+from services.tasks.operations import OperationState, OperationTransitionError, OperationUnitGate
 
 
 class _InstallOperationOwner:
@@ -54,12 +55,15 @@ def _record_device_batch_result(
     if start is None:
         return None if batch_id is not None else ""
     if batch_id is not None or operation in identities:
-        if batch_id != start.operation_id:
+        if (batch_id != start.operation_id
+                or (result or {}).get("_device_batch_generation") is not start.generation):
             return None
         unit = next((item for item in start.units if item.unit_id == unit_id), None)
         if unit is None or unit.device != device_ip:
             return None
-        snapshot = controller.operation_manager.get(start.operation_id)
+        snapshot = controller.operation_manager.get(
+            start.operation_id, expected_kind=operation, expected_generation=start.generation,
+        )
         if snapshot is None or snapshot.is_terminal or any(
             item.unit_id == unit_id for item in snapshot.unit_results
         ):
@@ -67,7 +71,14 @@ def _record_device_batch_result(
     else:
         unit = _unit_for_device(start, device_ip)
     if unit is not None:
-        outcome = controller.device_batches.record_unit_result(unit.unit_id, device_ip, success)
+        cancelled = bool(result and result.get("cancelled"))
+        outcome = controller.device_batches.record_unit_result(
+            unit.unit_id, device_ip, success,
+            message=str((result or {}).get("error", "")),
+            cancelled=cancelled,
+            result_unknown=bool(result and result.get("result_unknown")),
+            expected_generation=start.generation,
+        )
         if outcome is not None:
             with controller._pending_lock:
                 if controller._batch_starts.get(operation) == start:
@@ -75,7 +86,11 @@ def _record_device_batch_result(
                     identities.pop(operation, None)
             controller._emit_operation(
                 operation, outcome.success, outcome.message, record_action=False,
+                cancelled=not outcome.success and not outcome.failed_count,
             )
+        if cancelled:
+            # 交给原 ActionJob 保留取消原因，避免各业务 handler 再生成一条操作失败。
+            return None
     return controller.device_batches.progress(start.operation_id)
 
 
@@ -107,10 +122,7 @@ class ADBAppInstallMixin(_ADBControllerBase):
         if not self._require_devices(devices, "install"):
             return None
         apk_path = self.apk_picker.select_one()
-        if not self._accepts_apk_selection():
-            return None
-        if not apk_path:
-            self._emit_operation("install", False, "APK selection canceled")
+        if not apk_path or not self._accepts_apk_selection():
             return None
         apk_name = os.path.basename(apk_path)
         return self._start_install_batch(
@@ -122,10 +134,7 @@ class ADBAppInstallMixin(_ADBControllerBase):
         if not self._require_devices(devices, "batch_install"):
             return None
         apk_paths = self.apk_picker.select_many()
-        if not self._accepts_apk_selection():
-            return None
-        if not apk_paths:
-            self._emit_operation("batch_install", False, "APK selection canceled")
+        if not apk_paths or not self._accepts_apk_selection():
             return None
         requests = tuple(
             InstallRequest(device, apk_path, os.path.basename(apk_path))
@@ -226,6 +235,10 @@ class ADBAppInstallMixin(_ADBControllerBase):
             raise RuntimeError("Install operation is no longer active")
         request = unit.request
         legacy_operation = "install" if operation.kind == "install" else "batch_install"
+        gate = OperationUnitGate(
+            self.operation_manager, operation_id, operation.kind, unit.unit_id,
+            operation.generation_token,
+        )
         self.log_service.log(
             "INFO",
             f"Starting install task {unit.index}/{len(operation.unit_ids)}",
@@ -236,6 +249,12 @@ class ADBAppInstallMixin(_ADBControllerBase):
             request.apk_name,
             unit.index,
             legacy_operation,
+            _unit_gate=gate,
+            cancelled=gate.cancelled,
+            _result_context={
+                "device_ip": request.device_id, "apk_path": request.apk_path,
+                "apk_name": request.apk_name,
+            },
             _operation_id=operation_id,
             _operation_kind=operation.kind,
             _operation_task_id=unit.unit_id,
@@ -434,6 +453,8 @@ class ADBAppInstallMixin(_ADBControllerBase):
                 succeeded=succeeded,
                 message=message,
                 owner_token=ownership,
+                cancelled=bool(result.get("cancelled")),
+                result_unknown=bool(result.get("result_unknown")),
             )
             return terminal
         finally:
@@ -624,6 +645,7 @@ class ADBAppInstallMixin(_ADBControllerBase):
                     message,
                     # 逐项结果已有独立归属，批次统计不应变成最后一台的错误或重复正文。
                     record_action=False,
+                    cancelled=bool(cancelled and not failed),
                 ),
             ),
             (
@@ -651,6 +673,12 @@ class ADBAppInstallMixin(_ADBControllerBase):
             return True
         return False
 
+    def _register_device_batch(self, start: DeviceBatchStart) -> None:
+        """首条进度反馈前登记取消入口，使任务卡始终对应同一批次。"""
+        with self._pending_lock:
+            self._batch_starts[start.kind] = start
+        bind_action_operation(start.operation_id)
+
     def _submit_device_batch_unit(
         self, operation: str, method_name: str, idx: int, device_ip: str, *args,
     ) -> None:
@@ -666,13 +694,18 @@ class ADBAppInstallMixin(_ADBControllerBase):
         context = {
             "_device_batch_id": start.operation_id,
             "_device_batch_unit_id": unit.unit_id,
+            "_device_batch_generation": start.generation,
             "device_ip": device_ip,
             "index": idx,
         }
         if args:
             context["package_name"] = args[0]
+        gate = self.device_batches.execution_gate(start, unit)
         try:
-            getattr(self.app_model, method_name)(device_ip, *args, idx, _result_context=context)
+            getattr(self.app_model, method_name)(
+                device_ip, *args, idx, _result_context=context, _unit_gate=gate,
+                cancelled=gate.cancelled,
+            )
         except Exception as exc:
             # 装饰器可能已经同步回发失败；单元身份校验会丢弃第二次结算。
             self._handle_async_response(method_name, {
@@ -688,8 +721,7 @@ class ADBAppInstallMixin(_ADBControllerBase):
         if self._reject_concurrent_batch("uninstall"):
             return
         start = self.device_batches.start("uninstall", devices, label="Uninstall App")
-        with self._pending_lock:
-            self._batch_starts["uninstall"] = start
+        self._register_device_batch(start)
         for idx, device_ip in enumerate(devices, 1):
             self._execute_uninstall_task(idx, device_ip, package_name)
 
@@ -729,8 +761,7 @@ class ADBAppInstallMixin(_ADBControllerBase):
         if self._reject_concurrent_batch("clear_data"):
             return
         start = self.device_batches.start("clear_data", devices, label="Clear App Data")
-        with self._pending_lock:
-            self._batch_starts["clear_data"] = start
+        self._register_device_batch(start)
         for idx, device_ip in enumerate(devices, 1):
             self._emit_operation(
                 "clear_data",
@@ -770,8 +801,7 @@ class ADBAppInstallMixin(_ADBControllerBase):
         if self._reject_concurrent_batch("restart_app"):
             return
         start = self.device_batches.start("restart_app", devices, label="Restart App")
-        with self._pending_lock:
-            self._batch_starts["restart_app"] = start
+        self._register_device_batch(start)
         for idx, device_ip in enumerate(devices, 1):
             self._emit_operation(
                 "restart_app",
@@ -812,8 +842,7 @@ class ADBAppInstallMixin(_ADBControllerBase):
         if self._reject_concurrent_batch("current_activity"):
             return
         start = self.device_batches.start("current_activity", devices, label="Activity Info")
-        with self._pending_lock:
-            self._batch_starts["current_activity"] = start
+        self._register_device_batch(start)
         for idx, device_ip in enumerate(devices, 1):
             self._emit_operation(
                 "current_activity",

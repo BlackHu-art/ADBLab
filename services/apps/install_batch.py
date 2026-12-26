@@ -52,6 +52,14 @@ class InstallBatchOutcome:
         }
         return tuple(unit for unit in self.units if unit.unit_id in failed)
 
+    @property
+    def retryable_units(self) -> tuple[InstallUnit, ...]:
+        """只允许重试已确认失败的安装，超时或已请求取消的批次必须先核实设备。"""
+        if self.snapshot.cancel_requested:
+            return ()
+        unknown = {item.unit_id for item in self.snapshot.unit_results if item.result_unknown}
+        return tuple(unit for unit in self.failed_units if unit.unit_id not in unknown)
+
 
 @dataclass(frozen=True)
 class InstallBatchStart:
@@ -267,6 +275,8 @@ class InstallBatchUseCase:
         succeeded: bool,
         message: str,
         owner_token: object | None = None,
+        cancelled: bool = False,
+        result_unknown: bool = False,
     ) -> InstallBatchOutcome | None:
         with self._lock:
             units = self._owned_units_locked(operation_id, owner_token)
@@ -287,9 +297,11 @@ class InstallBatchUseCase:
                 return None
 
             state = OperationState.SUCCEEDED if succeeded else OperationState.FAILED
+            if cancelled:
+                state = OperationState.CANCELLED
             snapshot = self._manager.record_unit_result(
                 operation_id,
-                OperationUnitResult(unit_id, state, message),
+                OperationUnitResult(unit_id, state, message, result_unknown=result_unknown),
                 expected_kind=expected_kind,
                 expected_generation=expected_generation,
             )
@@ -451,8 +463,8 @@ class InstallBatchUseCase:
     ) -> tuple[bool, InstallBatchOutcome | None]:
         """请求取消指定安装批次；owner_token 不匹配时返回 (False, None)。
 
-        仍有单元处于提交交接中时返回 (True, None)，终态延迟到交接完成；否则返回
-        (True, outcome)。取消完成后晚到的单元结果不能再改写终态。
+        提交交接中或已执行未返回时只登记取消，返回 (True, None)。未启动项立即取消，
+        已执行项须等结果交付，取消完成后晚到的单元结果不能再改写终态。
         """
         with self._lock:
             units = self._owned_units_locked(operation_id, owner_token)
@@ -496,7 +508,7 @@ class InstallBatchUseCase:
         operation_id: str | None = None,
         owner_token: object | None = None,
     ) -> InstallBatchStart | None:
-        requests = tuple(unit.request for unit in outcome.failed_units)
+        requests = tuple(unit.request for unit in outcome.retryable_units)
         if not requests:
             return None
         return self.start(
@@ -578,29 +590,16 @@ class InstallBatchUseCase:
         if not snapshot.cancel_requested:
             return None
 
-        completed = {result.unit_id for result in snapshot.unit_results}
-        for unit in units:
-            if unit.unit_id not in completed:
-                snapshot = self._manager.record_unit_result(
-                    operation_id,
-                    OperationUnitResult(
-                        unit.unit_id,
-                        OperationState.CANCELLED,
-                        "Install batch cancelled",
-                    ),
-                    expected_kind=expected_kind,
-                    expected_generation=expected_generation,
-                )
-                if snapshot is None:
-                    self._drop_manager_inactive_locked(operation_id, owner_token)
-                    return None
-        terminal = self._manager.finish_from_unit_results(
+        terminal = self._manager.cancel_pending_units(
             operation_id,
+            unit_message="Install batch cancelled",
             expected_kind=expected_kind,
             expected_generation=expected_generation,
         )
         if terminal is None:
             self._drop_manager_inactive_locked(operation_id, owner_token)
+            return None
+        if not terminal.is_terminal:
             return None
         return self._terminal_outcome_locked(
             operation_id,

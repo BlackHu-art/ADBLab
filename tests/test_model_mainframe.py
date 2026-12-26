@@ -1,15 +1,18 @@
 # ADR-0003 Phase 2：拆分自 tests/test_model_execution.py。
 
+import gc
 import os
 import subprocess
+import threading
 import warnings
+import weakref
 from types import MethodType, SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QPushButton, QWidget
 from qfluentwidgets import SmoothScrollArea
@@ -18,7 +21,9 @@ from core.exec import CREATE_NEW_CONSOLE
 from gui.close_controller import CloseController
 from gui.main_frame import MainFrame, _ScanThread
 from gui.pages.workspace_features import WorkspaceRoute
+from gui.workers.device_discovery import _ScanDiscoveryState, _ScannedDevices
 from services.devices.device_context import DeviceContextSnapshot
+from tests.ui_geometry_helpers import wait_until
 
 
 def test_main_frame_open_cmd_launches_terminal_via_process_runner():
@@ -327,6 +332,7 @@ def test_main_frame_shutdown_disconnects_scan_callbacks_without_warning(qt_appli
     frame = SimpleNamespace(
         findChildren=lambda _kind: [],
         _scan_thread=None,
+        _on_scan_thread_finished=Mock(),
         _closing=False,
         _initial_refresh_timer=QTimer(),
         _scan_refresh_timer=QTimer(),
@@ -548,7 +554,7 @@ def test_main_frame_start_device_discovery_skips_after_close():
     frame.adb_controller.refresh_devices.assert_not_called()
 
 
-def test_main_frame_stop_scan_thread_uses_short_ui_wait():
+def test_main_frame_stop_scan_thread_keeps_owner_without_blocking_ui():
     frame = SimpleNamespace()
     frame._initial_refresh_timer = Mock()
     frame._initial_refresh_timer.isActive.return_value = True
@@ -556,7 +562,9 @@ def test_main_frame_stop_scan_thread_uses_short_ui_wait():
     frame._scan_refresh_timer.isActive.return_value = True
     frame._scan_thread = Mock()
     frame._scan_thread.isRunning.return_value = True
-    frame._scan_thread.wait.return_value = True
+    frame._scan_thread.wait.return_value = False
+    frame._pending_scanned_devices = ["old"]
+    frame._pending_scan_token = (1, 0)
     scan_thread = frame._scan_thread
 
     MainFrame._stop_scan_thread(frame)
@@ -564,7 +572,143 @@ def test_main_frame_stop_scan_thread_uses_short_ui_wait():
     frame._initial_refresh_timer.stop.assert_called_once()
     frame._scan_refresh_timer.stop.assert_called_once()
     scan_thread.stop.assert_called_once()
-    scan_thread.wait.assert_called_once_with(150)
+    assert frame._pending_scanned_devices is frame._pending_scan_token is None
+    assert frame._scan_thread is scan_thread
+    MainFrame._stop_scan_thread(frame)
+    scan_thread.stop.assert_called_once()
+    assert all(probe == call(0) for probe in scan_thread.wait.call_args_list)
+
+
+def test_scan_toggle_rejects_old_queued_results_and_runs_next_scan(qt_application, monkeypatch):
+    """旧批信号已发出但尚未进入主循环，重开时控制器的手动刷新代次不变。"""
+    queued = threading.Event()
+    release = threading.Event()
+    shutdown = threading.Event()
+    scans = []
+    states = []
+
+    class Scan(_ScanThread):
+        def run(self):
+            if self is scans[0]:
+                self.discovery_state_changed.emit(_ScanDiscoveryState("unavailable", (0, 0)))
+                self.devices_changed.emit(_ScannedDevices(["old"], (0, 0)))
+                queued.set()
+                release.wait(5)
+            else:
+                self.devices_changed.emit(_ScannedDevices(["new"], (0, 0)))
+                shutdown.wait(5)
+
+        def start(self):
+            scans.append(self)
+            super().start()
+
+    class Owner(QObject):
+        DEVICE_SCAN_DEBOUNCE_MS = 0
+        set_continuous_scan = MainFrame.set_continuous_scan
+        _start_scan_thread = MainFrame._start_scan_thread
+        _stop_scan_thread = MainFrame._stop_scan_thread
+        _on_scan_thread_finished = MainFrame._on_scan_thread_finished
+        _on_scan_discovery_state = MainFrame._on_scan_discovery_state
+        _schedule_scan_refresh = MainFrame._schedule_scan_refresh
+        _publish_scanned_devices = MainFrame._publish_scanned_devices
+
+    frame = Owner()
+    frame._closing = False
+    frame._scan_thread = None
+    frame._scan_refresh_timer = QTimer(frame)
+    frame._scan_refresh_timer.setSingleShot(True)
+    frame._scan_refresh_timer.timeout.connect(frame._publish_scanned_devices)
+    frame.adb_controller = Mock()
+    frame.adb_controller.device_discovery_token.return_value = (0, 0)
+    frame.left_panel = SimpleNamespace(
+        set_device_discovery_state=states.append,
+        device_context_snapshot=lambda: DeviceContextSnapshot((), (), "scanning"),
+    )
+    monkeypatch.setattr("gui.main_frame._ScanThread", Scan)
+    monkeypatch.setattr(
+        "core.settings_manager.AppSettings.instance", lambda: {"device_scan_interval_ms": 3000},
+    )
+    try:
+        frame.set_continuous_scan(True)
+        assert queued.wait(2)
+        frame.set_continuous_scan(False)
+        frame.set_continuous_scan(True)
+        qt_application.processEvents()
+        assert len(scans) == 1
+        assert states == ["scanning", "empty"]
+        assert not frame._scan_refresh_timer.isActive()
+        frame.adb_controller.publish_detected_devices.assert_not_called()
+
+        release.set()
+        wait_until(qt_application, lambda: frame.adb_controller.publish_detected_devices.called)
+        assert len(scans) == 2
+        scans[0].discovery_state_changed.emit(_ScanDiscoveryState("unavailable", (0, 0)))
+        scans[0].devices_changed.emit(_ScannedDevices(["old"], (0, 0)))
+        frame._on_scan_thread_finished(scans[0])
+        assert frame._scan_thread is scans[1]
+        assert not frame._scan_refresh_timer.isActive()
+        assert states == ["scanning", "empty", "scanning"]
+        frame.adb_controller.publish_detected_devices.assert_called_once_with(
+            ["new"], discovery_token=(0, 0),
+        )
+        old = weakref.ref(scans.pop(0))
+        gc.collect()
+        assert old() is None
+        scans[0].discovery_state_changed.emit(_ScanDiscoveryState("unavailable", (0, 0)))
+        assert states[-1] == "unavailable"
+    finally:
+        frame._closing = True
+        release.set()
+        shutdown.set()
+        for scan in scans:
+            scan.stop()
+            assert scan.wait(2000)
+        frame.deleteLater()
+
+
+def test_scan_thread_waits_for_native_exit_before_restart():
+    thread = Mock()
+    thread.isRunning.return_value = False
+    thread.wait.side_effect = [False, True]
+    frame = SimpleNamespace(
+        _scan_thread=thread,
+        _scan_stop_requested=thread,
+        _continuous_scan_enabled=True,
+        _closing=False,
+        _start_scan_thread=Mock(),
+    )
+    frame._on_scan_thread_finished = MethodType(MainFrame._on_scan_thread_finished, frame)
+    with patch("gui.main_frame.QTimer.singleShot") as later:
+        frame._on_scan_thread_finished(thread)
+        assert frame._scan_thread is thread
+        frame._start_scan_thread.assert_not_called()
+        later.assert_called_once()
+        later.call_args.args[-1]()
+    assert thread.wait.call_args_list == [call(0), call(0)]
+    assert frame._scan_thread is None
+    assert frame._scan_stop_requested is None
+    frame._start_scan_thread.assert_called_once()
+
+
+def test_scan_thread_start_failure_allows_retry(monkeypatch):
+    first = Mock()
+    first.start.side_effect = RuntimeError("start failed")
+    first.isRunning.return_value = False
+    second = Mock()
+    frame = SimpleNamespace(
+        _closing=False, _scan_thread=None, _schedule_scan_refresh=Mock(),
+        left_panel=Mock(), adb_controller=Mock(), _on_scan_discovery_state=Mock(),
+        _on_scan_thread_finished=Mock(),
+    )
+    monkeypatch.setattr("gui.main_frame._ScanThread", Mock(side_effect=[first, second]))
+    monkeypatch.setattr("core.settings_manager.AppSettings.instance", lambda: {})
+    with pytest.raises(RuntimeError, match="start failed"):
+        MainFrame._start_scan_thread(frame)
+    assert frame._scan_thread is None
+    frame.left_panel.set_device_discovery_state.assert_called_with("unavailable")
+    MainFrame._start_scan_thread(frame)
+    assert frame._scan_thread is second
+    second.start.assert_called_once()
 
 
 def test_main_frame_stop_scan_thread_uses_blocking_wait_on_close():
@@ -753,9 +897,10 @@ def test_main_frame_syncs_device_context_to_every_task_page():
     )
     frame._device_hub.set_device_context.assert_called_once_with(*expected)
     frame._device_hub.set_device_metadata.assert_called_once_with([
-        {"ip": "device-1", "Brand": "Demo", "Model": "Current model", "name": labels["device-1"]},
-        {"ip": "device-2", "name": labels["device-2"]},
+        {"ip": "device-1", "Brand": "Demo", "Model": "Current model"},
+        {"ip": "device-2"},
     ])
+    frame._device_hub.set_device_labels.assert_called_once_with(labels)
     frame.adb_controller.action_results.set_target_labels.assert_called_once_with(labels)
     frame.left_panel.app_panel.set_device_labels.assert_called_once_with(labels)
     frame._sync_global_session_controls.assert_called_once_with()

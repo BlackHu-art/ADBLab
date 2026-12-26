@@ -131,16 +131,10 @@ def test_missing_devices_never_opens_install_picker(controller, entry):
 def test_cancel_preserves_each_entry_result(controller, entry):
     assert run_entry(controller, entry) is None
     result = controller.action_results.recent()[0]
-    if entry == "parse_apk_info":
-        assert result.state == "cancelled"
-        controller.signals.operation_completed.emit.assert_not_called()
-    else:
-        assert result.state == "failed"
-        assert "APK selection canceled" in result.message
-        controller.signals.operation_completed.emit.assert_called_once_with(
-            "install" if entry == "install_apk" else "batch_install",
-            False, "APK selection canceled",
-        )
+    assert result.state == "cancelled"
+    assert result.message == ""
+    assert result.items == ()
+    controller.signals.operation_completed.emit.assert_not_called()
     controller._start_install_batch.assert_not_called()
     controller.app_model.parse_apk_info_async.assert_not_called()
     assert capture_action_job("probe") is None

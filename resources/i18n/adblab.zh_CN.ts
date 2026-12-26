@@ -8974,5 +8974,137 @@ Android 设备管理、应用操作与诊断工作台</translation>
             <source>日志行数</source>
             <translation>日志行数</translation>
         </message>
+        <message>
+            <source>设备命令超时，结果待确认。请先检查设备状态，再决定是否重试。</source>
+            <translation>设备命令超时，结果待确认。请先检查设备状态，再决定是否重试。</translation>
+        </message>
+        <message>
+            <source>应用已停止，已取消重新启动。请在设备上手动打开应用。</source>
+            <translation>应用已停止，已取消重新启动。请在设备上手动打开应用。</translation>
+        </message>
+        <message>
+            <source>文件为空或类型异常，请重新获取。</source>
+            <translation>文件为空或类型异常，请重新获取。</translation>
+        </message>
+        <message>
+            <source>下载文件大小与传输结果不符，请重新获取。</source>
+            <translation>下载文件大小与传输结果不符，请重新获取。</translation>
+        </message>
+        <message>
+            <source>无法确认设备文件路径，请重新获取。</source>
+            <translation>无法确认设备文件路径，请重新获取。</translation>
+        </message>
+        <message>
+            <source>无法确认设备文件大小，请检查连接和读取权限后重试。</source>
+            <translation>无法确认设备文件大小，请检查连接和读取权限后重试。</translation>
+        </message>
+        <message>
+            <source>下载文件大小与设备源文件不符，请重新获取。</source>
+            <translation>下载文件大小与设备源文件不符，请重新获取。</translation>
+        </message>
+        <message>
+            <source>保存目标已被占用，请重试或选择其他名称。</source>
+            <translation>保存目标已被占用，请重试或选择其他名称。</translation>
+        </message>
+        <message>
+            <source>无法安全写入新文件，请选择其他保存目录。</source>
+            <translation>无法安全写入新文件，请选择其他保存目录。</translation>
+        </message>
+        <message>
+            <source>无法检查本地文件，请检查保存目录后重试。</source>
+            <translation>无法检查本地文件，请检查保存目录后重试。</translation>
+        </message>
+        <message>
+            <source>下载的安装包名称与设备不符，请重新获取。</source>
+            <translation>下载的安装包名称与设备不符，请重新获取。</translation>
+        </message>
+        <message>
+            <source>解压后的 APK 数量或大小与备份不符。</source>
+            <translation>解压后的 APK 数量或大小与备份不符。</translation>
+        </message>
+        <message>
+            <source>备份中的 APK 名称、数量或大小与下载结果不符。</source>
+            <translation>备份中的 APK 名称、数量或大小与下载结果不符。</translation>
+        </message>
+        <message>
+            <source>下载目标不是普通文件或目录，请选择其他位置。</source>
+            <translation>下载目标不是普通文件或目录，请选择其他位置。</translation>
+        </message>
+        <message>
+            <source>下载目标已变化，请确认后重新下载。</source>
+            <translation>下载目标已变化，请确认后重新下载。</translation>
+        </message>
+        <message>
+            <source>下载文件重名，请分别另存为。</source>
+            <translation>下载文件重名，请分别另存为。</translation>
+        </message>
+        <message>
+            <source>无法检查下载文件名，请选择其他保存目录。</source>
+            <translation>无法检查下载文件名，请选择其他保存目录。</translation>
+        </message>
+        <message>
+            <source>下载目标与已选目录不符，请重新选择。</source>
+            <translation>下载目标与已选目录不符，请重新选择。</translation>
+        </message>
+        <message>
+            <source>下载目标正被其他任务占用，请确认后重试。</source>
+            <translation>下载目标正被其他任务占用，请确认后重试。</translation>
+        </message>
+        <message>
+            <source>下载目录检查失败。</source>
+            <translation>下载目录检查失败。</translation>
+        </message>
+        <message>
+            <source>目标目录无法区分所选重名文件，请分别另存为。</source>
+            <translation>目标目录无法区分所选重名文件，请分别另存为。</translation>
+        </message>
+        <message>
+            <source>Backup failed for {package}: {reason}</source>
+            <translation>无法备份 {package}。{reason}</translation>
+        </message>
+        <message>
+            <source>Restore failed ({index}/{total}) for {name}: {reason}</source>
+            <translation>无法恢复 {name}（{index}/{total}）。{reason}</translation>
+        </message>
+        <message>
+            <source>设备命令结果待确认。请先检查设备状态，再决定是否重试。</source>
+            <translation>设备命令结果待确认。请先检查设备状态，再决定是否重试。</translation>
+        </message>
+        <message>
+            <source>原生工具清理失败，尚未确认客户端退出。</source>
+            <translation>原生工具清理失败，尚未确认客户端退出。</translation>
+        </message>
+        <message>
+            <source>原生工具清理超时，尚未确认客户端退出。</source>
+            <translation>原生工具清理超时，尚未确认客户端退出。</translation>
+        </message>
+        <message>
+            <source>原生工具未返回完整结果。</source>
+            <translation>原生工具未返回完整结果。</translation>
+        </message>
+        <message>
+            <source>备份文件名与其他应用冲突，请选择其他目录。</source>
+            <translation>备份文件名与其他应用冲突，请选择其他目录。</translation>
+        </message>
+        <message>
+            <source>备份目标已被占用或更改，请确认后重试。</source>
+            <translation>备份目标已被占用或更改，请确认后重试。</translation>
+        </message>
+        <message>
+            <source>展开或收起各设备的镜像失败原因</source>
+            <translation>展开或收起各设备的镜像失败原因</translation>
+        </message>
+        <message>
+            <source>在后台下载并校验新版安装包</source>
+            <translation>在后台下载并校验新版安装包</translation>
+        </message>
+        <message>
+            <source>停止本次下载，稍后可重新下载</source>
+            <translation>停止本次下载，稍后可重新下载</translation>
+        </message>
+        <message>
+            <source>确认后停止任务、保存数据并打开安装向导</source>
+            <translation>确认后停止任务、保存数据并打开安装向导</translation>
+        </message>
     </context>
 </TS>

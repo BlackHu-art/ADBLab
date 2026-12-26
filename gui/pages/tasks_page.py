@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from collections import Counter, deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import cast
@@ -633,126 +633,150 @@ class TaskCenterPage(QWidget):
         }
         # Operation 可先移入终态缓存；底层 worker 的结果回调到达前仍保留取消意图。
         self._cancel_pending.intersection_update(set(operations) | pending_ids)
-        entries = []
-        linked = set()
-        for result in reversed(results):
-            operation_ids = tuple(oid for oid in result.operation_ids if oid in operations)
-            linked.update(operation_ids)
-            snapshots = [operations[oid] for oid in operation_ids]
-            cancelling = (
-                any(
-                    op.cancel_requested or op.operation_id in self._cancel_pending
-                    for op in snapshots
-                )
-                or result.state == "running"
-                and any(oid in self._cancel_pending for oid in result.operation_ids)
+        entries = [self._action_entry(result, operations) for result in reversed(results)]
+        linked = {oid for entry in entries for oid in entry.operation_ids}
+        entries.extend(self._operation_entry(op) for op in active if op.operation_id not in linked)
+        entries.extend(self._session_entry(session) for session in self._session_snapshots)
+        entries.extend(self._archive_entries())
+        now = time.time()
+        today = datetime.fromtimestamp(now).date()
+        entries = self._order_entries([self._dated(item, now, today) for item in entries])
+        self._commit_entries(entries, results)
+        self._order_cards()
+        self._render()
+        if self.selected_key:
+            if self.selected_key not in self._entries:
+                self.close_detail()
+            else:
+                self._show_detail(self.selected_key)
+                if self.external_details:
+                    self.detail_changed.emit(self.selected_key)
+        # 同线程订阅者会立即查询页面；排序、行数据和失效选择必须先完成本代提交。
+        self._publish_navigation()
+
+    def _action_entry(
+        self, result: ActionResult, operations: dict[str, OperationSnapshot],
+    ) -> _Entry:
+        """合并请求和同批次执行快照，只有真正可停止的任务提供取消入口。"""
+        # 只有在途请求能认领活动批次。历史记录不能取消后来同编号的任务。
+        operation_ids = (
+            tuple(oid for oid in result.operation_ids if oid in operations)
+            if result.state == "running" else ()
+        )
+        snapshots = [operations[oid] for oid in operation_ids]
+        cancelling = (
+            any(
+                op.cancel_requested or op.operation_id in self._cancel_pending
+                for op in snapshots
             )
-            state = result.state
-            if state == "recorded":
-                states = {item.state for item in result.items}
-                state = (
-                    "failed"
-                    if "failed" in states
-                    else "warning"
-                    if "warning" in states
-                    else "recorded"
-                )
-            active_result = result.state == "running" or bool(snapshots)
-            state_text = tr("正在取消") if cancelling else tr(_STATE_LABELS.get(state, state))
-            target = " · ".join(
-                result_target_caption(result, target) for target in result.targets
-            ) or tr("本机")
-            kind, kind_label = self._kind(result.spec.key, result.spec.section)
-            context = self.source_label(result.spec.section)
-            if result.spec.key == "batch_install_apk":
-                files = dict.fromkeys(
-                    item.package_file for item in result.items if item.package_file
-                )
-                context = " · ".join(files) or context
-            elif result.spec.key == "take_screenshot":
-                files = dict.fromkeys(
-                    task_artifact_name(result, path)
-                    for item in result.items for path in item.artifacts
-                )
-                context = " · ".join(files) or context
-            row = TaskRowData(
-                f"action:{result.request_id}",
-                tr(result.spec.title),
-                kind_label,
-                target,
-                state_text,
-                _STATE_TONES.get(state, "neutral"),
-                "",
-                tr("本次"),
-                bool(operation_ids) or cancelling,
-                cancelling,
-                state in ("failed", "partial", "warning")
-                and self._read_versions.get(result.request_id) != self._version(result),
-                round(sum(op.progress for op in snapshots) / len(snapshots)) if snapshots else None,
-                timestamp=(
-                    result.finished_at if result.finished_at is not None else result.started_at
-                ),
-                context=context,
+            or result.state == "running"
+            and any(oid in self._cancel_pending for oid in result.operation_ids)
+        )
+        state = result.state
+        if state == "recorded":
+            states = {item.state for item in result.items}
+            state = (
+                "failed"
+                if "failed" in states
+                else "warning"
+                if "warning" in states
+                else "recorded"
             )
-            entries.append(
-                _Entry(
-                    row,
-                    result,
-                    state,
-                    kind,
-                    active_result,
-                    operation_ids,
-                    row.title,
-                )
+        # 已成功与用户取消并存时保留部分完成状态，不制造异常未读。
+        attention = state in ("failed", "partial", "warning")
+        if state == "partial":
+            states = {item.state for item in result.items}
+            if "cancelled" in states and states <= {"cancelled", "succeeded"}:
+                attention = False
+        state_text = tr("正在取消") if cancelling else tr(_STATE_LABELS.get(state, state))
+        target = " · ".join(
+            result_target_caption(result, target) for target in result.targets
+        ) or tr("本机")
+        kind, kind_label = self._kind(result.spec.key, result.spec.section)
+        context = self.source_label(result.spec.section)
+        if result.spec.key == "batch_install_apk":
+            files = dict.fromkeys(
+                item.package_file for item in result.items if item.package_file
             )
-        for op in active:
-            if op.operation_id in linked:
-                continue
-            state = op.state.value
-            cancelling = op.cancel_requested or op.operation_id in self._cancel_pending
-            kind, kind_label = self._kind(op.kind)
-            row = TaskRowData(
-                f"operation:{op.operation_id}",
-                _operation_label(op.kind),
-                kind_label,
-                tr("任务提交时的目标"),
-                tr("正在取消") if cancelling else tr(_STATE_LABELS[state]),
-                _STATE_TONES.get(state, "neutral"),
-                "",
-                tr("本次"),
-                True,
-                cancelling,
-                progress=round(op.progress),
+            context = " · ".join(files) or context
+        elif result.spec.key == "take_screenshot":
+            files = dict.fromkeys(
+                task_artifact_name(result, path)
+                for item in result.items for path in item.artifacts
             )
-            entries.append(_Entry(row, op, state, kind, True, (op.operation_id,), row.title))
-        for session in self._session_snapshots:
-            title = tr({"performance": "性能采集", "logcat": "实时日志",
-                        "remote": "屏幕镜像"}.get(session.kind, "持续会话"))
-            target = " · ".join(session.target_labels) or tr("任务提交时的目标")
-            row = TaskRowData(
-                f"session:{session.key}", title,
-                tr("性能") if session.kind == "performance" else tr("系统"),
-                target, tr("已停止") if session.state == "cancelled"
-                else tr(_STATE_LABELS.get(session.state, session.state)),
-                _STATE_TONES.get(session.state, "accent" if session.resource_owned else "neutral"),
-                "", tr("持续会话"),
-                cancellable=session.resource_owned
-                and (session.stop_enabled or session.state == "stopping"),
-                cancelling=session.resource_owned and session.state == "stopping"
-                and not session.stop_enabled,
-                unread=session.state in ("failed", "partial", "warning")
-                and self._session_read_versions.get(session.key) != self._session_version(session),
-                stop_action=True,
-                stop_revision=session.revision,
-                context={
-                    "remote": tr("设备列表"), "logcat": "Logcat", "performance": "MobilePerf",
-                }.get(session.kind, ""),
-            )
-            entries.append(_Entry(
-                row, session, session.state,
-                "performance" if session.kind == "performance" else "system",
-                session.resource_owned, search_text=title,
-            ))
+            context = " · ".join(files) or context
+        row = TaskRowData(
+            f"action:{result.request_id}",
+            tr(result.spec.title),
+            kind_label,
+            target,
+            state_text,
+            _STATE_TONES.get(state, "neutral"),
+            "",
+            tr("本次"),
+            bool(operation_ids) or cancelling,
+            cancelling,
+            attention and self._read_versions.get(result.request_id) != self._version(result),
+            round(sum(op.progress for op in snapshots) / len(snapshots)) if snapshots else None,
+            timestamp=(
+                result.finished_at if result.finished_at is not None else result.started_at
+            ),
+            context=context,
+        )
+        return _Entry(row, result, state, kind, state == "running", operation_ids, row.title)
+
+    def _operation_entry(self, op: OperationSnapshot) -> _Entry:
+        """保留尚未关联界面请求的独立任务。"""
+        state = op.state.value
+        cancelling = op.cancel_requested or op.operation_id in self._cancel_pending
+        kind, kind_label = self._kind(op.kind)
+        row = TaskRowData(
+            f"operation:{op.operation_id}",
+            _operation_label(op.kind),
+            kind_label,
+            tr("任务提交时的目标"),
+            tr("正在取消") if cancelling else tr(_STATE_LABELS[state]),
+            _STATE_TONES.get(state, "neutral"),
+            "",
+            tr("本次"),
+            True,
+            cancelling,
+            progress=round(op.progress),
+        )
+        return _Entry(row, op, state, kind, True, (op.operation_id,), row.title)
+
+    def _session_entry(self, session: SessionTaskSnapshot) -> _Entry:
+        """会话只由资源所有者确认是否还在运行。"""
+        title = tr({"performance": "性能采集", "logcat": "实时日志",
+                    "remote": "屏幕镜像"}.get(session.kind, "持续会话"))
+        target = " · ".join(session.target_labels) or tr("任务提交时的目标")
+        row = TaskRowData(
+            f"session:{session.key}", title,
+            tr("性能") if session.kind == "performance" else tr("系统"),
+            target, tr("已停止") if session.state == "cancelled"
+            else tr(_STATE_LABELS.get(session.state, session.state)),
+            _STATE_TONES.get(session.state, "accent" if session.resource_owned else "neutral"),
+            "", tr("持续会话"),
+            cancellable=session.resource_owned
+            and (session.stop_enabled or session.state == "stopping"),
+            cancelling=session.resource_owned and session.state == "stopping"
+            and not session.stop_enabled,
+            unread=session.state in ("failed", "partial", "warning")
+            and self._session_read_versions.get(session.key) != self._session_version(session),
+            stop_action=True,
+            stop_revision=session.revision,
+            context={
+                "remote": tr("设备列表"), "logcat": "Logcat", "performance": "MobilePerf",
+            }.get(session.kind, ""),
+        )
+        return _Entry(
+            row, session, session.state,
+            "performance" if session.kind == "performance" else "system",
+            session.resource_owned, search_text=title,
+        )
+
+    def _archive_entries(self) -> Iterator[_Entry]:
+        """正式测试库与兼容历史只使用其中一个来源。"""
         if self._library is not None:
             for record in self._library.records_view:
                 title = tr("性能采集") if record.kind == "performance" else tr("Monkey 测试")
@@ -772,16 +796,7 @@ class TaskCenterPage(QWidget):
                     timestamp=record.finished_at,
                     context=record.package_name,
                 )
-                entries.append(
-                    _Entry(
-                        row,
-                        record,
-                        record.state,
-                        record.kind,
-                        False,
-                        search_text=title,
-                    )
-                )
+                yield _Entry(row, record, record.state, record.kind, False, search_text=title)
         else:
             for sequence, entry in self._history_store.recent_with_ids(self._history_limit):
                 kind, kind_label = self._kind(entry.kind)
@@ -797,14 +812,10 @@ class TaskCenterPage(QWidget):
                     tr("本次"),
                     timestamp=entry.finished_at,
                 )
-                entries.append(
-                    _Entry(
-                        row, entry, state, kind, False, search_text=row.title
-                    )
-                )
-        now = time.time()
-        today = datetime.fromtimestamp(now).date()
-        entries = self._order_entries([self._dated(item, now, today) for item in entries])
+                yield _Entry(row, entry, state, kind, False, search_text=row.title)
+
+    def _commit_entries(self, entries: list[_Entry], results: tuple[ActionResult, ...]) -> None:
+        """先提交本轮状态，再计算导航动画与已读版本。"""
         previous = self._entries
         self._entries = {entry.row.key: entry for entry in entries}
         # 消失、旧归档和说明更新不代表成功；只消费明确观察到的业务终态。
@@ -821,10 +832,13 @@ class TaskCenterPage(QWidget):
             for key, entry in self._entries.items()
         ):
             self._success_sequence += 1
-        retained = {item.request_id for item in self.action_results.records_snapshot()}
+        retained = {item.request_id for item in results}
         self._read_versions = {
             key: version for key, version in self._read_versions.items() if key in retained
         }
+
+    def _order_cards(self) -> None:
+        """阅读期间保留组内位置，新的记录仍归入实际完成日期。"""
         # 对外的最近记录仍按事件先后排列，卡片按显示时间分组。
         natural = tuple(sorted(
             self._entries, key=lambda k: self._entries[k].row.timestamp or 0, reverse=True,
@@ -838,16 +852,6 @@ class TaskCenterPage(QWidget):
             self._ordered_keys = tuple(k for group in groups.values() for k in group)
         else:
             self._ordered_keys = natural
-        self._render()
-        if self.selected_key:
-            if self.selected_key not in self._entries:
-                self.close_detail()
-            else:
-                self._show_detail(self.selected_key)
-                if self.external_details:
-                    self.detail_changed.emit(self.selected_key)
-        # 同线程订阅者会立即查询页面；排序、行数据和失效选择必须先完成本代提交。
-        self._publish_navigation()
 
     def _publish_navigation(self) -> None:
         """筛选与阅读状态只影响展示；全局统计始终使用合并后的逻辑任务。"""
@@ -886,12 +890,12 @@ class TaskCenterPage(QWidget):
             rows = tuple(
                 self._entries[key].row
                 for key in self._ordered_keys
-                if not query or query in self._entries[key].search_text.casefold()
+                if not query or query in self._entries[key].search_text
             )
             if self._reader_hosted and not self.external_details:
                 # 卡片详情已标明记录来源，折叠时右侧只显示状态与可用动作。
                 rows = tuple(replace(row, scope="") for row in rows)
-            self.table.set_rows(rows)
+            self.table.set_rows(rows, retained_keys=self._entries.keys())
             self.count_label.setText(
                 tr("{visible} / {total} 条记录 · {active} 项进行中 · {unread} 项异常待查看").format(
                     visible=len(rows),
@@ -1249,7 +1253,7 @@ class TaskCenterPage(QWidget):
             entry.search_text, entry.kind, row.kind, row.context, row.target, row.scope,
             time_hint, day,
         ))
-        return replace(entry, row=row, search_text=search)
+        return replace(entry, row=row, search_text=search.casefold())
 
     def _order_entries(self, entries: list[_Entry]) -> list[_Entry]:
         """在途优先；按墙钟插入归档，同时保留普通结果的实际完成/更新顺序。"""

@@ -6,6 +6,7 @@
 import os
 import re
 import shlex
+from collections.abc import Callable
 
 from PySide6.QtCore import QCoreApplication
 
@@ -18,6 +19,29 @@ from utils.apk_tools import resolve_apk_tool
 
 from .adb_model import ADBModelCore, async_command
 from .base.focus_detector import detect_current_package
+
+
+def _write_stop_check(
+    model: ADBModelCore, cancelled: Callable[[], bool] | None,
+) -> Callable[[], bool] | None:
+    """批次写入只在发送前响应任务取消和模型关闭，不能中断已下发的设备操作。"""
+    if cancelled is None:
+        return None
+    return lambda: model.is_shutting_down() or cancelled()
+
+
+def _write_result(result: dict) -> dict:
+    """写入后没有收到确认时保留原诊断并禁止重放，排队超时则确定没有执行。"""
+    if result.get("result_unknown", result.get("timed_out")):
+        source = (
+            "设备命令超时，结果待确认。请先检查设备状态，再决定是否重试。"
+            if result.get("timed_out")
+            else "设备命令结果待确认。请先检查设备状态，再决定是否重试。"
+        )
+        notice = QCoreApplication.translate("ADBLab", source)
+        result["result_unknown"] = True
+        result["error"] = f"{notice}\n{result.get('error', '')}".strip()
+    return result
 
 
 class ADBApp(ADBModelCore):
@@ -138,12 +162,14 @@ class ADBApp(ADBModelCore):
         apk_name: str,
         idx: int,
         operation: str = "install",
+        *,
+        cancelled: Callable[[], bool] | None = None,
     ) -> dict:
         """在单台设备执行一次 adb install -r，由安装批次串行复用。
 
-        固定 120 秒预算且不响应取消；超时只表示结果未知，调用方不得自动重放本次安装。
+        120 秒预算包含排队；启动后不响应取消，执行超时表示结果未知，调用方不得自动重放。
         """
-        return self._run(
+        result = self._run(
             ["adb", "-s", device_ip, "install", "-r", apk_path],
             timeout=120,
             device_ip=device_ip,
@@ -151,7 +177,9 @@ class ADBApp(ADBModelCore):
             index=idx,
             apk_name=apk_name,
             operation=operation,
+            cancel_before_start=_write_stop_check(self, cancelled),
         )
+        return _write_result(result)
 
     @async_command(long_running=True)
     def install_apk_async(
@@ -161,24 +189,39 @@ class ADBApp(ADBModelCore):
         apk_name: str,
         idx: int,
         operation: str = "install",
+        *,
+        cancelled: Callable[[], bool] | None = None,
     ):
-        return self.install_apk(device_ip, apk_path, apk_name, idx, operation=operation)
+        return self.install_apk(
+            device_ip, apk_path, apk_name, idx, operation=operation, cancelled=cancelled,
+        )
 
-    def uninstall_app(self, device_ip: str, package_name: str, idx: int) -> dict:
-        return self._run(
+    def uninstall_app(
+        self, device_ip: str, package_name: str, idx: int, *,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> dict:
+        result = self._run(
             ["adb", "-s", device_ip, "uninstall", package_name],
             timeout=30,
             device_ip=device_ip,
             package_name=package_name,
             index=idx,
+            cancel_before_start=_write_stop_check(self, cancelled),
         )
+        return _write_result(result)
 
     @async_command
-    def uninstall_app_async(self, device_ip: str, package_name: str, idx: int) -> dict:
-        return self.uninstall_app(device_ip, package_name, idx)
+    def uninstall_app_async(
+        self, device_ip: str, package_name: str, idx: int, *,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> dict:
+        return self.uninstall_app(device_ip, package_name, idx, cancelled=cancelled)
 
     @async_command
-    def clear_app_data_async(self, device_ip: str, package_name: str, idx: int) -> dict:
+    def clear_app_data_async(
+        self, device_ip: str, package_name: str, idx: int, *,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> dict:
         """清数据只执行一次；权限拒绝附加操作提示，完整错误仍由结果记录保留。"""
         result = self._run(
             ["adb", "-s", device_ip, "shell", "pm", "clear", shlex.quote(package_name)],
@@ -186,6 +229,7 @@ class ADBApp(ADBModelCore):
             device_ip=device_ip,
             package_name=package_name,
             index=idx,
+            cancel_before_start=_write_stop_check(self, cancelled),
         )
         if not result.get("success") and not (result.get("cancelled") or result.get("stale")):
             error_code = clear_data_error_code(result.get("output", ""), result.get("error", ""))
@@ -194,25 +238,45 @@ class ADBApp(ADBModelCore):
                 result["user_message"] = QCoreApplication.translate(
                     "ADBLab", CLEAR_DATA_PERMISSION_MESSAGE,
                 )
-        return result
+        return _write_result(result)
 
     @async_command
-    def restart_app_async(self, device_ip: str, package_name: str, index: int) -> dict:
+    def restart_app_async(
+        self, device_ip: str, package_name: str, index: int, *,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> dict:
         """先停止再启动应用；停止失败时保留错误并禁止后续启动。"""
+        stop_requested = _write_stop_check(self, cancelled)
         r1 = self._run(
             ["adb", "-s", device_ip, "shell", "am", "force-stop", shlex.quote(package_name)],
             device_ip=device_ip,
+            cancel_before_start=stop_requested,
         )
         if not r1["success"]:
             error = r1.get("error") or "Failed to stop application"
-            return {
+            return _write_result({
+                **r1,
                 "success": False,
                 "device_ip": device_ip,
                 "package_name": package_name,
                 "index": index,
                 "output": error,
                 "error": error,
+            })
+
+        def stopped_without_restart() -> dict:
+            # force-stop 已生效。此时取消只能阻止下一条启动命令，必须明确告知恢复方式。
+            return {
+                "success": False, "cancelled": True, "device_ip": device_ip,
+                "package_name": package_name, "index": index,
+                "output": r1.get("output", ""),
+                "error": QCoreApplication.translate(
+                    "ADBLab", "应用已停止，已取消重新启动。请在设备上手动打开应用。",
+                ),
             }
+
+        if (cancelled and cancelled()) or self.is_shutting_down():
+            return stopped_without_restart()
         r2 = self._run(
             [
                 "adb",
@@ -227,8 +291,12 @@ class ADBApp(ADBModelCore):
                 "1",
             ],
             device_ip=device_ip,
+            cancel_before_start=stop_requested,
         )
+        if r2.get("cancelled"):
+            return stopped_without_restart()
         result = {
+            **r2,
             "success": r2["success"],
             "device_ip": device_ip,
             "package_name": package_name,
@@ -240,18 +308,28 @@ class ADBApp(ADBModelCore):
         }
         if not r2["success"]:
             result["error"] = r2.get("error") or "Failed to launch application"
-        return result
+        return _write_result(result)
 
     @async_command
-    def get_current_activity_async(self, device_ip: str, index: int = 0) -> dict:
+    def get_current_activity_async(
+        self, device_ip: str, index: int = 0, *, cancelled: Callable[[], bool] | None = None,
+    ) -> dict:
+        """只读查询响应取消，第一段被取消后不再提交第二段。"""
         r1 = self._run_readonly(
             ["adb", "-s", device_ip, "shell", "dumpsys", "window"],
-            timeout=10,
+            timeout=10, cancelled=cancelled,
             device_ip=device_ip,
         )
+        if r1.get("cancelled") or (cancelled and cancelled()) or self.is_shutting_down():
+            if not r1["success"] and not r1.get("cancelled"):
+                return {**r1, "index": index}
+            return {
+                "success": False, "cancelled": True, "device_ip": device_ip, "index": index,
+                "error": QCoreApplication.translate("ADBLab", "操作已取消"),
+            }
         r2 = self._run_readonly(
             ["adb", "-s", device_ip, "shell", "dumpsys", "activity", "activities"],
-            timeout=10,
+            timeout=10, cancelled=cancelled,
             device_ip=device_ip,
         )
         current_focus = ""
@@ -281,6 +359,8 @@ class ADBApp(ADBModelCore):
         }
         if error:
             result["error"] = error
+        if r2.get("cancelled") and r1["success"]:
+            result["cancelled"] = True
         return result
 
     @async_command

@@ -16,7 +16,7 @@ from gui.pages.tasks_page import TaskCenterPage
 from gui.styles import BaseStyles, FontRole
 from gui.widgets.task_table import TaskRowData, TaskTable
 from services.tasks.action_results import ActionResult, ActionSpec
-from tests.ui_geometry_helpers import wait_for_stable_geometry, wait_until
+from tests.ui_geometry_helpers import activate_test_window, wait_for_stable_geometry, wait_until
 
 pytestmark = pytest.mark.ui
 
@@ -486,3 +486,44 @@ def test_clicking_non_action_cell_requests_only_its_task(qt_application):
         assert cancels.count() == 1 and cancels.at(0) == ["other"]
     finally:
         table.close()
+
+
+def test_long_timeline_keeps_tab_order_and_expanded_anchor_when_new_records_arrive(qt_application):
+    """跨越预取范围也能逐条聚焦，刷新时保住当前正在阅读的标题位置。"""
+    from PySide6.QtWidgets import QWidget
+
+    table = TaskTable()
+    record = TaskRowData("0", "安装", "应用", "测试手机", "成功", "success", "10:10", "本次")
+    records = tuple(
+        replace(record, key=str(i), title=f"应用 {i}", day="今天" if i < 20 else "昨天")
+        for i in range(48)
+    )
+    table.resize(480, 360)
+    table.set_rows(records)
+    table.show()
+    try:
+        activate_test_window(table)
+        table.rows["0"].title.setFocus(Qt.FocusReason.TabFocusReason)
+        wait_until(qt_application, table.rows["0"].title.hasFocus)
+        for index in range(1, 35):
+            QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Tab)
+            qt_application.processEvents()
+            title = QApplication.focusWidget()
+            assert title.accessibleName() == f"应用 {index}"
+            assert title is table.rows[str(index)].title
+        current = table.rows["34"]
+        detail = QWidget()
+        detail.setMinimumHeight(145)
+        table.set_expanded("34", detail)
+        qt_application.processEvents()
+        viewport = table.view.viewport()
+        top = current.header.mapTo(viewport, QPoint()).y()
+        assert 0 <= top < viewport.height()
+        table.set_rows((replace(records[0], key="new", title="新任务"), *records))
+        qt_application.processEvents()
+        assert table.rows["34"] is current and detail.isVisible()
+        assert current.header.mapTo(viewport, QPoint()).y() == top
+        assert QApplication.focusWidget() is current.title
+    finally:
+        table.close()
+        table.deleteLater()

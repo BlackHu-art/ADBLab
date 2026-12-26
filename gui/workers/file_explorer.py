@@ -6,13 +6,14 @@ import threading
 import time
 import uuid
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QCoreApplication, QThread, Signal
 
 from core.exec import CommandRunner, ProcessRunner
 from core.log_service import LogService
 from services import file_explorer as explorer_service
 from services import file_operations
-from services.file_download import SafeFileDownload
+from services.file_download import DownloadBatch, SafeFileDownload
+from utils.adb_artifacts import ArtifactError
 
 
 class ADBWorker(QThread):
@@ -148,6 +149,7 @@ class TransferWorker(QThread):
         self.device_ip = device_ip
         self.args = args
         self.cwd = cwd or os.getcwd()
+        self.download_batch: DownloadBatch | None = None
         self._proc = None
         self._process_key = f"transfer_{id(self)}"
         self._process_runner = ProcessRunner()
@@ -195,7 +197,7 @@ class TransferWorker(QThread):
                 destination = os.path.join(self.cwd, self.args[2])
                 SafeFileDownload(
                     self.device_ip, self._aborted.is_set, self.progress.emit,
-                ).download(self.args[1], destination)
+                ).download(self.args[1], destination, batch=self.download_batch)
                 if not self._aborted.is_set():
                     self.result_ready.emit("OK", False, self.args[2])
                 return
@@ -239,7 +241,10 @@ class TransferWorker(QThread):
                 self.result_ready.emit(last or f"Exit {ret}", True, local)
         except Exception as e:
             if not self._aborted.is_set():
-                self.result_ready.emit(str(e), True, "")
+                message = str(e)
+                if isinstance(e, ArtifactError):
+                    message = QCoreApplication.translate("ADBLab", message)
+                self.result_ready.emit(message, True, "")
         finally:
             if self._proc is not None and self._proc.poll() is not None:
                 self._process_runner.stop(self._process_key, timeout=0)

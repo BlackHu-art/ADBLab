@@ -139,6 +139,8 @@ def test_backup_cancel_during_compression_preserves_old_zip(tmp_path):
     worker.operation_feedback.connect(lambda level, message: feedback.append((level, message)))
 
     def adb(*args, **kwargs):
+        if args[0] == "shell" and "stat " in args[1]:
+            return CommandResult(success=True, output=str(len(b"new apk")))
         if args[0] == "shell":
             return CommandResult(success=True, output="package:/app/base.apk")
         (Path(args[2]) / "base.apk").write_bytes(b"new apk")
@@ -151,10 +153,11 @@ def test_backup_cancel_during_compression_preserves_old_zip(tmp_path):
 
     with (
         patch.object(worker, "_adb", side_effect=adb),
-        patch("services.apps.archives.shutil.make_archive", side_effect=compress),
+        patch("services.apps.archives.shutil.make_archive", side_effect=compress) as archive,
     ):
         worker._backup_app("org.example.app", str(tmp_path))
 
+    archive.assert_called_once()
     assert previous.read_bytes() == b"previous backup"
     assert list(tmp_path.iterdir()) == [previous]
     assert done == []

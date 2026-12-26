@@ -18,6 +18,7 @@ from PySide6.QtCore import (
     QRunnable,
     QSignalBlocker,
     QSize,
+    Qt,
     QThreadPool,
     QTimer,
     Signal,
@@ -848,6 +849,17 @@ class AdbEnvironmentSettingCard(_ContinuousExpandGroupSettingCard):
         self._recheck_button = PushButton(tr("重新检测"), self)
         # 重新检测常驻折叠标题右侧：状态一目了然，也不用先展开才够得着。
         self.addWidget(self._recheck_button)
+        # 原生标题行把剩余空间全部交给弹簧，长文本会被右侧按钮截断。
+        header = self.card
+        for i in range(header.hBoxLayout.count()):
+            if header.hBoxLayout.stretch(i):
+                header.hBoxLayout.setStretch(i, 0)
+        header.hBoxLayout.setStretchFactor(header.vBoxLayout, 1)
+        for label in (self.titleLabel, self.contentLabel):
+            label.setWordWrap(True)
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            header.vBoxLayout.setAlignment(label, Qt.AlignmentFlag.AlignVCenter)
+        self.set_status(self.contentLabel.text())
         for key, title, detail in self.MODES:
             self._titles[key] = title
             row = _settings_row(
@@ -881,11 +893,34 @@ class AdbEnvironmentSettingCard(_ContinuousExpandGroupSettingCard):
     def set_status(self, text: str) -> None:
         """更新折叠态状态行；不改变当前执行模式。"""
 
-        label = self.card.contentLabel
+        label = self.contentLabel
         label.setText(text)
-        # sizeHint 会受旧最小高度约束；先解除它，字形行高增减后都能恢复自然高度。
-        label.setMinimumHeight(0)
-        label.setMinimumHeight(label.sizeHint().height())
+        label.setToolTip(text)
+        label.setAccessibleDescription(text)
+        self.button.setAccessibleDescription(text)
+
+    def reflow_header(self, width: int) -> None:
+        """按当前语言、字号和操作区实际占宽排版，保留正文动画的当前裁切进度。"""
+        header = self.card
+        layout = header.hBoxLayout
+        layout.invalidate()
+        reserved = layout.minimumSize().width() - header.vBoxLayout.minimumSize().width()
+        available = max(1, width - reserved)
+        for label in (self.titleLabel, self.contentLabel):
+            label.setMinimumHeight(0)
+            label.setMaximumHeight(16777215)
+            label.setFixedHeight(label.heightForWidth(available))
+        height = max(70, self.titleLabel.height() + self.contentLabel.height() + 16)
+        if height == header.height() and self.viewportMargins().top() == height:
+            return
+        header.setFixedHeight(height)
+        self.setViewportMargins(0, height, 0, 0)
+        if self.expandAni.state() != QAbstractAnimation.State.Stopped:
+            self._onExpandValueChanged()
+        elif self.isExpand:
+            self._adjustViewSize()
+        else:
+            self.setFixedHeight(height)
 
     def set_recheck_enabled(self, enabled: bool) -> None:
         self._recheck_button.setEnabled(enabled)

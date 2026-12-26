@@ -11,7 +11,7 @@ from core import adb_runtime
 from core import exec as execution
 from core.adb_transport import ExecutionResult
 from core.log_service import LogService
-from utils import adb_debug, adb_resolver
+from utils import adb_debug, adb_resolver, tool_manifest
 
 
 @pytest.fixture
@@ -47,6 +47,7 @@ def test_frozen_resolver_logs_internal_candidate_and_actual_source(
     monkeypatch.setattr(sys, "_MEIPASS", str(package / "_internal"), raising=False)
     monkeypatch.setattr(sys, "executable", str(package / "ADBLab.exe"))
     monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(tool_manifest.host_platform, "machine", lambda: "AMD64")
     # 候选链会读取本机 SDK 环境变量，先隔离，避免平台差异影响断言。
     for name in ("ADB_PATH", "ANDROID_HOME", "ANDROID_SDK_ROOT", "LOCALAPPDATA"):
         monkeypatch.delenv(name, raising=False)

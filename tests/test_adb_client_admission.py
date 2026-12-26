@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -10,7 +11,7 @@ import pytest
 
 from core import adb_runtime, adb_transport
 from core import exec as execution
-from core.native_process import NativeCommandScope
+from core.native_process import NativeCleanupTimeout, NativeCommandScope
 
 
 class _ObservedLock:
@@ -119,6 +120,71 @@ def test_command_timeout_while_queued_never_spawns(client_boundary, tmp_path, en
     client_boundary.spawn.assert_not_called()
 
 
+def test_write_rechecks_stop_after_native_client_preparation(client_boundary, monkeypatch):
+    stopped = threading.Event()
+
+    def prepare(command):
+        stopped.set()
+        return command
+
+    monkeypatch.setattr(execution, "_launch_command", prepare)
+    result = execution.CommandRunner.run(
+        ["adb.exe", "-s", "demo", "uninstall", "com.example.demo"],
+        cancel_before_start=stopped.is_set,
+    )
+    assert result.cancelled
+    client_boundary.spawn.assert_not_called()
+    assert client_boundary.lock.lock.acquire(blocking=False)
+    client_boundary.lock.release()
+
+
+@pytest.mark.parametrize("reason", ["cancelled", "timed_out"])
+def test_write_rechecks_admission_after_console_wait(client_boundary, monkeypatch, reason):
+    """源码模式的控制台输出可能等待写锁，返回后仍必须遵守取消与排队预算。"""
+    stopped = threading.Event()
+    clock = [100.0]
+    monkeypatch.setattr(execution.time, "monotonic", lambda: clock[0])
+
+    def log(*_args, **_kwargs):
+        if reason == "cancelled":
+            stopped.set()
+        else:
+            clock[0] += 2
+
+    monkeypatch.setattr(execution.adb_debug, "command", log)
+    result = execution.CommandRunner.run(
+        ["adb", "-s", "demo", "uninstall", "com.example.demo"], timeout=1,
+        cancel_before_start=stopped.is_set,
+    )
+    assert result.outcome == reason
+    assert not result.result_unknown
+    client_boundary.spawn.assert_not_called()
+    assert client_boundary.lock.lock.acquire(blocking=False)
+    client_boundary.lock.release()
+
+
+@pytest.mark.parametrize("exit_code,expected", [
+    (0, "succeeded"), (1, "failed"), (None, "timed_out"),
+])
+def test_started_write_waits_for_native_result_after_cancel(client_boundary, exit_code, expected):
+    stopped = threading.Event()
+
+    def run(cmd, **kwargs):
+        stopped.set()
+        if exit_code is None:
+            raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+        return subprocess.CompletedProcess(cmd, exit_code, "Success", "Denied")
+
+    client_boundary.spawn.side_effect = run
+    result = execution.CommandRunner.run(
+        ["adb.exe", "-s", "demo", "install", "demo.apk"], cancel_before_start=stopped.is_set,
+    )
+    assert result.outcome == expected
+    assert result.result_unknown is (exit_code is None)
+    client_boundary.spawn.assert_called_once()
+    assert execution.CommandRunner.active_count() == 0
+
+
 @pytest.mark.parametrize("entry", ["command", "file"])
 def test_command_preserves_unconfirmed_cleanup_failure(client_boundary, tmp_path, entry):
     failure = "native client exit could not be confirmed"
@@ -136,6 +202,15 @@ def test_command_preserves_unconfirmed_cleanup_failure(client_boundary, tmp_path
     assert execution.CommandRunner.active_count() == 0
     assert client_boundary.lock.lock.acquire(blocking=False)
     client_boundary.lock.release()
+
+
+def test_native_cleanup_timeout_preserves_diagnostic_as_unconfirmed_failure(client_boundary):
+    error = NativeCleanupTimeout()
+    client_boundary.spawn.side_effect = error
+    result = execution.CommandRunner.run(["adb", "install", "demo.apk"])
+    assert result.outcome == "failed" and result.result_unknown
+    assert not result.timed_out and result.error == str(error)
+    client_boundary.spawn.assert_called_once()
 
 
 @pytest.mark.parametrize("variable,value", [

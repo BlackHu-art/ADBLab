@@ -20,6 +20,11 @@ from services.apps.package_details import (
 )
 
 
+def _translate(text: str) -> str:
+    """归档服务仅传入固定模板和本地校验提示，原始设备输出保持不变。"""
+    return QCoreApplication.translate("ADBLab", text)
+
+
 class AppManagerWorker(QThread):
     """在界面线程外执行应用管理 ADB 操作，并通过信号返回结果。
 
@@ -295,7 +300,7 @@ class AppManagerWorker(QThread):
     def _backup_app(self, pkg, save_dir):
         """由归档服务持有暂存事务，保留执行与取消的实例替换接缝。"""
         archives.backup_app(
-            pkg, save_dir, cast(int, self.user_id), execute=self._adb,
+            pkg, save_dir, cast(int, self.user_id), execute=self._adb, translate=_translate,
             cancelled=self._cancelled, progress=self.backup_progress.emit,
             log=self.log_message.emit, feedback=self.operation_feedback.emit,
             failure=self._report_failure, completed=self.operation_done.emit,
@@ -304,7 +309,7 @@ class AppManagerWorker(QThread):
     def _restore_apps(self, files):
         """恢复服务每次写入前经 adapter 复核原固定用户。"""
         archives.restore_apps(
-            files, execute=self._adb, cancelled=self._cancelled,
+            files, execute=self._adb, cancelled=self._cancelled, translate=_translate,
             confirm_user=self._restore_target_user, log=self.log_message.emit,
             feedback=self.operation_feedback.emit, failure=self._report_failure,
             completed=self.operation_done.emit,

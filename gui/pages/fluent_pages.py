@@ -567,8 +567,8 @@ class SettingsPage(BannerScrollArea):
             "host_transport": tr("本机 ADB 服务通信异常，可重新检测"),
             "shell_unavailable": tr("部分设备 Shell 未通过验证，保留原生执行"),
         }[snapshot.status]
-        segments.append(status)
-        content = " · ".join(segments)
+        # 首行优先交代异常原因和处理方式，通道统计留在下一行。
+        content = status + "\n" + " · ".join(segments)
         if snapshot.checking and self._last_adb_environment_text:
             # 检测期间保留上一次稳定结果，避免状态行在"检查中"与结果之间来回跳。
             content = tr("检测中…（上次：{previous}）").format(
@@ -598,6 +598,9 @@ class SettingsPage(BannerScrollArea):
             self._set_setting_font(card.card.contentLabel, FontRole.UI_SMALL)
             for label in card.findChildren(QLabel):
                 self._set_setting_font(label, FontRole.UI_SMALL)
+            if card is self.adb_check_card:
+                # 状态卡按可用宽度换行，统一在整页排版时测量。
+                continue
             for label in (card.card.titleLabel, card.card.contentLabel):
                 # 使用最终字体度量，避免沿用上次字号的固定最小高度。
                 label.setMinimumHeight(label.sizeHint().height())
@@ -656,6 +659,7 @@ class SettingsPage(BannerScrollArea):
         self._settings_reflow_width = viewport_width
         margins = self.expand_layout.contentsMargins()
         width = max(1, viewport_width - margins.left() - margins.right())
+        self.adb_check_card.reflow_header(width)
         self.banner_image_card.reflow_actions(width)
         body_width = _SettingsCardPresentation.body_width(width)
         self.accent_card.color_button.reflow(body_width)
@@ -788,7 +792,7 @@ class SettingsPage(BannerScrollArea):
         self._pending_accent = None
         previous_language = self._settings.get("language", "Auto")
         previous_lines = self.log_size_card.lines_combo.currentText()
-        self._settings.reset()
+        self._settings.reset(deferred=True)
         self.banner_image_card.restore_default()
 
         # reset() 会直接替换配置快照；显式回填全部可见卡片，避免页面仍显示

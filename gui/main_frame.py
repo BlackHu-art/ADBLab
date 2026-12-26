@@ -3,7 +3,6 @@
 import os
 import shutil
 import sys
-import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import nullcontext
@@ -12,6 +11,7 @@ from typing import TYPE_CHECKING, cast
 from PySide6.QtCore import (
     QAbstractAnimation,
     QEvent,
+    QObject,
     QSignalBlocker,
     QSize,
     Qt,
@@ -40,6 +40,7 @@ from core.exec import (
     ProcessRunner,
 )
 from core.log_service import LogService
+from core.settings.schema import normalise_setting
 from core.settings_manager import AppSettings, set_error_sink
 from core.startup_diagnostics import StartupDiagnostics
 from core.tasks.qt_supervisor import QtTaskSupervisor
@@ -49,7 +50,8 @@ from gui.action_feedback import ActionFeedbackPresenter
 from gui.adapters.apk_file_picker import QtApkFilePicker
 from gui.adapters.device_connection_lifecycle import QtDeviceConnectionLifecycle
 from gui.adapters.installer_handoff import QtInstallerHandoff
-from gui.close_controller import CloseController
+from gui.adapters.thread_lifecycle import thread_active, thread_joined
+from gui.close_controller import CloseController, request_scan_stop
 from gui.dialogs.fluent_dialog import confirm_action
 from gui.i18n import tr
 from gui.macos_window_material import MacWindowMaterial
@@ -126,6 +128,16 @@ def _debug_log(owner, event: str, **fields) -> None:
     details = " ".join(f"{name}={value}" for name, value in sorted(fields.items()))
     message = event if not details else f"{event} {details}"
     log_service.log("DEBUG", message)
+
+
+def _accept_scan_signal(frame) -> bool:
+    """手动刷新代次不随开关变化，还要排除停止中及已被替换的信号源。"""
+    if getattr(frame, "_closing", False) or not getattr(frame, "_continuous_scan_enabled", True):
+        return False
+    scan = getattr(frame, "_scan_thread", None)
+    if scan is not None and getattr(frame, "_scan_stop_requested", None) is scan:
+        return False
+    return not isinstance(frame, QObject) or (scan is not None and frame.sender() is scan)
 
 
 class MainFrame(FluentWindow):
@@ -293,6 +305,7 @@ class MainFrame(FluentWindow):
         self._layout_ready = False
         self._resize_controller = None
         self._scan_thread = None
+        self._scan_stop_requested: _ScanThread | None = None
         self._ios_discovery = (
             IOSDiscoveryMonitor(self) if sys.platform in {"darwin", "win32"} else None
         )
@@ -413,8 +426,12 @@ class MainFrame(FluentWindow):
         if not self._startup_complete or self._closing or self._startup_services_started:
             return
         self._startup_services_started = True
-        self._settings_page.start_startup_detection()
-        self._bootstrap_adb_async()
+        try:
+            self._settings_page.start_startup_detection()
+            self._bootstrap_adb_async()
+        except Exception:
+            self._startup_services_started = False
+            raise
 
     def abort_startup(self) -> None:
         """幂等中止启动并异步收口已创建资源；完成信号之后才可退出事件循环。"""
@@ -466,13 +483,17 @@ class MainFrame(FluentWindow):
             settings = AppSettings.instance()
             monitor.configure(
                 bool(settings.get("continuous_device_scan", True)),
-                int(settings.get("device_scan_interval_ms", 15000)),
+                normalise_setting(
+                    "device_scan_interval_ms", settings.get("device_scan_interval_ms"),
+                ),
             )
             monitor.request_refresh()
-        self._adb_environment = QtAdbRuntime(self)
-        self._adb_environment.ready.connect(self._start_device_discovery)
-        self._adb_environment.changed.connect(self._update_adb_environment)
-        self._adb_environment.diagnostic.connect(self._log_adb_environment)
+        if getattr(self, "_adb_environment", None) is None:
+            environment = QtAdbRuntime(self)
+            environment.ready.connect(self._start_device_discovery)
+            environment.changed.connect(self._update_adb_environment)
+            environment.diagnostic.connect(self._log_adb_environment)
+            self._adb_environment = environment
         self._update_adb_environment(self._adb_environment.snapshot())
         self._adb_environment.schedule()
 
@@ -544,17 +565,18 @@ class MainFrame(FluentWindow):
             self._initial_refresh_timer.start(0)
 
     def _start_scan_thread(self):
-        if self._scan_thread and self._scan_thread.isRunning():
+        if getattr(self, "_closing", False) or (
+            self._scan_thread is not None and thread_active(self._scan_thread)
+        ):
             return
         from core.settings_manager import AppSettings
 
-        interval_ms = AppSettings.instance().get("device_scan_interval_ms", 15000)
+        interval_ms = normalise_setting(
+            "device_scan_interval_ms", AppSettings.instance().get("device_scan_interval_ms"),
+        )
         left_panel = getattr(self, "left_panel", None)
         set_discovery_state = getattr(left_panel, "set_device_discovery_state", None)
-        if callable(set_discovery_state):
-            set_discovery_state("scanning")
-        self._scan_thread = _ScanThread(interval_ms=interval_ms)
-        scan_thread = self._scan_thread
+        scan_thread = _ScanThread(interval_ms=interval_ms)
         scan_thread.discovery_token = self.adb_controller.device_discovery_token
         scan_thread.devices_changed.connect(self._schedule_scan_refresh)
         discovery_state_changed = getattr(
@@ -566,39 +588,58 @@ class MainFrame(FluentWindow):
             discovery_state_changed.connect(self._on_scan_discovery_state)
         finished = getattr(scan_thread, "finished", None)
         if finished is not None:
-            finished.connect(lambda: self._on_scan_thread_finished(scan_thread))
-        scan_thread.start()
+            # 使用接收对象的槽，避免线程的信号回调反过来持有线程和整棵窗口。
+            finished.connect(self._on_scan_thread_finished)
+        self._scan_thread = scan_thread
+        self._scan_stop_requested = None
+        try:
+            scan_thread.start()
+        except Exception:
+            if not thread_active(scan_thread):
+                self._scan_thread = None
+                if callable(set_discovery_state):
+                    set_discovery_state("unavailable")
+            raise
+        if callable(set_discovery_state):
+            set_discovery_state("scanning")
 
-    def _on_scan_thread_finished(self, scan_thread: _ScanThread) -> None:
+    def _on_scan_thread_finished(self, scan_thread: _ScanThread | None = None) -> None:
         """收口旧扫描线程，并兑现快速关闭后重新开启的用户意图。"""
 
-        if self._scan_thread is not scan_thread:
+        if scan_thread is None:
+            scan_thread = cast(_ScanThread | None, self.sender())
+        # finished 早于原生线程彻底退出。关闭时保留引用供最终 join 复核。
+        if scan_thread is None or self._scan_thread is not scan_thread or self._closing:
+            return
+        if not thread_joined(scan_thread):
+            QTimer.singleShot(20, self, lambda: self._on_scan_thread_finished(scan_thread))
             return
         self._scan_thread = None
-        if self._continuous_scan_enabled and not self._closing:
+        self._scan_stop_requested = None
+        if self._continuous_scan_enabled:
             self._start_scan_thread()
 
     def _stop_scan_thread(self, *, blocking: bool = False):
+        """开关立即撤销待发结果，未退出的线程由完成回调或关闭监督器收回。"""
         initial_timer = getattr(self, "_initial_refresh_timer", None)
         if initial_timer and initial_timer.isActive():
             initial_timer.stop()
         timer = getattr(self, "_scan_refresh_timer", None)
         if timer and timer.isActive():
             timer.stop()
+        self._pending_scanned_devices = None
+        self._pending_scan_token = None
         thread = self._scan_thread
-        if thread and thread.isRunning():
-            thread.stop()
-            wait_ms = 6000 if blocking else 150
-            if thread.wait(wait_ms):
-                self._scan_thread = None
-            elif not blocking:
-                threading.Thread(target=lambda: thread.wait(3000), daemon=True).start()
-        elif thread:
+        if thread is None:
+            return
+        request_scan_stop(self, thread)
+        if thread.wait(6000 if blocking else 0):
             self._scan_thread = None
+            self._scan_stop_requested = None
 
     def _on_scan_discovery_state(self, state: str) -> None:
         """错误状态也经过发现准入，避免过期失败撤销刚完成的手动刷新。"""
-        if self._closing:
+        if not _accept_scan_signal(self):
             return
         token = getattr(state, "discovery_token", None)
         if token is not None:
@@ -609,7 +650,7 @@ class MainFrame(FluentWindow):
 
     def _schedule_scan_refresh(self, devices: list[str]):
         """合并扫描线程通知，更新界面时不再发起第二次 ADB 轮询。"""
-        if getattr(self, "_closing", False):
+        if not _accept_scan_signal(self):
             return
         self._pending_scanned_devices = list(devices)
         self._pending_scan_token = getattr(devices, "discovery_token", None)
@@ -621,16 +662,21 @@ class MainFrame(FluentWindow):
         devices = self._pending_scanned_devices
         self._pending_scanned_devices = None
         token = getattr(self, "_pending_scan_token", None)
+        self._pending_scan_token = None
         if token is None:
             self.adb_controller.publish_detected_devices(devices)
         else:
             self.adb_controller.publish_detected_devices(devices, discovery_token=token)
 
     def set_continuous_scan(self, enabled: bool):
+        if getattr(self, "_closing", False):
+            return
         self._continuous_scan_enabled = bool(enabled)
         monitor = getattr(self, "_ios_discovery", None)
         if monitor is not None:
-            interval = int(AppSettings.instance().get("device_scan_interval_ms", 15000))
+            interval = normalise_setting(
+                "device_scan_interval_ms", AppSettings.instance().get("device_scan_interval_ms"),
+            )
             monitor.configure(bool(enabled), interval)
             if enabled:
                 monitor.request_refresh()
@@ -1097,10 +1143,16 @@ class MainFrame(FluentWindow):
         snapshot = self.adb_controller.operation_manager.get(operation_id)
         if snapshot is None:
             return
-        if "install" in snapshot.kind:
+        if snapshot.kind in {"install", "batch_install"}:
             self.adb_controller.cancel_install_batch(operation_id)
         elif snapshot.kind == "screenshot":
             self.adb_controller.cancel_screenshot(operation_id)
+        elif snapshot.kind in {"uninstall", "clear_data", "restart_app", "current_activity"}:
+            # 工作线程在每个可停止的阶段检查原批次，已发出的写命令必须等实际结果。
+            self.adb_controller.operation_manager.request_cancel(
+                operation_id, expected_kind=snapshot.kind,
+                expected_generation=snapshot.generation_token,
+            )
 
     def _onCurrentInterfaceChanged(self, index: int) -> None:
         """根据当前物理页面及业务路由同步左栏选中项。"""
@@ -2487,11 +2539,12 @@ class MainFrame(FluentWindow):
     # ── 全局保存路径 ────────────────────────────────────────────────────
 
     def _refresh_save_path(self):
-        settings = AppSettings.instance()
-        path = str(settings.save_directory or "")
+        """主题、窗口和设置卡只展示已选路径，避免同步探测断开的网络盘。"""
+        path = str(AppSettings.instance().get("save_directory", "") or "")
         card = getattr(getattr(self, "_settings_page", None), "save_card", None)
-        if card is not None:
-            card.setContent(path or tr("系统默认目录"))
+        label = path or tr("系统默认目录")
+        if card is not None and card.contentLabel.text() != label:
+            card.setContent(label)
         return path
 
     def _on_save_path_clicked(self):

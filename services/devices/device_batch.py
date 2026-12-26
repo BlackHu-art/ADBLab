@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from threading import RLock
 
 from services.tasks.operations import (
@@ -13,6 +13,7 @@ from services.tasks.operations import (
     OperationSnapshot,
     OperationState,
     OperationTransitionError,
+    OperationUnitGate,
     OperationUnitResult,
 )
 
@@ -38,6 +39,7 @@ class DeviceBatchStart:
     operation_id: str
     kind: str
     units: tuple[DeviceBatchUnit, ...]
+    generation: object = field(default_factory=object, repr=False)
 
 
 @dataclass(frozen=True)
@@ -76,19 +78,23 @@ class DeviceBatchOutcome:
     @property
     def failed_count(self) -> int:
         """返回失败单元数量。"""
-        return len(self.snapshot.unit_results) - self.succeeded_count
+        return len(self.failed_units)
 
     @property
     def success(self) -> bool:
         """全设备成功时返回 True，存在失败设备时返回 False。"""
-        return self.failed_count == 0
+        return self.snapshot.state is OperationState.SUCCEEDED
 
     @property
     def message(self) -> str:
         """复刻旧 BatchOperationTracker 的汇总文案。"""
+        cancelled = sum(
+            item.state is OperationState.CANCELLED for item in self.snapshot.unit_results
+        )
         return (
             f"🎯 {self.label} completed; ✅ Success: {self.succeeded_count}; "
             f"❌ Failed: {self.failed_count}"
+            + (f"; Cancelled: {cancelled}" if cancelled else "")
         )
 
 
@@ -183,7 +189,7 @@ class DeviceBatchUseCase:
                         f"Device batch start cleanup failed: {cleanup_error}"
                     )
                 raise
-        return DeviceBatchStart(resolved_operation_id, normalized_kind, units)
+        return DeviceBatchStart(resolved_operation_id, normalized_kind, units, generation_token)
 
     def active_start(self, operation_id: str) -> DeviceBatchStart | None:
         """返回仍在活动中的批次身份，未知或已收口返回 None。"""
@@ -195,7 +201,14 @@ class DeviceBatchUseCase:
                 operation_id,
                 self._active_kinds[operation_id],
                 units,
+                self._active_generations[operation_id],
             )
+
+    def execution_gate(self, start: DeviceBatchStart, unit: DeviceBatchUnit) -> OperationUnitGate:
+        """只交给工作线程原批次的执行许可，避免复用编号后排队项误发命令。"""
+        return OperationUnitGate(
+            self._manager, start.operation_id, start.kind, unit.unit_id, start.generation,
+        )
 
     def progress(self, operation_id: str) -> str:
         """返回与旧 BatchOperationTracker 一致的进度字符串，如 "(1/2)"。"""
@@ -218,6 +231,10 @@ class DeviceBatchUseCase:
         device: str,
         success: bool,
         message: str = "",
+        *,
+        cancelled: bool = False,
+        result_unknown: bool = False,
+        expected_generation: object | None = None,
     ) -> DeviceBatchOutcome | None:
         """记录单设备结果；重复或终态后的晚到结果被忽略。"""
         with self._lock:
@@ -227,6 +244,10 @@ class DeviceBatchUseCase:
             units = self._active_units[operation_id]
             kind = self._active_kinds[operation_id]
             generation = self._active_generations[operation_id]
+            if expected_generation is not None and expected_generation is not generation:
+                return None
+            if not any(unit.unit_id == unit_id and unit.device == device for unit in units):
+                return None
             snapshot = self._manager.get(
                 operation_id,
                 expected_kind=kind,
@@ -240,9 +261,11 @@ class DeviceBatchUseCase:
             if any(result.unit_id == unit_id for result in snapshot.unit_results):
                 return None
             state = OperationState.SUCCEEDED if success else OperationState.FAILED
+            if cancelled:
+                state = OperationState.CANCELLED
             recorded = self._manager.record_unit_result(
                 operation_id,
-                OperationUnitResult(unit_id, state, str(message)),
+                OperationUnitResult(unit_id, state, str(message), result_unknown=result_unknown),
                 expected_kind=kind,
                 expected_generation=generation,
             )

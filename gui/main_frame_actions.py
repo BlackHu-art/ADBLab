@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QFileDialog
 
@@ -46,11 +44,11 @@ class MainFrameActions:
 
         _debug_log(self._frame, "ui.save_directory", action="choose", phase="requested")
         settings = AppSettings.instance()
-        current = settings.save_directory
+        current = settings.get("save_directory", "")
         directory = QFileDialog.getExistingDirectory(
             self._frame,
             tr("Select Default Save Directory"),
-            current if os.path.isdir(current) else "",
+            current,
         )
         if not directory:
             _debug_log(self._frame, "ui.save_directory", action="choose", phase="cancelled")

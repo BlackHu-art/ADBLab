@@ -27,6 +27,33 @@ def test_reservation_rejects_entire_conflicting_batch_without_losing_current_own
     assert coordinator.pending() == (("demo-a", snapshots["demo-a"]),)
 
 
+@pytest.mark.parametrize("stop_first", [True, False])
+def test_unconfirmed_cleanup_remains_stoppable_after_terminal_until_retry(stop_first):
+    coordinator, _ = _batch("demo-a")
+    if stop_first:
+        assert coordinator.request_stop("demo-a") == "batch-a"
+        assert coordinator.record_stop_result("demo-a", "batch-a", success=False)
+    result = {"success": False, "cleanup_error": "stop pending", "terminal": True}
+    assert coordinator.record_terminal("demo-a", "batch-a", result)
+    assert coordinator.take_finished("demo-a", "batch-a") is None
+    assert coordinator.request_stop("demo-a") == "batch-a"
+    assert coordinator.record_stop_result("demo-a", "batch-a", success=False)
+    assert coordinator.take_finished("demo-a", "batch-a") is None
+    assert coordinator.request_stop("demo-a") == "batch-a"
+    assert coordinator.record_stop_result("demo-a", "batch-a", success=True)
+    assert not coordinator.take_finished("demo-a", "batch-a").result["success"]
+    assert coordinator.take_finished("demo-a", "batch-a") is None
+
+
+def test_shutdown_with_pending_cleanup_marks_terminal_archive_incomplete():
+    coordinator, _ = _batch("demo-a")
+    completed = coordinator.finish_for_shutdown(
+        "demo-a", "batch-a", {"terminal": True, "cleanup_error": "stop pending"},
+        resources_stopped=False, finished_at=120,
+    )
+    assert completed.result["archive_incomplete"]
+
+
 @pytest.mark.parametrize("ack_first", [True, False])
 def test_stop_ack_and_run_terminal_form_order_independent_barrier(ack_first):
     coordinator, _ = _batch("demo-a")

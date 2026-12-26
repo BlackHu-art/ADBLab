@@ -19,6 +19,51 @@ from tests.ui_geometry_helpers import wait_for_stable_geometry, wait_until
 STARTUP_POSITIONS = (40, 45, 50, 55, 60, 65, 70, 75, 78, 82, 85, 95)
 
 
+def test_save_path_refresh_never_probes_external_directory(isolated_app_settings, monkeypatch):
+    """外置盘断开后仍应展示用户选择的值，重绘不能触发磁盘探测。"""
+    import os
+
+    configured = "external/unchanged"
+    isolated_app_settings.set("save_directory", configured)
+    card = Mock()
+    frame = SimpleNamespace(_settings_page=SimpleNamespace(save_card=card))
+    isdir = os.path.isdir
+
+    def reject_probe(path):
+        assert path != configured
+        return isdir(path)
+
+    monkeypatch.setattr(os.path, "isdir", reject_probe)
+    assert MainFrame._refresh_save_path(frame) == configured
+    card.setContent.assert_called_once_with(configured)
+
+
+def test_failed_discovery_setup_can_retry_and_reuses_runtime(monkeypatch):
+    """启动失败不能封死重试入口，也不能创建两份监控实例。"""
+    runtime = Mock()
+    runtime.schedule.side_effect = [RuntimeError("schedule"), None]
+    factory = Mock(return_value=runtime)
+    monkeypatch.setattr("gui.adapters.adb_runtime.QtAdbRuntime", factory)
+    settings = Mock()
+    settings.get.side_effect = {"continuous_device_scan": True, "device_scan_interval_ms": None}.get
+    monkeypatch.setattr(AppSettings, "instance", lambda: settings)
+    frame = SimpleNamespace(
+        _startup_complete=True, _closing=False, _startup_services_started=False,
+        _settings_page=Mock(), _ios_discovery=Mock(), _start_device_discovery=Mock(),
+        _update_adb_environment=Mock(), _log_adb_environment=Mock(),
+    )
+    frame._bootstrap_adb_async = lambda: MainFrame._bootstrap_adb_async(frame)
+    with pytest.raises(RuntimeError, match="schedule"):
+        MainFrame._start_startup_services(frame)
+    assert not frame._startup_services_started
+    MainFrame._start_startup_services(frame)
+    MainFrame._start_startup_services(frame)
+    assert frame._startup_services_started
+    assert runtime.schedule.call_count == 2
+    factory.assert_called_once_with(frame)
+    frame._ios_discovery.configure.assert_called_with(True, 15000)
+
+
 @pytest.fixture
 def startup(qt_application, monkeypatch):
     settings = _MainFrameSettings()

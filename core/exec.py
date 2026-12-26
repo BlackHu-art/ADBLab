@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import perf_counter
 from typing import Any, Literal, Protocol, cast, runtime_checkable
 
@@ -27,11 +27,19 @@ from core.adb_runtime import (
 )
 from core.adb_transport import (
     AdbClientTimeout,
+    CommandCancelled,
     ExecutionResult,
     acquire_adb_client,
     adb_client_lock,
 )
-from core.native_process import NativeCommandScope, popen_native, run_native, stop_native_process
+from core.native_process import (
+    NativeCleanupTimeout,
+    NativeCommandScope,
+    NativeResultError,
+    popen_native,
+    run_native,
+    stop_native_process,
+)
 from core.owned_process import OwnedWorkerProcess
 from core.process_utils import kill_process_tree
 from utils import adb_debug
@@ -61,8 +69,12 @@ def adb_runtime() -> AdbRuntime | None:
 
 
 def _normalise_result(raw: ExecutionResult, timeout: float) -> CommandResult:
+    unconfirmed_write = raw.diagnostics is not None and raw.diagnostics.unconfirmed_write
     if raw.kind == "timeout":
-        return CommandResult(success=False, error=f"Timeout({timeout:g}s)", outcome="timed_out")
+        return CommandResult(
+            success=False, error=f"Timeout({timeout:g}s)", outcome="timed_out",
+            result_unknown=unconfirmed_write,
+        )
     if raw.kind == "cancelled":
         return CommandResult(success=False, error="Cancelled", outcome="cancelled")
     if raw.kind == "stale":
@@ -72,6 +84,7 @@ def _normalise_result(raw: ExecutionResult, timeout: float) -> CommandResult:
     if raw.kind != "completed":
         return CommandResult(
             success=False, error=stderr.strip() or "ADB connection failed", outcome="failed",
+            result_unknown=unconfirmed_write,
         )
     if raw.returncode:
         return CommandResult(
@@ -228,7 +241,8 @@ class CommandResult:
     """统一的命令执行结果。
 
     ``stale`` 表示设备列表已过期，结果不含可发布的输出或故障信息；扫描保留当前状态，
-    等待下一轮查询。默认值保留普通命令和既有调用方的结果契约。
+    等待下一轮查询。写入后断流或清理失败时 result_unknown 提醒调用方不可直接重试。
+    缺少阶段的旧超时结果保守判为未知，确认未发送的排队超时则显式标记为 False。
     """
 
     success: bool
@@ -237,10 +251,13 @@ class CommandResult:
     returncode: int = 0
     stale: bool = False
     outcome: CommandOutcome | None = None
+    result_unknown: bool | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         """旧构造只在创建时归一状态，后续诊断文本修改不改变程序判断。"""
         self.outcome = command_outcome(self)
+        if self.result_unknown is None:
+            self.result_unknown = self.outcome == "timed_out"
 
     @property
     def cancelled(self) -> bool:
@@ -314,6 +331,7 @@ class CommandRunner:
         shell: bool = False,
         *,
         cancelled: Callable[[], bool] | None = None,
+        cancel_before_start: Callable[[], bool] | None = None,
         native_only: bool = False,
         native_tool: bool = False,
         input_bytes: bytes | None = None,
@@ -324,18 +342,24 @@ class CommandRunner:
 
         带环境的 mDNS 白名单只读查询可直连，其余显式作用域仍走原生；native_tool
         仅声明原生工具隔离，未指定新选项时保持已有快速通道和调用契约。
+        cancel_before_start 专供设备写命令：排队期间响应取消，发送后等待原始结果或预算耗尽。
         """
 
         started_at = _mark_started()
         result: CommandResult
         try:
             scoped_native = input_bytes is not None or env is not None or command_scope is not None
+            if cancel_before_start is not None and (
+                cancelled is not None or scoped_native or shell
+            ):
+                raise ValueError("写命令发送前取消不能与执行中取消、显式作用域或 shell 混用。")
             if shell and scoped_native:
                 raise ValueError("input_bytes、env 和 command_scope 不支持 shell=True。")
             resolved_cmd = resolve_command(cmd)
             runtime = _adb_runtime
             raw = None
-            if cancelled is not None and cancelled():
+            check = cancel_before_start if cancel_before_start is not None else cancelled
+            if check is not None and check():
                 raw = ExecutionResult(kind="cancelled")
             elif (
                 runtime is not None and not shell and not native_only
@@ -351,7 +375,13 @@ class CommandRunner:
                     env=env,
                 )
             elif runtime is not None and not shell and not native_only and not scoped_native:
-                raw = runtime.try_run(resolved_cmd, timeout, cancelled)
+                if cancel_before_start is not None:
+                    raw = runtime.try_run(
+                        resolved_cmd, max(0.0, timeout - (perf_counter() - started_at)),
+                        cancel_before_start, cancel_until_sent=True,
+                    )
+                else:
+                    raw = runtime.try_run(resolved_cmd, timeout, cancelled)
             remaining = timeout - (perf_counter() - started_at)
             if raw is None and remaining <= 0:
                 raw = ExecutionResult(kind="timeout")
@@ -371,13 +401,19 @@ class CommandRunner:
                     "adb", "adb.exe", "adblab-adb.exe",
                 }
                 if hold_adb_lock:
-                    acquire_adb_client(deadline)
+                    acquire_adb_client(deadline, cancel_before_start)
                 try:
                     launched = _launch_command(resolved_cmd)
+                    adb_debug.command(
+                        launched, backend="native_client",
+                        timeout=max(0, deadline - time.monotonic()),
+                    )
+                    # 源码控制台可能等待输出锁，实际启动前重新检查取消与剩余预算。
+                    if cancel_before_start is not None and cancel_before_start():
+                        raise CommandCancelled
                     run_timeout = deadline - time.monotonic()
                     if run_timeout <= 0:
                         raise AdbClientTimeout
-                    adb_debug.command(launched, backend="native_client", timeout=run_timeout)
                     proc = run_native(
                         launched,
                         isolate=native_tool or _is_native_tool(resolved_cmd),
@@ -407,9 +443,16 @@ class CommandRunner:
                 finally:
                     if hold_adb_lock:
                         adb_client_lock.release()
-        except (subprocess.TimeoutExpired, AdbClientTimeout):
+        except CommandCancelled:
+            result = CommandResult(success=False, error="Cancelled", outcome="cancelled")
+        except (NativeCleanupTimeout, NativeResultError) as exc:
+            result = CommandResult(
+                success=False, error=str(exc), outcome="failed", result_unknown=True,
+            )
+        except (subprocess.TimeoutExpired, AdbClientTimeout) as exc:
             result = CommandResult(
                 success=False, error=f"Timeout({timeout}s)", outcome="timed_out",
+                result_unknown=isinstance(exc, subprocess.TimeoutExpired),
             )
         except Exception as exc:
             result = CommandResult(success=False, error=str(exc), outcome="failed")

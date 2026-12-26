@@ -1,6 +1,7 @@
 """验证多设备 Monkey 排队取消及设备批次的进程归属。"""
 
 import threading
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -82,6 +83,81 @@ def test_stop_during_initial_command_prevents_later_process_start(model, tmp_pat
     model._procs.start.assert_not_called()
 
 
+@pytest.mark.parametrize(("pause_at", "expected_recoveries"), [("light", 0), ("count", 3)])
+def test_confirmed_stop_blocks_recovery_commands_and_restart(
+    model, tmp_path, qt_application, monkeypatch, pause_at, expected_recoveries,
+):
+    """在轻恢复提交前和重恢复读日志期间分别停止，确认恢复命令不会越过停止点。"""
+    paused = threading.Event()
+    resume = threading.Event()
+    wait_for_abort = model._wait_for_monkey_abort
+    monkeypatch.setattr(model, "_wait_for_monkey_abort", lambda dev, _: wait_for_abort(dev, 0))
+    monkeypatch.setattr(model, "_get_current_package", lambda *_a, **_kw: "com.example.other")
+    model._procs.start.return_value.poll.side_effect = [None] * 8 + [0, 0]
+
+    def pause():
+        paused.set()
+        resume.wait(5)
+        return 4
+
+    def log(text):
+        if pause_at == "light" and "Light recovery" in text:
+            pause()
+
+    monkeypatch.setattr(model, "_count_executed_events", lambda _path: pause())
+    finished = QSignalSpy(model.command_finished)
+    assert model.prepare_monkey_batch("demo-a", "batch-a")
+    model.run_monkey_test_async(
+        "demo-a", "com.example.target", {"events": 10}, "demo_a",
+        str(tmp_path), 1, callback=log, batch_id="batch-a",
+    )
+    try:
+        assert paused.wait(3)
+        assert _stop(model)["success"]
+    finally:
+        resume.set()
+    wait_until(qt_application, lambda: finished.count() == 1)
+    assert finished.at(0)[1]["cancelled"]
+    commands = model._run.call_args_list
+    assert len(commands) == 1 + expected_recoveries
+    assert all("force-stop" not in call.args[0] for call in commands)
+    assert all(call.kwargs["cancelled"]() for call in commands)
+    assert model._procs.start.call_count == 2
+
+
+def test_logcat_timeout_keeps_batch_reserved_until_stop_retry(model, tmp_path):
+    model._procs.active_keys = ["demo-a_logcat"]
+    result = _run(model, tmp_path)
+    assert not result["success"] and result["cleanup_error"]
+    assert not model.prepare_monkey_batch("demo-a", "batch-b")
+    assert not _stop(model)["success"]
+    assert not model.prepare_monkey_batch("demo-a", "batch-b")
+    with pytest.raises(RuntimeError, match="cleanup"):
+        model.assert_cleanup_complete()
+
+    def stop(key):
+        if key == "demo-a_logcat":
+            model._procs.active_keys.clear()
+            return 0
+        return None
+
+    model._procs.stop.side_effect = stop
+    retry = _stop(model)
+    assert retry["success"] and not retry["already_stopped"]
+    model.assert_cleanup_complete()
+    assert model.prepare_monkey_batch("demo-a", "batch-b")
+
+
+def test_shutdown_retains_batch_with_unconfirmed_logcat(model):
+    assert model.prepare_monkey_batch("demo-a", "batch-a")
+    model._procs.active_keys = ["demo-a_logcat"]
+    model.shutdown()
+    assert "demo-a" in model._monkey_batches
+    model._procs.active_keys.clear()
+    model.shutdown()
+    assert not model._monkey_batches
+
+
 def test_late_old_stop_does_not_target_new_running_batch(model, tmp_path):
     assert model.prepare_monkey_batch("demo-a", "batch-a")
     assert _run(model, tmp_path)["success"]
@@ -156,6 +232,36 @@ def _controller(model, tmp_path):
     controller.monkey_batches = MonkeyBatchCoordinator()
     controller._monkey_lock = threading.RLock()
     return controller
+
+
+def test_controller_stop_prevents_start_even_while_short_pool_is_busy(
+    model, tmp_path, monkeypatch,
+):
+    """长任务先于停止任务出队时，也不能在用户点停止后清日志或启动进程。"""
+    controller = _controller(model, tmp_path)
+    run, stop = [], []
+    monkeypatch.setattr(model.long_pool, "start", run.append)
+    monkeypatch.setattr(model, "thread_pool", SimpleNamespace(start=stop.append))
+    controller._build_handler_map()
+    model.command_finished.connect(controller._handle_async_response)
+    finished = QSignalSpy(controller.signals.monkey_target_finished)
+    controller.run_monkey_test(
+        ["demo-a"], {"package_name": "com.example.target", "events": 10, "throttle": 0},
+        "batch-a",
+    )
+    controller.kill_monkey(["demo-a"], "batch-a")
+    controller.kill_monkey(["demo-a"], "batch-a")
+    assert len(run) == len(stop) == 1
+    run[0].run()
+    model._run.assert_not_called()
+    model._procs.start.assert_not_called()
+    assert not finished.count()
+
+    # 即使相同标识被重新登记，旧停止工作项也只能处理原实例。
+    assert model.prepare_monkey_batch("demo-a", "batch-a")
+    stop[0].run()
+    assert finished.count() == 1
+    assert _run(model, tmp_path)["success"]
 
 
 @pytest.mark.parametrize("failure", ["registration", "submission"])

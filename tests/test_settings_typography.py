@@ -76,7 +76,8 @@ def settings_page(monkeypatch, qt_application):
         values.update(changes)
         writes.append(dict(changes))
 
-    def reset():
+    def reset(*, deferred=False):
+        assert deferred
         values.clear()
         values.update(DEFAULTS)
         writes.append({"reset": True})

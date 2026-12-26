@@ -104,6 +104,8 @@ def test_automatic_details_require_proven_terminal_failure_but_manual_details_re
     page.present_action_result(result)
     key = "action:fixture"
     before = page.navigation_snapshot()
+    if state == "partial" and "cancelled" in item_states and "failed" not in item_states:
+        assert before.unread_count == 0
     assert coordinator.open_request("fixture", automatic=True) is allowed
     assert coordinator.drawer.opened is allowed
     assert page.selected_key == (key if allowed else "")

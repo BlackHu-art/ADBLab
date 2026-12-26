@@ -66,6 +66,31 @@ def test_direct_run_native_failure_keeps_exception_and_cleanup_owner(default_stu
     assert starts == [process]
 
 
+@pytest.mark.parametrize("stage", ["kill", "wait", "poll"])
+def test_native_write_cleanup_error_retains_unknown_result_and_owner(
+    default_stuck_client, monkeypatch, stage,
+):
+    process, starts = default_stuck_client
+
+    def denied(*_args, **_kwargs):
+        raise PermissionError("private fixture")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(process, stage, denied)
+        result = execution.CommandRunner.run(
+            ["adb", "-s", "demo", "install", "demo.apk"], timeout=0.01,
+            cancel_before_start=lambda: False,
+        )
+        assert execution.CommandRunner.active_count() == 1
+        assert not execution.CommandRunner.wait_for_idle(0.01)
+        assert result.outcome == "failed" and result.result_unknown
+        assert "尚未确认客户端退出" in result.error and "private" not in result.error
+        assert starts == [process]
+    process.exit_on_kill = True
+    assert execution.CommandRunner.wait_for_idle(0.5)
+    assert starts == [process]
+
+
 def test_default_residual_cleanup_shares_total_budget(default_stuck_client, monkeypatch):
     first, _starts = default_stuck_client
     assert execution.CommandRunner.run(["first"], timeout=0.01).outcome == "failed"

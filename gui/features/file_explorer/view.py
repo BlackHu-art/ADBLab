@@ -81,22 +81,22 @@ class FileExplorerView:
     # ── 双击操作 ────────────────────────────────────────────────────────
 
     def _view_or_pull(self, name: str):
-        if not self._frame._can_operate():
+        row = self._frame.table.currentRow()
+        if (self._frame._directory_context() is None or row < 0
+                or self._frame._file_name_at(row) != name or self._frame.table.isRowHidden(row)):
             return
         menu = self._frame._create_context_menu()
         # RoundMenu 非阻塞展示且不返回所选动作；业务入口必须连接到动作信号。
-        add_menu_action(menu, tr("Pull File"), callback=lambda: self._frame._pull_file(name))
+        add = self._frame._file_menu_actions(menu, row, name, add_menu_action)
+        add(tr("Pull File"), lambda: self._frame._pull_file(name))
         ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
         viewable = ext in self._frame.TEXT_EXTS or ext in self._frame.IMAGE_EXTS
         if viewable:
-            add_menu_action(
-                menu, tr("View"),
-                callback=lambda: self._frame._view_file(name, ext in self._frame.IMAGE_EXTS),
-            )
+            add(tr("View"), lambda: self._frame._view_file(name, ext in self._frame.IMAGE_EXTS))
         menu.exec(
             self._frame.table.mapToGlobal(
                 self._frame.table.visualItemRect(
-                    self._frame.table.item(self._frame.table.currentRow(), self._frame.NAME_COL)
+                    self._frame.table.item(row, self._frame.NAME_COL)
                 ).center()
             )
         )

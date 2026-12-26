@@ -1123,11 +1123,13 @@ class AdbRuntime:
         cancelled: CancelCheck | None = None,
         *,
         stdout_sink: BinaryIO | None = None,
+        cancel_until_sent: bool = False,
     ) -> ExecutionResult | None:
         """返回适配结果或发送前的原生选择；连接建立后的故障绝不回退重放。
 
         成功设备列表若已被更新的拓扑或能力代次取代，返回 ``stale`` 且不携带旧列表；
         这不表示连接失败，已完成的业务 Shell 结果仍按原始输出和退出码交付。
+        cancel_until_sent 用于写命令，选路和握手仍响应停止，发送后保留设备的真实结果。
         """
         deadline = time.monotonic() + timeout
         with self._condition:
@@ -1217,18 +1219,21 @@ class AdbRuntime:
                     f"ADB select command={command} backend=socket "
                     f"wait_ms={(time.monotonic() - wait_started) * 1000:.1f}"
                 )
-            sink_options = {"stdout_sink": stdout_sink} if stdout_sink is not None else {}
             adb_debug.command(
                 cmd, backend="server_direct", selection_mode=selection_mode,
                 endpoint="127.0.0.1:5037", client_spawned=False,
             )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return ExecutionResult(kind="timeout")
             result = capture(
                 command,
                 args,
                 serial=serial,
-                timeout=max(0.001, deadline - time.monotonic()),
+                timeout=remaining,
                 cancelled=lambda: event.is_set() or bool(cancelled and cancelled()),
-                **sink_options,
+                stdout_sink=stdout_sink,
+                cancel_until_sent=cancel_until_sent,
             )
             if adb_debug.enabled():
                 adb_debug.command(

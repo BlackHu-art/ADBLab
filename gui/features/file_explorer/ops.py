@@ -22,7 +22,7 @@ from gui.styles.fluent import apply_label_role
 from gui.styles.icon_loader import get_themed_icon
 from gui.workers.file_explorer import LocalTextSaveWorker, TextSaveWorker
 from services import file_explorer as explorer_service
-from services.file_download import default_save_path, local_child_path
+from services.file_download import DownloadBatch, default_save_path, local_child_path
 
 
 class FileExplorerOps:
@@ -248,8 +248,8 @@ class FileExplorerOps:
             try:
                 items = [(name, self._frame._dpath(origin, name), local_child_path(dest, name))
                          for name in names]
-                destinations = [os.path.normcase(item[2]) for item in items]
-                if len(set(destinations)) != len(destinations):
+                # 界面仅拒绝完全重复的名称，实际卷的等价规则交给传输线程。
+                if len(set(names)) != len(names):
                     raise ValueError("所选文件在本机存在重名冲突，请分别另存为。")
             except ValueError as exc:
                 self._on_file_op_done(str(exc), True, "")
@@ -273,6 +273,9 @@ class FileExplorerOps:
                 or mutation and self._mutation_batch_active):
             return
         records = []
+        download_batch = (
+            DownloadBatch(tuple(item[0] for item in items)) if direction == "pull" else None
+        )
         remaining = [len(items)]
         device = self._frame.device_ip
         use_root = self._frame.root_cb.isChecked()
@@ -336,6 +339,8 @@ class FileExplorerOps:
                 )
             else:
                 worker = self._frame._run_transfer(direction, source, target, _device_ip=device)
+                if worker is not None and download_batch is not None:
+                    worker.download_batch = download_batch
             record = {"name": name, "worker": worker, "result": None}
             records.append(record)
             if worker is None:
@@ -382,10 +387,11 @@ class FileExplorerOps:
     # ── 文件操作 ────────────────────────────────────────────────────────
 
     def _mkdir(self):
-        if not self._frame._can_operate():
+        context = self._frame._directory_context()
+        if context is None:
             return
         name, ok = FluentInputDialog.getText(self._frame, tr("New Folder"), tr("Name:"))
-        if not ok or not name or "/" in name:
+        if not ok or not name or "/" in name or context != self._frame._directory_context():
             return
         if not self._frame._safe_name(name):
             FluentMessageBox.warning(
@@ -408,10 +414,11 @@ class FileExplorerOps:
         w.start()
 
     def _touch(self):
-        if not self._frame._can_operate():
+        context = self._frame._directory_context()
+        if context is None:
             return
         name, ok = FluentInputDialog.getText(self._frame, tr("New File"), tr("Name:"))
-        if not ok or not name or "/" in name:
+        if not ok or not name or "/" in name or context != self._frame._directory_context():
             return
         if not self._frame._safe_name(name):
             FluentMessageBox.warning(
@@ -434,10 +441,11 @@ class FileExplorerOps:
         w.start()
 
     def _rename_item(self, name: str):
-        if not self._frame._can_operate():
+        context = self._frame._directory_context()
+        if context is None:
             return
         new, ok = FluentInputDialog.getText(self._frame, tr("Rename"), tr("New name:"), text=name)
-        if not ok or not new or new == name:
+        if not ok or not new or new == name or context != self._frame._directory_context():
             return
         if not self._frame._safe_name(new):
             FluentMessageBox.warning(

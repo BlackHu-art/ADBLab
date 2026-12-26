@@ -4,6 +4,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -115,6 +116,25 @@ def test_recording_stop_during_shutdown_never_signals_device():
     run.assert_not_called()
 
 
+def _read_recording_stat():
+    """仅在没有 Linux 进程表的 macOS 上，把实际录屏子进程信息转换为设备 stat 格式。"""
+    if sys.platform != "darwin":
+        return 'command cat "$@"'
+    # 只为当前包装进程启动的后台子进程提供记录。启动时刻放在第 22 列，
+    # 让原脚本继续验证 PID、启动时刻和命令行，退出或查询其他进程均失败。
+    return r"""
+        [ -n "$!" ] && [ "$1" = "/proc/$!/stat" ] || return 1
+        info=$(LC_ALL=C /bin/ps -p "$!" -o ppid=,lstart=) || return 1
+        set -- $info
+        [ "$1" = "$$" ] || return 1
+        shift
+        started_at=$(LC_ALL=C /bin/date -j -f '%a %b %e %T %Y' "$*" +%s) || return 1
+        printf '%s (screenrecord) S %s' "$!" "$$"
+        printf ' 0%.0s' {1..17}
+        printf ' %s\n' "$started_at"
+    """
+
+
 @pytest.mark.parametrize("recording_exit", [0, 7])
 def test_recording_wrapper_registers_pid_waits_and_cleans_own_file(
     posix_shell, tmp_path, recording_exit,
@@ -123,6 +143,9 @@ def test_recording_wrapper_registers_pid_waits_and_cleans_own_file(
     arguments = tmp_path / "arguments.txt"
     gate = tmp_path / "finish"
     script = f"""
+cat() {{
+    {_read_recording_stat()}
+}}
 screenrecord() {{
     printf '%s\\n' "$@" > {shlex.quote(arguments.as_posix())}
     while [ ! -e {shlex.quote(gate.as_posix())} ]; do sleep 0.05; done
@@ -192,7 +215,7 @@ cat() {{
       */stat)
         touch {quote(reading)}
         while [ ! -e {quote(read_gate)} ]; do sleep 0.05; done
-        command cat "$@" ;;
+        {_read_recording_stat()} ;;
       */cmdline)
         if [ {shlex.quote(str(delayed_exec))} = True ] && [ ! -e {quote(cmdline_seen)} ]; then
             touch {quote(cmdline_seen)}
@@ -209,6 +232,7 @@ screenrecord() {{
     while [ ! -e {quote(child_gate)} ]; do sleep 0.05; done
 }}
 kill() {{
+    [ "$2" = "$!" ] || return 1
     printf '%s' "$*" > {quote(signalled)}
     builtin kill -TERM "$2"
 }}

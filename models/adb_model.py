@@ -10,12 +10,13 @@ from collections.abc import Callable
 from functools import wraps
 from typing import Any, TypeVar, overload
 
-from PySide6.QtCore import QObject, QRunnable, QThread, QThreadPool, Signal
+from PySide6.QtCore import QCoreApplication, QObject, QRunnable, QThread, QThreadPool, Signal
 
 from core.exec import CommandRunner, command_outcome
 from core.perf_trace import attach_perf, build_async_perf, perf_counter
 from services.tasks.action_results import ActionEnvelope, capture_action_job
 from services.tasks.envelope import OperationMetadata, attach_operation_metadata
+from services.tasks.operations import OperationUnitGate
 
 
 def _model_is_shutting_down(model) -> bool:
@@ -45,9 +46,12 @@ class CommandTask(QRunnable):
         self.queued_at = queued_at
         self.metadata = metadata
         self.result_context = dict(kwargs.pop("_result_context", {}) or {})
+        self.gate: OperationUnitGate | None = kwargs.pop("_unit_gate", None)
+        operation_id = metadata.operation_id if metadata is not None else None
+        if self.gate is not None:
+            operation_id = self.gate.operation_id
         self.action_job = capture_action_job(
-            method_ref.__name__, args[0] if args else "",
-            operation_id=metadata.operation_id if metadata is not None else None,
+            method_ref.__name__, args[0] if args else "", operation_id=operation_id,
         )
         self.args = args
         self.kwargs = kwargs
@@ -71,6 +75,12 @@ class CommandTask(QRunnable):
         started_at = perf_counter()
         if _model_is_shutting_down(self.model):
             result = _shutdown_cancelled_result()
+        elif self.gate is not None and not self.gate.try_start():
+            # 尚未开始的单元仍要交付带原始身份的终态，不能直接丢弃线程池任务。
+            result = {
+                "success": False, "cancelled": True,
+                "error": QCoreApplication.translate("ADBLab", "操作已取消"),
+            }
         else:
             try:
                 result = self.method_ref(self.model, *self.args, **self.kwargs)
@@ -92,11 +102,16 @@ class CommandTask(QRunnable):
             pass  # 结果投递期间 Qt 对象可能已经由 C++ 侧删除。
 
     def attach_result_context(self, result):
-        """把提交时冻结的目标和请求身份带回所有终态，业务结果不能覆盖归属字段。"""
+        """固定普通批次的请求身份；有独立信封的安装命令保留返回身份供控制器校验。"""
         if not self.result_context:
             return result
         if not isinstance(result, dict):
             result = {"success": False, "error": "Invalid command result"}
+        if self.gate is not None and self.metadata is not None:
+            # 安装协议必须能识别设备或文件不匹配；仅为框架生成的失败/取消补充身份。
+            if not result.get("success"):
+                return {**self.result_context, **result}
+            return result
         return {**result, **self.result_context}
 
 
@@ -123,6 +138,7 @@ def async_command(
     long_running=True 时提交到专用长任务池，避免长任务占满全局池导致短命令饥饿。
     pool_attribute 可指定模型拥有的独立线程池；模型必须将其纳入关闭等待。
     内部可选参数 _result_context 冻结请求身份并附加到每条终态，不传给业务方法。
+    _unit_gate 仅由批次拥有者提供，工作线程在命令开始前验证原批次与取消意图。
     """
 
     if method is None:
@@ -238,7 +254,8 @@ class ADBModelCore(QObject):
     @classmethod
     def _run(
         cls, cmd: list, timeout: float = 30, shell: bool = False, *,
-        native_only: bool = False, cancelled: Callable[[], bool] | None = None, **extra,
+        native_only: bool = False, cancelled: Callable[[], bool] | None = None,
+        cancel_before_start: Callable[[], bool] | None = None, **extra,
     ) -> dict:
         """执行命令，返回 {"success": True, ...} 或 {"success": False, "error": ...}。
 
@@ -250,11 +267,23 @@ class ADBModelCore(QObject):
             options["native_only"] = True
         if cancelled is not None:
             options["cancelled"] = cancelled
+        if cancel_before_start is not None:
+            options["cancel_before_start"] = cancel_before_start
         r = CommandRunner.run(cmd, timeout=timeout, shell=shell, **options)
         if r.success:
             return {"success": True, "output": r.output, **extra}
         if r.stale:
             return {"success": False, "stale": True, "error": r.error, **extra}
-        if command_outcome(r) == "cancelled":
+        outcome = command_outcome(r)
+        if outcome == "cancelled":
             return {"success": False, "cancelled": True, "error": r.error, **extra}
+        if outcome == "timed_out":
+            return {
+                "success": False, "timed_out": True, "error": r.error,
+                "result_unknown": getattr(r, "result_unknown", None) is not False, **extra,
+            }
+        if getattr(r, "result_unknown", False) is True:
+            # 只有执行层的固定清理和传输诊断进入未知分支；设备返回的原始错误保持原文。
+            message = QCoreApplication.translate("ADBLab", r.error)
+            return {"success": False, "result_unknown": True, "error": message, **extra}
         return {"success": False, "error": r.error, **extra}

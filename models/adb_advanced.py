@@ -15,9 +15,15 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from PySide6.QtCore import QThreadPool
+from PySide6.QtCore import QCoreApplication, QThreadPool
 
 from core.exec import ProcessRunner
+from utils.adb_artifacts import (
+    ArtifactError,
+    artifact_size_command,
+    check_artifact_size,
+    validate_pulled_artifact,
+)
 from utils.atomic_text import atomic_write_text
 
 from .adb_model import ADBModelCore, async_command
@@ -382,6 +388,15 @@ class ADBAdvanced(ADBModelCore, ADBNetworkMixin, ADBSystemMixin):
             if not pull["success"]:
                 result["error"] = f"pull failed: {pull.get('error', 'unknown error')}"
                 return result
+            # 空的暂存文件也可能伴随成功退出码，校验失败必须留下原视频与重试身份。
+            size = validate_pulled_artifact(temporary_path, pull.get("output", ""))
+            probe = self._run_readonly(
+                ["adb", "-s", device_ip, "shell", artifact_size_command(remote_path)],
+            )
+            if self.is_shutting_down() or probe.get("cancelled"):
+                result.update(cancelled=True, error="Recording save cancelled")
+                return result
+            check_artifact_size(size, probe["success"], probe.get("output", ""))
             os.replace(temporary_path, local_path)
             temporary_path = ""
             result["success"] = True
@@ -391,7 +406,10 @@ class ADBAdvanced(ADBModelCore, ADBNetworkMixin, ADBSystemMixin):
             return result
         except Exception as exc:
             # 发布后仅可能远端清理失败，本地成功事实不能被清理异常改写。
-            result["cleanup_error" if result["success"] else "error"] = str(exc)
+            message = str(exc)
+            if isinstance(exc, ArtifactError):
+                message = QCoreApplication.translate("ADBLab", message)
+            result["cleanup_error" if result["success"] else "error"] = message
             return result
         finally:
             if temporary_path:

@@ -71,6 +71,22 @@ def test_screenshot_filename_starts_with_device_and_uses_short_collision_suffix(
     assert Path(second).name == "192_168_1_20_5555_20260728_143205_2.png"
 
 
+def test_screenshot_pending_aliases_and_existing_images_get_distinct_names(tmp_path):
+    controller = _controller(tmp_path)
+    with patch("controllers.media.screenshot.datetime") as clock:
+        clock.now.return_value.strftime.return_value = "20260728_143205"
+        old = tmp_path / "Sim1_20260728_143205.png"
+        old.write_bytes(b"existing")
+        operation = controller.take_screenshot(["Sim1", "sim1", "SIM1"])
+    paths = [Path(call.args[1]) for call in _tasks(controller, operation)]
+    assert len(paths) == len({p.name.casefold() for p in paths}) == 3
+    for index, path in enumerate(paths):
+        with path.open("xb") as output:
+            output.write(bytes([index]))
+    assert [path.read_bytes() for path in paths] == [b"\0", b"\1", b"\2"]
+    assert old.read_bytes() == b"existing"
+
+
 def test_two_overlapping_screenshot_batches_are_isolated_when_callbacks_interleave(tmp_path):
     controller = _controller(tmp_path)
     with patch(

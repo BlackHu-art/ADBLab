@@ -40,6 +40,45 @@ def _uninitialized(klass):
     return controller
 
 
+def test_recording_uses_current_output_directory_and_preserves_running_owner(
+    isolated_app_settings, monkeypatch, tmp_path,
+):
+    """新任务读取最新目录，在途录屏仍交付到启动时的目录。"""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    first, second, fallback = tmp_path / "first", tmp_path / "second", tmp_path / "ADBLab"
+    first.mkdir()
+    second.mkdir()
+    controller = ADBController(
+        Mock(), load_device_history=False, model_factory=Mock(),
+        apk_picker=Mock(), device_lifecycle=Mock(),
+    )
+    try:
+        def start(device, expected):
+            controller.start_screen_record([device], 30, device)
+            controller.advanced_model.start_screen_record_async.assert_called_with(
+                device, str(expected), 30, batch_id=device,
+            )
+            assert expected.is_dir()
+
+        isolated_app_settings.set("save_directory", str(first))
+        start("before", first)
+        isolated_app_settings.set("save_directory", str(second))
+        start("after", second)
+        isolated_app_settings.reset(deferred=True)
+        start("reset", fallback)
+        external = tmp_path / "external"
+        isolated_app_settings.set("save_directory", str(external))
+        start("offline", fallback)
+        external.mkdir()
+        start("reconnected", external)
+        assert controller.screen_records.active("before")["save_dir"] == str(first)
+        assert controller.screen_records.active("after")["save_dir"] == str(second)
+    finally:
+        controller.action_results.close()
+        controller.executor.shutdown(wait=True, cancel_futures=True)
+
+
 def test_media_facade_routes_each_registered_result_once():
     controller = _uninitialized(ADBMediaMixin)
     for name in (*MEDIA_HANDLERS.values(), "_process_screenshot_operation_result"):

@@ -15,6 +15,17 @@ from typing import Any
 from core.owned_process import SCOPE_ENV, OwnedClientProcess, OwnedWorkerProcess
 
 
+class NativeCleanupTimeout(TimeoutError):
+    """已启动的客户端在清理预算内未确认退出，不能据此断定设备写操作失败。"""
+
+    def __init__(self) -> None:
+        super().__init__("原生工具清理超时，尚未确认客户端退出。")
+
+
+class NativeResultError(OSError):
+    """客户端已经启动，但收取结果或清理失败，不能判定对应写入没有执行。"""
+
+
 def _should_isolate(isolate: bool, shell: bool) -> bool:
     return isolate and not shell and sys.platform == "win32" and bool(getattr(sys, "frozen", False))
 
@@ -251,7 +262,7 @@ class NativeProcess(subprocess.Popen):
     def kill(self) -> None:
         """先合作取消，再有界回收无响应入口；不能把请求已发送当作已停止。"""
         if not self.stop(2.0):
-            raise TimeoutError("原生工具清理超时，尚未确认客户端退出。")
+            raise NativeCleanupTimeout
 
     def stop(self, timeout: float) -> bool:
         """共享调用方清理预算；未确认退出时保留句柄，不能报告成功。"""
@@ -308,7 +319,7 @@ class NativeProcess(subprocess.Popen):
     def __exit__(self, exc_type, value, traceback):
         try:
             if self.poll() is None and not self.stop(2.0):
-                raise TimeoutError("原生工具清理超时，尚未确认客户端退出。")
+                raise NativeCleanupTimeout
         finally:
             close_native_pipes(self)
 
@@ -329,16 +340,20 @@ def close_native_pipes(process: subprocess.Popen) -> None:
 def cancel_and_drain_native(process: subprocess.Popen, *, timeout: float):
     """仅终止自有客户端，在共享预算内确认退出并排空，不等待后代的管道 EOF。"""
     deadline = time.monotonic() + max(0.0, timeout)
-    if isinstance(process, NativeProcess):
-        if not process.stop(timeout):
-            raise TimeoutError("原生工具清理超时，尚未确认客户端退出。")
-    elif process.poll() is None:
-        process.kill()
-        try:
+    try:
+        if isinstance(process, NativeProcess):
+            if not process.stop(timeout):
+                raise NativeCleanupTimeout
+        elif process.poll() is None:
+            process.kill()
             process.wait(timeout=max(0.0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired as error:
-            # 未确认客户端退出属于清理失败，不能伪装成原业务超时或抛到后台探测线程。
-            raise TimeoutError("原生工具清理超时，尚未确认客户端退出。") from error
+    except NativeCleanupTimeout:
+        raise
+    except subprocess.TimeoutExpired as error:
+        raise NativeCleanupTimeout from error
+    except OSError as error:
+        # 不能让拒绝访问等错误盖掉已启动的事实，也不把系统路径传给用户。
+        raise NativeResultError("原生工具清理失败，尚未确认客户端退出。") from error
     try:
         return process.communicate(timeout=max(0.0, deadline - time.monotonic()))
     except subprocess.TimeoutExpired as error:
@@ -415,6 +430,13 @@ def run_native(
         returncode = process.wait()
         if check and returncode:
             raise subprocess.CalledProcessError(returncode, command, stdout, stderr)
+    except (NativeCleanupTimeout, NativeResultError):
+        raise
+    except OSError as error:
+        if process is None:
+            # 创建失败可以确认没有执行，保留文件不存在等具体原因。
+            raise
+        raise NativeResultError("原生工具未返回完整结果。") from error
     finally:
         # 普通 Popen 上下文退出会同步关闭活跃 reader 的流，绕过上面的共享预算。
         try:

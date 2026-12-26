@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 from collections import Counter
 from datetime import datetime
 from typing import Any, cast
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QCoreApplication, QTimer
 
 from controllers._base import _ADBControllerBase
 from controllers.signals import ADBControllerSignals
@@ -21,6 +22,7 @@ from services.tasks.operations import (
     OperationState,
     OperationUnitResult,
 )
+from utils.adb_artifacts import PUBLISH_CONFLICT, PUBLISH_UNAVAILABLE
 
 
 class ADBScreenshotMixin(_ADBControllerBase):
@@ -130,8 +132,9 @@ class ADBScreenshotMixin(_ADBControllerBase):
         while True:
             suffix = "" if sequence == 1 else f"_{sequence}"
             path = os.path.normpath(os.path.join(save_dir, f"{filename_stem}{suffix}.png"))
-            path_key = os.path.normcase(os.path.abspath(path))
-            if path_key not in allocated_paths and not os.path.exists(path):
+            # 同秒在途截图尚无磁盘记录；保守区分等价写法，最终冲突由工作线程独占发布兜底。
+            path_key = unicodedata.normalize("NFD", os.path.abspath(path)).casefold()
+            if path_key not in allocated_paths and not os.path.lexists(path):
                 allocated_paths.add(path_key)
                 return path
             sequence += 1
@@ -248,6 +251,10 @@ class ADBScreenshotMixin(_ADBControllerBase):
         if not metadata.target_id or result.get("device_ip") != metadata.target_id:
             return False, "Screenshot target identity mismatch", ""
         if not result.get("success"):
+            # 原始命令错误可能携带设备标识和本机路径，即使内容相似也不能直接展示。
+            source = result.get("_publication_error")
+            if isinstance(source, str) and source in (PUBLISH_CONFLICT, PUBLISH_UNAVAILABLE):
+                return False, QCoreApplication.translate("ADBLab", source), ""
             return False, "Screenshot command failed", ""
         path = result.get("screenshot_path")
         expected = metadata.expected_artifact_path

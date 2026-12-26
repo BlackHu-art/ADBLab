@@ -64,6 +64,7 @@ def rename_local(monkeypatch, local_shell):
 
         frame = SimpleNamespace(
             _can_operate=lambda: True,
+            _directory_context=lambda: ("test-device", directory, False, 1),
             current_path=directory,
             _safe_name=service.safe_name,
             _dpath=posixpath.join,

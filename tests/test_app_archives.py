@@ -1,16 +1,47 @@
 import os
+import subprocess
+import threading
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from services.apps import archives
+from utils.adb_artifacts import artifact_size_command, check_artifact_size
 
 PACKAGE = "org.example.app"
 
 
-@pytest.mark.parametrize("paths", [("/app/one.apk",), ("/app/base.apk", "/app/split.apk")])
+@pytest.mark.skipif(os.name == "nt", reason="Local POSIX shell required")
+@pytest.mark.parametrize("source", ["stat", "wc", "failed"])
+def test_size_probe_works_on_legacy_devices_and_keeps_path_literal(tmp_path, source):
+    remote = tmp_path / "Quoted ' $(printf unexpected) source.APK"
+    remote.write_bytes(b"abc\x00def\n")
+    # 模拟设备有 stat、没有 stat、备用命令失败但仍输出部分字节数三种情况。
+    commands = {
+        "stat": 'stat() { [ "$3" = "$expected" ] && printf 8; }; wc() { return 1; }; ',
+        "wc": 'stat() { return 1; }; ',
+        "failed": 'stat() { return 1; }; wc() { printf 8; return 1; }; ',
+    }
+    proc = subprocess.run(
+        ["sh", "-c", commands[source] + artifact_size_command(str(remote))],
+        env={**os.environ, "expected": str(remote)}, text=True, capture_output=True, timeout=5,
+    )
+    if source == "failed":
+        # 旧式 shell 可能不传播设备端退出码，失败时不得仅凭数字判断成功。
+        with pytest.raises(ValueError):
+            check_artifact_size(8, True, proc.stdout)
+    else:
+        assert proc.returncode == 0
+        check_artifact_size(8, True, proc.stdout)
+
+
+@pytest.mark.parametrize("paths", [
+    ("/app/one.apk",), ("/app/base.apk", "/app/split.apk"),
+    ("/app/ONE.APK",), ("/app/base.apk", "/app/split_en.APK"),
+])
 def test_backup_restore_round_trip(tmp_path, paths):
     events, pulls, installs = [], [], []
     archives.backup_app(PACKAGE, str(tmp_path), 0, **backup_options(events, puller(pulls, paths)))
@@ -28,7 +59,124 @@ def test_backup_restore_round_trip(tmp_path, paths):
     assert [args[0] for args in installs] == [
         "install-multiple" if len(paths) > 1 else "install"
     ]
+    assert sorted(Path(path).name for path in installs[0][4:]) == sorted(
+        Path(path).name for path in paths
+    )
     assert events[-1] == ("done", "restore")
+
+
+@pytest.mark.parametrize("bad_pull", ["empty", "short", "link"])
+def test_backup_invalid_pull_does_not_publish_or_replace_old_archive(tmp_path, bad_pull):
+    events = []
+    old = tmp_path / f"backup_{PACKAGE}.zip"
+    old.write_bytes(b"previous archive")
+
+    def on_pull(args, _calls):
+        if args[1].endswith("split.apk"):
+            path = Path(args[2]) / "split.apk"
+            if bad_pull == "empty":
+                path.write_bytes(b"")
+            elif bad_pull == "short":
+                return response(output="1 file pulled, 0 skipped. 1.0 MB/s (2048 bytes in 0.002s)")
+            else:
+                path.unlink()
+                try:
+                    path.symlink_to(old)
+                except OSError:
+                    pytest.skip("Creating symlinks requires local privileges")
+        return response()
+
+    archives.backup_app(
+        PACKAGE, str(tmp_path), 0, **backup_options(events, puller([], on_pull=on_pull))
+    )
+    assert events[-1][0] == "failure"
+    assert all(event[0] != "done" for event in events)
+    assert old.read_bytes() == b"previous archive"
+    assert list(tmp_path.iterdir()) == [old]
+
+
+@pytest.mark.parametrize("reason", ["short", "oversized", "permission", "cancelled", "invalid"])
+def test_backup_checks_each_device_size_before_publication(tmp_path, reason):
+    events, calls = [], []
+    previous = tmp_path / f"backup_{PACKAGE}.zip"
+    previous.write_bytes(b"previous archive")
+    stopped = False
+    original = puller(calls)
+    probes = []
+
+    def execute(*args, **kwargs):
+        nonlocal stopped
+        if args[0] == "shell" and "stat " in args[1]:
+            assert kwargs["cancellable"] is True
+            probes.append(args[1])
+            if "/app/base.apk" in args[1]:
+                return response(output=str(len(b"/app/base.apk")))
+            assert "/app/split.apk" in args[1]
+            if reason == "cancelled":
+                stopped = True
+                return response(False, error="Cancelled")
+            if reason == "permission":
+                return response(False, error="permission denied")
+            outputs = {"short": "400", "oversized": "1", "invalid": "14\nerror"}
+            return response(output=outputs[reason])
+        return original(*args, **kwargs)
+
+    archives.backup_app(
+        PACKAGE, str(tmp_path), 0, **backup_options(events, execute, lambda: stopped)
+    )
+    assert len(probes) == 2
+    assert previous.read_bytes() == b"previous archive"
+    assert list(tmp_path.iterdir()) == [previous]
+    assert all(event[0] != "done" for event in events)
+    assert events[-1][0] == ("info" if reason == "cancelled" else "failure")
+
+
+@pytest.mark.parametrize("damaged", ["empty", "duplicate"])
+def test_restore_invalid_split_never_installs_partial_set(tmp_path, damaged):
+    events, installs = [], []
+    path = tmp_path / "partial.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("base.apk", b"apk")
+        if damaged == "empty":
+            zf.writestr("split_en.APK", b"")
+        else:
+            with pytest.warns(UserWarning, match="Duplicate name"):
+                zf.writestr("base.apk", b"other")
+
+    def execute(*args, **kwargs):
+        installs.append(args)
+        return response()
+
+    archives.restore_apps([str(path)], **restore_options(events, execute))
+    assert not installs
+    assert events[0][0] == "failure"
+    assert events[-1] == ("error", "Restore incomplete: 0 succeeded, 1 failed")
+
+
+@pytest.mark.parametrize("damage", ["empty", "duplicate", "swapped"])
+def test_backup_rechecks_staged_zip_sizes_before_publication(tmp_path, monkeypatch, damage):
+    events = []
+    old = tmp_path / f"backup_{PACKAGE}.zip"
+    old.write_bytes(b"previous archive")
+    compress = archives.shutil.make_archive
+
+    def staged(*args):
+        output = compress(*args)
+        with zipfile.ZipFile(output, "w") as zf:
+            base, split = b"/app/base.apk", b"/app/split.apk"
+            zf.writestr("base.apk", split if damage == "swapped" else base)
+            if damage == "duplicate":
+                with pytest.warns(UserWarning, match="Duplicate name"):
+                    zf.writestr("base.apk", split)
+            else:
+                zf.writestr("split.apk", base if damage == "swapped" else b"")
+        return output
+
+    monkeypatch.setattr(archives.shutil, "make_archive", staged)
+    archives.backup_app(PACKAGE, str(tmp_path), 0, **backup_options(events, puller([])))
+    assert events[-1][0] == "failure"
+    assert old.read_bytes() == b"previous archive"
+    assert list(tmp_path.iterdir()) == [old]
 
 
 @pytest.mark.parametrize("reason", ["size", "members", "ratio", "path"])
@@ -146,6 +294,9 @@ def backup_options(events, execute, cancelled=lambda: False):
 def puller(calls, paths=("/app/base.apk", "/app/split.apk"), on_pull=None):
     def execute(*args, **kwargs):
         calls.append((args, kwargs))
+        if args[0] == "shell" and "stat " in args[1]:
+            remote = next(path for path in paths if path in args[1])
+            return response(output=str(len(remote.encode())))
         if args[0] == "shell":
             return response(output="\n".join(f"package:{path}" for path in paths))
         target = Path(args[2]) / Path(args[1]).name
@@ -172,27 +323,38 @@ def restore_options(events, execute=None, cancelled=lambda: False, confirm_user=
     )
 
 
-def test_backup_success_publishes_once_after_all_serial_pulls(tmp_path, monkeypatch):
-    events, calls, publishes = [], [], []
-    real_replace = os.replace
+def _publication_operation(existing):
+    return "replace" if existing else ("rename" if os.name == "nt" else "link")
 
-    def replace(source, target):
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_backup_success_publishes_once_after_all_serial_pulls(tmp_path, monkeypatch, existing):
+    events, calls, publishes = [], [], []
+    final = tmp_path / f"backup_{PACKAGE}.zip"
+    if existing:
+        final.write_bytes(b"previous backup")
+    operation = _publication_operation(existing)
+    original = getattr(os, operation)
+
+    def publish(source, target):
         assert Path(source).parent.parent == tmp_path
         assert Path(target).parent == tmp_path
         assert not any(event[0] in {"done", "log"} for event in events)
         publishes.append((source, target))
-        real_replace(source, target)
+        original(source, target)
 
-    monkeypatch.setattr(archives.os, "replace", replace)
+    monkeypatch.setattr(os, operation, publish)
     archives.backup_app(PACKAGE, str(tmp_path), 12, **backup_options(events, puller(calls)))
-    final = tmp_path / f"backup_{PACKAGE}.zip"
     with zipfile.ZipFile(final) as zf:
         assert set(zf.namelist()) == {"base.apk", "split.apk"}
         assert zf.read("base.apk") == b"/app/base.apk"
     assert len(publishes) == 1
     assert calls[0] == (("shell", f"pm path --user 12 {PACKAGE}"), {})
-    assert [args[0] for args, _ in calls] == ["shell", "pull", "pull"]
-    assert all(kwargs == {} for _, kwargs in calls)
+    assert [args[0] for args, _ in calls] == ["shell", "pull", "pull", "shell", "shell"]
+    assert all(kwargs == {} for _, kwargs in calls[:3])
+    for (args, kwargs), remote in zip(calls[3:], ["/app/base.apk", "/app/split.apk"]):
+        assert kwargs == {"cancellable": True}
+        assert "stat " in args[1] and remote in args[1]
     assert events == [
         ("progress", PACKAGE, "Fetching APK paths"),
         ("progress", PACKAGE, "Pulling 2 APKs"),
@@ -200,6 +362,116 @@ def test_backup_success_publishes_once_after_all_serial_pulls(tmp_path, monkeypa
         ("done", "backup"),
     ]
     assert list(tmp_path.iterdir()) == [final]
+
+
+def test_backup_distinct_packages_respect_target_volume_case_rules(tmp_path):
+    other = "org.example.App"
+    previous = tmp_path / f"backup_{other}.zip"
+    destination = tmp_path / f"backup_{PACKAGE}.zip"
+    previous.write_bytes(b"other app")
+    same_file = destination.exists()
+    events = []
+    archives.backup_app(PACKAGE, str(tmp_path), 0, **backup_options(events, puller([])))
+    assert previous.read_bytes() == b"other app"
+    if same_file:
+        assert events[-1][0] == "failure"
+        assert "冲突" in events[-1][1]
+        assert list(tmp_path.iterdir()) == [previous]
+    else:
+        assert events[-1] == ("done", "backup")
+        assert zipfile.is_zipfile(destination)
+        assert set(tmp_path.iterdir()) == {previous, destination}
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_backup_preserves_destination_taken_during_pull(tmp_path, existing):
+    destination = tmp_path / f"backup_{PACKAGE}.zip"
+    if existing:
+        destination.write_bytes(b"previous")
+
+    def external_write(*_):
+        replacement = tmp_path / "replacement"
+        replacement.write_bytes(b"new data")
+        os.replace(replacement, destination)
+        return response()
+
+    events = []
+    execute = puller([], paths=("/app/base.apk",), on_pull=external_write)
+    archives.backup_app(PACKAGE, str(tmp_path), 0, **backup_options(events, execute))
+    assert events[-1][0] == "failure"
+    assert not any(event[0] == "done" for event in events)
+    assert destination.read_bytes() == b"new data"
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+def test_backup_rejects_non_file_without_starting_device_work(tmp_path):
+    destination = tmp_path / f"backup_{PACKAGE}.zip"
+    destination.mkdir()
+    events, calls = [], []
+    archives.backup_app(PACKAGE, str(tmp_path), 0, **backup_options(events, puller(calls)))
+    assert not calls
+    assert events[-1][0] == "failure"
+    assert str(tmp_path) not in events[-1][1]
+    assert destination.is_dir()
+
+
+def test_backup_publish_failure_keeps_original_and_allows_retry(tmp_path, monkeypatch):
+    destination = tmp_path / f"backup_{PACKAGE}.zip"
+    destination.write_bytes(b"original")
+    events = []
+
+    def deny_replace(source, target):
+        raise PermissionError(str(target))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", deny_replace)
+        archives.backup_app(PACKAGE, str(tmp_path), 0, **backup_options(events, puller([])))
+    assert events[-1][0] == "failure"
+    assert str(tmp_path) not in events[-1][1]
+    assert destination.read_bytes() == b"original"
+    assert list(tmp_path.iterdir()) == [destination]
+    archives.backup_app(PACKAGE, str(tmp_path), 0, **backup_options(events, puller([])))
+    assert events[-1] == ("done", "backup")
+    assert zipfile.is_zipfile(destination)
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_overlapping_backups_publish_only_one_archive(tmp_path, monkeypatch, existing):
+    destination = tmp_path / f"backup_{PACKAGE}.zip"
+    if existing:
+        destination.write_bytes(b"old backup")
+    publishing, release = threading.Event(), threading.Event()
+    operation = _publication_operation(existing)
+    original = getattr(os, operation)
+
+    def pause_first(source, target):
+        if not publishing.is_set():
+            publishing.set()
+            assert release.wait(5)
+        original(source, target)
+
+    monkeypatch.setattr(os, operation, pause_first)
+
+    def backup(source):
+        events = []
+        execute = puller([], paths=(f"/{source}/base.apk",))
+        archives.backup_app(PACKAGE, str(tmp_path), 0, **backup_options(events, execute))
+        return events[-1]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(backup, "first")
+        try:
+            assert publishing.wait(2)
+            second = pool.submit(backup, "second").result(timeout=2)
+        finally:
+            release.set()
+        outcomes = (first.result(timeout=2), second)
+    assert sorted(event[0] for event in outcomes) == ["done", "failure"]
+    winner = ("first", "second")[outcomes.index(("done", "backup"))]
+    with zipfile.ZipFile(destination) as zf:
+        assert zf.read("base.apk") == f"/{winner}/base.apk".encode()
+    assert list(tmp_path.iterdir()) == [destination]
+    assert backup("third") == ("done", "backup")
 
 
 @pytest.mark.parametrize(
@@ -287,7 +559,7 @@ def test_backup_cancellation_keeps_phase_specific_feedback(tmp_path, monkeypatch
     options = backup_options(events, puller(calls, on_pull=pulled), lambda: stopped)
     options["progress"] = progress
     archives.backup_app(PACKAGE, str(tmp_path), 0, **options)
-    assert len(calls) == {"progress": 1, "between": 2, "last": 3, "compression": 3}[phase]
+    assert len(calls) == {"progress": 1, "between": 2, "last": 3, "compression": 5}[phase]
     assert old.read_bytes() == b"old"
     assert list(tmp_path.iterdir()) == [old]
     assert not any(event[0] in {"done", "failure"} for event in events)
@@ -411,8 +683,9 @@ def test_backup_cancel_callback_error_inside_compression_is_reported_as_failure(
         (("one.apk", "two.apk"), "base.apk-backup.zip", ["install", "install"]),
         (("base.apk-folder/one.apk", "two.apk"), "ordinary.zip", ["install", "install"]),
         (("not-base.apk", "two.apk"), "ordinary.zip", ["install", "install"]),
-        (("base.apk", "split.apk", "ignored.APK"), "ordinary.zip", ["install-multiple"]),
-        (("only.APK",), "ordinary.zip", []),
+        (("base.apk", "split.apk", "extra.APK"), "ordinary.zip", ["install-multiple"]),
+        (("only.APK",), "ordinary.zip", ["install"]),
+        (("only.txt",), "ordinary.zip", []),
         (("../escape.apk",), "ordinary.zip", []),
     ],
 )
@@ -434,6 +707,10 @@ def test_restore_uses_safe_extraction_and_exact_split_basename(
     archives.restore_apps([archive(tmp_path, members, name)], **restore_options(events, execute))
     assert len(extracts) == 1
     assert [args[0] for args, _ in calls] == modes
+    if modes:
+        assert sorted(Path(path).name for args, _ in calls for path in args[4:]) == sorted(
+            Path(name).name for name in members
+        )
     assert all(kwargs == {"timeout": 120} for _, kwargs in calls)
     assert not (tmp_path.parent / "escape.apk").exists()
     assert events[-1] == (

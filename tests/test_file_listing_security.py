@@ -1,5 +1,6 @@
 """目录身份在原始字节、界面和变更入口之间保持一致。"""
 
+import errno
 import os
 import re
 import subprocess
@@ -148,21 +149,28 @@ def test_directory_reader_reports_safe_failure_category(monkeypatch, failure, ca
 def local_shell(monkeypatch):
     if os.name == "nt":
         pytest.skip("Local protocol integration requires a POSIX shell")
-    calls = []
+    wire_names = {}
 
     def capture(command, output_path, *, timeout, cancelled):
         assert command[:4] == ["adb", "-s", "synthetic-device", "exec-out"]
         assert not cancelled()
-        calls.append(command)
         with open(output_path, "wb") as output:
             process = subprocess.run(
                 ["sh", "-c", command[-1]], stdout=output, stderr=subprocess.PIPE,
                 timeout=timeout, check=False,
             )
+        if process.returncode == 0 and wire_names:
+            path = Path(output_path)
+            raw = path.read_bytes()
+            for stored, original in wire_names.items():
+                field = b"\0" + stored + b"\0"
+                assert raw.count(field) == 1
+                raw = raw.replace(field, b"\0" + original + b"\0")
+            path.write_bytes(raw)
         return SimpleNamespace(success=process.returncode == 0, error="synthetic failure")
 
     monkeypatch.setattr("models.file_explorer_worker.CommandRunner.run_to_file", capture)
-    return calls
+    return wire_names
 
 
 @pytest.mark.ui
@@ -196,13 +204,23 @@ def test_worker_rejects_names_that_could_become_another_existing_file(tmp_path, 
     from models.file_explorer_worker import DirectoryListWorker
 
     (tmp_path / "config").write_text("untouched")
-    descriptor = os.open(os.fsencode(tmp_path) + b"/" + name, os.O_CREAT | os.O_WRONLY, 0o600)
-    os.close(descriptor)
+    try:
+        descriptor = os.open(os.fsencode(tmp_path) + b"/" + name, os.O_CREAT | os.O_WRONLY, 0o600)
+    except OSError as exc:
+        if exc.errno != errno.EILSEQ or name != b"config\xff":
+            raise
+        # APFS 无法创建非法 UTF-8 名，保留真实目录命令，仅在传输结果中还原设备原始字节。
+        (tmp_path / "wire-name").touch()
+        local_shell[b"wire-name"] = name
+    else:
+        os.close(descriptor)
     result = []
     worker = DirectoryListWorker("synthetic-device", str(tmp_path), False)
     worker.result_ready.connect(lambda *args: result.append(args))
     worker.run()
     assert len(result) == 1 and result[0][1] is True
+    if name == b"config\xff":
+        assert "UTF-8" in result[0][0]
     assert (tmp_path / "config").read_text() == "untouched"
 
 

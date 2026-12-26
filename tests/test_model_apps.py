@@ -22,7 +22,7 @@ from models.base.focus_detector import detect_current_package, extract_package_n
 from services.apps.install_batch import InstallBatchUseCase, InstallRequest, InstallUnit
 from services.devices.device_batch import DeviceBatchUseCase
 from services.tasks.action_results import ActionResults
-from services.tasks.operations import OperationManager
+from services.tasks.operations import OperationManager, OperationUnitGate
 
 
 @pytest.fixture(autouse=True)
@@ -168,6 +168,7 @@ def test_restart_app_does_not_launch_after_force_stop_failure():
 
 def test_restart_app_preserves_launch_failure_and_stop_output():
     model = Mock()
+    model.is_shutting_down.return_value = False
     model._run.side_effect = [
         {"success": True, "output": "stopped"},
         {"success": False, "error": "launcher unavailable"},
@@ -181,8 +182,29 @@ def test_restart_app_preserves_launch_failure_and_stop_output():
     assert result["output"] == "stopped\nlauncher unavailable"
 
 
+def test_restart_cancelled_while_launcher_is_queued_keeps_manual_recovery_hint():
+    model = ADBApp()
+    stopped = threading.Event()
+
+    def command(args, **options):
+        if "force-stop" in args:
+            return {"success": True, "output": "stopped"}
+        stopped.set()
+        assert options["cancel_before_start"]()
+        return {"success": False, "cancelled": True, "error": "Cancelled"}
+
+    with patch.object(model, "_run", side_effect=command):
+        result = ADBApp.restart_app_async.__wrapped__(
+            model, "device-1", "com.example.app", 1, cancelled=stopped.is_set,
+        )
+    assert result["cancelled"] and not result["success"]
+    assert result["output"] == "stopped"
+    assert "已停止" in result["error"] and "手动" in result["error"]
+
+
 def test_restart_app_launches_after_successful_stop():
     model = Mock()
+    model.is_shutting_down.return_value = False
     model._run.side_effect = [
         {"success": True, "output": "stopped"},
         {"success": True, "output": "Events injected: 1"},
@@ -614,7 +636,7 @@ def test_detect_current_package_falls_back_to_resumed_activity():
 
 def test_adb_testing_shutdown_stops_managed_processes():
     model = ADBTesting()
-    model._procs = Mock()
+    model._procs = Mock(active_keys=[])
 
     model.shutdown()
 
@@ -729,6 +751,7 @@ def test_install_apk_uses_run_helper_and_preserves_result_fields():
         index=1,
         apk_name="demo.apk",
         operation="install",
+        cancel_before_start=None,
     )
 
 
@@ -804,6 +827,11 @@ def test_app_controller_install_submission_uses_metadata_without_early_completio
     )
 
     controller.executor.submit.assert_not_called()
+    gate = controller.app_model.install_apk_async.call_args.kwargs["_unit_gate"]
+    assert gate == OperationUnitGate(
+        controller.operation_manager, "operation-1", "install", "task-1",
+        operation.generation_token,
+    )
     controller.app_model.install_apk_async.assert_called_once_with(
         "device-1",
         "demo.apk",
@@ -817,6 +845,9 @@ def test_app_controller_install_submission_uses_metadata_without_early_completio
         _operation_target_id="device-1",
         _operation_owner_token=owner_token,
         _operation_generation_token=operation.generation_token,
+        _unit_gate=gate,
+        cancelled=gate.cancelled,
+        _result_context={"device_ip": "device-1", "apk_path": "demo.apk", "apk_name": "demo.apk"},
     )
     controller._emit_operation.assert_not_called()
 
@@ -842,15 +873,19 @@ def test_app_controller_direct_async_paths_skip_python_executor():
         ("current_activity", "get_current_activity_async", ("device-1", 1)),
     ):
         start = controller._batch_starts[operation]
+        submitted = getattr(controller.app_model, method)
+        gate = submitted.call_args.kwargs["_unit_gate"]
+        assert gate == controller.device_batches.execution_gate(start, start.units[0])
         context = {
             "_device_batch_id": start.operation_id,
             "_device_batch_unit_id": start.units[0].unit_id,
+            "_device_batch_generation": start.generation,
             "device_ip": "device-1", "index": 1,
         }
         if operation != "current_activity":
             context["package_name"] = "com.example"
-        getattr(controller.app_model, method).assert_called_once_with(
-            *args, _result_context=context,
+        submitted.assert_called_once_with(
+            *args, _result_context=context, _unit_gate=gate, cancelled=gate.cancelled,
         )
 
 
@@ -865,12 +900,16 @@ def test_reject_concurrent_batch_blocks_second_same_op_start():
     ADBAppMixin.uninstall_apk(controller, ["device-1"], "com.example")
 
     start = controller._batch_starts["uninstall"]
+    gate = controller.app_model.uninstall_app_async.call_args.kwargs["_unit_gate"]
+    assert gate == controller.device_batches.execution_gate(start, start.units[0])
     controller.app_model.uninstall_app_async.assert_called_once_with(
         "device-1", "com.example", 1, _result_context={
             "_device_batch_id": start.operation_id,
             "_device_batch_unit_id": start.units[0].unit_id,
+            "_device_batch_generation": start.generation,
             "device_ip": "device-1", "index": 1, "package_name": "com.example",
         },
+        _unit_gate=gate, cancelled=gate.cancelled,
     )
     assert "uninstall" in controller._batch_starts
 

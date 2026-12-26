@@ -1643,6 +1643,75 @@ def test_card_retry_uses_only_verified_failed_install_units_and_keeps_original_l
     assert len(_submitted(controller)) == 5
 
 
+@pytest.mark.parametrize("phase", [
+    "before_launch", "cleanup_denied", "spawn_failed", "output_lost", "drain_failed",
+])
+def test_install_retry_requires_definitive_failure(monkeypatch, phase):
+    """使用真实命令信封与安装结果，区分启动前失败和执行后无法确认退出。"""
+    import subprocess
+
+    from controllers.action_catalog import ACTION_SIGNALS
+    from core import exec as execution
+    from core import native_process
+    from models.adb_app import ADBApp
+    from tests.test_native_command_scope import ControlledProcess
+
+    controller = _full_controller()
+    model = controller.app_model = ADBApp()
+    model.long_pool = Mock(start=lambda task: task.run())
+    model.command_finished.connect(controller._handle_async_response)
+    controller.apk_picker.select_many.return_value = ("demo.apk",)
+    store = controller.action_results
+    process = ControlledProcess()
+    process.communicate_timeout = True
+    spawn = Mock(return_value=process)
+    monkeypatch.setattr(execution, "resolve_command", list)
+    monkeypatch.setattr(execution, "_adb_runtime", None)
+    monkeypatch.setattr(native_process, "popen_native", spawn)
+    if phase == "before_launch":
+        monkeypatch.setattr(
+            execution, "acquire_adb_client", Mock(side_effect=execution.AdbClientTimeout),
+        )
+    elif phase == "spawn_failed":
+        spawn.side_effect = FileNotFoundError("fixture")
+    elif phase == "cleanup_denied":
+        process.kill = Mock(side_effect=PermissionError("private fixture"))
+    else:
+        first = (
+            OSError("private fixture") if phase == "output_lost"
+            else subprocess.TimeoutExpired("synthetic", 120)
+        )
+        process.communicate = Mock(side_effect=[first, OSError("private fixture")])
+    try:
+        store.run(
+            ACTION_SIGNALS["batch_install_requested"], ("demo-device",),
+            lambda: controller.batch_install_apk(["demo-device"]),
+        )
+        request = store.recent()[0]
+        assert request.state == "failed"
+        terminal = controller.operation_manager.terminal(request.operation_ids[0])
+        unknown = phase in {"cleanup_denied", "output_lost", "drain_failed"}
+        assert terminal.unit_results[0].result_unknown is unknown
+        assert spawn.call_count == int(phase != "before_launch")
+        if unknown:
+            detail = request.items[0].detail
+            assert "设备命令结果待确认" in detail and "private" not in detail
+            if phase == "cleanup_denied":
+                assert "尚未确认客户端退出" in detail
+            else:
+                assert "未返回完整结果" in detail
+            assert not store.install_retry_labels(request.request_id)
+            retry = store.retry_install(request.request_id, controller.retry_failed_install_batch)
+            assert retry is None
+            spawn.assert_called_once()
+        else:
+            assert "结果待确认" not in request.items[0].detail
+            assert store.install_retry_labels(request.request_id)
+    finally:
+        process.returncode = -9
+        assert native_process.wait_for_native_cleanup(1)
+
+
 @pytest.mark.parametrize("invalidate", ["mismatch", "eviction", "closed", "busy"])
 def test_card_retry_rejects_unavailable_or_conflicting_install(invalidate):
     from services.tasks.action_results import capture_action_job

@@ -126,8 +126,10 @@ def test_visible_detail_scan_is_bounded_by_viewport(
     assert 2 < len(visible) < 30
     page._loaded_detail_packages.add(visible[0])
     page._failed_detail_packages.add(visible[-1])
-    counts = _count_view_queries(view, monkeypatch)
-    packages = page._visible_detail_packages()
+    # 图标列表的内部模型由原生控件拥有，先恢复虚方法，再让夹具销毁窗口和模型。
+    with monkeypatch.context() as queries:
+        counts = _count_view_queries(view, queries)
+        packages = page._visible_detail_packages()
     assert packages == visible[1:-1]
     assert sum(counts.values()) <= 7 * len(visible) + 8, counts
     assert page.selected_packages == {"example.app533"}
@@ -140,9 +142,10 @@ def test_icon_scan_only_requests_visible_packages_without_scanning_all_rows(
     view = _position_view(page, qt_application, icon_mode=True, filtered=False)
     visible = _visible_packages(page, view)
     page._loaded_detail_packages.update(visible)
-    counts = _count_view_queries(view, monkeypatch)
-    page._active = True
-    page._icons_controller._load_visible()
+    with monkeypatch.context() as queries:
+        counts = _count_view_queries(view, queries)
+        page._active = True
+        page._icons_controller._load_visible()
     assert len(workers) == 1
     assert workers[0].operation == "load_icon_batch"
     assert workers[0].packages == visible[:page._icons_controller.BATCH_SIZE]

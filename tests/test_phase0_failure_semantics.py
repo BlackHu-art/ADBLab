@@ -168,6 +168,8 @@ def test_app_manager_backup_all_pulls_success_creates_zip_and_completion(tmp_pat
     worker.operation_done.connect(completed.append)
 
     def adb_result(*args, **_kwargs):
+        if args[0] == "shell" and "stat " in args[1]:
+            return CommandResult(success=True, output="3")
         if args[:2] == ("shell", "pm path --user 0 com.example.app"):
             return CommandResult(
                 success=True,

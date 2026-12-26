@@ -33,6 +33,8 @@ def test_write_services_import_and_execute_without_qt_or_models(tmp_path):
         def execute(*args, **kwargs):
             if args[0] == 'shell' and args[1].startswith('pm path'):
                 output = 'package:/app/base.apk'
+            elif args[0] == 'shell' and 'stat ' in args[1]:
+                output = '3'
             else:
                 output = 'Success'
             if args[0] == 'pull':

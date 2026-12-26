@@ -196,7 +196,7 @@ def _resolve_text_target(
     prefix, suffix = b"ADBLAB_TARGET:", b"\n:END"
     if len(raw) > 8192 or not raw.startswith(prefix) or not raw.endswith(suffix):
         raise OSError("Unable to resolve writable text file")
-    # suffix 只移除 readlink 的一个分隔换行；文件名自身的换行必须保留至拒绝。
+    # 只移除脚本追加的固定分隔符，文件名自身的换行必须保留至拒绝。
     try:
         target = raw[len(prefix):-len(suffix)].decode("utf-8", errors="strict")
     except UnicodeDecodeError as exc:

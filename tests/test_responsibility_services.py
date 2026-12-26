@@ -18,7 +18,7 @@ DEFINITIONS = {
     "services.tasks.operations": (
         "OperationState", "OperationTransitionError", "IncompleteOperationError",
         "ConflictingOperationResultError", "OperationUnitResult", "OperationArtifact",
-        "OperationSnapshot", "_OperationEntry", "OperationManager",
+        "OperationSnapshot", "_OperationEntry", "OperationUnitGate", "OperationManager",
     ),
     "services.tasks.envelope": (
         "OperationMetadata", "OperationEnvelope", "attach_operation_metadata",
@@ -26,8 +26,8 @@ DEFINITIONS = {
     ),
     "services.tasks.action_results": (
         "ActionSpec", "ActionItem", "ActionResult", "expired_action_results", "ActionJob",
-        "ActionEnvelope", "_Request", "capture_action_job", "report_action_message",
-        "ActionResults", "artifact_name",
+        "ActionEnvelope", "_Request", "capture_action_job", "bind_action_operation",
+        "report_action_message", "ActionResults", "artifact_name", "task_artifact_name",
     ),
     "services.devices.device_context": ("DeviceContextSnapshot", "DeviceContext"),
     "services.devices.device_batch": (

@@ -73,6 +73,55 @@ def test_recording_and_monkey_stop_keep_original_targets_after_selection_is_clea
     assert legacy_stops.count() == 0
 
 
+def test_rejected_monkey_stop_retry_leaves_failed_target_retryable(apps):
+    """第一台停止失败后立即重试，即使第二台尚未返回，也不能锁死剩余设备的停止按钮。"""
+    from controllers.action_catalog import ACTION_SIGNALS
+    from gui.action_feedback import ActionFeedbackPresenter
+    from services.tasks.action_results import ActionResults, capture_action_job
+
+    store = ActionResults(lambda _result: None)
+    presenter = SimpleNamespace(frame=SimpleNamespace(
+        _closing=False, adb_controller=SimpleNamespace(action_results=store),
+        left_panel=SimpleNamespace(app_panel=apps),
+        log_service=SimpleNamespace(diagnostics=SimpleNamespace(private_values=())),
+        _device_metadata={}, _global_device_bar=SimpleNamespace(device_label=str),
+    ))
+    submitted = []
+
+    def submit(devices, batch):
+        submitted.append((batch, [capture_action_job("kill_monkey_async", d) for d in devices]))
+
+    def dispatch(devices, batch):
+        ActionFeedbackPresenter.dispatch(
+            presenter, ACTION_SIGNALS["kill_monkey_batch_requested"], submit, (devices, batch),
+        )
+
+    apps.signals.kill_monkey_batch_requested.connect(dispatch)
+    apps._on_start_monkey()
+    pending = apps._monkey_preparation
+    apps.on_monkey_preparation_finished(pending.request_id, _success(pending))
+    apps.kill_monkey_btn.click()
+    batch, (first, second) = submitted[0]
+    dispatch(["demo-a"], "old-batch")
+    assert not apps.kill_monkey_btn.isEnabled()
+    apps.on_operation_completed("kill_monkey", False, "stop pending")
+    store.complete(first, {"success": False})
+    apps.kill_monkey_btn.click()
+    assert len(submitted) == 1
+
+    apps.on_monkey_target_finished(batch, second.target)
+    store.complete(second, {"success": True})
+    assert apps.kill_monkey_btn.isEnabled()
+    apps.kill_monkey_btn.click()
+    assert len(submitted) == 2
+    retry_batch, (retry,) = submitted[1]
+    assert (retry_batch, retry.target) == (batch, first.target)
+    apps.on_monkey_target_finished(batch, retry.target)
+    store.complete(retry, {"success": True})
+    assert apps.start_monkey_btn.isEnabled()
+    assert not apps.kill_monkey_btn.isEnabled()
+
+
 def _success(pending, package="com.example.demo"):
     return {
         "success": True, "devices": list(pending.devices), "package_name": package,

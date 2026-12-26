@@ -176,14 +176,20 @@ class AppSettings:
             os.path.abspath(SETTINGS_FILE)
         ):
             paths.append(LEGACY_SETTINGS_FILE)
-        settings_path = next((path for path in paths if os.path.exists(path)), "")
-        if not settings_path:
-            return
-
         loaded_from = ""
         needs_immediate_save = False
+        settings_path = SETTINGS_FILE
         try:
-            if os.path.getsize(settings_path) > MAX_SETTINGS_BYTES:
+            # exists() 会把拒绝访问也当成文件不存在，进而用旧副本覆盖主设置。
+            for settings_path in paths:
+                try:
+                    size = os.path.getsize(settings_path)
+                except FileNotFoundError:
+                    continue
+                break
+            else:
+                return
+            if size > MAX_SETTINGS_BYTES:
                 raise ValueError("settings file is too large")
             with open(settings_path, encoding="utf-8") as file:
                 stored = json.loads(file.read(MAX_SETTINGS_BYTES + 1))
@@ -465,14 +471,12 @@ class AppSettings:
 
         self.update(values)
 
-    def reset(self, key: str | None = None) -> None:
-        """将指定设置或全部设置恢复为默认值，并立即持久化。"""
+    def reset(self, key: str | None = None, *, deferred: bool = False) -> None:
+        """立即恢复内存默认值。界面可复用后台保存队列，关闭时仍等待最新快照。"""
 
         with self._lock:
             if self._closed:
                 raise RuntimeError("AppSettings is closed")
-            pending_timer = self._save_timer
-            self._save_timer = None
             if key:
                 if key in DEFAULTS:
                     self._data[key] = deepcopy(DEFAULTS[key])
@@ -480,6 +484,11 @@ class AppSettings:
                     self._data.pop(key, None)
             else:
                 self._data = deepcopy(DEFAULTS)
+            if deferred:
+                self._schedule_save()
+                return
+            pending_timer = self._save_timer
+            self._save_timer = None
             if pending_timer is not None:
                 pending_timer.cancel()
             self._active_saves += 1

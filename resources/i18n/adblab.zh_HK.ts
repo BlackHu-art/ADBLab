@@ -8974,5 +8974,137 @@ Android 裝置管理、應用程式操作與診斷工作台</translation>
             <source>日志行数</source>
             <translation>日誌行數</translation>
         </message>
+        <message>
+            <source>设备命令超时，结果待确认。请先检查设备状态，再决定是否重试。</source>
+            <translation>裝置指令逾時，結果待確認。請先檢查裝置狀態，再決定是否重試。</translation>
+        </message>
+        <message>
+            <source>应用已停止，已取消重新启动。请在设备上手动打开应用。</source>
+            <translation>應用程式已停止，已取消重新啟動。請在裝置上手動開啟應用程式。</translation>
+        </message>
+        <message>
+            <source>文件为空或类型异常，请重新获取。</source>
+            <translation>檔案為空或類型異常，請重新取得。</translation>
+        </message>
+        <message>
+            <source>下载文件大小与传输结果不符，请重新获取。</source>
+            <translation>下載檔案的大小與傳輸結果不符，請重新取得。</translation>
+        </message>
+        <message>
+            <source>无法确认设备文件路径，请重新获取。</source>
+            <translation>無法確認裝置檔案路徑，請重新取得。</translation>
+        </message>
+        <message>
+            <source>无法确认设备文件大小，请检查连接和读取权限后重试。</source>
+            <translation>無法確認裝置檔案大小，請檢查連線和讀取權限後重試。</translation>
+        </message>
+        <message>
+            <source>下载文件大小与设备源文件不符，请重新获取。</source>
+            <translation>下載檔案的大小與裝置上的原始檔案不符，請重新取得。</translation>
+        </message>
+        <message>
+            <source>保存目标已被占用，请重试或选择其他名称。</source>
+            <translation>儲存目標已被佔用，請重試或選擇其他名稱。</translation>
+        </message>
+        <message>
+            <source>无法安全写入新文件，请选择其他保存目录。</source>
+            <translation>無法安全寫入新檔案，請選擇其他儲存目錄。</translation>
+        </message>
+        <message>
+            <source>无法检查本地文件，请检查保存目录后重试。</source>
+            <translation>無法檢查本機檔案，請檢查儲存目錄後重試。</translation>
+        </message>
+        <message>
+            <source>下载的安装包名称与设备不符，请重新获取。</source>
+            <translation>下載的安裝套件名稱與裝置不符，請重新取得。</translation>
+        </message>
+        <message>
+            <source>解压后的 APK 数量或大小与备份不符。</source>
+            <translation>解壓縮後的 APK 數量或大小與備份不符。</translation>
+        </message>
+        <message>
+            <source>备份中的 APK 名称、数量或大小与下载结果不符。</source>
+            <translation>備份中的 APK 名稱、數量或大小與下載結果不符。</translation>
+        </message>
+        <message>
+            <source>下载目标不是普通文件或目录，请选择其他位置。</source>
+            <translation>下載目標不是一般檔案或目錄，請選擇其他位置。</translation>
+        </message>
+        <message>
+            <source>下载目标已变化，请确认后重新下载。</source>
+            <translation>下載目標已變更，請確認後重新下載。</translation>
+        </message>
+        <message>
+            <source>下载文件重名，请分别另存为。</source>
+            <translation>下載檔案重名，請分別另存新檔。</translation>
+        </message>
+        <message>
+            <source>无法检查下载文件名，请选择其他保存目录。</source>
+            <translation>無法檢查下載檔案名稱，請選擇其他儲存目錄。</translation>
+        </message>
+        <message>
+            <source>下载目标与已选目录不符，请重新选择。</source>
+            <translation>下載目標與所選目錄不符，請重新選擇。</translation>
+        </message>
+        <message>
+            <source>下载目标正被其他任务占用，请确认后重试。</source>
+            <translation>下載目標正被其他工作佔用，請確認後重試。</translation>
+        </message>
+        <message>
+            <source>下载目录检查失败。</source>
+            <translation>無法檢查下載目錄。</translation>
+        </message>
+        <message>
+            <source>目标目录无法区分所选重名文件，请分别另存为。</source>
+            <translation>目標目錄無法區分所選的重名檔案，請分別另存新檔。</translation>
+        </message>
+        <message>
+            <source>Backup failed for {package}: {reason}</source>
+            <translation>無法備份 {package}。{reason}</translation>
+        </message>
+        <message>
+            <source>Restore failed ({index}/{total}) for {name}: {reason}</source>
+            <translation>無法還原 {name}（{index}/{total}）。{reason}</translation>
+        </message>
+        <message>
+            <source>设备命令结果待确认。请先检查设备状态，再决定是否重试。</source>
+            <translation>裝置指令結果待確認。請先檢查裝置狀態，再決定是否重試。</translation>
+        </message>
+        <message>
+            <source>原生工具清理失败，尚未确认客户端退出。</source>
+            <translation>原生工具清理失敗，尚未確認用戶端退出。</translation>
+        </message>
+        <message>
+            <source>原生工具清理超时，尚未确认客户端退出。</source>
+            <translation>原生工具清理逾時，尚未確認用戶端退出。</translation>
+        </message>
+        <message>
+            <source>原生工具未返回完整结果。</source>
+            <translation>原生工具未傳回完整結果。</translation>
+        </message>
+        <message>
+            <source>备份文件名与其他应用冲突，请选择其他目录。</source>
+            <translation>備份檔案名稱與其他應用程式衝突，請選擇其他目錄。</translation>
+        </message>
+        <message>
+            <source>备份目标已被占用或更改，请确认后重试。</source>
+            <translation>備份目標已被佔用或變更，請確認後重試。</translation>
+        </message>
+        <message>
+            <source>展开或收起各设备的镜像失败原因</source>
+            <translation>展開或收起各裝置的鏡像失敗原因</translation>
+        </message>
+        <message>
+            <source>在后台下载并校验新版安装包</source>
+            <translation>在背景下載並驗證新版安裝程式</translation>
+        </message>
+        <message>
+            <source>停止本次下载，稍后可重新下载</source>
+            <translation>停止本次下載，稍後可重新下載</translation>
+        </message>
+        <message>
+            <source>确认后停止任务、保存数据并打开安装向导</source>
+            <translation>確認後停止工作、儲存資料並開啟安裝精靈</translation>
+        </message>
     </context>
 </TS>

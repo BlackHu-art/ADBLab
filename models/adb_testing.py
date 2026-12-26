@@ -15,15 +15,17 @@ import time
 import uuid
 import zipfile
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
+from PySide6.QtCore import QCoreApplication
 from PySide6.QtGui import QImageReader
 
 from core.adb_query import query_timeout
 from core.exec import CommandRunner, ProcessRunner, command_outcome
 from core.monkey_process import MonkeyProcessLease
 from services.logs.devices import logcat_command, report_command
+from utils.adb_artifacts import ArtifactError, publish_new_file
 from utils.adb_values import normalize_android_package
 from utils.archive import safe_extract_zip
 from utils.atomic_text import atomic_write_text
@@ -43,6 +45,7 @@ class _MonkeyBatchState:
     cancelled: bool = False
     lease: MonkeyProcessLease | None = None
     finished: bool = False
+    command_lock: threading.RLock = field(default_factory=threading.RLock)
 
 
 class ADBTesting(ADBModelCore):
@@ -69,9 +72,12 @@ class ADBTesting(ADBModelCore):
                 self._stop_monkey_lease(device_ip, state)
             self._procs.stop_all()
             with self._abort_condition:
+                if not self._monkey_batches:
+                    return
+                active = set(self._procs.active_keys)
                 self._monkey_batches = {
                     device: state for device, state in self._monkey_batches.items()
-                    if state.lease is not None or f"{device}_monkey" in self._procs.active_keys
+                    if state.lease is not None or self._monkey_local_active(device, active)
                 }
 
     def prepare_monkey_batch(self, device_ip: str, batch_id: str) -> bool:
@@ -83,6 +89,17 @@ class ADBTesting(ADBModelCore):
             self._monkey_batches[device_ip] = _MonkeyBatchState(batch_id)
             self._aborted_devices.discard(device_ip)
             return True
+
+    def request_monkey_stop(self, device_ip: str, batch_id: str) -> object:
+        """提交停止工作前立即唤醒原批次，不等待外部命令；空目标也冻结为不匹配的身份。"""
+        with self._abort_condition:
+            state = self._monkey_batches.get(device_ip)
+            if state is None or (batch_id and state.batch_id != batch_id):
+                return object()
+            state.cancelled = True
+            self._aborted_devices.add(device_ip)
+            self._abort_condition.notify_all()
+            return state
 
     def monkey_run_archive_snapshot(
         self, device_ip: str, batch_id: str, *, consume: bool = False,
@@ -139,6 +156,8 @@ class ADBTesting(ADBModelCore):
                 if key.endswith("_monkey"):
                     if not self._stop_monkey_lease(device_ip, state):
                         raise RuntimeError("Previous Monkey stop is not confirmed")
+                    if self._monkey_aborted(device_ip, state):
+                        raise RuntimeError("Aborted by user")
                     lease = MonkeyProcessLease()
                     cmd = [*cmd[:4], lease.command(cmd[4:])]
                     try:
@@ -170,6 +189,63 @@ class ADBTesting(ADBModelCore):
             return False
         state.lease = None
         return True
+
+    @staticmethod
+    def _monkey_local_active(device_ip: str, active: set[str]) -> bool:
+        """主进程与日志进程共享批次归属，任一残留都不得复用设备。"""
+        return f"{device_ip}_monkey" in active or f"{device_ip}_logcat" in active
+
+    def _stop_monkey_resources(
+        self, device_ip: str, state: _MonkeyBatchState, *, finishing: bool = False,
+    ) -> tuple[bool, bool]:
+        """确认远端和本机均已退出，返回是否确认和是否无需停止。
+
+        先等本批次已提交的短命令响应取消，再核对归属。等候期间其他设备仍可启停，
+        若旧批次已经收尾，不能再按设备名停止继任批次的进程。
+        """
+        with state.command_lock, self._process_lifecycle_lock:
+            with self._abort_condition:
+                if self._monkey_batches.get(device_ip) is not state or not state.running:
+                    return True, True
+            remote_stopped = self._stop_monkey_lease(device_ip, state)
+            monkey_code = self._procs.stop(f"{device_ip}_monkey")
+            logcat_code = self._procs.stop(f"{device_ip}_logcat")
+            confirmed = remote_stopped and not self._monkey_local_active(
+                device_ip, set(self._procs.active_keys),
+            )
+            with self._abort_condition:
+                state.finished |= finishing
+                if confirmed and state.finished:
+                    self._monkey_batches.pop(device_ip)
+                    self._aborted_devices.discard(device_ip)
+            return confirmed, confirmed and monkey_code is None and logcat_code is None
+
+    def _monkey_aborted(self, device_ip: str, state: _MonkeyBatchState | None) -> bool:
+        """只允许当前批次继续执行；独立的前台探针也遵守设备取消与关闭请求。"""
+        if self.is_shutting_down():
+            return True
+        with self._abort_condition:
+            return (
+                device_ip in self._aborted_devices or "*" in self._aborted_devices
+                or (state is not None and (
+                    state.cancelled or self._monkey_batches.get(device_ip) is not state
+                ))
+            )
+
+    def _run_monkey_command(
+        self, device_ip: str, state: _MonkeyBatchState, command: list[str],
+    ) -> dict:
+        """清日志与恢复应用均可改变设备状态，停止后不得发起，执行中也要响应取消。"""
+        def cancelled() -> bool:
+            return self._monkey_aborted(device_ip, state)
+
+        with state.command_lock:
+            if cancelled():
+                raise RuntimeError("Aborted by user")
+            result = self._run(command, timeout=30, cancelled=cancelled)
+            if result.get("cancelled") or cancelled():
+                raise RuntimeError("Aborted by user")
+            return result
 
     def assert_cleanup_complete(self) -> None:
         """所有模型命令排空后报告残留；调用方应先完成其余资源清理再调用。"""
@@ -214,16 +290,7 @@ class ADBTesting(ADBModelCore):
             owned_state = self._monkey_batches.get(device_ip)
 
         def stopped() -> bool:
-            if self.is_shutting_down():
-                return True
-            with self._abort_condition:
-                return (
-                    device_ip in self._aborted_devices or "*" in self._aborted_devices
-                    or (owned_state is not None and (
-                        owned_state.cancelled
-                        or self._monkey_batches.get(device_ip) is not owned_state
-                    ))
-                )
+            return self._monkey_aborted(device_ip, owned_state)
 
         def cancelled_result() -> dict:
             return {
@@ -335,8 +402,16 @@ class ADBTesting(ADBModelCore):
                 return failure("Cancelled")
             if time.monotonic() >= deadline:
                 return failure("Timeout(30s)")
-            os.replace(temporary, save_path)
-            temporary = ""
+            # 队列等待期间其它进程也可能取得相同名称，已验证的 PNG 只能发布到空闲路径。
+            try:
+                publish_new_file(temporary, save_path)
+            except ArtifactError as exc:
+                # 本机发布异常与设备返回的命令错误分开，任务卡仅信任前者的固定文案。
+                source = str(exc)
+                return {
+                    **failure(QCoreApplication.translate("ADBLab", source)),
+                    "_publication_error": source,
+                }
             return {"success": True, "device_ip": device_ip, "screenshot_path": save_path}
         except OSError:
             return failure("Unable to save screenshot")
@@ -344,6 +419,8 @@ class ADBTesting(ADBModelCore):
             if temporary:
                 try:
                     os.unlink(temporary)
+                except FileNotFoundError:
+                    pass
                 except OSError as exc:
                     # 清理失败不覆盖原始取消或采集错误，也不把本机路径放入结果和日志。
                     logging.getLogger(__name__).warning(
@@ -489,7 +566,9 @@ class ADBTesting(ADBModelCore):
             self._remember_monkey_archive_result(result)
             os.makedirs(log_dir, exist_ok=True)
             log("Clearing previous device logs...")
-            cleared = self._run(self._oneshot_logcat_command(device_ip, "-c"), timeout=30)
+            cleared = self._run_monkey_command(
+                device_ip, owned_state, self._oneshot_logcat_command(device_ip, "-c"),
+            )
             if not cleared["success"]:
                 result["error"] = cleared.get("error") or "Failed to clear device logs"
                 return result
@@ -563,7 +642,6 @@ class ADBTesting(ADBModelCore):
 
             while monkey_proc.poll() is None:
                 if self._wait_for_monkey_abort(device_ip, 0):
-                    self._procs.stop(f"{device_ip}_monkey")
                     log("Monkey test aborted by user.")
                     result["error"] = "Aborted by user"
                     return result
@@ -593,122 +671,89 @@ class ADBTesting(ADBModelCore):
 
                 probe_failures = 0
                 current_app = probe["package_name"]
-                try:
-                    if current_app and current_app != package_name:
-                        consecutive_off += 1
-                        log(f"App off-target (current={current_app}, streak={consecutive_off})")
-                    else:
-                        if consecutive_off > 0:
-                            log(f"App back on target ({package_name})")
-                        consecutive_off = 0
+                if current_app and current_app != package_name:
+                    consecutive_off += 1
+                    log(f"App off-target (current={current_app}, streak={consecutive_off})")
+                else:
+                    if consecutive_off > 0:
+                        log(f"App back on target ({package_name})")
+                    consecutive_off = 0
 
-                    # 分层恢复策略在连续两次偏离目标包时触发。
-                    if consecutive_off >= 2:
-                        recovery_count += 1
-                        if recovery_count > 5:
-                            log("Max recovery (5) reached, stopping test")
-                            monkey_proc.terminate()
-                            with self._process_lifecycle_lock:
-                                if not self._stop_monkey_lease(device_ip, owned_state):
-                                    raise RuntimeError("Monkey stop is not confirmed")
-                            try:
-                                monkey_proc.wait(timeout=5)
-                            except Exception:
-                                pass
-                            result["error"] = "Exceeded max recovery attempts"
+                # 分层恢复策略在连续两次偏离目标包时触发。
+                if consecutive_off >= 2:
+                    recovery_count += 1
+                    if recovery_count > 5:
+                        log("Max recovery (5) reached, stopping test")
+                        result["error"] = "Exceeded max recovery attempts"
+                        break
+
+                    if recovery_count <= 3:
+                        log(
+                            f"Light recovery #{recovery_count}: bringing app back "
+                            f"(monkey -p {package_name} 1)"
+                        )
+                        self._run_monkey_command(
+                            device_ip, owned_state,
+                            ["adb", "-s", device_ip, "shell", "monkey", "-p", package_name, "1"],
+                        )
+                    else:
+                        log(
+                            f"Heavy recovery #{recovery_count}: "
+                            "killing monkey and restarting..."
+                        )
+                        with self._process_lifecycle_lock:
+                            if self._monkey_aborted(device_ip, owned_state):
+                                raise RuntimeError("Aborted by user")
+                            if not self._stop_monkey_lease(device_ip, owned_state):
+                                raise RuntimeError("Monkey stop is not confirmed")
+                            key = f"{device_ip}_monkey"
+                            self._procs.stop(key)
+                            if key in self._procs.active_keys:
+                                raise RuntimeError("Monkey stop is not confirmed")
+
+                        executed = self._count_executed_events(monkey_log_path)
+                        remaining = max(1, total_events - executed)
+                        log(f"Executed {executed}/{total_events} events, {remaining} remaining")
+
+                        log(f"Force-stopping {package_name}...")
+                        self._run_monkey_command(
+                            device_ip, owned_state,
+                            ["adb", "-s", device_ip, "shell", "am", "force-stop", package_name],
+                        )
+                        if self._wait_for_monkey_abort(device_ip, 1):
+                            result["error"] = "Aborted by user"
                             break
 
-                        if recovery_count <= 3:
-                            log(
-                                f"Light recovery #{recovery_count}: bringing app back "
-                                f"(monkey -p {package_name} 1)"
-                            )
-                            self._run(
-                                [
-                                    "adb",
-                                    "-s",
-                                    device_ip,
-                                    "shell",
-                                    "monkey",
-                                    "-p",
-                                    package_name,
-                                    "1",
-                                ],
-                            )
-                        else:
-                            log(
-                                f"Heavy recovery #{recovery_count}: "
-                                "killing monkey and restarting..."
-                            )
-                            with self._process_lifecycle_lock:
-                                if not self._stop_monkey_lease(device_ip, owned_state):
-                                    raise RuntimeError("Monkey stop is not confirmed")
-                            try:
-                                monkey_proc.terminate()
-                                monkey_proc.wait(timeout=5)
-                            except Exception:
-                                try:
-                                    monkey_proc.kill()
-                                except Exception:
-                                    pass
+                        monkey_fh.close()
+                        monkey_fh = open(monkey_log_path, "a", encoding="utf-8")
+                        monkey_fh.write(
+                            f"\n--- Heavy recovery #{recovery_count} @ {datetime.now()}, "
+                            f"{remaining} events ---\n"
+                        )
+                        monkey_fh.flush()
 
-                            executed = self._count_executed_events(monkey_log_path)
-                            remaining = max(1, total_events - executed)
-                            log(f"Executed {executed}/{total_events} events, {remaining} remaining")
+                        restart_cmd = monkey_cmd.copy()
+                        restart_cmd[-1] = str(remaining)
+                        for i, arg in enumerate(restart_cmd):
+                            if arg == "--pct-appswitch" and i + 1 < len(restart_cmd):
+                                restart_cmd[i + 1] = "0"
+                            elif arg == "--pct-syskeys" and i + 1 < len(restart_cmd):
+                                restart_cmd[i + 1] = "2"
 
-                            log(f"Force-stopping {package_name}...")
-                            self._run(
-                                ["adb", "-s", device_ip, "shell", "am", "force-stop", package_name],
-                            )
-                            if self._wait_for_monkey_abort(device_ip, 1):
-                                result["error"] = "Aborted by user"
-                                break
+                        log(f"Restart monkey: {' '.join(restart_cmd)}")
+                        monkey_proc = self._start_testing_process(
+                            f"{device_ip}_monkey",
+                            restart_cmd,
+                            stdout=monkey_fh,
+                            monkey_batch=(device_ip, batch_id),
+                        )
+                        log(f"New monkey started (pid={monkey_proc.pid})")
 
-                            try:
-                                monkey_fh.close()
-                            except Exception:
-                                pass
-                            monkey_fh = open(monkey_log_path, "a", encoding="utf-8")
-                            monkey_fh.write(
-                                f"\n--- Heavy recovery #{recovery_count} @ {datetime.now()}, "
-                                f"{remaining} events ---\n"
-                            )
-                            monkey_fh.flush()
+                    consecutive_off = 0
 
-                            restart_cmd = monkey_cmd.copy()
-                            restart_cmd[-1] = str(remaining)
-                            for i, arg in enumerate(restart_cmd):
-                                if arg == "--pct-appswitch" and i + 1 < len(restart_cmd):
-                                    restart_cmd[i + 1] = "0"
-                                elif arg == "--pct-syskeys" and i + 1 < len(restart_cmd):
-                                    restart_cmd[i + 1] = "2"
-
-                            log(f"Restart monkey: {' '.join(restart_cmd)}")
-                            monkey_proc = self._start_testing_process(
-                                f"{device_ip}_monkey",
-                                restart_cmd,
-                                stdout=monkey_fh,
-                                monkey_batch=(device_ip, batch_id),
-                            )
-                            log(f"New monkey started (pid={monkey_proc.pid})")
-
-                        consecutive_off = 0
-
-                    if self._wait_for_monkey_abort(device_ip, interval):
-                        result["error"] = "Aborted by user"
-                        break
-                except subprocess.TimeoutExpired:
-                    probe_failures += 1
-                    log(f"dumpsys window timed out ({probe_failures}/3)")
-                    if probe_failures >= 3:
-                        log("Device appears disconnected, stopping monitor")
-                        result["error"] = "Device appears disconnected"
-                        break
-                except Exception as e:
-                    log(f"Polling exception: {str(e)}")
-                    if self._wait_for_monkey_abort(device_ip, interval):
-                        result["error"] = "Aborted by user"
-                        break
+                if self._wait_for_monkey_abort(device_ip, interval):
+                    result["error"] = "Aborted by user"
+                    break
 
             if self._wait_for_monkey_abort(device_ip, 0):
                 result["error"] = "Aborted by user"
@@ -723,7 +768,6 @@ class ADBTesting(ADBModelCore):
                 log(result["error"])
             else:
                 result["success"] = True
-                log(f"Monkey test complete for {device_ip} / ({index})")
 
         except Exception as e:
             result["error"] = str(e)
@@ -732,24 +776,15 @@ class ADBTesting(ADBModelCore):
 
         finally:
             if owned_state is not None:
-                # 与停止命令原子排序；旧批次收尾完成之前不能登记新批次。
-                with self._process_lifecycle_lock:
-                    with self._abort_condition:
-                        owns_batch = self._monkey_batches.get(device_ip) is owned_state
-                    if owns_batch:
-                        remote_stopped = self._stop_monkey_lease(device_ip, owned_state)
-                        self._procs.stop(f"{device_ip}_logcat")
-                        self._procs.stop(f"{device_ip}_monkey")
-                        local_stopped = f"{device_ip}_monkey" not in self._procs.active_keys
-                        with self._abort_condition:
-                            owned_state.finished = True
-                            if remote_stopped and local_stopped:
-                                self._monkey_batches.pop(device_ip, None)
-                                self._aborted_devices.discard(device_ip)
-                            else:
-                                result["success"] = False
-                                result["error"] = result["error"] or "Monkey stop is not confirmed"
-                                result["cleanup_error"] = "Monkey stop is not confirmed"
+                confirmed, _ = self._stop_monkey_resources(device_ip, owned_state, finishing=True)
+                if owned_state.cancelled:
+                    result.update(success=False, error="Aborted by user")
+                if not confirmed:
+                    result["success"] = False
+                    result["error"] = result["error"] or "Monkey stop is not confirmed"
+                    result["cleanup_error"] = "Monkey stop is not confirmed"
+                elif result["success"]:
+                    log(f"Monkey test complete for {device_ip} / ({index})")
             for fh in (monkey_fh, logcat_fh):
                 try:
                     if fh:
@@ -783,51 +818,34 @@ class ADBTesting(ADBModelCore):
             return 0
 
     @async_command
-    def kill_monkey_async(self, device_ip: str, index: int, batch_id: str = "") -> dict:
-        """幂等停止当前设备的 Monkey 批次：先登记取消，再停止远端 lease 与本机进程。
+    def kill_monkey_async(
+        self, device_ip: str, index: int, batch_id: str = "", *,
+        expected_state: object | None = None,
+    ) -> dict:
+        """只停止提交时登记的实例，独立调用在执行时补登记取消。
 
         批次不存在或无在途进程时返回 already_stopped；停止未确认时 success=False 并保留
         资源，交给关闭阶段的清理继续处理。
         """
         try:
-            with self._process_lifecycle_lock:
-                with self._abort_condition:
-                    state = self._monkey_batches.get(device_ip)
-                    if state is None or (batch_id and state.batch_id != batch_id):
-                        return {
-                            "device_ip": device_ip, "index": index, "batch_id": batch_id,
-                            "success": True, "message": "Monkey is not running",
-                            "already_stopped": True,
-                        }
-                    if state is not None:
-                        state.cancelled = True
-                    self._aborted_devices.add(device_ip)
-                    self._abort_condition.notify_all()
-                    pending = state is not None and not state.running
-                if pending:
-                    local_code = None
-                    r = {"success": True, "output": ""}
-                else:
-                    # 只停止批次持有的远端身份；无身份时不扫描同名外部进程。
-                    remote_stopped = self._stop_monkey_lease(device_ip, state)
-                    local_code = self._procs.stop(f"{device_ip}_monkey")
-                    confirmed = (
-                        remote_stopped and f"{device_ip}_monkey" not in self._procs.active_keys
-                    )
-                    if confirmed and state.finished:
-                        with self._abort_condition:
-                            self._monkey_batches.pop(device_ip, None)
-                    r = {"success": confirmed, "error": "" if confirmed
-                         else "Monkey stop is not confirmed"}
-            error = (r.get("error") or "").strip()
-            already_stopped = local_code is None and not error
-            success = bool(r["success"])
+            if expected_state is None:
+                expected_state = self.request_monkey_stop(device_ip, batch_id)
+            with self._abort_condition:
+                state = self._monkey_batches.get(device_ip)
+                if (state is None or state is not expected_state
+                        or (batch_id and state.batch_id != batch_id)):
+                    return {
+                        "device_ip": device_ip, "index": index, "batch_id": batch_id,
+                        "success": True, "message": "Monkey is not running",
+                        "already_stopped": True,
+                    }
+            success, already_stopped = self._stop_monkey_resources(device_ip, state)
             if already_stopped:
                 message = "Monkey is not running"
             elif success:
                 message = "Monkey process stopped"
             else:
-                message = error or "Monkey stop command failed with no error output"
+                message = "Monkey stop is not confirmed"
             result = {
                 "device_ip": device_ip,
                 "index": index,

@@ -69,6 +69,7 @@ class ExecutionDiagnostics:
     errno: int | None = None
     winerror: int | None = None
     received_bytes: int = 0
+    unconfirmed_write: bool = field(default=False, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -102,6 +103,7 @@ class Connection:
         self.deadline = self._started + timeout
         self._budget_ms = timeout * 1000
         self._received_bytes = 0
+        self._write_pending = False
         self._stage = "connect"
         self._stage_started = self._started
         with self._phase("connect"):
@@ -150,6 +152,7 @@ class Connection:
             errno=exc.errno if isinstance(exc, OSError) else None,
             winerror=getattr(exc, "winerror", None) if isinstance(exc, OSError) else None,
             received_bytes=self._received_bytes,
+            unconfirmed_write=self._write_pending,
         )
         return exc
 
@@ -201,10 +204,13 @@ class Connection:
                 data.extend(chunk)
             return bytes(data)
 
-    def send(self, data: bytes) -> None:
+    def send(self, data: bytes, *, write_request: bool = False) -> None:
         """发送有总超时约束的数据，失败后不重试。"""
         with self._phase("send"):
             self._set_timeout()
+            if write_request:
+                # sendall 异常不提供已发送的字节数，只有发起发送前的失败能确定设备未执行。
+                self._write_pending = True
             self.sock.sendall(data)
 
     def read_string(self) -> bytes:
@@ -214,16 +220,21 @@ class Connection:
             raise self._diagnose(AdbError("Invalid ADB response length."), "invalid_length")
         return self._read(int(raw_size, 16), "read_payload")
 
-    def request(self, service: str) -> None:
+    def request(self, service: str, *, cancel_until_sent: bool = False) -> None:
         """请求服务并检查状态；只输出固定诊断，避免服务错误泄露设备标识。"""
         payload = service.encode("utf-8")
         if not payload or len(payload) > 65535 or b"\0" in payload:
             raise AdbError("Invalid or oversized ADB request.")
-        self.send(f"{len(payload):04x}".encode("ascii") + payload)
+        self.send(f"{len(payload):04x}".encode("ascii") + payload, write_request=cancel_until_sent)
+        if cancel_until_sent:
+            # 设备可能已经开始写入；此后只接受协议结果或原截止时间，不能把写入误报为取消。
+            self.cancelled = None
         status = self._read(4, "read_status")
         if status == b"OKAY":
             return
         if status == b"FAIL":
+            # 即使随后无法读全告警正文，服务端也已明确拒绝此请求。
+            self._write_pending = False
             message = self.read_string().lower()
             for match, explanation in (
                 (b"more than one", "Multiple devices: select one with -s SERIAL."),
@@ -251,6 +262,7 @@ def execute(
     stderr: BinaryIO,
     cancelled: CancelCheck | None = None,
     connect_timeout: float | None = None,
+    cancel_until_sent: bool = False,
 ) -> int:
     """执行已验证参数并流式返回输出和远端退出码；不接收 stdin 或分配终端。"""
     if command == "mdns" and (serial is not None or args not in (["check"], ["services"])):
@@ -287,7 +299,7 @@ def execute(
             return 0
         connection.request("host:transport:" + serial if serial else "host:transport-any")
         # 与原生 adb shell 一样用空格拼接参数；调用方负责远端 shell 的 quote 边界。
-        connection.request("shell,v2,raw:" + " ".join(args))
+        connection.request("shell,v2,raw:" + " ".join(args), cancel_until_sent=cancel_until_sent)
         connection.send(struct.pack("<BI", 4, 0))
         while True:
             channel, size = struct.unpack("<BI", connection.read(5))
@@ -322,6 +334,7 @@ def capture(
     timeout: float,
     cancelled: CancelCheck | None = None,
     stdout_sink: BinaryIO | None = None,
+    cancel_until_sent: bool = False,
 ) -> ExecutionResult:
     """捕获双流或流式写入调用方输出；是否允许只读回退由上层明确决定。"""
     stdout = stdout_sink if stdout_sink is not None else io.BytesIO()
@@ -336,6 +349,7 @@ def capture(
             stderr=stderr,
             cancelled=cancelled,
             connect_timeout=_CONNECT_TIMEOUT,
+            cancel_until_sent=cancel_until_sent,
         )
         output = (
             stdout.getvalue() if isinstance(stdout, io.BytesIO) and stdout_sink is None else b""

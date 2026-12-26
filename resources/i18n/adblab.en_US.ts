@@ -8974,5 +8974,137 @@ If shutdown or saving fails, the installer will not run. The downloaded installe
             <source>日志行数</source>
             <translation>Log lines</translation>
         </message>
+        <message>
+            <source>设备命令超时，结果待确认。请先检查设备状态，再决定是否重试。</source>
+            <translation>The device command timed out. Check the device before retrying. The result is unknown.</translation>
+        </message>
+        <message>
+            <source>应用已停止，已取消重新启动。请在设备上手动打开应用。</source>
+            <translation>The app stopped before the restart was cancelled. Open it manually on the device.</translation>
+        </message>
+        <message>
+            <source>文件为空或类型异常，请重新获取。</source>
+            <translation>The file is empty or has an unexpected type. Download it again.</translation>
+        </message>
+        <message>
+            <source>下载文件大小与传输结果不符，请重新获取。</source>
+            <translation>The downloaded file size differs from the transfer summary. Download it again.</translation>
+        </message>
+        <message>
+            <source>无法确认设备文件路径，请重新获取。</source>
+            <translation>Could not verify the file path on the device. Download the file again.</translation>
+        </message>
+        <message>
+            <source>无法确认设备文件大小，请检查连接和读取权限后重试。</source>
+            <translation>Could not verify the file size on the device. Check the connection and read permissions, then retry.</translation>
+        </message>
+        <message>
+            <source>下载文件大小与设备源文件不符，请重新获取。</source>
+            <translation>The downloaded file size differs from the original on the device. Download it again.</translation>
+        </message>
+        <message>
+            <source>保存目标已被占用，请重试或选择其他名称。</source>
+            <translation>The destination is already in use. Retry or choose another name.</translation>
+        </message>
+        <message>
+            <source>无法安全写入新文件，请选择其他保存目录。</source>
+            <translation>Could not safely create the file. Choose another folder.</translation>
+        </message>
+        <message>
+            <source>无法检查本地文件，请检查保存目录后重试。</source>
+            <translation>Could not check the local file. Check the destination folder and retry.</translation>
+        </message>
+        <message>
+            <source>下载的安装包名称与设备不符，请重新获取。</source>
+            <translation>The package name differs from the one on the device. Download it again.</translation>
+        </message>
+        <message>
+            <source>解压后的 APK 数量或大小与备份不符。</source>
+            <translation>The number or sizes of the extracted APKs differ from the backup.</translation>
+        </message>
+        <message>
+            <source>备份中的 APK 名称、数量或大小与下载结果不符。</source>
+            <translation>The APK names, count or sizes in the backup differ from the downloaded files.</translation>
+        </message>
+        <message>
+            <source>下载目标不是普通文件或目录，请选择其他位置。</source>
+            <translation>The destination is not a regular file or folder. Choose another location.</translation>
+        </message>
+        <message>
+            <source>下载目标已变化，请确认后重新下载。</source>
+            <translation>The destination changed. Check it before downloading again.</translation>
+        </message>
+        <message>
+            <source>下载文件重名，请分别另存为。</source>
+            <translation>Some files share a name. Save them separately with different names.</translation>
+        </message>
+        <message>
+            <source>无法检查下载文件名，请选择其他保存目录。</source>
+            <translation>Could not check the file names. Choose another destination folder.</translation>
+        </message>
+        <message>
+            <source>下载目标与已选目录不符，请重新选择。</source>
+            <translation>The destination differs from the selected folder. Select the folder again.</translation>
+        </message>
+        <message>
+            <source>下载目标正被其他任务占用，请确认后重试。</source>
+            <translation>Another task is writing to this destination. Check the file before retrying.</translation>
+        </message>
+        <message>
+            <source>下载目录检查失败。</source>
+            <translation>Could not check the destination folder.</translation>
+        </message>
+        <message>
+            <source>目标目录无法区分所选重名文件，请分别另存为。</source>
+            <translation>The destination treats some names as identical. Save the files separately with different names.</translation>
+        </message>
+        <message>
+            <source>Backup failed for {package}: {reason}</source>
+            <translation>Backup failed for {package}: {reason}</translation>
+        </message>
+        <message>
+            <source>Restore failed ({index}/{total}) for {name}: {reason}</source>
+            <translation>Restore failed ({index}/{total}) for {name}: {reason}</translation>
+        </message>
+        <message>
+            <source>设备命令结果待确认。请先检查设备状态，再决定是否重试。</source>
+            <translation>The command result is unknown. Check the device before retrying.</translation>
+        </message>
+        <message>
+            <source>原生工具清理失败，尚未确认客户端退出。</source>
+            <translation>Cleanup failed. The client may still be running.</translation>
+        </message>
+        <message>
+            <source>原生工具清理超时，尚未确认客户端退出。</source>
+            <translation>Cleanup timed out. The client may still be running.</translation>
+        </message>
+        <message>
+            <source>原生工具未返回完整结果。</source>
+            <translation>The tool did not return a complete result.</translation>
+        </message>
+        <message>
+            <source>备份文件名与其他应用冲突，请选择其他目录。</source>
+            <translation>This backup name conflicts with another app. Choose another folder.</translation>
+        </message>
+        <message>
+            <source>备份目标已被占用或更改，请确认后重试。</source>
+            <translation>The backup destination is in use or has changed. Check it before retrying.</translation>
+        </message>
+        <message>
+            <source>展开或收起各设备的镜像失败原因</source>
+            <translation>Show or hide mirroring errors for each device</translation>
+        </message>
+        <message>
+            <source>在后台下载并校验新版安装包</source>
+            <translation>Download and verify the new installer in the background</translation>
+        </message>
+        <message>
+            <source>停止本次下载，稍后可重新下载</source>
+            <translation>Stop this download and try again later</translation>
+        </message>
+        <message>
+            <source>确认后停止任务、保存数据并打开安装向导</source>
+            <translation>Confirm to stop tasks, save data and open the setup wizard</translation>
+        </message>
     </context>
 </TS>

@@ -411,10 +411,11 @@ def copy_for_root_pull_command(src: str, dst: str) -> str:
 def resolve_text_target_command(path: str) -> str:
     """用标记包裹 readlink 原始输出，交由调用方剥离单个分隔换行并验证身份。"""
     quoted = shell_quote(path)
-    # 命令替换会吞掉真实文件名末尾的换行，不能先放入 shell 变量再返回。
+    # 不同 readlink 对已带换行的文件名可能省略分隔符，显式关闭自动换行，
+    # 再由 printf 添加固定边界。命令替换同样会吞掉末尾换行，不能中转至变量。
     return (
         f"[ -f {quoted} ] && [ -w {quoted} ] && "
-        f"printf 'ADBLAB_TARGET:' && readlink -f -- {quoted} && printf ':END'"
+        f"printf 'ADBLAB_TARGET:' && readlink -f -n -- {quoted} && printf '\\n:END'"
     )
 
 

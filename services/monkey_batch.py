@@ -46,7 +46,7 @@ class _MonkeyTargetState:
 class MonkeyBatchCoordinator:
     """由 GUI 线程独占批次状态，Controller 组合锁保护登记与交付临界区。
 
-    运行终态与停止确认顺序无关；停止失败撤除停止屏障，但仍须等待运行终态。
+    运行终态与停止确认顺序无关。停止失败允许重试，运行终态仍有残留时必须等停止确认。
     模型进程、取消条件和资源锁保持原有归属，不由本对象启动、停止或等待。
     """
 
@@ -125,7 +125,8 @@ class MonkeyBatchCoordinator:
         state = self._matching(device, batch_id)
         if state is None or state.result is None:
             return None
-        if state.stop_requested and not state.stop_acknowledged:
+        needs_stop = state.stop_requested or bool(state.result.get("cleanup_error"))
+        if needs_stop and not state.stop_acknowledged:
             return None
         return self._take(device, state)
 
@@ -156,6 +157,8 @@ class MonkeyBatchCoordinator:
                        else "Application closed without confirming all test resources stopped"),
                 finished_at=finished_at,
             )
+        elif result.get("cleanup_error") and not resources_stopped:
+            result.update(success=False, archive_incomplete=True)
         state.result = result
         return self._take(device, state)
 

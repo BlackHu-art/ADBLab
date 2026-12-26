@@ -62,6 +62,41 @@ def _close_in_thread(owner):
     return thread, done, results
 
 
+def test_deferred_reset_updates_now_and_only_writes_off_caller_thread(owner, tmp_path, monkeypatch):
+    """慢磁盘不能阻塞恢复默认，退出时必须保留重置后的最新修改。"""
+    owner.set("theme", "Dark")
+    owner.set("save_directory", "external")
+    writers = []
+    gate = WriteGate()
+    write = owner._write_snapshot
+
+    def record_writer(*args, **kwargs):
+        writers.append(threading.get_ident())
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(owner, "_write_snapshot", record_writer)
+    owner._write_lock = gate
+    closer = None
+    try:
+        owner.reset(deferred=True)
+        assert owner.get("theme") == "System"
+        assert owner.get("save_directory") == ""
+        assert gate.entered.wait(2)
+        owner.set("theme", "Light")
+        closer, done, results = _close_in_thread(owner)
+        assert not done.wait(0.03)
+        gate.release.set()
+        closer.join(3)
+        assert results == [True]
+        assert threading.get_ident() not in writers
+        saved = json.loads((tmp_path / "settings.json").read_bytes())
+        assert saved["theme"] == "Light" and saved["save_directory"] == ""
+    finally:
+        gate.release.set()
+        if closer is not None:
+            closer.join(3)
+
+
 def test_close_waits_replaced_running_timer(owner, tmp_path, monkeypatch):
     gate = WriteGate()
     owner._write_lock = gate

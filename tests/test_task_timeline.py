@@ -18,6 +18,7 @@ from gui.session_tasks import SessionTaskSnapshot
 from gui.styles import BaseStyles
 from gui.task_feedback import TaskFeedbackCoordinator
 from gui.widgets.task_detail_drawer import TaskDetailDrawer
+from gui.widgets.task_table import TaskRow
 from services.run_library import RunLibrary, RunRecord
 from services.tasks.action_results import ActionItem, ActionResult, ActionSpec
 from tests.ui_geometry_helpers import (
@@ -60,6 +61,102 @@ def _result(key, timestamp, state="succeeded"):
         key, ActionSpec("install", "apps.packages", "安装应用"), (), timestamp - 1,
         state=state, finished_at=timestamp, message="示例结果",
     )
+
+
+@pytest.fixture
+def archived_timeline(qt_application, tmp_path):
+    library = RunLibraryController(RunLibrary(tmp_path / "records.json"))
+    assert library.shutdown(3)
+    qt_application.processEvents()
+    page = TaskCenterPage(run_library=library, poll_interval_ms=60000)
+    page.resize(840, 520)
+    yield page, library
+    page.shutdown()
+    page.close()
+    page.deleteLater()
+
+
+def test_hidden_timeline_defers_cards_and_reuses_visible_search_results(
+    archived_timeline, qt_application,
+):
+    """导航统计可直接读取，隐藏时不批量建卡，清空搜索后首屏复用同一批按钮。"""
+    page, library = archived_timeline
+    now = datetime(2026, 12, 20, 10, 30).timestamp()
+    records = tuple(
+        RunRecord(
+            str(index), "performance", f"com.example.app{index:03d}",
+            now - index - 10, now - index, "succeeded", {},
+        )
+        for index in range(200)
+    )
+    library._apply_snapshot((records, ()))
+    assert len(page.table.record_keys) == len(page.recent_rows()) == 200
+    assert not page.findChildren(TaskRow)
+    page.show()
+    qt_application.processEvents()
+    table = page.table
+    first = table.rows["run:0"]
+    assert first.isVisibleTo(table)
+    assert len(table.findChildren(TaskRow)) < 32
+    for query in ("no-match", "app199", "app001", ""):
+        page.search_edit.setText(query)
+        qt_application.processEvents()
+        assert len(table.record_keys) == (0 if query == "no-match" else 1 if query else 200)
+        if query.startswith("app"):
+            match = table.rows[table.record_keys[0]]
+            assert match.isVisibleTo(table) and query in match.target.toolTip()
+    assert table.rows["run:0"] is first
+    assert first.isVisibleTo(table) and not first.isHidden()
+    assert len(table.findChildren(TaskRow)) < 32
+    QTest.keyClick(table.view, Qt.Key.Key_End)
+    qt_application.processEvents()
+    assert table.selected_key == "run:199"
+    assert_contained(table.rows["run:199"].header, table.view.viewport())
+    QTest.keyClick(table.rows["run:199"], Qt.Key.Key_Home)
+    qt_application.processEvents()
+    assert table.selected_key == "run:0"
+    assert_contained(table.rows["run:0"].header, table.view.viewport())
+
+
+def test_filter_abandons_animated_title_press_even_if_same_task_returns(timeline):
+    page, _, _, clock = timeline
+    page.present_action_result(_result("title", clock()))
+    row = page.table.rows["action:title"]
+    activated = []
+    row.activated.connect(activated.append)
+    row.title.animateClick()
+    assert row.title.isDown()
+    page.search_edit.setText("no-match")
+    page.search_edit.clear()
+    # 等待原生 animateClick 计时器，确保已撤销的按压不能打开刚恢复的卡片。
+    QTest.qWait(200)
+    assert not activated and not page.table.expanded_key
+    assert page.table.rows["action:title"] is row
+    assert not row.title.isChecked() and not row.title.isDown()
+    row.title.click()
+    assert activated == ["action:title"] and page.table.expanded_key == "action:title"
+
+
+def test_filter_cancels_old_stop_press_and_preserves_task_identity(timeline, qt_application):
+    page, _, _, _ = timeline
+    session = SessionTaskSnapshot(
+        key="owner", kind="logcat", revision="old", state="running",
+        resource_owned=True, stop_enabled=True, target_labels=("测试手机",),
+    )
+    page.set_session_snapshots((session,))
+    stopped = []
+    page.session_stop_requested.connect(lambda *args: stopped.append(args))
+    row = page.table.rows["session:owner"]
+    QTest.mousePress(row.cancel, Qt.MouseButton.LeftButton)
+    page.search_edit.setText("no-match")
+    page.set_session_snapshots((replace(session, revision="next"),))
+    page.search_edit.clear()
+    qt_application.processEvents()
+    assert page.table.rows["session:owner"] is row
+    QTest.mouseRelease(row.cancel, Qt.MouseButton.LeftButton)
+    assert not stopped
+    QTest.mouseClick(row.cancel, Qt.MouseButton.LeftButton)
+    assert stopped == [("owner", "next")]
 
 
 def test_action_card_shows_clock_once_and_adds_duration_on_completion(timeline, qt_application):
@@ -456,16 +553,18 @@ def test_last_card_click_reveals_result_and_escape_returns_focus(timeline, qt_ap
     for i in range(12):
         page.present_action_result(_result(str(i), clock() - i))
     table = page.table
-    row = table.rows["action:11"]
+    activate_test_window(page.window())
     bar = table.view.verticalScrollBar()
     viewport = table.view.viewport()
-    wait_for_stable_geometry(qt_application, (row, viewport))
+    wait_for_stable_geometry(qt_application, (table.content, viewport))
     bar.setValue(bar.maximum())
+    row = table.rows["action:11"]
+    assert_contained(row.header, viewport)
     QTest.mouseClick(row.title, Qt.MouseButton.LeftButton)
+    wait_until(qt_application, lambda: table.expanded_key == "action:11")
     wait_for_stable_geometry(qt_application, (row, page.detail))
     assert_contained(row.header, viewport)
     assert_contained(page.action_results.output, viewport)
-    page.window().activateWindow()
     page.action_results.find_button.setFocus()
     qt_application.processEvents()
     QTest.keyClick(page.action_results.find_button, Qt.Key.Key_Escape)
