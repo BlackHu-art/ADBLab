@@ -1943,6 +1943,25 @@ def test_short_navigation_scrolls_current_workspace_item_into_view(qt_applicatio
         frame.close()
 
 
+def _set_navigation_from_menu(frame, qt_application, *, expanded: bool) -> None:
+    """通过实际菜单记录用户选择，待窗口宽度通知和侧栏动画都结束再核对占宽。"""
+    panel = frame.navigationInterface.panel
+    desired = NavigationDisplayMode.EXPAND if expanded else NavigationDisplayMode.COMPACT
+    wait_until(qt_application, lambda: panel.expandAni.state() == QAbstractAnimation.State.Stopped)
+    if panel.displayMode != desired:
+        panel.menuButton.click()
+        assert panel.expandAni.state() == QAbstractAnimation.State.Running
+        assert bool(panel.expandAni.property("expand")) is expanded
+    wait_until(qt_application, lambda: (
+        panel.displayMode == desired
+        and panel.expandAni.state() == QAbstractAnimation.State.Stopped
+        and not frame._navigation_layout_timer.isActive()
+        and not frame._navigation_reflow_timer.isActive()
+    ))
+    expected = panel.expandWidth if expanded else frame.NAVIGATION_COMPACT_WIDTH
+    assert panel.width() == frame.navigationInterface.width() == expected
+
+
 def test_navigation_animation_reflows_system_against_final_viewport(qt_application):
     """左栏动画结束后重新规划 System，不能停在保守单列回退。"""
 
@@ -1958,18 +1977,20 @@ def test_navigation_animation_reflows_system_against_final_viewport(qt_applicati
         panel = frame.navigationInterface.panel
         wait_until(
             qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.EXPAND,
+            lambda: panel.displayMode == NavigationDisplayMode.EXPAND
+            and panel.expandAni.state() == QAbstractAnimation.State.Stopped,
         )
-        panel.collapse()
-        wait_until(
-            qt_application,
-            lambda: panel.displayMode == NavigationDisplayMode.COMPACT,
-        )
+        _set_navigation_from_menu(frame, qt_application, expanded=False)
+        # 收起后即使宽窗再收到尺寸通知，也要按用户选择保持图标栏。
+        frame.resize(frame.width() - 1, frame.height())
+        wait_until(qt_application, lambda: not frame._navigation_layout_timer.isActive())
+        assert panel.displayMode == NavigationDisplayMode.COMPACT
+        assert panel.width() == frame.NAVIGATION_COMPACT_WIDTH
 
         previous_generation = (
             frame.left_panel._responsive_coordinator.diagnostics.generation
         )
-        panel.menuButton.click()
+        _set_navigation_from_menu(frame, qt_application, expanded=True)
         coordinator = frame.left_panel._responsive_coordinator
         wait_until(
             qt_application,
@@ -3224,13 +3245,7 @@ def test_navigation_items_follow_font_settings_through_expand_and_collapse(
             settings.values["ui_font_size"] = size
             BaseStyles.reload_from_settings()
             for expanded in (False, True):
-                if expanded:
-                    frame._expand_navigation_panel(use_animation=False)
-                else:
-                    panel.expandAni.stop()
-                    panel.collapse()
-                wait_until(qt_application, lambda: panel.expandAni.state()
-                           == QAbstractAnimation.State.Stopped)
+                _set_navigation_from_menu(frame, qt_application, expanded=expanded)
                 wait_for_stable_geometry(qt_application, (panel, panel.scrollWidget))
                 for key in (*frame._navigation_labels, "themeToggle"):
                     item = frame._navigation_widget(key)
@@ -3265,11 +3280,10 @@ def test_navigation_font_change_during_expansion_reconciles_final_width(
         item = frame._navigation_widget(key)
         item.setText("Applications and diagnostics")
         frame._sync_navigation_typography()
-        panel.expandAni.stop()
-        panel.collapse()
-        wait_until(qt_application, lambda: panel.expandAni.state()
-                   == QAbstractAnimation.State.Stopped)
-        frame._expand_navigation_panel(use_animation=True)
+        _set_navigation_from_menu(frame, qt_application, expanded=False)
+        panel.menuButton.click()
+        assert panel.expandAni.state() == QAbstractAnimation.State.Running
+        assert panel.expandAni.property("expand")
         panel.expandAni.pause()
         panel.expandAni.setCurrentTime(30)
         settings.values["ui_font_size"] = 22
