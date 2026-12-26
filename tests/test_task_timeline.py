@@ -6,8 +6,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QImage
+from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, QPoint, QPointF, Qt
+from PySide6.QtGui import QImage, QKeyEvent, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget
 
@@ -76,10 +76,9 @@ def archived_timeline(qt_application, tmp_path):
     page.deleteLater()
 
 
-def test_hidden_timeline_defers_cards_and_reuses_visible_search_results(
-    archived_timeline, qt_application,
-):
-    """导航统计可直接读取，隐藏时不批量建卡，清空搜索后首屏复用同一批按钮。"""
+@pytest.fixture
+def archive_page(archived_timeline):
+    """用真实归档投影构造多屏内容，避免测试依赖本机历史。"""
     page, library = archived_timeline
     now = datetime(2026, 12, 20, 10, 30).timestamp()
     records = tuple(
@@ -90,6 +89,14 @@ def test_hidden_timeline_defers_cards_and_reuses_visible_search_results(
         for index in range(200)
     )
     library._apply_snapshot((records, ()))
+    return page
+
+
+def test_hidden_timeline_defers_cards_and_reuses_visible_search_results(
+    archive_page, qt_application,
+):
+    """导航统计可直接读取，隐藏时不批量建卡，清空搜索后首屏复用同一批按钮。"""
+    page = archive_page
     assert len(page.table.record_keys) == len(page.recent_rows()) == 200
     assert not page.findChildren(TaskRow)
     page.show()
@@ -116,6 +123,281 @@ def test_hidden_timeline_defers_cards_and_reuses_visible_search_results(
     qt_application.processEvents()
     assert table.selected_key == "run:0"
     assert_contained(table.rows["run:0"].header, table.view.viewport())
+
+
+def test_fast_archive_jumps_bound_live_widgets_and_refresh_every_identity(
+    archive_page, qt_application,
+):
+    """拖动滑块瞬间跨越多个预取范围，未执行延迟删除时也不能积压整份归档。"""
+    page = archive_page
+    page.show()
+    qt_application.processEvents()
+    table = page.table
+    viewport = table.view.viewport()
+    bar = table.view.verticalScrollBar()
+    records = {row.key: row for row in page.recent_rows()}
+    created = set(table.findChildren(TaskRow))
+    for fraction in (0.5, 0.9, 0.2, 1, 0, 0.4, 0.7, 0.3, 1):
+        bar.setValue(round(bar.maximum() * fraction))
+        rows = table.findChildren(TaskRow)
+        created.update(rows)
+        visible = [
+            row for row in rows if row.isVisibleTo(table)
+            and mapped_rect(row.header, viewport).intersects(viewport.rect())
+        ]
+        assert visible
+        assert len({row.data.key for row in visible}) == len(visible)
+        for row in visible:
+            record = records[row.data.key]
+            assert row.data == record
+            assert row.title.accessibleName() == record.title
+            assert record.context in row.target.toolTip()
+            assert record.context in row.accessibleName()
+            assert row.status.accessibleName() == record.status_text
+            assert row.time.toolTip() == record.time_hint
+            assert not row.title.isChecked() and not row.cancel.isVisibleTo(table)
+    assert len(created) < 32
+    qt_application.processEvents()
+    end = table.rows["run:199"]
+    assert_contained(end.header, viewport)
+    end.title.click()
+    assert table.expanded_key == "run:199"
+    bar.setValue(0)
+    qt_application.processEvents()
+    assert table.rows["run:199"] is end and end.title.isChecked()
+    assert_contained(table.rows["run:0"].header, viewport)
+
+
+def test_first_jump_reuses_finished_actions_without_retargeting_a_queued_click(
+    timeline, qt_application,
+):
+    """日常操作第一次跨屏跳转也要复用空闲卡头，失败、在途和阅读中的记录须保持原身份。"""
+    page, _, _, clock = timeline
+    page.hide()
+    for i in range(18):
+        result = _result(str(i), clock() - 50 + i)
+        page.present_action_result(replace(
+            result, spec=ActionSpec("install", "apps.packages", f"安装包 {i}"),
+            operation_ids=(f"submitted-{i}",),
+        ))
+    page.present_action_result(_result("failed", clock() - 2, "failed"))
+    page.present_action_result(replace(
+        _result("active", clock(), "running"), finished_at=None,
+    ))
+    page.show()
+    page.search_edit.setFocus()
+    qt_application.processEvents()
+    table = page.table
+    first = {row.data.key: row for row in table.findChildren(TaskRow)}
+    failed, active = first["action:failed"], first["action:active"]
+    reading = table.rows["action:17"]
+    page.search_edit.setFocus()
+    candidates = set(first.values()) - {failed, active, reading}
+    assert candidates
+    opened = []
+    page.detail_requested.connect(opened.append)
+    for row in candidates:
+        assert QMetaObject.invokeMethod(row.title, "click", Qt.ConnectionType.QueuedConnection)
+    bar = table.view.verticalScrollBar()
+    bar.setValue(bar.maximum())
+    qt_application.processEvents()
+    assert bar.value() == bar.maximum() > 0
+    assert not opened and not table.expanded_key
+    assert failed.data.key == "action:failed" and active.data.key == "action:active"
+    assert reading.data.key == "action:17"
+    rebound = [row for row in candidates if row.isVisibleTo(table) and row.data.key not in first]
+    assert rebound
+    current = max(rebound, key=lambda row: row.y())
+    key = current.data.key
+    assert current.title.accessibleName() == f"安装包 {key.split(':')[1]}"
+    current.title.click()
+    assert opened == [key] and page.selected_key == key
+    bar.setValue(0)
+    assert current.data.key == key
+
+
+@pytest.mark.parametrize("public_row", (False, True))
+def test_delayed_archive_click_cannot_follow_scroll_to_another_record(
+    archive_page, qt_application, public_row,
+):
+    page = archive_page
+    page.show()
+    qt_application.processEvents()
+    table = page.table
+    bar = table.view.verticalScrollBar()
+    first = (table.rows["run:1"] if public_row else
+             next(row for row in table.findChildren(TaskRow) if row.data.key == "run:1"))
+    opened = []
+    page.detail_requested.connect(opened.append)
+    assert QMetaObject.invokeMethod(first.title, "click", Qt.ConnectionType.QueuedConnection)
+    for fraction in (0.5, 0.9, 0.2, 1):
+        bar.setValue(round(bar.maximum() * fraction))
+    qt_application.processEvents()
+    assert not opened and not table.expanded_key
+    assert bar.value() == bar.maximum()
+    bar.setValue(0)
+    qt_application.processEvents()
+    assert not table.rows["run:1"].title.isChecked()
+    bar.setValue(bar.maximum())
+    table.rows["run:199"].title.click()
+    assert opened == ["run:199"]
+
+
+@pytest.mark.parametrize("gesture", ("mouse", "keyboard"))
+def test_queued_input_is_discarded_when_a_card_leaves_the_viewport(
+    archive_page, qt_application, gesture,
+):
+    page = archive_page
+    page.show()
+    qt_application.processEvents()
+    table = page.table
+    table.view.setFocus()
+    button = next(r.title for r in table.findChildren(TaskRow) if r.data.key == "run:1")
+    if gesture == "mouse":
+        pos = QPointF(button.rect().center())
+        for kind, buttons in (
+            (QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton),
+            (QEvent.Type.MouseButtonRelease, Qt.MouseButton.NoButton),
+        ):
+            event = QMouseEvent(
+                kind, pos, pos, Qt.MouseButton.LeftButton, buttons, Qt.KeyboardModifier.NoModifier,
+            )
+            QCoreApplication.postEvent(button, event)
+    else:
+        for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            event = QKeyEvent(kind, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier)
+            QCoreApplication.postEvent(button, event)
+    bar = table.view.verticalScrollBar()
+    bar.setValue(bar.maximum())
+    qt_application.processEvents()
+    assert not table.expanded_key and not table.selected_key
+
+
+def test_mid_scroll_search_never_leaves_duplicate_or_orphan_rows(archive_page, qt_application):
+    """布局触发的滚动范围缩短会同步回到顶部，旧一轮渲染不能继续创建同一条卡片。"""
+    page = archive_page
+    page.show()
+    qt_application.processEvents()
+    table = page.table
+    bar = table.view.verticalScrollBar()
+    for index in range(199, 195, -1):
+        bar.setValue(bar.maximum() // 2)
+        qt_application.processEvents()
+        page.search_edit.setFocus()
+        page.search_edit.setText(f"app{index}")
+        qt_application.processEvents()
+        visible = [row for row in table.findChildren(TaskRow) if row.isVisibleTo(table)]
+        assert visible == [table.rows[f"run:{index}"]]
+        page.search_edit.clear()
+        qt_application.processEvents()
+        visible = [row for row in table.findChildren(TaskRow) if row.isVisibleTo(table)]
+        assert all(row.data.key in table.record_keys for row in visible)
+        assert len({row.y() for row in visible}) == len(visible)
+
+
+@pytest.mark.parametrize("fraction", (0.5, 1))
+def test_reading_archive_keeps_header_still_as_live_sessions_change(
+    archive_page, qt_application, fraction,
+):
+    """中段浏览时保留位置；在顶部时仍可立即看到新任务。"""
+    page = archive_page
+    page.show()
+    qt_application.processEvents()
+    table = page.table
+    viewport = table.view.viewport()
+    bar = table.view.verticalScrollBar()
+    session = SessionTaskSnapshot(
+        key="owner", kind="logcat", revision="first", state="running",
+        resource_owned=True, stop_enabled=True, target_labels=("测试手机",),
+    )
+    bar.setValue(round(bar.maximum() * fraction))
+    qt_application.processEvents()
+    row = next(
+        r for r in table.findChildren(TaskRow)
+        if r.isVisibleTo(table) and viewport.rect().contains(mapped_rect(r.header, viewport))
+    )
+    key = row.data.key
+    position = mapped_rect(row.header, viewport).y()
+    for sessions in ((session,), ()):
+        page.set_session_snapshots(sessions)
+        qt_application.processEvents()
+        assert mapped_rect(table.rows[key].header, viewport).y() == position
+        assert not table.selected_key and not table.expanded_key
+    bar.setValue(0)
+    page.set_session_snapshots((session,))
+    qt_application.processEvents()
+    assert bar.value() == 0 and table.record_keys[0] == "session:owner"
+    assert_contained(table.rows["session:owner"].header, viewport)
+
+
+def test_query_changes_start_at_first_result_even_if_the_visible_keys_match(
+    archive_page, qt_application,
+):
+    page = archive_page
+    page.show()
+    qt_application.processEvents()
+    table = page.table
+    bar = table.view.verticalScrollBar()
+    for query in ("app", "app0", ""):
+        bar.setValue(bar.maximum() // 2)
+        assert bar.value() > 0
+        page.search_edit.setText(query)
+        qt_application.processEvents()
+        assert bar.value() == bar.minimum()
+        assert_contained(table.rows["run:0"].header, table.view.viewport())
+
+
+@pytest.mark.parametrize("overlay", (False, True))
+def test_refresh_does_not_move_scroll_handle_during_drag(archive_page, qt_application, overlay):
+    page = archive_page
+    page.show()
+    qt_application.processEvents()
+    view = page.table.view
+    bar = view.verticalScrollBar()
+    bar.setValue(bar.maximum() // 2)
+    qt_application.processEvents()
+    before = bar.value()
+    slider = view.delegate.vScrollBar if overlay else bar
+    if overlay:
+        QTest.mousePress(slider, Qt.MouseButton.LeftButton, pos=slider.handle.geometry().center())
+    else:
+        slider.setSliderDown(True)
+    try:
+        assert slider.isSliderDown()
+        page.set_session_snapshots((SessionTaskSnapshot(
+            key="owner", kind="logcat", revision="first", state="running",
+            resource_owned=True, stop_enabled=True, target_labels=("测试手机",),
+        ),))
+        qt_application.processEvents()
+        assert bar.value() == before
+    finally:
+        if overlay:
+            QTest.mouseRelease(slider, Qt.MouseButton.LeftButton)
+        else:
+            slider.setSliderDown(False)
+
+
+def test_queued_stop_cannot_follow_session_revision_or_hidden_page(timeline, qt_application):
+    page, _, _, _ = timeline
+    session = SessionTaskSnapshot(
+        key="owner", kind="logcat", revision="old", state="running",
+        resource_owned=True, stop_enabled=True, target_labels=("测试手机",),
+    )
+    page.set_session_snapshots((session,))
+    stopped = []
+    page.session_stop_requested.connect(lambda *args: stopped.append(args))
+    cancel = page.table.rows["session:owner"].cancel
+    assert QMetaObject.invokeMethod(cancel, "click", Qt.ConnectionType.QueuedConnection)
+    page.set_session_snapshots((replace(session, revision="new"),))
+    qt_application.processEvents()
+    assert not stopped
+    assert QMetaObject.invokeMethod(cancel, "click", Qt.ConnectionType.QueuedConnection)
+    page.hide()
+    page.show()
+    qt_application.processEvents()
+    assert not stopped
+    cancel.click()
+    assert stopped == [("owner", "new")]
 
 
 def test_filter_abandons_animated_title_press_even_if_same_task_returns(timeline):

@@ -5,9 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt
-from PySide6.QtGui import QAccessible, QColor, QFontMetrics, QPalette
+from PySide6.QtGui import QAccessible, QColor, QFontMetrics, QKeyEvent, QPalette
 from PySide6.QtTest import QSignalSpy, QTest
-from PySide6.QtWidgets import QAbstractItemView, QApplication
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QPushButton
 from shiboken6 import isValid
 
 from core.settings_manager import DEFAULTS, AppSettings
@@ -16,9 +16,164 @@ from gui.pages.tasks_page import TaskCenterPage
 from gui.styles import BaseStyles, FontRole
 from gui.widgets.task_table import TaskRowData, TaskTable
 from services.tasks.action_results import ActionResult, ActionSpec
-from tests.ui_geometry_helpers import activate_test_window, wait_for_stable_geometry, wait_until
+from tests.ui_geometry_helpers import (
+    activate_test_window,
+    assert_contained,
+    wait_for_stable_geometry,
+    wait_until,
+)
 
 pytestmark = pytest.mark.ui
+
+
+@pytest.fixture
+def long_archive(qt_application):
+    record = TaskRowData(
+        "run:0", "安装", "应用", "测试手机", "成功", "success", "10:10", "已归档",
+        static_result=True,
+    )
+    table = TaskTable()
+    table.resize(740, 390)
+    table.set_rows(tuple(
+        replace(record, key=f"run:{i}", title=f"任务 {i}", day=f"分组 {i // 7}")
+        for i in range(200)
+    ))
+    table.show()
+    activate_test_window(table)
+    qt_application.processEvents()
+    yield table
+    table.close()
+    table.deleteLater()
+
+
+def test_archive_paging_moves_focus_without_losing_tab_order(qt_application, long_archive):
+    """翻页后移动一行不会跳回旧页，换过显示内容的卡片仍按当前顺序切换焦点。"""
+    table = long_archive
+    viewport = table.view.viewport()
+    bar = table.view.verticalScrollBar()
+    for fraction in (0.5, 0.9, 0.2, 1, 0.3):
+        bar.setValue(round(bar.maximum() * fraction))
+    table.select_row("run:60", focus=True)
+    qt_application.processEvents()
+    current = 60
+    for key, delta in (
+        (Qt.Key.Key_PageDown, 1), (Qt.Key.Key_PageDown, 1), (Qt.Key.Key_Down, 1),
+        (Qt.Key.Key_PageUp, -1), (Qt.Key.Key_Up, -1),
+    ):
+        QTest.keyClick(QApplication.focusWidget(), key)
+        qt_application.processEvents()
+        index = table.record_keys.index(table.selected_key)
+        if key in (Qt.Key.Key_PageDown, Qt.Key.Key_PageUp):
+            assert (index - current) * delta > 1
+        else:
+            assert index == current + delta
+        row = table.rows[table.selected_key]
+        assert row.hasFocus()
+        assert_contained(row.header, viewport)
+        current = index
+    for key, index in (
+        (Qt.Key.Key_Tab, current), (Qt.Key.Key_Tab, current + 1),
+        (Qt.Key.Key_Backtab, current), (Qt.Key.Key_Backtab, current - 1),
+    ):
+        QTest.keyClick(QApplication.focusWidget(), key)
+        qt_application.processEvents()
+        row = table.rows[f"run:{index}"]
+        assert row.title.hasFocus()
+        assert_contained(row.header, viewport)
+    for edge, page, index in (
+        (Qt.Key.Key_End, Qt.Key.Key_PageDown, 199), (Qt.Key.Key_Home, Qt.Key.Key_PageUp, 0),
+    ):
+        QTest.keyClick(QApplication.focusWidget(), edge)
+        QTest.keyClick(QApplication.focusWidget(), page)
+        qt_application.processEvents()
+        assert table.selected_key == f"run:{index}"
+        assert_contained(table.rows[table.selected_key].header, viewport)
+
+
+@pytest.mark.parametrize("key", (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space))
+def test_auto_repeating_activation_cannot_toggle_or_reopen_tasks(long_archive, key):
+    table = long_archive
+    row = table.rows["run:1"]
+    table.select_row(row.data.key)
+    activated = QSignalSpy(table.expanded_changed)
+    for control in (row, row.title, table.view):
+        control.setFocus()
+        for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            event = QKeyEvent(kind, key, Qt.KeyboardModifier.NoModifier, "", True, 1)
+            QApplication.sendEvent(control, event)
+    assert activated.count() == 0 and not table.expanded_key
+    QTest.keyClick(row, key)
+    assert activated.count() == 1 and table.expanded_key == row.data.key
+
+
+def test_focused_archive_off_screen_pages_from_current_viewport(long_archive, qt_application):
+    table = long_archive
+    table.select_row("run:1", focus=True)
+    bar = table.view.verticalScrollBar()
+    bar.setValue(bar.maximum())
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_PageUp)
+    qt_application.processEvents()
+    assert 170 < table.record_keys.index(table.selected_key) < 199
+    assert_contained(table.rows[table.selected_key].header, table.view.viewport())
+
+
+def test_page_keys_move_a_screen_even_when_changing_direction(long_archive, qt_application):
+    table = long_archive
+    table.select_row("run:0", focus=True)
+    viewport = table.view.viewport()
+    bar = table.view.verticalScrollBar()
+    for key, direction in (
+        (Qt.Key.Key_PageDown, 1), (Qt.Key.Key_PageDown, 1), (Qt.Key.Key_PageUp, -1),
+    ):
+        before = bar.value()
+        QTest.keyClick(QApplication.focusWidget(), key)
+        qt_application.processEvents()
+        assert (bar.value() - before) * direction > viewport.height() // 2
+        assert_contained(table.rows[table.selected_key].header, viewport)
+
+
+def test_reverse_tab_from_focused_reused_row_follows_visual_order(long_archive, qt_application):
+    table = long_archive
+    for key in ("run:1", "run:193", "run:98"):
+        table.select_row(key, focus=True)
+        qt_application.processEvents()
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Backtab)
+    qt_application.processEvents()
+    assert table.rows["run:97"].title.hasFocus()
+    assert_contained(table.rows["run:97"].header, table.view.viewport())
+
+
+@pytest.mark.parametrize("key", (Qt.Key.Key_Tab, Qt.Key.Key_Up, Qt.Key.Key_Down))
+def test_keyboard_reentry_from_offscreen_row_stays_in_current_page(
+    long_archive, qt_application, key,
+):
+    table = long_archive
+    table.select_row("run:1", focus=True)
+    bar = table.view.verticalScrollBar()
+    bar.setValue(bar.maximum())
+    qt_application.processEvents()
+    QTest.keyClick(QApplication.focusWidget(), key)
+    qt_application.processEvents()
+    assert table.record_keys.index(table.selected_key) > 180
+    header = table.rows[table.selected_key].header
+    assert_contained(header, table.view.viewport())
+
+
+def test_tab_visits_expanded_content_before_the_following_card(long_archive, qt_application):
+    table = long_archive
+    detail = QPushButton("查看详情")
+    detail.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+    table.select_row("run:98", focus=True)
+    table.set_expanded("run:98", detail)
+    title = table.rows["run:98"].title
+    title.setFocus()
+    qt_application.processEvents()
+    QTest.keyClick(title, Qt.Key.Key_Tab)
+    qt_application.processEvents()
+    assert detail.hasFocus()
+    QTest.keyClick(detail, Qt.Key.Key_Tab)
+    qt_application.processEvents()
+    assert table.rows["run:99"].title.hasFocus()
 
 
 def test_records_expose_real_accessible_controls_without_item_view_interfaces(qt_application):
@@ -432,6 +587,10 @@ def test_real_tab_reaches_detail_title_and_stop_after_reorder(qt_application):
         assert stopped.count() == 1 and stopped.at(0) == [record.key, "original"]
         QTest.keyClick(row.cancel, Qt.Key.Key_Space)
         assert stopped.count() == 2 and stopped.at(1) == [record.key, "refreshed"]
+        for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            QTest.keyClick(row.cancel, key)
+        assert stopped.count() == 4
+        assert stopped.at(2) == stopped.at(3) == [record.key, "refreshed"]
         assert details.count() == 2
     finally:
         table.close()

@@ -229,6 +229,7 @@ class TaskCenterPage(QWidget):
         self._entries: dict[str, _Entry] = {}
         self._recent_ranks: dict[str, int] = {}
         self._ordered_keys: tuple[str, ...] = ()
+        self._rendered_query = ""
         self._frozen_order: tuple[str, ...] = ()
         self._detail_signature: object = None
         self._cancel_pending: set[str] = set()
@@ -722,6 +723,10 @@ class TaskCenterPage(QWidget):
                 result.finished_at if result.finished_at is not None else result.started_at
             ),
             context=context,
+            static_result=(
+                result.state == "succeeded" and result.finished_at is not None
+                and result.spec.presentation != "notes"
+            ),
         )
         return _Entry(row, result, state, kind, state == "running", operation_ids, row.title)
 
@@ -795,6 +800,7 @@ class TaskCenterPage(QWidget):
                     tr("已归档"),
                     timestamp=record.finished_at,
                     context=record.package_name,
+                    static_result=True,
                 )
                 yield _Entry(row, record, record.state, record.kind, False, search_text=title)
         else:
@@ -895,7 +901,11 @@ class TaskCenterPage(QWidget):
             if self._reader_hosted and not self.external_details:
                 # 卡片详情已标明记录来源，折叠时右侧只显示状态与可用动作。
                 rows = tuple(replace(row, scope="") for row in rows)
-            self.table.set_rows(rows, retained_keys=self._entries.keys())
+            self.table.set_rows(
+                rows, retained_keys=self._entries.keys(),
+                reset_scroll=query != self._rendered_query,
+            )
+            self._rendered_query = query
             self.count_label.setText(
                 tr("{visible} / {total} 条记录 · {active} 项进行中 · {unread} 项异常待查看").format(
                     visible=len(rows),

@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import sys
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 
-from PySide6.QtCore import QEvent, QPointF, QRect, Qt, Signal
+from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEvent, QPointF, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QKeyEvent, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import QApplication, QFrame, QGridLayout, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (
@@ -30,6 +30,12 @@ from gui.widgets.collapsible_tools import ContentReveal
 from gui.widgets.material_card import MaterialCard
 from gui.widgets.task_action_gesture import TaskActionGesture
 from gui.widgets.task_card_results import paint_task_status, task_status_color
+
+_NAVIGATION_KEYS = (
+    Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Home, Qt.Key.Key_End,
+    Qt.Key.Key_PageUp, Qt.Key.Key_PageDown,
+)
+_ACTIVATION_KEYS = (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space)
 
 
 @dataclass(frozen=True)
@@ -54,11 +60,20 @@ class TaskRowData:
     timestamp: float | None = None
     context: str = ""
     time_hint: str = ""
+    static_result: bool = False
 
     @property
     def status_text(self) -> str:
         """百分比仅来自 Operation 快照，不为普通命令估算进度。"""
         return self.state if self.progress is None else f"{self.state} {self.progress}%"
+
+    @property
+    def reusable(self) -> bool:
+        """只允许来源明确标记的静态结果复用控件，不能根据已翻译的状态或颜色猜测。"""
+        return (
+            self.static_result and not self.unread and not self.cancellable and not self.cancelling
+            and not self.stop_action and not self.stop_revision and self.progress is None
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,7 +236,10 @@ class TaskRow(QWidget):
         self.data = data
         self._last = False
         self._pointer_pressed = False
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.keep_identity = False
+        self._styled_tone: str | None = None
+        # 方向键和点击聚焦整行；常规 Tab 链只经过标题和当前可用的动作。
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout = QGridLayout(self)
         layout.setContentsMargins(0, 0, 0, 9)
@@ -275,16 +293,23 @@ class TaskRow(QWidget):
         for button in (self.title, self.cancel):
             # Cocoa 默认键盘导航会跳过仅有 TabFocus 的按钮，行内动作需真实可达。
             button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-            button.pressed.connect(lambda: self.selected.emit(self.data.key))
+            button.pressed.connect(self._select_pressed)
             button.installEventFilter(self)
-        self._title_gesture = TaskActionGesture(self.title, lambda: (self.data.key, False, ""))
+        self._title_gesture = TaskActionGesture(
+            self.title, lambda: (self.data.key, False, ""), admission=lambda: not self.isHidden(),
+        )
         self._title_gesture.activated.connect(lambda key, *_: self.activated.emit(key))
         self._cancel_gesture = TaskActionGesture(
             self.cancel,
             lambda: (self.data.key, self.data.stop_action, self.data.stop_revision),
+            admission=lambda: not self.isHidden(),
         )
         self._cancel_gesture.activated.connect(self._dispatch_cancel)
         self.update_data(data)
+
+    def _select_pressed(self) -> None:
+        if not self.isHidden():
+            self.selected.emit(self.data.key)
 
     def _dispatch_cancel(self, key: str, stop_action: bool, revision: str) -> None:
         """点击完成只使用按下时显示的身份，刷新后的运行版本不能承接旧手势。"""
@@ -293,7 +318,28 @@ class TaskRow(QWidget):
         else:
             self.cancel_requested.emit(key)
 
+    @staticmethod
+    def _discard_posted_actions(control: QWidget) -> None:
+        """只撤销旧任务尚未开始的输入。已按下的手势由 TaskActionGesture 按原身份释放。"""
+        for kind in (
+            QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick, QEvent.Type.KeyPress,
+        ):
+            QCoreApplication.removePostedEvents(control, kind)
+        if isinstance(control, TransparentPushButton):
+            # 私有按钮的排队 click 只能用于原任务，不能清空整行或业务对象的事件队列。
+            QCoreApplication.removePostedEvents(control, QEvent.Type.MetaCall)
+
     def update_data(self, data: TaskRowData) -> None:
+        old = self.data
+        if old.key != data.key:
+            self._discard_posted_actions(self)
+            self._discard_posted_actions(self.title)
+        if (
+            old.key != data.key or old.stop_action != data.stop_action
+            or old.stop_revision != data.stop_revision or old.cancellable != data.cancellable
+            or old.cancelling != data.cancelling
+        ):
+            self._discard_posted_actions(self.cancel)
         self.data = data
         self.title.setText(data.title)
         self.unread.setVisible(data.unread)
@@ -320,9 +366,12 @@ class TaskRow(QWidget):
             data.title, data.day, data.time_text, data.scope, self.target.toolTip(),
             data.status_text, tr("有未查看的异常") if data.unread else "",
         ))))
-        self.sync_style()
+        # 换绑只改变文字和状态色，字体与控件尺寸由主题和字号变更单独刷新。
+        if self._styled_tone != data.tone:
+            self.sync_style()
 
     def sync_style(self) -> None:
+        self._styled_tone = self.data.tone
         apply_font_role(self.title, FontRole.UI)
         # macOS 常用字号的系统字形偏重。按整行统一降一档，避免标题和小字跨过阈值后同样粗。
         font = self.title.font()
@@ -468,6 +517,44 @@ class TaskRow(QWidget):
         self._cancel_gesture.cancel_pending()
         self.hide()
 
+    def hideEvent(self, event) -> None:
+        # 整页隐藏时也撤销尚未开始的点击，避免重新显示后旧输入生效。
+        self._pointer_pressed = False
+        for control in (self, self.title, self.cancel):
+            self._discard_posted_actions(control)
+        super().hideEvent(event)
+
+    def has_input(self, focus: QWidget | None, grabber: QWidget | None) -> bool:
+        """拖出按钮后 isDown 可变为假，直到释放仍要保留原任务和鼠标归属。"""
+        return (
+            self._pointer_pressed or self.title.isDown() or self.cancel.isDown()
+            or self.title.isPressed or self.cancel.isPressed or self.card.isPressed
+            or any(w is self or (w is not None and self.isAncestorOf(w)) for w in (focus, grabber))
+        )
+
+    def can_rebind(self) -> bool:
+        """只复用没有对外引用、详情、鼠标交互或悬停动画的静态结果行。"""
+        return (
+            not self.keep_identity and self.data.reusable
+            and not self.title.isChecked() and not self.reveal.expanded
+            and not self.detail_layout.count() and not self.underMouse()
+            and not self.title.isHover and not self.card.isHover
+            and self.card.backgroundColorAni.state() == QAbstractAnimation.State.Stopped
+        )
+
+    def focusNextPrevChild(self, next_: bool) -> bool:
+        if (
+            (self.hasFocus() or self.title.hasFocus() or self.cancel.hasFocus())
+            and self.header.visibleRegion().isEmpty()
+        ):
+            key = Qt.Key.Key_Tab if next_ else Qt.Key.Key_Backtab
+            self.navigate_requested.emit(self.data.key, key)
+            return True
+        if next_ and self.hasFocus():
+            self.title.setFocus(Qt.FocusReason.TabFocusReason)
+            return True
+        return super().focusNextPrevChild(next_)
+
     def leaveEvent(self, event) -> None:
         self._pointer_pressed = False
         super().leaveEvent(event)
@@ -501,27 +588,28 @@ class TaskRow(QWidget):
 
     def eventFilter(self, watched, event) -> bool:
         # 正文输入框处理回车后仍可能上传事件。切换窗口时焦点不可靠，按来源隔离卡片快捷键。
-        if (watched is self.detail_host and isinstance(event, QKeyEvent)
-                and event.type() == QEvent.Type.KeyPress and event.key() in (
-                    Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space, Qt.Key.Key_Up,
-                    Qt.Key.Key_Down, Qt.Key.Key_Home, Qt.Key.Key_End,
-                )):
-            event.accept()
-            return True
-        if (
-            isinstance(event, QKeyEvent)
-            and event.type() == QEvent.Type.KeyPress
-            and event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Home, Qt.Key.Key_End)
-        ):
-            self.navigate_requested.emit(self.data.key, event.key())
-            return True
+        if isinstance(event, QKeyEvent) and event.type() == QEvent.Type.KeyPress:
+            if watched is self.detail_host and (
+                event.key() in _ACTIVATION_KEYS or event.key() in _NAVIGATION_KEYS
+            ):
+                event.accept()
+                return True
+            if event.key() in _NAVIGATION_KEYS:
+                self.navigate_requested.emit(self.data.key, event.key())
+                return True
+            if event.key() in _ACTIVATION_KEYS and event.isAutoRepeat():
+                return True
+            if watched is self.cancel and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self.cancel.click()
+                return True
         return super().eventFilter(watched, event)
 
     def keyPressEvent(self, event) -> None:
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-            self.activated.emit(self.data.key)
+        if event.key() in _ACTIVATION_KEYS:
+            if not event.isAutoRepeat() and not self.isHidden():
+                self.activated.emit(self.data.key)
             event.accept()
-        elif event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Home, Qt.Key.Key_End):
+        elif event.key() in _NAVIGATION_KEYS:
             self.navigate_requested.emit(self.data.key, event.key())
             event.accept()
         else:
@@ -559,7 +647,10 @@ class _TimelineRows(Mapping[str, TaskRow]):
         return key in self._table._records
 
     def __getitem__(self, key: str) -> TaskRow:
-        return self._table._ensure_row(key)
+        # 外部阅读器和调用方可能保存按钮用于归还焦点或延迟点击，不能改绑其身份。
+        row = self._table._ensure_row(key)
+        row.keep_identity = True
+        return row
 
 
 class TaskTable(QWidget):
@@ -577,6 +668,7 @@ class TaskTable(QWidget):
         self._cards: dict[str, TaskRow] = {}
         self._index: dict[str, int] = {}
         self._offsets: list[int] = []
+        self._date_height = 0
         self._tab_keys: tuple[str, ...] = ()
         self._headers: dict[str, _HeaderLayout] = {}
         self.expanded_key = ""
@@ -585,6 +677,7 @@ class TaskTable(QWidget):
         self._order: tuple[str, ...] = ()
         self._selected_key = ""
         self._reflowing = False
+        self._filling = False
         self.setMinimumWidth(0)
         self.setAccessibleName(tr("任务中心"))
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
@@ -633,29 +726,54 @@ class TaskTable(QWidget):
 
     def set_rows(
         self, records: tuple[TaskRowData, ...], *, retained_keys: Collection[str] = (),
+        reset_scroll: bool = False,
     ) -> None:
-        """筛选只收回暂时不可见的卡片，真正淘汰记录时释放其控件和输入身份。"""
+        """搜索从首条结果开始，后台推送尽量保留正在阅读的卡头在屏幕上的位置。"""
         keys = tuple(record.key for record in records)
         if keys == self._order and all(self._records[item.key] == item for item in records):
             self._discard_expired(retained_keys)
+            if reset_scroll:
+                self.view.verticalScrollBar().setValue(0)
             return
         index = {key: i for i, key in enumerate(keys)}
         if self.expanded_key and self.expanded_key not in index:
             self.set_expanded("", None)
-        anchor = self._cards.get(self.expanded_key)
-        viewport = self.view.viewport()
-        old_y = anchor.header.mapTo(viewport, anchor.header.rect().topLeft()).y() if anchor else 0
+        anchor = None if reset_scroll else self._reading_anchor(index)
         if self._selected_key not in index:
             self._selected_key = ""
         self._records = {record.key: record for record in records}
         self._order, self._index = keys, index
         self._discard_expired(retained_keys)
-        self._reflow()
-        if anchor is not None:
-            bar = self.view.verticalScrollBar()
-            offset = anchor.header.mapTo(viewport, anchor.header.rect().topLeft()).y() - old_y
-            if offset:
-                bar.setValue(bar.value() + offset)
+        self._reflow(anchor=anchor, reset_scroll=reset_scroll)
+
+    def _reading_anchor(self, incoming: Mapping[str, int]) -> tuple[str, int] | None:
+        """只从屏内选取仍存在的身份。留在顶部看最新记录，拖动时位置归滑块控制。"""
+        bar = self.view.verticalScrollBar()
+        top = bar.value()
+        if (
+            not top or not self.isVisible() or not self._offsets
+            or bar.isSliderDown() or self.view.delegate.vScrollBar.isSliderDown()
+        ):
+            return None
+        start = max(0, bisect_right(self._offsets, top) - 1)
+        end = bisect_left(self._offsets, top + self.view.viewport().height())
+        focus = self.window().focusWidget()
+        anchor = None
+        for i in range(start, end):
+            key = self._order[i]
+            if key not in incoming or (key != self.expanded_key and self._header_bottom(i) <= top):
+                continue
+            row = self._cards.get(key)
+            if key == self.expanded_key:
+                anchor = i
+                break
+            if anchor is None or (
+                focus is not None and row is not None and (row is focus or row.isAncestorOf(focus))
+            ):
+                anchor = i
+        if anchor is None:
+            return None
+        return self._order[anchor], self._header_top(anchor) - top
 
     def _discard_expired(self, retained: Collection[str]) -> None:
         for key in self._cards.keys() - self._records.keys():
@@ -690,6 +808,7 @@ class TaskTable(QWidget):
         row = self._cards.get(key) or self._create_row(record)
         if row.data != record:
             row.update_data(record)
+        row.title.setChecked(key == self.expanded_key)
         row.date_label.setVisible(self._first_in_day(index))
         row.set_presentation(
             selected=key == self._selected_key,
@@ -704,34 +823,67 @@ class TaskTable(QWidget):
         return row
 
     def _fill_viewport(self, *_args) -> None:
-        """保留首尾预取和正在操作的控件。按任务身份缓存，不把旧按压转给新任务。"""
-        if not self.isVisible() or len(self._offsets) != len(self._order):
+        """新卡片构造时布局可能同步改变滚动范围，待本轮注册完再补齐最终视口。"""
+        if self._filling or not self.isVisible() or len(self._offsets) != len(self._order):
             return
-        top = self.view.verticalScrollBar().value()
+        self._filling = True
+        try:
+            bar = self.view.verticalScrollBar()
+            while True:
+                top = bar.value()
+                self._fill_at(top)
+                if top == bar.value():
+                    break
+        finally:
+            self._filling = False
+
+    def _fill_at(self, top: int) -> None:
+        """先保留同身份、预取与交互中的控件，再以闲置卡片补齐新视口。"""
         bottom = top + self.view.viewport().height()
         start = max(0, bisect_right(self._offsets, top) - 3)
         end = bisect_right(self._offsets, bottom) + 2
         needed = set(self._order[start:end])
         if self.expanded_key:
             needed.add(self.expanded_key)
-        focus = QApplication.focusWidget()
+        focus = self.window().focusWidget()
+        grabber = QWidget.mouseGrabber()
+        # 右键菜单在嵌套事件循环内仍可能回调原行。搜索和重排也只按原身份恢复。
+        popup = QApplication.activePopupWidget()
+        owner = popup.parentWidget() if popup is not None else None
+        reuse = not self._reflowing and popup is None
+        idle = []
         for key, row in self._cards.items():
             if key not in self._records:
                 continue
-            if (row is focus or (focus is not None and row.isAncestorOf(focus))
-                    or row.cancel.isDown() or row.title.isDown()):
+            if row.has_input(focus, grabber) or (
+                owner is not None and (owner is row or row.isAncestorOf(owner))
+            ):
                 needed.add(key)
-            if key not in needed and not row.isHidden():
+            if key in needed:
+                continue
+            if reuse and key != self._selected_key and row.can_rebind():
+                idle.append(key)
+            if not row.isHidden():
                 row.park()
         visible = tuple(sorted(needed, key=self._index.__getitem__))
         for key in visible:
             row = self._cards.get(key)
+            if row is None and idle and self._records[key].reusable:
+                self._cards[key] = self._cards.pop(idle.pop())
             if self._reflowing or row is None or row.isHidden():
                 self._ensure_row(key)
         if self._tab_keys != visible:
             self._tab_keys = visible
-            controls = [button for key in visible
-                        for button in (self._cards[key].title, self._cards[key].cancel)]
+            controls: list[QWidget] = []
+            for key in visible:
+                row = self._cards[key]
+                # 行本身仅点击或方向键可聚焦，但逆向 Tab 也应回到上一张卡片。
+                controls.extend((row, row.title, row.cancel))
+                if key == self.expanded_key and self._detail is not None:
+                    controls.extend(
+                        w for w in (self._detail, *self._detail.findChildren(QWidget))
+                        if w.focusPolicy() & Qt.FocusPolicy.TabFocus
+                    )
             for first, second in zip(controls, controls[1:]):
                 QWidget.setTabOrder(first, second)
         # 只留最近的两屏左右，频繁输入不会反复创建首屏，也不积累整份归档的控件。
@@ -741,6 +893,13 @@ class TaskTable(QWidget):
             if key not in needed:
                 self._cards.pop(key).deleteLater()
 
+    def _header_top(self, index: int) -> int:
+        date = self._date_height if self._first_in_day(index) else 0
+        return self._offsets[index] + date
+
+    def _header_bottom(self, index: int) -> int:
+        return self._header_top(index) + self._headers[self._order[index]].height
+
     def select_row(self, key: str, *, focus: bool = False) -> None:
         """只更新表内选择；聚焦导航时确保入口可见，不执行任务或停止动作。"""
         if key not in self.rows:
@@ -749,23 +908,62 @@ class TaskTable(QWidget):
         for name, card in self._cards.items():
             card.set_presentation(selected=name == key)
         if focus:
-            row = self.rows[key]
+            # 重绑卡片的日期标签尚未布局时，Qt 读到的卡头位置可能仍属于上一条记录。
+            # 先按累计高度滚到目标，让视口一起准备目标与相邻行，再交接键盘焦点。
+            if key in self._headers:
+                index = self._index[key]
+                bar = self.view.verticalScrollBar()
+                height = self.view.viewport().height()
+                top = self._offsets[index]
+                bottom = self._header_bottom(index)
+                if top < bar.value():
+                    bar.setValue(max(top, bottom - height))
+                elif bottom > bar.value() + height:
+                    bar.setValue(bottom - height)
+            row = self._ensure_row(key)
             row.setFocus(Qt.FocusReason.OtherFocusReason)
-            self.view.ensureWidgetVisible(row.header, 0, 4)
 
     def _navigate(self, key: str, direction: int) -> None:
         if not self._order:
             return
         index = self._index.get(key, -1)
+        step = self.view.viewport().height()
+        bar = self.view.verticalScrollBar()
+        top = bar.value()
+        # 滚轮和拖动滚动条不会转移焦点，离屏的旧焦点不参与定位。
+        if self._offsets and index >= 0 and (
+            self._offsets[index] >= top + step or self._header_bottom(index) <= top
+        ):
+            index = -1
         if direction == Qt.Key.Key_Home:
             index = 0
         elif direction == Qt.Key.Key_End:
             index = len(self._order) - 1
+        elif direction in (Qt.Key.Key_PageDown, Qt.Key.Key_PageUp) and self._offsets:
+            # 按真实行高翻页，分组标题和展开内容同样计入距离。每次至少前进一条。
+            origin = self._offsets[index] if index >= 0 else top
+            if direction == Qt.Key.Key_PageDown:
+                target = max(index + 1, bisect_right(self._offsets, origin + step) - 1)
+                index = min(len(self._order) - 1, target)
+            else:
+                target = bisect_left(self._offsets, origin - step)
+                index = max(0, min(index - 1, target) if index >= 0 else target)
+            # 反向翻页同样保持原卡片在屏幕里的相对位置，而非仅滑出一行。
+            bar.setValue(top + self._offsets[index] - origin)
+        elif index < 0 and self._offsets:
+            if direction in (Qt.Key.Key_Up, Qt.Key.Key_Backtab):
+                index = bisect_right(self._offsets, top + step) - 1
+                if index > 0 and self._header_bottom(index) > top + step:
+                    index -= 1
+            else:
+                index = min(len(self._order) - 1, bisect_left(self._offsets, top))
         else:
             index = max(
                 0, min(len(self._order) - 1, index + (1 if direction == Qt.Key.Key_Down else -1))
             )
         self.select_row(self._order[index], focus=True)
+        if direction in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+            self._cards[self._order[index]].title.setFocus(Qt.FocusReason.TabFocusReason)
 
     def _toggle(self, key: str) -> None:
         self.select_row(key)
@@ -782,6 +980,8 @@ class TaskTable(QWidget):
         if key and key not in self.rows:
             return
         changed = key != self.expanded_key
+        if changed or detail is not self._detail:
+            self._tab_keys = ()
         if changed and self.expanded_key in self.rows:
             old = self.rows[self.expanded_key]
             old.reveal.set_expanded(False, animated=False)
@@ -817,11 +1017,11 @@ class TaskTable(QWidget):
             and isinstance(event, QKeyEvent)
             and event.type() == QEvent.Type.KeyPress
         ):
-            if event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Home, Qt.Key.Key_End):
+            if event.key() in _NAVIGATION_KEYS:
                 self._navigate(self._selected_key, event.key())
                 return True
-            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
-                if self._selected_key:
+            if event.key() in _ACTIVATION_KEYS:
+                if self._selected_key and not event.isAutoRepeat():
                     self._toggle(self._selected_key)
                 return True
         return super().eventFilter(watched, event)
@@ -839,7 +1039,9 @@ class TaskTable(QWidget):
         super().showEvent(event)
         self._reflow()
 
-    def _reflow(self) -> None:
+    def _reflow(
+        self, *, anchor: tuple[str, int] | None = None, reset_scroll: bool = False,
+    ) -> None:
         if not hasattr(self, "view") or self._reflowing:
             return
         self._reflowing = True
@@ -864,18 +1066,23 @@ class TaskTable(QWidget):
                 sample = self._create_row(self._records[self._order[0]])
             offsets = []
             total = 0
-            date_height = sample.date_label.sizeHint().height()
+            self._date_height = sample.date_label.sizeHint().height()
             for i, key in enumerate(self._order):
                 offsets.append(total)
                 header = sample.measure_header(self._records[key], width)
                 self._headers[key] = header
                 total += header.height + 9
                 if self._first_in_day(i):
-                    total += date_height
+                    total += self._date_height
                 if key == self.expanded_key and key in self._cards:
                     total += self._cards[key].reveal.height()
             self._offsets = offsets
             self.content.setMinimumHeight(total)
+            if reset_scroll:
+                self.view.verticalScrollBar().setValue(0)
+            elif anchor is not None:
+                key, y = anchor
+                self.view.verticalScrollBar().setValue(self._header_top(self._index[key]) - y)
             self._fill_viewport()
         finally:
             self._reflowing = False
