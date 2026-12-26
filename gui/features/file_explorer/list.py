@@ -5,15 +5,18 @@ import os
 import sys
 from collections.abc import Generator
 from time import perf_counter
-from typing import cast
+from typing import cast as cast
 
 from PySide6.QtCore import QItemSelection, QItemSelectionModel, QModelIndex, Qt, QTimer, Signal
-from PySide6.QtGui import QFontMetrics, QIcon, QKeyEvent
-from PySide6.QtWidgets import QTableWidgetItem, QWidget
+from PySide6.QtGui import QFontMetrics as QFontMetrics
+from PySide6.QtGui import QIcon, QKeyEvent
+from PySide6.QtWidgets import QTableWidgetItem
+from PySide6.QtWidgets import QWidget as QWidget
 from qfluentwidgets import TableItemDelegate, TableWidget
 
 from gui.dialogs.lifecycle import QThreadGroupShutdownTask
 from gui.i18n import tr
+from gui.styles.fluent import init_view_item_style
 from gui.styles.icon_loader import get_fluent_icon
 from gui.workers.file_explorer import ADBWorker, DirectoryListWorker
 from services import file_explorer as explorer_service
@@ -38,11 +41,7 @@ class FileExplorerItemDelegate(TableItemDelegate):
     """按页面字号绘制并隐藏类型文字，保留 Qt 排序和 Fluent 行状态。"""
 
     def initStyleOption(self, option, index):
-        super().initStyleOption(option, index)
-        # PySide6 类型桩缺少这些公开结构字段，实际 Qt 绘制必须同步字号和度量。
-        font = cast(QWidget, self.parent()).font()
-        setattr(option, "font", font)
-        setattr(option, "fontMetrics", QFontMetrics(font))
+        init_view_item_style(self, option, index)
         if index.column() == 0:
             # PySide6 的类型桩未列出此公开结构字段，实际 Qt 委托使用 text 绘制。
             setattr(option, "text", "")

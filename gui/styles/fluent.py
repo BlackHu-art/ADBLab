@@ -8,15 +8,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from types import MethodType
-from typing import TypeVar
+from typing import Any, TypeVar, cast
 
-from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtGui import QAction, QColor, QFocusEvent, QFont, QIcon
+from PySide6.QtCore import QEvent, QModelIndex, QObject, Qt
+from PySide6.QtGui import QAction, QColor, QFocusEvent, QFont, QFontMetrics, QIcon, QPalette
 from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractItemView,
     QAbstractScrollArea,
     QPlainTextEdit,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTextEdit,
     QWidget,
 )
@@ -28,6 +30,7 @@ from qfluentwidgets import (
     SearchLineEdit,
     SmoothMode,
     ToolButton,
+    isDarkTheme,
     setCustomStyleSheet,
 )
 
@@ -118,6 +121,23 @@ def use_smooth_scroll(area: _ScrollT) -> _ScrollT:
     # SettingsPage 的关闭边界及历史调用仍可通过原字段访问同一控制器。
     setattr(area, "_wheel_scroll", controller)
     return area
+
+
+def init_view_item_style(
+    delegate: QStyledItemDelegate, option: QStyleOptionViewItem, index: QModelIndex,
+) -> None:
+    """按视图字体和 Fluent 文字颜色初始化单元格，保留模型指定的前景色。"""
+    # Qt 已批量读取各角色，避免 Fluent 再逐项查询并生成随后被页面覆盖的默认字体。
+    # PySide6 类型桩未声明样式选项的公开字段，动态访问只留在这个边界。
+    style = cast(Any, option)
+    color = Qt.GlobalColor.white if isDarkTheme() else Qt.GlobalColor.black
+    style.palette.setColor(QPalette.ColorRole.Text, color)
+    QStyledItemDelegate.initStyleOption(delegate, option, index)
+    style.palette.setBrush(
+        QPalette.ColorRole.HighlightedText, style.palette.brush(QPalette.ColorRole.Text),
+    )
+    style.font = cast(QWidget, delegate.parent()).font()
+    style.fontMetrics = QFontMetrics(style.font)
 
 
 def font_qss(font: QFont) -> str:

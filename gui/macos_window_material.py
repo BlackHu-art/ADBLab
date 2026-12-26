@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Any
 from weakref import ref
 
@@ -73,6 +74,35 @@ class MacWindowMaterial(QObject):
             self._active = active
             self.enabledChanged.emit(active)
         return active
+
+    def sync_caption_buttons(self, height: int, position: Callable[[], None]) -> None:
+        """为放大后的按钮保留原生命中范围，在定位后更新三颗按钮的共用悬停区域。"""
+        if self._closed or self._api is None or self._window is None:
+            return
+        appkit, bridge = self._api
+        try:
+            button = self._window.standardWindowButton_(appkit.NSWindowCloseButton)
+            if button is None:
+                return
+            parent = button.superview()
+            if parent is None:
+                return
+            # 手动放大时 Qt 标题栏可能比系统标题栏高。按钮超出父视图后能绘制，
+            # 却收不到鼠标点击。只调整标题栏自身的容器，保持顶边与正文视图不动。
+            content = self._window.contentView()
+            container = parent.superview()
+            if (content is not None and container is not None and self._owner.width()
+                    and not content.isDescendantOf_(container) and not self._owner.isFullScreen()):
+                points = round(height * content.bounds().size.width / self._owner.width())
+                bounds = container.frame()
+                if parent.bounds().size.height < (points + button.frame().size.height) / 2:
+                    bounds.origin.y += bounds.size.height - points
+                    bounds.size.height = points
+                    container.setFrame_(bounds)
+            position()
+            parent.updateTrackingAreas()
+        except (bridge.error, OSError):
+            _logger.debug("无法刷新 macOS 标题栏按钮悬停区域", exc_info=True)
 
     def _observe_preferences(self, workspace: Any, appkit: Any) -> None:
         # 通知中心持有 block，使用弱引用，避免订阅延长整个 Qt 窗口的生命期。

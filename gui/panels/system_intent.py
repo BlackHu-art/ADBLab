@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 from qfluentwidgets import ComboBox
 
 from gui.i18n import tr
-from gui.styles.icon_loader import get_fluent_icon
+from gui.styles.icon_loader import cached_fluent_icon, get_fluent_icon
 from gui.widgets.collapsible_tools import ContentReveal
 from services.intent_request import (
     IntentExtra,
@@ -116,7 +116,7 @@ class SystemIntentControls:
         self.advanced_toggle.setAccessibleName(self.advanced_toggle.text())
         icon = "arrow-up.svg" if expanded else "arrow-down.svg"
         self.advanced_toggle.setProperty("iconName", icon)
-        self.advanced_toggle.setIcon(get_fluent_icon(icon))
+        self.advanced_toggle.setIcon(cached_fluent_icon(get_fluent_icon(icon)))
         self.panel.apply_responsive_width(0)
         # 显隐先改变局部最小高度；在首帧前把祖先几何一起落实，避免旧父高度
         # 暂时压缩新增字段或把收起后的余高分配给上方已有控件。

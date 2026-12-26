@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 
 from PySide6.QtCore import QCoreApplication, QDeadlineTimer, QEvent, QEventLoop, Qt, QThread, QTimer
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QMenu, QWidget
 from shiboken6 import delete, isValid
 
 _RETAINED_WINDOWS: dict[int, tuple[QWidget, tuple[QThread, ...]]] = {}
@@ -138,5 +138,12 @@ def cleanup_ui_windows(
                 ))
             continue
         _RETAINED_WINDOWS.pop(id(window), None)
-        delete(window)
+        if isinstance(window, QMenu):
+            # 此处接管了延迟删除，弹窗自身的 DeferredDelete 过滤器不会运行。
+            # macOS 上已隐藏的菜单仍可能持有列表焦点，需在列表完整时归还。
+            focus = window.focusWidget()
+            if focus is not None:
+                focus.clearFocus()
+        if isValid(window):
+            delete(window)
     return errors

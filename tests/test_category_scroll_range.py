@@ -6,7 +6,7 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QLabel, QPushButton, QScrollArea
 
 from gui.widgets.category_stack import AdaptiveCategoryStack
-from tests.ui_geometry_helpers import wait_until
+from tests.ui_geometry_helpers import activate_test_window, wait_until
 
 
 @pytest.mark.parametrize("font_size", [12, 22])
@@ -33,6 +33,7 @@ def test_hidden_long_category_does_not_add_blank_tail_to_short_page(
     scroll.resize(420, 360)
     scroll.show()
     try:
+        activate_test_window(scroll)
         for _ in range(2):
             categories.set_current("long")
             wait_until(qt_application, lambda: scroll.verticalScrollBar().maximum() > 700)

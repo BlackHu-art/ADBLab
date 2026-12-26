@@ -42,6 +42,7 @@ from gui.widgets.collapsible_tools import CollapsibleTools
 from gui.widgets.frame_animation import FrameAnimation
 from services.mobileperf_runner import MobilePerfMonkeyConfig
 from tests.ui_geometry_helpers import (
+    activate_test_window,
     assert_contained,
     assert_non_overlapping,
     assert_scroll_target_reachable,
@@ -632,8 +633,11 @@ def test_start_commits_focused_valid_number_before_building_config(
     dialog, runner = _build_performance_page()
     monkeypatch.setattr(FluentMessageBox, "warning", lambda *_args, **_kwargs: None)
     try:
+        dialog.show()
+        activate_test_window(dialog)
         editor = _editor(dialog.frequency_input)
         editor.setFocus(Qt.FocusReason.OtherFocusReason)
+        assert editor.hasFocus()
         editor.selectAll()
         editor.setText("7")
         qt_application.processEvents()
@@ -679,6 +683,7 @@ def test_start_checks_all_enabled_fields_before_committing_any_value(
     monkeypatch.setattr(FluentMessageBox, "warning", lambda *_args, **_kwargs: None)
     try:
         dialog.show()
+        activate_test_window(dialog)
         qt_application.processEvents()
         frequency_editor = _editor(dialog.frequency_input)
         timeout_editor = _editor(dialog.timeout_input)
@@ -748,7 +753,7 @@ def test_single_layout_preserves_focus_identity_and_signal_count(qt_application)
     committed = QSignalSpy(field.valueChanged)
     try:
         dialog.show()
-        dialog.activateWindow()
+        activate_test_window(dialog)
         field.focus_editor()
         editor.selectAll()
         editor.setText("7")
@@ -788,7 +793,7 @@ def test_original_dropdown_remains_keyboard_reachable_without_extra_button(qt_ap
     dialog, _runner = _build_performance_page()
     try:
         dialog.show()
-        dialog.activateWindow()
+        activate_test_window(dialog)
         field = dialog.frequency_input
         wait_until(qt_application, dialog.isActiveWindow)
 
@@ -1207,6 +1212,7 @@ def test_monkey_reversal_preserves_input_focus_and_stops_when_hidden(qt_applicat
     try:
         dialog.resize(780, 720)
         dialog.show()
+        activate_test_window(dialog)
         wait_for_stable_geometry(qt_application, dialog._config_group)
         dialog.monkey_check.setChecked(True)
         reveal = dialog._monkey_details.parentWidget()
@@ -1478,7 +1484,7 @@ def test_performance_result_buttons_sync_click_keyboard_and_programmatic_selecti
     try:
         dialog.resize(width, 900)
         dialog.show()
-        dialog.activateWindow()
+        activate_test_window(dialog)
         wait_until(qt_application, dialog.isActiveWindow)
         toggle = dialog._chart_toggle
         log_button, chart_button = (toggle.items[key] for key in ("log", "chart"))
@@ -1559,6 +1565,7 @@ def test_invalid_visible_diagnostic_field_is_focused_without_committing_other_fi
     try:
         dialog.resize(640, 720)
         dialog.show()
+        activate_test_window(dialog)
         dialog.dumpheap_input.setText("bad")
         dialog.frequency_input.setText("7")
         assert dialog.dumpheap_input.isVisibleTo(dialog)

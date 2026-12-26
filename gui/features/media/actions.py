@@ -91,7 +91,8 @@ class ScreenshotViewerActions:
             return
         pixmap = self._frame._display_pixmap
         if pixmap is not None and not pixmap.isNull():
-            QApplication.clipboard().setPixmap(pixmap)
+            # macOS 可能等应用退出时才索取图像，QPixmap 此时已无法依赖图形环境。
+            QApplication.clipboard().setImage(pixmap.toImage())
             self._flash_status(tr("Image copied"), level="success")
 
     def _flash_status(

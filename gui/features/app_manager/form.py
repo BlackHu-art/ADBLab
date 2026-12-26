@@ -22,7 +22,6 @@ from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
     ComboBox,
-    CommandBar,
     InfoBadge,
     InfoLevel,
     PushButton,
@@ -32,6 +31,9 @@ from qfluentwidgets import (
     TreeItemDelegate,
     TreeView,
 )
+from qfluentwidgets import (
+    CommandBar as CommandBar,
+)
 
 from gui.i18n import tr
 from gui.styles import BaseStyles
@@ -40,12 +42,14 @@ from gui.styles.fluent import (
     apply_focus_indicator,
     apply_label_role,
     create_transient_menu,
+    init_view_item_style,
     use_smooth_scroll,
 )
 from gui.styles.icon_loader import get_fluent_icon
 from gui.styles.tokens import WORKSPACE_INSET
 from gui.styles.typography import FontRole
 from gui.widgets.material_card import MaterialCard as CardWidget
+from gui.widgets.transient_menu import WorkspaceCommandBar
 
 from .material import AppManagerMaterial
 from .rows import STATUS_ROLE, AppManagerIconView, AppManagerRowDelegate
@@ -91,11 +95,9 @@ class AppManagerItemDelegate(TreeItemDelegate):
     """保留 Fluent 复选绘制，并使用页面字号展示应用名与包名。"""
 
     def initStyleOption(self, option, index):
-        super().initStyleOption(option, index)
+        init_view_item_style(self, option, index)
         # 名称可能含 Unicode 行分隔符；仅绘制为单行，模型与悬停提示保留完整原文。
         option.text = " ".join(option.text.splitlines())
-        option.font = cast(QWidget, self.parent()).font()
-        option.fontMetrics = QFontMetrics(option.font)
 
     def sizeHint(self, option, index):
         size = super().sizeHint(option, index)
@@ -375,7 +377,7 @@ class AppManagerForm:
         self._frame.stack.setCurrentWidget(icons)
         layout.addWidget(self._frame.stack, 2)
 
-        bar = CommandBar(self._frame._master_panel)
+        bar = WorkspaceCommandBar(self._frame._master_panel)
         self._frame._command_bar = bar
         bar.setObjectName("appManagerCommandBar")
         bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)

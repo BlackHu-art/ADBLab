@@ -11,9 +11,58 @@ from qfluentwidgets.components.widgets.command_bar import CommandMenu
 from shiboken6 import isValid
 
 from gui.styles.fluent import create_transient_menu
-from gui.widgets.transient_menu import add_shared_menu_action
+from gui.widgets.transient_menu import WorkspaceCommandBar, add_shared_menu_action
 
 pytestmark = pytest.mark.ui
+
+
+@pytest.mark.parametrize("dismissal", ["hide", "owner", "menu", "reopen", "on_close"])
+def test_command_bar_detaches_rows_even_if_action_outlives_page(
+    qt_application, dismissal, recwarn,
+):
+    """切页、销毁与重复点击都只能留下当前可见菜单的行和监听。"""
+    page = QWidget()
+    bar = WorkspaceCommandBar(page)
+    action = QAction("Shared")
+    bar.addHiddenAction(action)
+    page.show()
+    qt_application.processEvents()
+    try:
+        QTest.mouseClick(bar.moreButton, Qt.MouseButton.LeftButton)
+        menu, = (m for m in bar.findChildren(CommandMenu) if m.isVisible())
+        menu.view.setFocus()
+        assert b"item" in action.dynamicPropertyNames()
+        if dismissal == "hide":
+            page.hide()
+        elif dismissal == "owner":
+            page.deleteLater()
+        elif dismissal == "menu":
+            menu.deleteLater()
+        else:
+            if dismissal == "on_close":
+                menu.closedSignal.connect(bar.moreButton.click)
+                menu.close()
+            else:
+                QTest.mouseClick(bar.moreButton, Qt.MouseButton.LeftButton)
+            visible = [m for m in bar.findChildren(CommandMenu) if m.isVisible()]
+            assert len(visible) == 1
+            assert not menu.isVisible()
+            action.setEnabled(False)
+            assert action.property("item").listWidget() is visible[0].view
+            action.setEnabled(True)
+            visible[0].close()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert not isValid(menu)
+        assert b"item" not in action.dynamicPropertyNames()
+        action.setEnabled(False)
+        assert not [w for w in recwarn if issubclass(w.category, RuntimeWarning)]
+    finally:
+        if isValid(page):
+            for popup in bar.findChildren(CommandMenu):
+                popup.view.clearFocus()
+                popup.close()
+            page.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 def test_transient_menu_does_not_replace_existing_command_menu_item(qt_application):

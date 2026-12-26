@@ -200,6 +200,137 @@ def test_theme_presets_select_once_and_restore_without_writing(settings_page):
         restored.close()
 
 
+def test_theme_previews_use_small_ready_images_without_changing_selection(
+    qt_application, settings_page,
+):
+    """滚动到配色卡之前备好缩略图，首次绘制不必一起解码六张原图。"""
+    from PySide6.QtCore import QSize
+    from PySide6.QtWidgets import QToolButton
+
+    from utils.app_icon import ICON_PRESETS, load_app_icon
+
+    page, _values, writes, _frame = settings_page
+    selector = page.accent_card.color_button
+    buttons = selector.findChildren(QToolButton)
+    assert len(buttons) == len(ICON_PRESETS)
+    selected = selector.selected_name()
+    wait_until(qt_application, lambda: all(
+        button.icon().availableSizes() == [QSize(256, 256)] for button in buttons
+    ))
+    for button, preset in zip(buttons, ICON_PRESETS, strict=True):
+        preview = button.icon().pixmap(QSize(36, 36), 4.0)
+        assert preview.size() == QSize(144, 144)
+        assert preview.devicePixelRatio() == 4.0
+        assert load_app_icon(preset.accent).pixmap(512, 512).width() >= 512
+    assert selector.selected_name() == selected and not writes
+
+
+def test_theme_preview_pending_paint_avoids_originals_and_releases_on_gui_thread(
+    qt_application, monkeypatch,
+):
+    """解码仍在运行时也能显示对应颜色，页面先退出时信号对象仍由界面线程回收。"""
+    from threading import Event, get_ident
+
+    from PySide6.QtCore import QCoreApplication, QThreadPool
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QToolButton
+
+    from gui.widgets import theme_presets
+    from utils.app_icon import ICON_PRESETS
+
+    started, proceed = Event(), Event()
+    destroyed = []
+    main_thread = get_ident()
+
+    def decode(_path):
+        started.set()
+        proceed.wait(5)
+        return QImage()
+
+    fallback = Mock(wraps=theme_presets.load_app_icon)
+    monkeypatch.setattr(theme_presets, "_preview_image", decode)
+    monkeypatch.setattr(theme_presets, "load_app_icon", fallback)
+    host = QWidget()
+    selector = theme_presets.ThemePresetSelector(QColor(ICON_PRESETS[0].accent), host)
+    selector._job.result.destroyed.connect(
+        lambda: destroyed.append(get_ident()), Qt.ConnectionType.DirectConnection,
+    )
+    try:
+        assert started.wait(2)
+        selector.adjustSize()
+        assert not selector.grab().isNull()
+        fallback.assert_not_called()
+        for button, preset in zip(selector.findChildren(QToolButton), ICON_PRESETS, strict=True):
+            icon = button.icon().pixmap(24, 24).toImage()
+            assert icon.pixelColor(icon.rect().center()) == QColor(preset.accent)
+    finally:
+        selector.prepare_shutdown()
+        host.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        del host, selector
+        proceed.set()
+        assert QThreadPool.globalInstance().waitForDone(2000)
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert destroyed == [main_thread]
+
+
+def test_theme_previews_survive_read_error_and_cancel_before_late_delivery(
+    qt_application, monkeypatch,
+):
+    """一张图失败仍保留原图。退出只等待当前解码收尾，已排队的结果不得更新按钮。"""
+    from threading import Event, get_ident
+
+    from PySide6.QtCore import QThreadPool
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QToolButton
+
+    from gui.widgets import theme_presets
+    from utils.app_icon import ICON_PRESETS
+
+    started, proceed = Event(), Event()
+    calls = []
+    main_thread = get_ident()
+
+    def decode(path):
+        calls.append((path, get_ident()))
+        if len(calls) == 1:
+            return QImage()
+        if len(calls) == 3:
+            started.set()
+            proceed.wait(5)
+        image = QImage(48, 48, QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.red)
+        return image
+
+    monkeypatch.setattr(theme_presets, "_preview_image", decode)
+    fallback = Mock(wraps=theme_presets.load_app_icon)
+    monkeypatch.setattr(theme_presets, "load_app_icon", fallback)
+    host = QWidget()
+    selector = theme_presets.ThemePresetSelector(QColor(ICON_PRESETS[0].accent), host)
+    buttons = selector.findChildren(QToolButton)
+    before = [button.icon().cacheKey() for button in buttons]
+    try:
+        wait_until(qt_application, lambda: (
+            started.is_set() and buttons[1].icon().cacheKey() != before[1]
+        ))
+        fallback.assert_called_once_with(ICON_PRESETS[0].accent)
+        original = buttons[0].icon().cacheKey()
+        assert original != before[0] and not buttons[0].icon().isNull()
+        assert all(thread != main_thread for _path, thread in calls)
+        selector.prepare_shutdown()
+        selector.prepare_shutdown()
+        selector._job.result.ready.emit(0, QImage(48, 48, QImage.Format.Format_ARGB32))
+        qt_application.processEvents()
+        assert buttons[0].icon().cacheKey() == original
+    finally:
+        proceed.set()
+        assert QThreadPool.globalInstance().waitForDone(2000)
+        qt_application.processEvents()
+        host.close()
+    assert [path for path, _ in calls] == [p.image for p in ICON_PRESETS[:3]]
+    assert buttons[2].icon().cacheKey() == before[2]
+
+
 def test_legacy_color_remains_until_user_chooses_a_preset(settings_page):
     from PySide6.QtWidgets import QToolButton
 

@@ -16,6 +16,7 @@ from tests.test_performance_responsive import (
     isolated_performance_settings,  # noqa: F401  复用隔离配置，避免访问真实用户设置。
 )
 from tests.ui_geometry_helpers import (
+    activate_test_window,
     assert_contained,
     assert_non_overlapping,
     assert_scroll_target_reachable,
@@ -170,7 +171,7 @@ def test_compact_reflow_preserves_editor_focus_uncommitted_values_and_signal_cou
         _show(page, qt_application, 1200)
         page.monkey_check.setChecked(True)
         seed.setText("bad")
-        page.activateWindow()
+        activate_test_window(page)
         field.focus_editor()
         editor.setText("7")
         wait_until(qt_application, editor.hasFocus)

@@ -1167,6 +1167,7 @@ class TaskCenterPage(QWidget):
     def shutdown(self) -> None:
         """停止轮询并封闭晚到结果准入；共享测试库仍由主窗口负责释放。"""
         self._closed = True
+        self.table.stop_prefetch()
         if self.action_results.screenshot is not None:
             self.action_results.screenshot.present("")
         self._poll_timer.stop()

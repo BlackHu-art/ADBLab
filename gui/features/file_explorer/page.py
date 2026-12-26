@@ -19,7 +19,6 @@ from qfluentwidgets import (
     BodyLabel,
     CaptionLabel,
     CheckBox,
-    CommandBar,
     InfoBadge,
     InfoLevel,
     LineEdit,
@@ -29,6 +28,9 @@ from qfluentwidgets import (
     SearchLineEdit,
     TableWidget,
     TransparentToolButton,
+)
+from qfluentwidgets import (
+    CommandBar as CommandBar,
 )
 
 from gui.dialogs.fluent_dialog import FluentMessageBox
@@ -52,6 +54,7 @@ from gui.styles.reading_surface import stop_reading_surface
 from gui.styles.tokens import WORKSPACE_INSET
 from gui.styles.typography import FontRole
 from gui.widgets.material_card import MaterialCard as CardWidget
+from gui.widgets.transient_menu import WorkspaceCommandBar
 from gui.workers.file_explorer import ADBWorker, TransferWorker
 from services import file_explorer as explorer_service
 
@@ -305,7 +308,7 @@ class FileExplorerPage(QWidget):
         for button in (self.back_btn, self.fwd_btn, self.up_btn):
             navigation_layout.addWidget(button)
 
-        self.command_bar = CommandBar(self)
+        self.command_bar = WorkspaceCommandBar(self)
         self.command_bar.setObjectName("fileExplorerCommandBar")
         self.command_bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         # 按钮自带文字留白，零外间距也避免原生溢出计算遗漏末项间距而裁切更多按钮。

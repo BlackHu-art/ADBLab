@@ -7,7 +7,16 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 
-from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEvent, QPointF, QRect, Qt, Signal
+from PySide6.QtCore import (
+    QAbstractAnimation,
+    QCoreApplication,
+    QEvent,
+    QPointF,
+    QRect,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import QColor, QFont, QKeyEvent, QKeySequence, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import QApplication, QFrame, QGridLayout, QSizePolicy, QVBoxLayout, QWidget
 from qfluentwidgets import (
@@ -237,7 +246,6 @@ class TaskRow(QWidget):
         self._last = False
         self._pointer_pressed = False
         self.keep_identity = False
-        self._styled_tone: str | None = None
         # 方向键和点击聚焦整行；常规 Tab 链只经过标题和当前可用的动作。
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -306,6 +314,7 @@ class TaskRow(QWidget):
         )
         self._cancel_gesture.activated.connect(self._dispatch_cancel)
         self.update_data(data)
+        self.sync_style()
 
     def _select_pressed(self) -> None:
         if not self.isHidden():
@@ -366,12 +375,18 @@ class TaskRow(QWidget):
             data.title, data.day, data.time_text, data.scope, self.target.toolTip(),
             data.status_text, tr("有未查看的异常") if data.unread else "",
         ))))
-        # 换绑只改变文字和状态色，字体与控件尺寸由主题和字号变更单独刷新。
-        if self._styled_tone != data.tone:
-            self.sync_style()
+        if old.tone != data.tone:
+            self._sync_status_color()
+
+    def _sync_status_color(self) -> None:
+        """跨屏复用仅需重绘状态和时间线，避免因状态色变化重新解析整行字体。"""
+        key = task_status_color(self.data.tone)
+        self.status.setTextColor(
+            QColor(BaseStyles.color_for("Light", key)), QColor(BaseStyles.color_for("Dark", key)),
+        )
+        self.update()
 
     def sync_style(self) -> None:
-        self._styled_tone = self.data.tone
         apply_font_role(self.title, FontRole.UI)
         # macOS 常用字号的系统字形偏重。按整行统一降一档，避免标题和小字跨过阈值后同样粗。
         font = self.title.font()
@@ -395,9 +410,8 @@ class TaskRow(QWidget):
         for label in (self.target, self.time, self.scope):
             apply_label_role(label, FontRole.UI_SMALL, color_key="TASK_SECONDARY")
             _set_weight(label, secondary)
-        apply_label_role(
-            self.status, FontRole.UI_SMALL, color_key=task_status_color(self.data.tone),
-        )
+        apply_font_role(self.status, FontRole.UI_SMALL)
+        self._sync_status_color()
         _set_weight(self.status, status)
         side = max(30, self.title.fontMetrics().height() + 8)
         # 测量用的首行可能不带操作。两种动作统一按较长译文留位，任意首行高度都一致。
@@ -405,7 +419,6 @@ class TaskRow(QWidget):
         padding = self.cancel.sizeHint().width() - fm.horizontalAdvance(self.cancel.text())
         text_w = max(fm.horizontalAdvance(tr("取消")), fm.horizontalAdvance(tr("停止")))
         self.cancel.setFixedSize(max(side, text_w + padding), side)
-        self.update()
 
     def set_presentation(self, *, selected: bool, last: bool | None = None) -> None:
         """同日卡片之间延续事件线，跨日或末项在卡片底部截止。"""
@@ -516,6 +529,10 @@ class TaskRow(QWidget):
         self._title_gesture.cancel_pending()
         self._cancel_gesture.cancel_pending()
         self.hide()
+        # 隐藏会触发 leave。离屏后直接完成悬停淡出，下一条记录复用时从常态色开始。
+        animation = self.card.backgroundColorAni
+        if not self.card.isHover and animation.state() == QAbstractAnimation.State.Running:
+            animation.setCurrentTime(animation.duration())
 
     def hideEvent(self, event) -> None:
         # 整页隐藏时也撤销尚未开始的点击，避免重新显示后旧输入生效。
@@ -656,6 +673,10 @@ class _TimelineRows(Mapping[str, TaskRow]):
 class TaskTable(QWidget):
     """按日期分组的单列时间线，保留可访问按钮和原有的阅读、停止信号。"""
 
+    # 本次操作最多保留 20 条终态，未读的不能改绑。另留上下各两条预取余量。
+    _RECENT_ROWS = 20
+    _PREFETCH_MARGIN = 4
+
     expanded_changed = Signal(str)
     detail_requested = Signal(str)
     cancel_requested = Signal(str)
@@ -665,12 +686,14 @@ class TaskTable(QWidget):
         super().__init__(parent)
         self.rows = _TimelineRows(self)
         self._records: dict[str, TaskRowData] = {}
+        self._identity_count = 0
         self._cards: dict[str, TaskRow] = {}
         self._index: dict[str, int] = {}
         self._offsets: list[int] = []
         self._date_height = 0
         self._tab_keys: tuple[str, ...] = ()
         self._headers: dict[str, _HeaderLayout] = {}
+        self._header_width = 0
         self.expanded_key = ""
         self._external_details = external_details
         self._detail: QWidget | None = None
@@ -678,6 +701,10 @@ class TaskTable(QWidget):
         self._selected_key = ""
         self._reflowing = False
         self._filling = False
+        self._prefetch = QTimer(self)
+        self._prefetch.setSingleShot(True)
+        self._prefetch.timeout.connect(self._prepare_next_card)
+        self._prefetch_enabled = True
         self.setMinimumWidth(0)
         self.setAccessibleName(tr("任务中心"))
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
@@ -741,10 +768,12 @@ class TaskTable(QWidget):
         anchor = None if reset_scroll else self._reading_anchor(index)
         if self._selected_key not in index:
             self._selected_key = ""
+        previous = self._records
         self._records = {record.key: record for record in records}
+        self._identity_count = sum(not record.reusable for record in records)
         self._order, self._index = keys, index
         self._discard_expired(retained_keys)
-        self._reflow(anchor=anchor, reset_scroll=reset_scroll)
+        self._reflow(anchor=anchor, reset_scroll=reset_scroll, previous=previous)
 
     def _reading_anchor(self, incoming: Mapping[str, int]) -> tuple[str, int] | None:
         """只从屏内选取仍存在的身份。留在顶部看最新记录，拖动时位置归滑块控制。"""
@@ -861,10 +890,10 @@ class TaskTable(QWidget):
                 needed.add(key)
             if key in needed:
                 continue
-            if reuse and key != self._selected_key and row.can_rebind():
-                idle.append(key)
             if not row.isHidden():
                 row.park()
+            if reuse and key != self._selected_key and row.can_rebind():
+                idle.append(key)
         visible = tuple(sorted(needed, key=self._index.__getitem__))
         for key in visible:
             row = self._cards.get(key)
@@ -886,12 +915,57 @@ class TaskTable(QWidget):
                     )
             for first, second in zip(controls, controls[1:]):
                 QWidget.setTabOrder(first, second)
-        # 只留最近的两屏左右，频繁输入不会反复创建首屏，也不积累整份归档的控件。
+        # 避免在首屏与归档之间反复跳转时，淘汰刚离屏的操作又同步重建。
+        limit = self._card_limit()
         for key in tuple(self._cards):
-            if len(self._cards) <= len(visible) + 16:
+            if len(self._cards) <= limit:
                 break
             if key not in needed:
                 self._cards.pop(key).deleteLater()
+        self._prefetch.stop()
+        if (
+            self._prefetch_enabled and not top and not self.window().isMinimized()
+            and len(self._cards) < min(limit, len(self._order))
+        ):
+            self._prefetch.start(100)
+
+    def _card_limit(self) -> int:
+        """会话和在途任务也须保留身份，超出普通操作预算时至多再留一屏。"""
+        # 窄窗首屏的会话卡头更高，按中段含预取行的屏容量保留，避免滚回顶部时提前淘汰。
+        screen = len(self._tab_keys) + self._PREFETCH_MARGIN
+        extra = min(screen, max(0, self._identity_count - self._RECENT_ROWS))
+        return screen + self._RECENT_ROWS + extra
+
+    def _prepare_next_card(self) -> None:
+        """首屏停留后每轮只准备一张卡，避免首次翻页集中构造。"""
+        if (
+            not self._prefetch_enabled or not self.isVisible() or self.window().isMinimized()
+            or not self._tab_keys
+            or self.view.verticalScrollBar().value() or QApplication.activePopupWidget() is not None
+        ):
+            return
+        # 跳至中段时，顶部也要预取两行，半行露出和首个日期标题还会多占两个位置。
+        limit = self._card_limit()
+        if len(self._cards) >= limit or sum(
+            row.can_rebind() for key, row in self._cards.items()
+            if key in self._records and key != self._selected_key
+        ) >= len(self._tab_keys) + self._PREFETCH_MARGIN:
+            return
+        for key in self._order[:limit]:
+            if key not in self._cards:
+                self._create_row(self._records[key])
+                # 构造卡片本身占用数毫秒，交还事件循环后再等半个常规帧。
+                self._prefetch.start(8)
+                break
+
+    def stop_prefetch(self) -> None:
+        """页面关闭后，即使窗口还在等待退出也不再准备卡片。"""
+        self._prefetch_enabled = False
+        self._prefetch.stop()
+
+    def hideEvent(self, event) -> None:
+        self._prefetch.stop()
+        super().hideEvent(event)
 
     def _header_top(self, index: int) -> int:
         date = self._date_height if self._first_in_day(index) else 0
@@ -1041,12 +1115,13 @@ class TaskTable(QWidget):
 
     def _reflow(
         self, *, anchor: tuple[str, int] | None = None, reset_scroll: bool = False,
+        previous: Mapping[str, TaskRowData] | None = None,
     ) -> None:
         if not hasattr(self, "view") or self._reflowing:
             return
         self._reflowing = True
         try:
-            self._headers.clear()
+            cached, self._headers = self._headers, {}
             if not self._order:
                 self._offsets = []
                 self._tab_keys = ()
@@ -1067,9 +1142,15 @@ class TaskTable(QWidget):
             offsets = []
             total = 0
             self._date_height = sample.date_label.sizeHint().height()
+            # 仅数据推送可以沿用其他卡头的测量。主题、字体与窗口尺寸变化仍整表重算。
+            reuse = previous if width == self._header_width else None
+            self._header_width = width
             for i, key in enumerate(self._order):
                 offsets.append(total)
-                header = sample.measure_header(self._records[key], width)
+                record = self._records[key]
+                header = cached.get(key) if reuse and reuse.get(key) == record else None
+                if header is None:
+                    header = sample.measure_header(record, width)
                 self._headers[key] = header
                 total += header.height + 9
                 if self._first_in_day(i):

@@ -88,6 +88,7 @@ class AppManagerViews:
         self._filter_timer.setInterval(180)
         self._filter_timer.timeout.connect(self._flush_filter)
         self._last_filter_text = ""
+        self._renamed_packages: set[str] = set()
         self._population: Generator[None, None, None] | None = None
         self._population_timer: QTimer | None = None
         self._population_paused = False
@@ -118,6 +119,7 @@ class AppManagerViews:
             self._population_timer.stop()
         if self._population is not None:
             self._population.close()
+        self._renamed_packages.clear()
         self._population = None
         self._population_worker_finished = False
 
@@ -374,8 +376,9 @@ class AppManagerViews:
         self._frame._icons_controller.validate_metadata(pkg, fingerprint)
         item = self._frame._detail_icon_by_pkg.get(pkg)
         if item:
-            if label:
+            if label and item.text(1) != label:
                 item.setText(1, label)
+                self._renamed_packages.add(pkg)
             item.setData(0, VERSION_ROLE, version)
             refresh_row_description(item)
             self._frame._icons_controller.decorate(pkg)
@@ -389,7 +392,7 @@ class AppManagerViews:
             if version_item:
                 version_item.setText(version)
                 version_item.setToolTip(version)
-        # 单条详情只更新对应模型行，全列表筛选合并到本轮事件交付之后。
+        # 同一包可连续回填多次，只在本轮交付后用最新名称判断可见性。
         if not self._frame._detail_filter_timer.isActive():
             self._frame._detail_filter_timer.start(0)
 
@@ -649,16 +652,26 @@ class AppManagerViews:
     def _flush_filter(self):
         self._filter()
 
-    def _filter(self):
+    def _filter(self, *, details_only: bool = False):
         self._frame._detail_filter_timer.stop()
-        self._last_filter_text = self._frame.search_input.text()
-        text = self._last_filter_text.strip().lower()
+        query = self._frame.search_input.text()
+        text = query.strip().lower()
         ft = self._frame.type_filter.currentData()
-        self._frame.proxy.set_filters(text, ft)
-        # 表格筛选条件也必须同步应用到图标视图，避免两种视图展示不同结果。
-        for i in range(self._frame.icon_list.topLevelItemCount()):
-            item = self._frame.icon_list.topLevelItem(i)
-            self._filter_icon(item, text, ft)
+        if details_only and query == self._last_filter_text:
+            # 表格代理已响应源模型的单行变化。无搜索词时改名不影响图标行的可见性。
+            if text:
+                for package in self._renamed_packages:
+                    item = self._frame._detail_icon_by_pkg.get(package)
+                    if item is not None:
+                        self._filter_icon(item, text, ft)
+        else:
+            # 输入仍在防抖等待时也须应用完整条件，否则两种视图会展示不同结果。
+            self._last_filter_text = query
+            self._frame.proxy.set_filters(text, ft)
+            for i in range(self._frame.icon_list.topLevelItemCount()):
+                item = self._frame.icon_list.topLevelItem(i)
+                self._filter_icon(item, text, ft)
+        self._renamed_packages.clear()
         self._frame._schedule_visible_detail_load()
         icons = getattr(self._frame, "_icons_controller", None)
         if icons is not None:
@@ -677,7 +690,10 @@ class AppManagerViews:
             or (app_type == "System Apps"
                 and item.data(0, Qt.ItemDataRole.UserRole + 1) == "System")
         )
-        item.setHidden(not (type_match and (not text or text in name or text in pkg)))
+        hidden = not (type_match and (not text or text in name or text in pkg))
+        # 重复设置相同的可见性也会使 Qt 重新布局，滚动期间只提交真正的变化。
+        if item.isHidden() != hidden:
+            item.setHidden(hidden)
 
     def _on_table_item_changed(self, item):
         """将表格复选状态写回唯一选择集，再同步到图标视图。"""

@@ -5,8 +5,9 @@ from unittest.mock import Mock
 import pytest
 from PySide6.QtCore import QItemSelectionModel, QObject, Qt, QTimer, Signal
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QStyleOptionViewItem
 
-from gui.dialogs.file_explorer import FileExplorerPage
+from gui.features.file_explorer import FileExplorerPage
 from gui.i18n import tr
 from models.file_explorer_worker import ADBWorker, DirectoryListWorker, TransferWorker
 from services.file_explorer import DirectoryListing, FileEntry
@@ -96,6 +97,29 @@ def visible(page):
     }
 
 
+def test_large_directory_icon_style_reads_each_role_once(page, qt_application, monkeypatch):
+    """大目录滚动每格只需一次样式数据，类型列保留图标与辅助文本。"""
+    respond(page, listing(256))
+    drain(qt_application, lambda: not page._directory_loading)
+    cell = page.table.item(201, page.TYPE_COL)
+    index = page.table.indexFromItem(cell)
+    roles = []
+    original = type(cell).data
+
+    def record(self, role):
+        roles.append(role)
+        return original(self, role)
+
+    option = QStyleOptionViewItem()
+    with monkeypatch.context() as patch:
+        patch.setattr(type(cell), "data", record)
+        page.table.itemDelegate().initStyleOption(option, index)
+    assert option.text == "" and not option.icon.isNull()
+    assert index.data(Qt.ItemDataRole.AccessibleTextRole) == "TXT"
+    assert roles.count(Qt.ItemDataRole.FontRole) <= 1
+    assert roles.count(Qt.ItemDataRole.ForegroundRole) <= 1
+
+
 def test_large_directory_paints_before_actions_open_and_reuses_rows(page, qt_application):
     page.resize(1000, 700)
     page.show()
@@ -141,7 +165,7 @@ def test_large_sort_yields_and_selection_follows_new_order_and_actions(
     queued = []
     monkeypatch.setattr(page._ops_controller, "_global_save_dir", lambda: "")
     monkeypatch.setattr(
-        "gui.dialogs.file_explorer_ops.QFileDialog.getExistingDirectory",
+        "gui.features.file_explorer.ops.QFileDialog.getExistingDirectory",
         lambda *_: str(tmp_path),
     )
     monkeypatch.setattr(page._ops_controller, "_enqueue_batch", lambda *args: queued.append(args))
@@ -317,7 +341,7 @@ def test_filter_blocks_partial_selection_then_uses_only_visible_files(
     monkeypatch.setattr(page._ops_controller, "_enqueue_batch", lambda *args: queued.append(args))
     monkeypatch.setattr(page._ops_controller, "_global_save_dir", lambda: "")
     picker = Mock(return_value=str(tmp_path))
-    monkeypatch.setattr("gui.dialogs.file_explorer_ops.QFileDialog.getExistingDirectory", picker)
+    monkeypatch.setattr("gui.features.file_explorer.ops.QFileDialog.getExistingDirectory", picker)
     create_menu = Mock()
     monkeypatch.setattr(page, "_create_context_menu", create_menu)
 
@@ -494,7 +518,7 @@ def test_file_prompt_cannot_retarget_a_new_directory(page, monkeypatch, action, 
         return "new-name.txt", True
 
     monkeypatch.setattr(
-        "gui.dialogs.file_explorer_ops.FluentInputDialog.getText", change_directory,
+        "gui.features.file_explorer.ops.FluentInputDialog.getText", change_directory,
     )
     command = Mock(return_value=None)
     monkeypatch.setattr(page, "_run_adb", command)
@@ -539,7 +563,7 @@ def test_partial_rows_cannot_be_used_for_device_actions_or_clipboard(page, monke
     select(page, "file-00001.txt")
     assert not page._can_use_directory_snapshot()
     monkeypatch.setattr(
-        "gui.dialogs.file_explorer_ops.QFileDialog.getExistingDirectory",
+        "gui.features.file_explorer.ops.QFileDialog.getExistingDirectory",
         lambda *args: pytest.fail("partial snapshot opened download picker"),
     )
     page._copy_items(True)
@@ -605,12 +629,12 @@ def test_partial_snapshot_rejects_new_directory_entry_points(page, monkeypatch, 
     respond(page, listing(2048))
     assert not page._can_use_directory_snapshot()
     monkeypatch.setattr(
-        "gui.dialogs.file_explorer_ops.FluentInputDialog.getText",
+        "gui.features.file_explorer.ops.FluentInputDialog.getText",
         lambda *args, **kwargs: pytest.fail("partial snapshot opened input dialog"),
     )
     for method in ("getOpenFileNames", "getSaveFileName"):
         monkeypatch.setattr(
-            f"gui.dialogs.file_explorer_ops.QFileDialog.{method}",
+            f"gui.features.file_explorer.ops.QFileDialog.{method}",
             lambda *args, **kwargs: pytest.fail("partial snapshot opened file picker"),
         )
     monkeypatch.setattr(

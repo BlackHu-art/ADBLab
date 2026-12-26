@@ -4,13 +4,13 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, Qt
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import QWidget
 
 from core.settings_manager import DEFAULTS, AppSettings
 from gui.styles import BaseStyles
-from gui.widgets.task_table import TaskRowData, TaskTable
+from gui.widgets.task_table import TaskRow, TaskRowData, TaskTable
 
 
 def _records():
@@ -108,6 +108,48 @@ def test_refresh_status_keeps_its_icon_gap_and_legible_weight(
         table.close()
 
 
+@pytest.mark.parametrize("theme", ["Light", "Dark"])
+def test_cross_status_scroll_recolors_reused_cards_without_font_churn(qt_application, theme):
+    """跨屏复用成功和失败卡片时，状态色随记录改变，标题不反复切换字体。"""
+    BaseStyles.switch_theme(theme)
+    table = TaskTable()
+    table.resize(900, 500)
+    success = replace(_records()[1], static_result=True)
+    failed = replace(success, state="失败", tone="danger")
+    table.set_rows(tuple(
+        replace(success if i < 40 else failed, key=str(i)) for i in range(80)
+    ))
+    table.show()
+    table.view.setFocus()
+    qt_application.processEvents()
+    changes = []
+
+    class FontWatch(QObject):
+        def eventFilter(self, watched, event):
+            if event.type() == QEvent.Type.FontChange:
+                changes.append(watched)
+            return False
+
+    watch = FontWatch(table)
+    first = set(table.findChildren(TaskRow))
+    for row in first:
+        row.title.installEventFilter(watch)
+    try:
+        bar = table.view.verticalScrollBar()
+        for top, color in ((bar.maximum(), "TASK_ERROR"), (0, "TASK_SUCCESS")):
+            bar.setValue(top)
+            qt_application.processEvents()
+            visible = [row for row in first if row.isVisibleTo(table)]
+            assert visible
+            for row in visible:
+                assert row.status.palette().color(row.status.foregroundRole()) == QColor(
+                    BaseStyles.color(color)
+                )
+        assert not changes
+    finally:
+        table.close()
+
+
 def test_refresh_reuses_rows_and_inline_detail_stays_below_its_task(qt_application):
     table = TaskTable()
     table.set_rows(_records())
@@ -134,6 +176,41 @@ def test_refresh_reuses_rows_and_inline_detail_stays_below_its_task(qt_applicati
         assert not detail.isVisibleTo(table)
         assert table.expanded_key == ""
         assert first.title.accessibleDescription() == "展开任务详情"
+    finally:
+        table.close()
+
+
+def test_progress_refresh_only_measures_changed_header_until_view_resizes(
+    qt_application, monkeypatch,
+):
+    """滚动中只更新单项进度不应重新测量全部归档，改变宽度则重新适配。"""
+    table = TaskTable()
+    table.resize(900, 500)
+    active = replace(_records()[0], state="进行中", tone="accent", progress=0)
+    archived = tuple(replace(_records()[1], key=str(i), static_result=True) for i in range(200))
+    table.set_rows((active, *archived))
+    table.show()
+    qt_application.processEvents()
+    measured = []
+    measure = TaskRow.measure_header
+
+    def track(row, data, width):
+        measured.append(data.key)
+        return measure(row, data, width)
+
+    monkeypatch.setattr(TaskRow, "measure_header", track)
+    try:
+        bar = table.view.verticalScrollBar()
+        bar.setValue(bar.maximum() // 2)
+        top = bar.value()
+        table.set_rows((replace(active, progress=100), *archived))
+        assert measured == [active.key]
+        assert bar.value() == top
+        table.resize(340, 500)
+        qt_application.processEvents()
+        assert set(measured) == set(table.record_keys)
+        bar.setValue(0)
+        assert table.rows[active.key].status.text() == "进行中 100%"
     finally:
         table.close()
 

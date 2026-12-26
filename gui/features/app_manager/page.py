@@ -661,7 +661,7 @@ class AppManagerPage(QWidget):
     def _flush_detail_filter(self) -> None:
         """同一轮详情结果合并筛选；定时器归页面所有，释放后不再投递。"""
         if not self._closing:
-            self._filter()
+            self._views_controller._filter(details_only=True)
 
     def _on_table_item_changed(self, item):
         return (

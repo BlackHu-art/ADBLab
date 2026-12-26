@@ -3,8 +3,9 @@
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon, QPainter
 from PySide6.QtWidgets import QStyle, QStyleOptionToolButton, QStylePainter
-from qfluentwidgets import CommandBar
 from qfluentwidgets.components.widgets.command_bar import CommandButton
+
+from gui.widgets.transient_menu import WorkspaceCommandBar
 
 
 class _ReadingButtonStyleOption(QStyleOptionToolButton):
@@ -45,7 +46,7 @@ class LogcatReadingButton(CommandButton):
         painter.end()
 
 
-class LogcatCommandBar(CommandBar):
+class LogcatCommandBar(WorkspaceCommandBar):
     """仅替换阅读开关，沿用 QAction 同步、原生溢出和非开关命令。"""
 
     def _createButton(self, action):

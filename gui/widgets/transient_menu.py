@@ -1,8 +1,10 @@
 """隔离瞬态 RoundMenu 行对象与页面长期共享动作的生命周期。"""
 
 from PySide6.QtCore import QEvent, QObject, Qt, Slot
-from PySide6.QtGui import QAction
-from qfluentwidgets import RoundMenu
+from PySide6.QtGui import QAction, QHideEvent
+from qfluentwidgets import CommandBar, RoundMenu
+from qfluentwidgets.components.widgets.command_bar import CommandMenu
+from shiboken6 import isValid
 
 
 class TransientMenuFocusGuard(QObject):
@@ -21,6 +23,64 @@ class TransientMenuFocusGuard(QObject):
             # close 后仍可能有排队的焦点事件；此时列表和 viewport 过滤链尚未开始析构。
             self._menu.view.clearFocus()
         return super().eventFilter(watched, event)
+
+
+class _CommandMenuGuard(TransientMenuFocusGuard):
+    """命令栏每次打开都创建新菜单，但动作属于页面，不能跟着临时行一起销毁。"""
+
+    def __init__(self, menu: CommandMenu, bar: CommandBar) -> None:
+        super().__init__(menu)
+        self._detached = False
+        bar.destroyed.connect(self._detach_rows)
+
+    @Slot()
+    def _detach_rows(self) -> None:
+        if self._detached:
+            return
+        self._detached = True
+        # Fluent 在共享动作上存储单个行指针。关闭后立即解除旧行的同步，
+        # 避免动作回调更改禁用状态或快速重开时写到另一份列表。
+        for action in self._menu.menuActions():
+            if not isValid(action):
+                continue
+            action.changed.disconnect(self._menu._onActionChanged)
+            item = action.property("item")
+            if item is not None and isValid(item) and item.listWidget() is self._menu.view:
+                action.setProperty("item", None)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self._menu and event.type() in (QEvent.Type.Hide, QEvent.Type.DeferredDelete):
+            self._detach_rows()
+            if event.type() == QEvent.Type.Hide:
+                self._menu.view.clearFocus()
+                self._menu.deleteLater()
+        return super().eventFilter(watched, event)
+
+
+class WorkspaceCommandBar(CommandBar):
+    """沿用 Fluent 的布局和共享动作，补齐非阻塞「更多」菜单的释放边界。"""
+
+    def _visible_menus(self) -> list[CommandMenu]:
+        direct = Qt.FindChildOption.FindDirectChildrenOnly
+        return [m for m in self.findChildren(CommandMenu, options=direct) if m.isVisible()]
+
+    def _showMoreActionsMenu(self) -> None:
+        previous = self._visible_menus()
+        for menu in previous:
+            menu.close()
+        # closedSignal 可以同步重开，旧菜单要到信号返回后才隐藏。
+        if previous and any(menu not in previous for menu in self._visible_menus()):
+            return
+        super()._showMoreActionsMenu()
+        for menu in self._visible_menus():
+            if menu not in previous:
+                _CommandMenuGuard(menu, self)
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        # Qt.Popup 是独立窗口，切页隐藏命令栏时不会自动跟随。
+        for menu in self._visible_menus():
+            menu.close()
+        super().hideEvent(event)
 
 
 class MenuActionProxy(QAction):

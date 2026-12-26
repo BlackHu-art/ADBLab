@@ -22,6 +22,7 @@ from qfluentwidgets import (
     CheckBox,
     ComboBox,
     EditableComboBox,
+    FluentIcon,
     HeaderCardWidget,
     LineEdit,
     PrimaryPushButton,
@@ -37,7 +38,7 @@ from gui.styles.fluent import (
     configure_button,
     configure_fluent_control,
 )
-from gui.styles.icon_loader import get_fluent_icon
+from gui.styles.icon_loader import cached_fluent_icon, get_fluent_icon
 from gui.widgets.content_section import ContentSection
 from gui.widgets.responsive_controller import (
     ReflowReason,
@@ -308,7 +309,7 @@ class BasePanel(QWidget):
             danger=variant == "danger",
         )
         b.setSizePolicy(QSizePolicy.Policy.MinimumExpanding, QSizePolicy.Policy.Fixed)
-        b.setIcon(get_fluent_icon(i))
+        b.setIcon(cached_fluent_icon(get_fluent_icon(i)))
         b.setIconSize(QSize(16, 16))
         b.setAccessibleName(t)
         b.setProperty("iconName", i)
@@ -826,6 +827,7 @@ class BasePanel(QWidget):
         c = EditableComboBox()
         configure_fluent_control(c, role)
         c.setFont(resolved_font)
+        c.dropButton.setIcon(cached_fluent_icon(FluentIcon.ARROW_DOWN))
         c.dropButton.setAccessibleName(tr("展开选项"))
         apply_focus_indicator(c.dropButton)
         if items:

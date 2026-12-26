@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QWidget
 from gui.features.file_explorer import FileExplorerPage
 from gui.styles import BaseStyles
 from gui.styles.fluent import refresh_fluent_widget_style
+from tests.ui_geometry_helpers import activate_test_window
 
 pytestmark = pytest.mark.ui
 
@@ -20,7 +21,7 @@ def test_file_table_keyboard_focus_tracks_accent_without_mouse_outline(qt_applic
     page = FileExplorerPage()
     page.resize(1000, 700)
     page.show()
-    page.activateWindow()
+    activate_test_window(page)
     qt_application.processEvents()
     observer = page.table.findChild(QObject, "adblabKeyboardFocusObserver")
     assert observer is not None

@@ -3,12 +3,14 @@
 from typing import Any, cast
 
 from PySide6.QtCore import QEvent, QItemSelectionModel, QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QFont, QFontMetrics, QIcon, QPalette
+from PySide6.QtGui import QFont, QFontMetrics, QIcon
+from PySide6.QtGui import QPalette as QPalette
 from PySide6.QtWidgets import QStyleOptionViewItem, QTreeWidgetItem, QWidget
 from qfluentwidgets import TreeItemDelegate, TreeWidget
 
 from gui.i18n import tr
 from gui.styles import BaseStyles
+from gui.styles.fluent import init_view_item_style
 
 STATUS_ROLE = Qt.ItemDataRole.UserRole + 2
 VERSION_ROLE = Qt.ItemDataRole.UserRole + 3
@@ -130,11 +132,9 @@ class AppManagerRowDelegate(TreeItemDelegate):
         return QSize(0, self.row_height(cast(QWidget, self.parent()).font()))
 
     def initStyleOption(self, option, index):
-        super().initStyleOption(option, index)
+        init_view_item_style(self, option, index)
         # PySide6 的类型存根遗漏这些公开数据成员，限制动态访问在样式选项边界。
         option = cast(Any, option)
-        option.font = cast(QWidget, self.parent()).font()
-        option.fontMetrics = QFontMetrics(option.font)
         # 标准委托只绘制交互态，内容按列布局；模型仍保留完整的可访问文本。
         option.text = ""
         option.icon = QIcon()
@@ -144,12 +144,11 @@ class AppManagerRowDelegate(TreeItemDelegate):
         )
 
     def paint(self, painter, option, index):
-        background = QStyleOptionViewItem(option)
-        self.initStyleOption(background, index)
         painter.save()
         # Fluent 首列背景使用固定左边距，横滚时连同交互底板一起限制在当前单元格。
         painter.setClipRect(option.rect, Qt.ClipOperation.IntersectClip)
-        super().paint(painter, background, index)
+        # Qt 在绘制底板时已复制并初始化样式，不能再为每格准备第二份。
+        super().paint(painter, option, index)
         if index.column() == 0:
             icon = index.data(Qt.ItemDataRole.DecorationRole)
             if isinstance(icon, QIcon):
@@ -159,10 +158,12 @@ class AppManagerRowDelegate(TreeItemDelegate):
         else:
             content = option.rect.adjusted(12, 8, -12, -8)
             font = QFont(cast(QWidget, self.parent()).font())
-            color = BaseStyles.get_color("TEXT_SECONDARY")
             if index.column() == 1:
                 font.setWeight(QFont.Weight.DemiBold)
-                color = cast(Any, background).palette.color(QPalette.ColorRole.Text)
+                brush = index.data(Qt.ItemDataRole.ForegroundRole)
+                color = brush.color() if brush is not None else BaseStyles.get_color("TEXT_PRIMARY")
+            else:
+                color = BaseStyles.get_color("TEXT_SECONDARY")
             metrics = QFontMetrics(font)
             painter.setFont(font)
             painter.setPen(color)

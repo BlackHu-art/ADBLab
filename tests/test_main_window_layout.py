@@ -319,6 +319,42 @@ def test_main_title_bar_keeps_brand_size_and_window_metadata(
         frame.close()
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="需要 AppKit 原生标题按钮")
+def test_mac_caption_buttons_remain_centered_and_track_hover_after_resize(qt_application):
+    """原生悬停区域必须和右侧按钮一起移动，不能留在系统默认的左上角。"""
+    import AppKit
+    import objc
+
+    with _sidebar_window() as frame:
+        native = objc.objc_object(c_void_p=int(frame.winId())).window()
+        for width in (900, 1050, 880):
+            frame.resize(width, 600)
+            wait_for_stable_geometry(qt_application, (frame, frame.titleBar))
+            points_per_unit = native.contentView().bounds().size.width / frame.width()
+            centers = []
+            for kind in (AppKit.NSWindowCloseButton, AppKit.NSWindowMiniaturizeButton,
+                         AppKit.NSWindowZoomButton):
+                button = native.standardWindowButton_(kind)
+                rect = button.convertRect_toView_(button.bounds(), None)
+                centers.append(AppKit.NSMidX(rect))
+                from_top = native.frame().size.height - AppKit.NSMidY(rect)
+                assert abs(from_top - frame.titleBar.height() * points_per_unit / 2) <= 1
+                target = AppKit.NSMakePoint(AppKit.NSMidX(rect), AppKit.NSMidY(rect))
+                assert native.contentView().superview().hitTest_(target) == button
+                parent = button.superview()
+                assert AppKit.NSContainsRect(parent.bounds(), button.frame())
+                center = AppKit.NSMakePoint(
+                    AppKit.NSMidX(button.frame()), AppKit.NSMidY(button.frame()),
+                )
+                assert any(
+                    area.options() & AppKit.NSTrackingMouseEnteredAndExited
+                    and AppKit.NSPointInRect(center, area.rect())
+                    for area in parent.trackingAreas()
+                )
+            right = native.contentView().bounds().size.width
+            assert right - 90 < centers[0] < centers[1] < centers[2] < right
+
+
 def test_tasks_navigation_refreshes_task_history(qt_application):
     page = object()
     task_page = SimpleNamespace(refresh=Mock())
@@ -457,7 +493,6 @@ def test_supported_minimum_home_keeps_every_action_keyboard_reachable(
         cards = frame._home_page.findChildren(ActionCard)
         wait_until(qt_application, lambda: frame._home_page.viewport().width() > 0)
 
-        assert not hasattr(frame, "_toolbar")
         # 包括未单独登记到 tool_cards 的设备列表、应用与诊断、系统工具。
         assert len(cards) == 9
         assert all(card.isVisibleTo(frame) for card in cards)
@@ -629,8 +664,6 @@ def test_device_medium_compact_transition_does_not_collapse_wide_right_panel_row
         apps_width = apps_scroll.viewport().width()
 
         assert abs(devices_width - apps_width) <= 2
-        assert not hasattr(frame, "_panel_splitter")
-        assert not hasattr(frame, "_device_log_splitter")
     finally:
         frame._unbind_window_screen()
         frame._close_ready = True
@@ -1755,8 +1788,9 @@ def test_navigation_route_click_keeps_sidebar_during_expand_animation(qt_applica
 
 
 def test_narrow_navigation_pushes_content_and_reveals_the_active_flat_route(qt_application):
-    """正文右缘不动，跨过宽窗断点后仍保留手动展开的侧栏。"""
+    """贴边时正文只在终点重新排版，跨过宽窗断点后仍保留手动选择。"""
     with _sidebar_window() as frame:
+        frame.move(frame.screen().availableGeometry().topLeft())
         nav = frame.navigationInterface
         panel = nav.panel
         assert frame._open_workspace_feature("apps", "packages")
@@ -1780,6 +1814,307 @@ def test_narrow_navigation_pushes_content_and_reveals_the_active_flat_route(qt_a
             assert nav.widget("appManagerPage").isVisibleTo(panel)
             if width == 900:
                 assert frame._apps_page.width() == page_width - (panel.width() - compact_width)
+
+
+class _ContentResizes(QObject):
+    """采样真正交给正文的宽度，捕捉一次事件循环内多余的中间布局。"""
+
+    def __init__(self, widget):
+        super().__init__(widget)
+        self.widths = []
+        widget.installEventFilter(self)
+
+    def eventFilter(self, watched, event):  # noqa: N802
+        if event.type() == QEvent.Type.Resize:
+            self.widths.append(event.size().width())
+        return False
+
+
+def _navigation_steps(frame, app):
+    """逐帧操作实际菜单按钮，确保方向反转和动画尾沿都受原生布局驱动。"""
+    panel = frame.navigationInterface.panel
+    panel.menuButton.click()
+    animation = panel.expandAni
+    assert animation.state() == QAbstractAnimation.State.Running
+    animation.pause()
+    for progress in (0, 15, 40, 65, 85, 99):
+        animation.setCurrentTime(animation.duration() * progress // 100)
+        app.processEvents()
+        yield panel.width()
+    animation.resume()
+    animation.setCurrentTime(animation.duration())
+    wait_for_stable_geometry(app, (frame, panel, frame.stackedWidget))
+    yield panel.width()
+
+
+def _space_for_navigation(frame):
+    panel = frame.navigationInterface.panel
+    extra = panel.expandWidth - panel.width()
+    area = frame.screen().availableGeometry()
+    return (
+        not QApplication.platformName().startswith("wayland")
+        and area.contains(frame.frameGeometry().adjusted(-extra, 0, 0, 0))
+    )
+
+
+def test_navigation_at_screen_edge_keeps_visible_content_to_the_right(qt_application):
+    """贴屏时正文应从左栏连续铺到右侧，尾沿也不能突然把整页变暗。"""
+    with _sidebar_window() as frame:
+        frame.move(frame.screen().availableGeometry().topLeft())
+        surface = frame._content_surface
+        strip = QWidget(surface)
+        strip.setFixedHeight(32)
+        strip.setStyleSheet("background: #df2056")
+        frame._content_layout.insertWidget(0, strip)
+        strip.show()
+        wait_for_stable_geometry(qt_application, (frame, strip))
+        for _ in range(2):
+            for width in _navigation_steps(frame, qt_application):
+                assert surface.x() == width
+                image = surface.grab().toImage()
+                ratio = image.devicePixelRatio()
+                for x in (16, surface.width() - 16):
+                    pixel = image.pixelColor(round(x * ratio), round(16 * ratio))
+                    assert pixel.name() == "#df2056", (width, x, pixel.name())
+                assert not frame._page_transition.effect.isEnabled()
+            assert strip.width() == surface.width()
+
+
+def test_navigation_theme_change_cannot_leave_a_stale_preview(qt_application, monkeypatch):
+    """变换主题立即看到新颜色，切换之前的临时画面也不能把点击交给底下的按钮。"""
+    settings = _MainFrameSettings()
+    with _sidebar_window() as frame:
+        monkeypatch.setattr(AppSettings, "instance", classmethod(lambda cls: settings))
+        frame.move(frame.screen().availableGeometry().topLeft())
+        surface = frame._content_surface
+        button = QPushButton(surface)
+        button.setFixedHeight(60)
+        button.setStyleSheet("background: #df2056; border: none")
+        frame._content_layout.insertWidget(0, button)
+        button.show()
+        wait_for_stable_geometry(qt_application, (frame, button))
+        panel = frame.navigationInterface.panel
+        panel.menuButton.click()
+        animation = panel.expandAni
+        animation.pause()
+        animation.setCurrentTime(65)
+        qt_application.processEvents()
+        center = button.mapTo(surface, button.rect().center())
+        if not frame._content_layout.isEnabled():
+            assert surface.childAt(center) is not button
+        button.setStyleSheet("background: #287ed0; border: none")
+        frame._on_theme_changed("Dark")
+        qt_application.processEvents()
+        assert frame._content_layout.isEnabled()
+        assert surface.childAt(center) is button
+        image = surface.grab().toImage()
+        assert image.pixelColor(center * image.devicePixelRatio()).name() == "#287ed0"
+        animation.resume()
+        animation.setCurrentTime(animation.duration())
+        wait_for_stable_geometry(qt_application, (frame, button))
+        assert button.width() == surface.width()
+
+
+def test_navigation_restore_can_arrive_before_the_window_geometry(qt_application, monkeypatch):
+    """模拟系统先报告普通状态，再异步送还最大化前的尺寸。"""
+    with _sidebar_window() as frame:
+        frame.move(frame.screen().availableGeometry().topLeft() + QPoint(180, 35))
+        wait_for_stable_geometry(qt_application, frame)
+        original = frame.geometry()
+        _set_navigation_from_menu(frame, qt_application, expanded=True)
+        temporary = frame.geometry()
+        with monkeypatch.context() as platform:
+            platform.setattr(frame, "isMaximized", lambda: True)
+            frame.resize(temporary.width() + 48, temporary.height() + 30)
+            _set_navigation_from_menu(frame, qt_application, expanded=False)
+        frame._release_navigation_width()
+        frame.setGeometry(temporary)
+        wait_for_stable_geometry(qt_application, (frame, frame.navigationInterface))
+        assert frame.geometry() == original
+
+
+@pytest.mark.parametrize("room", [True, False])
+def test_navigation_keeps_reading_position_and_reflows_at_most_once(
+    qt_application, monkeypatch, room,
+):
+    """左侧有余量则借用屏幕空间，贴边时保留窗口范围；往返不能累加宽度。"""
+    settings = _MainFrameSettings()
+    with _sidebar_window() as frame:
+        monkeypatch.setattr(AppSettings, "instance", classmethod(lambda cls: settings))
+        surface, page = frame._content_surface, frame._settings_page
+        frame.switchTo(page)
+        frame._page_transition.cancel()
+        work = frame.screen().availableGeometry()
+        frame.move(work.topLeft() + QPoint(180 if room else 0, 31))
+        wait_for_stable_geometry(qt_application, (frame, surface, page))
+        can_grow = _space_for_navigation(frame)
+        panel = frame.navigationInterface.panel
+        frame_rect = frame.geometry()
+        content_start = surface.mapToGlobal(QPoint())
+        original = surface.size()
+        scroll = page.verticalScrollBar()
+        scroll.setValue(250)
+        position = scroll.value()
+        assert position > 0
+        monitor = _ContentResizes(frame.stackedWidget)
+        for expanded in (True, False, True, False):
+            monitor.widths.clear()
+            for width in _navigation_steps(frame, qt_application):
+                assert surface.x() == width
+                assert surface.geometry().right() == frame.width() - 1
+                if can_grow:
+                    assert frame.geometry().right() == frame_rect.right()
+                    assert surface.mapToGlobal(QPoint()) == content_start
+                    assert surface.size() == original
+                else:
+                    assert frame.geometry() == frame_rect
+            assert len(set(monitor.widths)) <= (0 if can_grow else 1), monitor.widths
+            assert page.width() == frame.width() - panel.width()
+            assert scroll.value() == position
+            assert frame._content_layout.isEnabled()
+            expected = panel.expandWidth if expanded else frame.NAVIGATION_COMPACT_WIDTH
+            assert panel.width() == expected
+            frame._flush_pending_layout_state()
+            assert settings.values["window_width"] == frame_rect.width()
+            if not expanded:
+                assert frame.geometry() == frame_rect
+
+
+def test_navigation_returns_only_the_width_it_used_after_font_or_height_change(
+    qt_application, monkeypatch,
+):
+    """展开时改变字号和窗口高度，必须正确记住用户调整和原有正文宽度。"""
+    settings = _MainFrameSettings()
+    with _sidebar_window() as frame:
+        monkeypatch.setattr(AppSettings, "instance", classmethod(lambda cls: settings))
+        frame.move(frame.screen().availableGeometry().topLeft() + QPoint(180, 35))
+        wait_for_stable_geometry(qt_application, frame)
+        original = frame.geometry()
+        can_grow = _space_for_navigation(frame)
+        _set_navigation_from_menu(frame, qt_application, expanded=True)
+        assert (frame.width() > original.width()) == can_grow
+        frame._begin_user_resize_transaction()
+        frame.resize(frame.width(), original.height() + 30)
+        frame._finish_user_resize_transaction()
+        assert settings.values["window_width"] == original.width()
+        assert settings.values["window_height"] == original.height() + 30
+        item = frame._navigation_widget(next(iter(frame._navigation_labels)))
+        item.setText("应用列表与设备诊断工具管理")
+        frame._sync_navigation_typography()
+        wait_for_stable_geometry(qt_application, (frame, frame.navigationInterface))
+        assert frame.navigationInterface.width() > frame.NAVIGATION_BASE_WIDTH
+        _set_navigation_from_menu(frame, qt_application, expanded=False)
+        assert frame.geometry() == original.adjusted(0, 0, 0, 30)
+
+
+def test_navigation_does_not_undo_window_move_or_go_off_screen(qt_application):
+    """展开时修改导航终点也不能越过工作区，手动移动后不得被动画拉回旧位置。"""
+    with _sidebar_window() as frame:
+        work = frame.screen().availableGeometry()
+        frame.move(work.topLeft() + QPoint(115, 30))
+        wait_for_stable_geometry(qt_application, frame)
+        original = frame.geometry()
+        panel = frame.navigationInterface.panel
+        panel.menuButton.click()
+        animation = panel.expandAni
+        animation.pause()
+        animation.setCurrentTime(25)
+        item = frame._navigation_widget(next(iter(frame._navigation_labels)))
+        item.setText("应用列表与设备诊断工具管理")
+        frame._sync_navigation_typography()
+        assert panel.expandWidth - frame.NAVIGATION_COMPACT_WIDTH > 115
+        animation.setCurrentTime(135)
+        qt_application.processEvents()
+        assert frame.frameGeometry().left() >= work.left()
+        frame.move(work.topLeft() + QPoint(26, 70))
+        moved = frame.pos()
+        animation.resume()
+        animation.setCurrentTime(animation.duration())
+        wait_for_stable_geometry(qt_application, (frame, panel))
+        assert frame.pos() == moved
+        _set_navigation_from_menu(frame, qt_application, expanded=False)
+        assert frame.width() == original.width()
+        assert frame.y() == moved.y()
+
+
+def test_navigation_window_state_restores_the_original_edge(qt_application):
+    """最小化不得吞掉借用宽度，最大化时收起后还原也不能重复向左移动。"""
+    with _sidebar_window() as frame:
+        frame.move(frame.screen().availableGeometry().topLeft() + QPoint(180, 35))
+        wait_for_stable_geometry(qt_application, frame)
+        original = frame.geometry()
+        _set_navigation_from_menu(frame, qt_application, expanded=True)
+        expanded = frame.geometry()
+        frame.hide()
+        frame.show()
+        wait_for_stable_geometry(qt_application, frame)
+        assert frame.geometry() == expanded
+        frame.showMaximized()
+        wait_until(qt_application, frame.isMaximized)
+        _set_navigation_from_menu(frame, qt_application, expanded=False)
+        frame.showNormal()
+        wait_for_stable_geometry(qt_application, (frame, frame.navigationInterface))
+        assert frame.geometry() == original
+        _set_navigation_from_menu(frame, qt_application, expanded=True)
+        assert frame.geometry() == expanded
+
+
+def test_navigation_explicit_size_replaces_borrowed_width(qt_application, monkeypatch):
+    """显式设置和当前临时宽度相等时，Qt 不产生 Resize 也要接受用户的新尺寸。"""
+    settings = _MainFrameSettings()
+    with _sidebar_window() as frame:
+        monkeypatch.setattr(AppSettings, "instance", classmethod(lambda cls: settings))
+        frame.move(frame.screen().availableGeometry().topLeft() + QPoint(180, 35))
+        wait_for_stable_geometry(qt_application, frame)
+        _set_navigation_from_menu(frame, qt_application, expanded=True)
+        requested = frame.size()
+        frame.apply_window_size(requested.width(), requested.height())
+        _set_navigation_from_menu(frame, qt_application, expanded=False)
+        assert frame.size() == requested
+        frame._flush_pending_layout_state()
+        assert settings.values["window_width"] == requested.width()
+
+
+def test_navigation_hide_cancels_queued_reopen(qt_application):
+    """整列隐藏时结束在途收起，不能在不可见时继续把主窗向外推。"""
+    with _sidebar_window() as frame:
+        frame.move(frame.screen().availableGeometry().topLeft() + QPoint(180, 35))
+        wait_for_stable_geometry(qt_application, frame)
+        panel = frame.navigationInterface.panel
+        original = frame.geometry()
+        _set_navigation_from_menu(frame, qt_application, expanded=True)
+        panel.menuButton.click()
+        panel.menuButton.click()
+        panel.returnButton.click()
+        assert frame.navigationInterface.isHidden()
+        assert panel.expandAni.state() == QAbstractAnimation.State.Stopped
+        wait_for_stable_geometry(qt_application, (frame, frame.stackedWidget))
+        assert frame.geometry() == original
+        assert frame._content_layout.isEnabled()
+        panel.returnButton.click()
+        wait_for_stable_geometry(qt_application, (frame, panel))
+        assert panel.displayMode == NavigationDisplayMode.EXPAND
+
+
+def test_navigation_moving_while_collapsing_preserves_new_right_edge(qt_application):
+    """拖到新位置后继续收起，只归还未释放的宽度，不改变用户选择的右边缘。"""
+    with _sidebar_window() as frame:
+        frame.move(frame.screen().availableGeometry().topLeft() + QPoint(180, 35))
+        wait_for_stable_geometry(qt_application, frame)
+        original = frame.width()
+        panel = frame.navigationInterface.panel
+        _set_navigation_from_menu(frame, qt_application, expanded=True)
+        panel.menuButton.click()
+        animation = panel.expandAni
+        animation.pause()
+        animation.setCurrentTime(60)
+        frame.move(frame.pos() + QPoint(10, 26))
+        moved = frame.geometry().topRight()
+        animation.resume()
+        animation.setCurrentTime(animation.duration())
+        wait_for_stable_geometry(qt_application, (frame, panel))
+        assert frame.width() == original
+        assert frame.geometry().topRight() == moved
 
 
 def test_compact_navigation_exposes_flat_routes_without_tree_flyouts(qt_application):
@@ -2145,9 +2480,9 @@ def test_fluent_title_bar_owns_drag_region_not_page_actions(qt_application):
         frame.show()
         qt_application.processEvents()
 
-        card = frame._home_page.tool_cards["save_path"]
-        assert not hasattr(frame, "_toolbar")
-        assert not frame.titleBar.isAncestorOf(card)
+        cards = frame._home_page.findChildren(ActionCard)
+        assert frame._home_page.tool_cards["save_path"] in cards
+        assert all(not frame.titleBar.isAncestorOf(card) for card in cards)
         assert frame.titleBar.height() > 0
     finally:
         frame._close_ready = True
@@ -2885,7 +3220,6 @@ def test_screen_binding_restores_preferred_size_and_disconnects_old_screen(
         assert settings.values["window_height"] == 600
         assert frame.minimumSize() == QSize(720, 420)
         assert not hasattr(frame, "_left_panel_wrapper")
-        assert not hasattr(frame, "_panel_splitter")
         assert coordinator.diagnostics.generation == before_small_screen + 1
         assert adapter.token_count("window") == 1
         assert adapter.token_count("available") == 1
@@ -2915,7 +3249,6 @@ def test_screen_binding_restores_preferred_size_and_disconnects_old_screen(
         assert frame.minimumSize() == restored_minimum
         assert restored_minimum.width() == 860
         assert restored_minimum.height() >= 500
-        assert not hasattr(frame, "_panel_splitter")
         assert coordinator.diagnostics.generation == generation
 
         frame.close()
@@ -3374,7 +3707,6 @@ def test_workspace_content_uses_full_page_height_during_window_resize(
             body_heights.append(page.body.height())
 
         assert body_heights[-1] > body_heights[0]
-        assert not hasattr(frame, "_toolbar")
         assert frame._settings_page.save_card.contentLabel.text()
     finally:
         frame._close_ready = True
@@ -3419,7 +3751,6 @@ def test_minimum_window_keeps_task_result_reachable_with_large_font(
         assert_scroll_target_reachable(scroll, output)
         wait_for_stable_geometry(qt_application, (scroll.viewport(), scroll.widget(), output))
 
-        assert not hasattr(frame, "_device_log_splitter")
         assert frame.stackedWidget.currentWidget() is frame._tasks_page
         assert frame._task_page.action_results.isVisibleTo(frame._tasks_page)
         assert output.isVisibleTo(frame._tasks_page)

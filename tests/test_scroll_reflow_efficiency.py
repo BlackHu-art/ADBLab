@@ -50,13 +50,15 @@ def _show_component(qt_application, kind):
 def _observe_reflow(monkeypatch, component):
     """计数真实重排调用，不替换测量、布局或 Qt 事件行为。"""
     calls = []
-    original = component._reflow
+    # 字段还接收上层网格预分配的宽度，测量入口与独立行、操作区不同。
+    method = "arrange_for_width" if isinstance(component, _PerformanceField) else "_reflow"
+    original = getattr(component, method)
 
-    def reflow():
+    def reflow(*args, **kwargs):
         calls.append((component.width(), component.height()))
-        return original()
+        return original(*args, **kwargs)
 
-    monkeypatch.setattr(component, "_reflow", reflow)
+    monkeypatch.setattr(component, method, reflow)
     return calls
 
 

@@ -17,7 +17,7 @@ from gui.panels.side_panel_signals import SidePanelSignals
 from gui.panels.system_panel import SystemPanel
 from gui.styles import BaseStyles, FontRole
 from gui.styles.fluent import use_smooth_scroll
-from gui.styles.icon_loader import get_fluent_icon
+from gui.styles.icon_loader import cached_fluent_icon, get_fluent_icon
 from gui.widgets.responsive_controller import (
     _EVENT_REASONS,
     ReflowReason,
@@ -462,7 +462,7 @@ class SidePanel(QWidget):
         """按按钮类型同步主题图标；只处理调用方已确认存在的语义名。"""
         icon = get_fluent_icon(icon_name)
         if isinstance(button, PushButton):
-            button.setIcon(icon)
+            button.setIcon(cached_fluent_icon(icon))
         else:
             button.setIcon(icon.qicon())
 

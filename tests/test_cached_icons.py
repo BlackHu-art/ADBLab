@@ -238,6 +238,66 @@ def test_native_qt_button_keeps_its_original_icon(qt_application):
     button.deleteLater()
 
 
+@pytest.fixture
+def feature_panel(qt_application, monkeypatch):
+    from gui.panels.side_panel import SidePanel
+
+    monkeypatch.setattr(
+        "gui.panels.device_manager_view.DeviceStore.get_basic_devices_info", lambda: [],
+    )
+    panel = SidePanel()
+    try:
+        yield panel
+    finally:
+        panel.shutdown()
+        panel.close()
+        panel.deleteLater()
+
+
+@pytest.mark.parametrize("change", ["initial", "theme", "expand", "collapse"])
+def test_panel_buttons_reuse_static_icons_after_updates(svg_calls, feature_panel, change):
+    """面板初建、主题重绑和展开箭头切换后，滚动重绘都应复用静态图标。"""
+    apps = feature_panel._ensure_tab_loaded(0)
+    system = feature_panel._ensure_tab_loaded(1)
+    toggle = system.intent_controls.advanced_toggle
+    buttons = (apps.btn_batch_install, system.btn_shell_run, toggle)
+    if change == "theme":
+        BaseStyles.switch_theme("Dark" if BaseStyles.resolved_theme() == "Light" else "Light")
+        feature_panel._refresh_theme_icons(buttons, feature_panel._theme_icon_generation)
+    elif change in {"expand", "collapse"}:
+        toggle.click()
+        assert toggle.property("iconName") == "arrow-up.svg"
+        if change == "collapse":
+            toggle.click()
+            assert toggle.property("iconName") == "arrow-down.svg"
+        buttons = (toggle,)
+    sys.modules["gui.styles.cached_icon"].clear_icon_caches()
+    svg_calls[0].clear()
+    images = [button.grab().toImage() for button in buttons]
+    keys = [button.icon().cacheKey() for button in buttons]
+    assert len(svg_calls[0]) == len(buttons)
+    for _ in range(3):
+        assert [button.grab().toImage() for button in buttons] == images
+        assert len(svg_calls[0]) == len(buttons)
+        assert [button.icon().cacheKey() for button in buttons] == keys
+
+
+def test_panel_editable_combo_arrows_share_renderer_per_theme(svg_calls, feature_panel):
+    """Monkey 参数区同时绘制多个下拉箭头，每种主题只应解析一次。"""
+    apps = feature_panel._ensure_tab_loaded(0)
+    fields = (apps.monkey_events, apps.monkey_throttle)
+    themed_images = []
+    sys.modules["gui.styles.cached_icon"].clear_icon_caches()
+    for theme in ("Light", "Dark"):
+        BaseStyles.switch_theme(theme)
+        svg_calls[0].clear()
+        images = [field.dropButton.grab().toImage() for field in fields for _ in range(3)]
+        assert all(image == images[0] for image in images)
+        assert len(svg_calls[0]) == 1
+        themed_images.append(images[0])
+    assert themed_images[0] != themed_images[1]
+
+
 def test_action_card_reuses_renderer_in_actual_icon_paints(svg_calls):
     from gui.pages.fluent_pages import ActionCard
 

@@ -6,8 +6,16 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, QPoint, QPointF, Qt
-from PySide6.QtGui import QImage, QKeyEvent, QMouseEvent
+from PySide6.QtCore import (
+    QAbstractAnimation,
+    QCoreApplication,
+    QEvent,
+    QMetaObject,
+    QPoint,
+    QPointF,
+    Qt,
+)
+from PySide6.QtGui import QEnterEvent, QImage, QKeyEvent, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget
 
@@ -166,6 +174,176 @@ def test_fast_archive_jumps_bound_live_widgets_and_refresh_every_identity(
     qt_application.processEvents()
     assert table.rows["run:199"] is end and end.title.isChecked()
     assert_contained(table.rows["run:0"].header, viewport)
+
+
+@pytest.fixture
+def unread_archive(archive_page):
+    """最近一组操作均未读，首屏不能直接拿来展示后面的归档。"""
+    now = datetime(2026, 12, 20, 11, 30).timestamp()
+    for index in range(20):
+        archive_page.present_action_result(_result(str(index), now + index, "failed"))
+    return archive_page
+
+
+def test_fast_jumps_between_unread_actions_and_archive_keep_cards_bounded(
+    unread_archive, qt_application,
+):
+    """未读操作不能改绑，反复跨越归档时也不能积压整批待删控件。"""
+    page = unread_archive
+    page.show()
+    page.search_edit.setFocus()
+    qt_application.processEvents()
+    table = page.table
+    assert len(table.record_keys) == 220
+    bar = table.view.verticalScrollBar()
+    failures = {}
+    for fraction in (0, 0.03, 0.06, 0.09, 0.5, 1) * 4:
+        bar.setValue(round(bar.maximum() * fraction))
+        cards = table.findChildren(TaskRow)
+        assert len(cards) < 40
+        for row in cards:
+            if row.isVisibleTo(table) and row.data.unread:
+                assert failures.setdefault(row.data.key, row) is row
+    assert len(failures) == 20
+    assert not page.selected_key and not table.expanded_key
+
+
+@pytest.mark.parametrize("source", ["archive_page", "unread_archive"])
+def test_first_archive_jump_after_idle_does_not_build_a_screen_of_new_cards(
+    source, request, qt_application,
+):
+    """没有操作或首屏全是未读记录时，停留后跳到归档都能复用准备好的卡头。"""
+    page = request.getfixturevalue(source)
+    table = page.table
+    assert not table.findChildren(TaskRow)
+    page.show()
+    page.search_edit.setFocus()
+    qt_application.processEvents()
+    first = {row for row in table.findChildren(TaskRow) if row.isVisibleTo(table)}
+    assert first
+    if source == "unread_archive":
+        assert all(row.data.unread for row in first)
+    wait_until(qt_application, lambda: not table._prefetch.isActive())
+    ready = set(table.findChildren(TaskRow))
+    assert all(row.isHidden() for row in ready - first)
+    bar = table.view.verticalScrollBar()
+    bar.setValue(bar.maximum() // 2)
+    assert set(table.findChildren(TaskRow)) == ready
+    if source == "unread_archive":
+        assert all(row.isHidden() and row.data.unread for row in first)
+    assert any(row.isVisibleTo(table) for row in ready - first)
+    assert not page.selected_key and not table.expanded_key
+
+
+def test_prefetch_stops_on_scroll_hide_and_shutdown(unread_archive, qt_application):
+    page = unread_archive
+    table = page.table
+    page.show()
+    qt_application.processEvents()
+    assert table._prefetch.isActive()
+    bar = table.view.verticalScrollBar()
+    bar.setValue(1)
+    assert not table._prefetch.isActive()
+    bar.setValue(0)
+    assert table._prefetch.isActive()
+    page.hide()
+    assert not table._prefetch.isActive()
+    page.show()
+    assert table._prefetch.isActive()
+    page.shutdown()
+    assert not table._prefetch.isActive()
+    page.resize(900, 640)
+    qt_application.processEvents()
+    assert not table._prefetch.isActive()
+
+
+@pytest.mark.parametrize("count, width, height", [(4, 840, 520), (7, 840, 520), (7, 300, 365)])
+def test_running_sessions_do_not_crowd_out_reusable_archive_cards(
+    unread_archive, qt_application, count, width, height,
+):
+    """多会话和未读记录保留身份，跨屏往返也不重新构造一批归档卡片。"""
+    page = unread_archive
+    page.resize(width, height)
+    page.set_session_snapshots(tuple(
+        SessionTaskSnapshot(
+            key=f"owner:{i}", revision="1", kind="remote", state="running",
+            resource_owned=True, stop_enabled=True, target_labels=(f"测试设备 {i}",),
+        ) for i in range(count)
+    ))
+    page.show()
+    page.search_edit.setFocus()
+    qt_application.processEvents()
+    table = page.table
+    wait_until(qt_application, lambda: not table._prefetch.isActive())
+    first = set(table.findChildren(TaskRow))
+    running = {row: row.data.key for row in first if row.data.stop_action}
+    assert len(running) == count
+    bar = table.view.verticalScrollBar()
+    for fraction in (0.5, 1, 0, 0.04, 0.08, 0.125, 0.8, 0.6, 0.03, 0.2, 0.98, 0) * 3:
+        bar.setValue(round(bar.maximum() * fraction))
+        assert set(table.findChildren(TaskRow)) == first
+        assert all(row.data.key == key for row, key in running.items())
+    assert len(first) < 45
+    assert not page.selected_key and not table.expanded_key
+
+
+def test_fast_scroll_recycles_departing_hover_without_transferring_color(
+    archive_page, qt_application,
+):
+    """鼠标经过的一屏卡片即使还在淡出，也能在离屏后安全复用。"""
+    page = archive_page
+    page.show()
+    page.search_edit.setFocus()
+    qt_application.processEvents()
+    table = page.table
+    wait_until(qt_application, lambda: not table._prefetch.isActive())
+    first = set(table.findChildren(TaskRow))
+    fading = {}
+    for row in first:
+        if row.isHidden() or row.underMouse():
+            continue
+        card = row.card
+        center = QPointF(card.rect().center())
+        QCoreApplication.sendEvent(card, QEnterEvent(center, center, center))
+        animation = card.backgroundColorAni
+        animation.setCurrentTime(animation.duration())
+        assert card.backgroundColor == card._hoverBackgroundColor()
+        QCoreApplication.sendEvent(card, QEvent(QEvent.Type.Leave))
+        assert animation.state() == QAbstractAnimation.State.Running
+        fading[row] = row.data.key
+    assert fading
+    bar = table.view.verticalScrollBar()
+    bar.setValue(bar.maximum() // 2)
+    assert set(table.findChildren(TaskRow)) == first
+    assert any(row.data.key != key for row, key in fading.items())
+    for row in fading:
+        if not row.card.isHover:
+            assert row.card.backgroundColorAni.state() == QAbstractAnimation.State.Stopped
+            assert row.card.backgroundColor == row.card._normalBackgroundColor()
+    assert not page.selected_key and not table.expanded_key
+
+
+def test_minimized_session_update_does_not_restart_prefetch(unread_archive, qt_application):
+    page = unread_archive
+    cocoa = qt_application.platformName() == "cocoa"
+    page.show()
+    wait_until(qt_application, lambda: page.windowHandle().isExposed())
+    page.showMinimized()
+    # Cocoa 先更新窗口状态再完成原生最小化，过早恢复会收到延迟的隐藏事件。
+    wait_until(qt_application, lambda: page.isMinimized() and (
+        not cocoa or not page.windowHandle().isExposed()
+    ))
+    page.set_session_snapshots((SessionTaskSnapshot(
+        key="owner", revision="1", kind="remote", state="running",
+        resource_owned=True, stop_enabled=True, target_labels=("测试设备",),
+    ),))
+    qt_application.processEvents()
+    assert not page.table._prefetch.isActive()
+    page.showNormal()
+    wait_until(qt_application, lambda: (
+        not page.isMinimized() and page.windowHandle().isExposed()
+        and page.table._prefetch.isActive()
+    ))
 
 
 def test_first_jump_reuses_finished_actions_without_retargeting_a_queued_click(

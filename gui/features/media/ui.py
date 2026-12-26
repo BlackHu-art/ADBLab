@@ -26,6 +26,7 @@ from gui.styles.tokens import WORKSPACE_INSET
 from gui.styles.typography import FontRole
 from gui.widgets.collapsible_tools import ContentReveal
 from gui.widgets.material_card import MaterialCard as CardWidget
+from gui.widgets.transient_menu import WorkspaceCommandBar
 
 from .widgets import (
     ScreenshotDetailsBar,
@@ -198,7 +199,7 @@ class ScreenshotViewerUI:
         """按钮和窄屏更多菜单共享同一 Action，确保禁用、确认和图标状态一致。"""
 
         frame = self._frame
-        bar = CommandBar(frame)
+        bar = WorkspaceCommandBar(frame)
         frame._command_bar = bar
         bar.setObjectName("screenshotCommandBar")
         bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)

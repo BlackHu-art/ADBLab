@@ -318,6 +318,38 @@ def test_isolated_ui_state_prepares_owner_and_joins_active_child_before_deletion
             QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
+def test_ui_cleanup_releases_hidden_popup_focus_before_direct_deletion(
+    qt_application, monkeypatch,
+):
+    """夹具可能先清理弹窗，直接删除前要处理其内部列表尚未交还的焦点。"""
+    from PySide6.QtCore import QPoint
+    from qfluentwidgets import RoundMenu
+
+    from tests import ui_lifecycle_helpers
+
+    popup = RoundMenu()
+    released = []
+
+    def checked_delete(window):
+        released.append(not popup.view.hasFocus() and popup.focusWidget() is not popup.view)
+        # 断言失败也要在列表完整时交还焦点，避免析构崩溃掩盖失败。
+        popup.view.clearFocus()
+        delete(window)
+
+    monkeypatch.setattr(ui_lifecycle_helpers, "delete", checked_delete)
+    try:
+        popup.exec(QPoint(40, 40), ani=False)
+        popup.view.setFocus()
+        wait_until(qt_application, popup.view.hasFocus)
+        popup.close()
+        assert ui_lifecycle_helpers.cleanup_ui_windows([popup], cleanup_records={}) == []
+        assert released == [True] and not isValid(popup)
+    finally:
+        if isValid(popup):
+            popup.view.clearFocus()
+            popup.deleteLater()
+
+
 @pytest.mark.parametrize("shutdown_raises", [False, True])
 def test_ui_cleanup_timeout_retains_owner_and_continues_other_windows(
     qt_application, shutdown_raises,

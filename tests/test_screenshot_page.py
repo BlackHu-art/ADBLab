@@ -4,7 +4,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEvent, QSize, Qt
-from PySide6.QtGui import QPixmap, QTransform
+from PySide6.QtGui import QImage, QPixmap, QTransform
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QDialog, QWidget
 from qfluentwidgets import (
@@ -14,6 +14,7 @@ from qfluentwidgets import (
     HorizontalPipsPager,
     RoundMenu,
 )
+from shiboken6 import isValid
 
 from gui.features.media import ScreenshotPage
 from gui.pages.workspace_features import WorkspaceFeatureHost
@@ -347,6 +348,43 @@ def test_screenshot_command_bar_overflow_shares_action_state(qt_application, tmp
         close_screenshot_page(page)
 
 
+def test_command_menu_returns_focus_and_releases_old_rows_on_reopen(qt_application):
+    """关闭后焦点不能滞留，快速重开时旧菜单也不能改写新菜单的行。"""
+    page = make_screenshot_page([])
+    bar = page._command_bar
+    page.resize(380, 620)
+    page.show()
+    try:
+        wait_for_stable_geometry(qt_application, (page, bar))
+        for attempt in range(2):
+            QTest.mouseClick(bar.moreButton, Qt.MouseButton.LeftButton)
+            menu = next(m for m in bar.findChildren(RoundMenu) if m.isVisible())
+            menu.view.setFocus(Qt.FocusReason.TabFocusReason)
+            wait_until(qt_application, menu.view.hasFocus)
+            action = page._clear_results_action
+            assert action in menu.menuActions()
+            if attempt == 0:
+                QTest.keyClick(menu, Qt.Key.Key_Escape)
+            else:
+                QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                assert bar.findChildren(RoundMenu) == [menu]
+                action.setEnabled(True)
+                item = action.property("item")
+                assert item.listWidget() is menu.view and item.flags() & Qt.ItemFlag.ItemIsEnabled
+                menu.close()
+            assert not menu.isVisible()
+            assert not menu.view.hasFocus()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert not bar.findChildren(RoundMenu)
+        assert isValid(action) and action.property("item") is None
+        action.setEnabled(False)
+    finally:
+        for remaining in bar.findChildren(RoundMenu):
+            remaining.view.clearFocus()
+            remaining.close()
+        close_screenshot_page(page)
+
+
 def test_clear_gallery_from_more_keeps_files_and_accepts_new_results(qt_application, tmp_path):
     path = _write_image(tmp_path / "capture.png", Qt.GlobalColor.green)
     page = make_screenshot_page(image_paths=[path])
@@ -367,6 +405,7 @@ def test_clear_gallery_from_more_keeps_files_and_accepts_new_results(qt_applicat
             pos=menu.view.visualItemRect(item).center(),
         )
         assert not menu.isVisible()
+        assert not menu.view.hasFocus()
         assert changes.count() == 1 and changes.at(0) == [0]
         assert page.image_paths == () and page._display_pixmap is None
         assert page._empty_label.isVisible() and not clear.isEnabled()
@@ -398,6 +437,9 @@ def test_screenshot_rotation_copies_display_direction_without_rewriting_original
         assert page._display_pixmap.size() == QSize(original.height(), original.width())
         page._copy_action.trigger()
         assert qt_application.clipboard().pixmap().toImage() == expected
+        # 系统可能在 GUI 已退出时才索取内容，剪贴板须持有可独立读取的完整图像。
+        data = qt_application.clipboard().mimeData().imageData()
+        assert isinstance(data, QImage) and data == expected
         assert path.read_bytes() == original_bytes
         for _ in range(3):
             page._rotate_action.trigger()

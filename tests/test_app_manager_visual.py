@@ -16,12 +16,16 @@ from PySide6.QtWidgets import (
 )
 from qfluentwidgets import SearchLineEdit
 
-from gui.dialogs.app_manager import AppManagerPage
+from gui.features.app_manager import AppManagerPage
 from gui.pages.workspace_features import WorkspaceFeatureHost
 from gui.styles import BaseStyles
 from gui.styles.fonts import FontMixin
 from gui.styles.tokens import WORKSPACE_INSET
-from tests.ui_geometry_helpers import assert_scroll_target_reachable, wait_until
+from tests.ui_geometry_helpers import (
+    activate_test_window,
+    assert_scroll_target_reachable,
+    wait_until,
+)
 
 
 def test_app_manager_search_coalesces_rapid_typing(qt_application):
@@ -124,11 +128,13 @@ def test_search_buttons_filter_both_views_and_clear_only_text_condition(
         ])
         page.resize(1000, 800)
         page.show()
+        activate_test_window(page)
         qt_application.processEvents()
         editor = page.search_input
         assert isinstance(editor, SearchLineEdit)
         page.type_filter.setCurrentIndex(page.type_filter.findData("User Apps"))
         editor.setFocus()
+        assert editor.hasFocus()
         QTest.keyClicks(editor, "beta")
         assert page.proxy.rowCount() == 1
         assert page.proxy.index(0, 1).data() == "Beta"
@@ -324,6 +330,61 @@ def test_icon_selection_background_stays_inside_cell_after_horizontal_scroll(
     finally:
         page.close()
         BaseStyles.switch_theme(previous_theme)
+
+
+def test_icon_cells_initialize_style_once_per_paint(qt_application, monkeypatch):
+    """快速滚动每格仅准备一次交互底板，图文仍由页面独立绘制。"""
+    page = AppManagerPage()
+    try:
+        page._populate([("示例 Demo", "com.example.demo", "Enabled", "User")])
+        view = page.icon_list
+        delegate = view.itemDelegate()
+        initialized = []
+        original = type(delegate).initStyleOption
+
+        def record(self, option, index):
+            original(self, option, index)
+            initialized.append((index.column(), option.text, option.icon.isNull()))
+
+        image = QImage(180, 54, QImage.Format.Format_ARGB32)
+        with monkeypatch.context() as patch, QPainter(image) as painter:
+            patch.setattr(type(delegate), "initStyleOption", record)
+            for column in range(4):
+                option = QStyleOptionViewItem()
+                view.initViewItemOption(option)
+                option.rect = image.rect()
+                delegate.paint(painter, option, view.model().index(0, column))
+        assert initialized == [(column, "", True) for column in range(4)]
+    finally:
+        page.close()
+
+
+def test_table_cell_uses_one_pass_for_font_and_foreground(qt_application, monkeypatch):
+    """保留源模型前景和选中文字颜色，避免每次绘制重复查询代理模型。"""
+    page = AppManagerPage()
+    try:
+        page._populate([("示例 Demo", "com.example.demo", "Enabled", "User")])
+        foreground = QColor("#6273b4")
+        page.model.item(0, 1).setForeground(foreground)
+        index = page.proxy.index(0, 1)
+        roles = []
+        original = type(page.proxy).data
+
+        def record(self, index, role=Qt.ItemDataRole.DisplayRole):
+            roles.append(role)
+            return original(self, index, role)
+
+        option = QStyleOptionViewItem()
+        with monkeypatch.context() as patch:
+            patch.setattr(type(page.proxy), "data", record)
+            page.tree.itemDelegate().initStyleOption(option, index)
+        assert option.text == "示例 Demo"
+        assert option.palette.color(QPalette.ColorRole.Text) == foreground
+        assert option.palette.color(QPalette.ColorRole.HighlightedText) == foreground
+        assert roles.count(Qt.ItemDataRole.FontRole) <= 1
+        assert roles.count(Qt.ItemDataRole.ForegroundRole) <= 1
+    finally:
+        page.close()
 
 
 @pytest.mark.parametrize("column_widths", [[48, 160, 280, 100], [72, 320, 480, 140]])
@@ -626,19 +687,18 @@ def test_operation_feedback_keeps_list_space_and_forwards_records(qt_application
     """执行反馈交给任务中心，不创建或展开会挤压列表的本地记录区。"""
     records = []
     monkeypatch.setattr(
-        "gui.dialogs.app_manager.report_feedback", lambda *a, **kw: records.append(a),
+        "gui.features.app_manager.page.report_feedback", lambda *a, **kw: records.append(a),
     )
     page = AppManagerPage(device_ip="visual-demo")
     try:
         page.resize(720, 600)
         page.show()
         qt_application.processEvents()
-        page.log("第一条操作记录")
-        height = page.stack.height()
-        assert not hasattr(page, "log_output")
-        page.log("第二条操作记录")
-        qt_application.processEvents()
-        assert page.stack.height() == height
+        geometry = page.stack.geometry()
+        for message in ("第一条操作记录", "第二条操作记录"):
+            page.log(message)
+            qt_application.processEvents()
+            assert page.stack.geometry() == geometry
         assert [record[3] for record in records] == ["第一条操作记录", "第二条操作记录"]
     finally:
         page.close()

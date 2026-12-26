@@ -12,6 +12,7 @@ from PySide6.QtCore import (
     QAbstractAnimation,
     QEvent,
     QObject,
+    QRect,
     QSignalBlocker,
     QSize,
     Qt,
@@ -66,6 +67,7 @@ from gui.startup_stages import WindowStartupStage
 from gui.widgets.frame_animation import FrameAnimation
 from gui.widgets.frameless_resize import FramelessResizeController
 from gui.widgets.layout_settle import settle_responsive_layout
+from gui.widgets.navigation_width import NavigationWidth
 from gui.widgets.responsive_controller import ReflowReason
 from gui.widgets.task_navigation import TaskNavigationButton
 from gui.window_effects import (
@@ -254,6 +256,7 @@ class MainFrame(FluentWindow):
         )
         # 未手动切换时由窗口宽度决定初始布局，此后以三横线的选择为准。
         self._navigation_expanded_by_user: bool | None = None
+        self._navigation_width: NavigationWidth | None = None
         self._current_navigation_location: str | WorkspaceRoute | None = None
         self._workspace_navigation_in_progress = False
         self._pending_navigation_scroll_key = ""
@@ -725,7 +728,7 @@ class MainFrame(FluentWindow):
         BaseStyles.set_accent_color(accent)
         self.setMicaEffectEnabled(bool(s.get("mica_enabled", True)))
         self.navigationInterface.setExpandWidth(self.NAVIGATION_BASE_WIDTH)
-        # 所有宽度都在主布局内展开。禁用 Fluent 的窄窗覆盖菜单和自动折叠。
+        # 所有宽度都保持并排，禁用 Fluent 的窄窗覆盖菜单和自动折叠。
         self.navigationInterface.setMinimumExpandWidth(0)
         self._always_on_top = bool(s.get("always_on_top", False))
         if self._always_on_top:
@@ -849,6 +852,8 @@ class MainFrame(FluentWindow):
     def _on_window_screen_changed(self, _screen=None) -> None:
         if getattr(self, "_closing", False):
             return
+        if self._navigation_width is not None:
+            self._navigation_width.reset()
         # queued screenChanged 可能携带已过期的旧 wrapper，以窗口当前值为准。
         screen = self._resolve_window_screen()
         self._bind_screen_metrics(screen)
@@ -944,7 +949,15 @@ class MainFrame(FluentWindow):
         try:
             if self.minimumSize() != constraints.minimum_window_size:
                 self.setMinimumSize(constraints.minimum_window_size)
-            if apply_effective_size and self.size() != constraints.effective_window_size:
+            # 最小化或隐藏后再次显示时，普通尺寸可能仍含手动展开借用的宽度。
+            # 只在原首选尺寸仍然合适时保留它，跨屏和显式改宽会先清除借用。
+            preserve_width = (
+                self._navigation_width is not None
+                and self.width() <= constraints.available_size.width()
+                and self._layout_size_for_save(self.size()) == constraints.effective_window_size
+            )
+            if (apply_effective_size and self.size() != constraints.effective_window_size
+                    and not preserve_width):
                 self.resize(constraints.effective_window_size)
         finally:
             self._applying_workspace_constraints = False
@@ -1069,7 +1082,11 @@ class MainFrame(FluentWindow):
         self, state: QAbstractAnimation.State, previous_state: QAbstractAnimation.State,
     ) -> None:
         """导航宽度稳定后再规划网格，避免动画中间宽度触发多轮布局。"""
-        self._navigation_transition_active = state == QAbstractAnimation.State.Running
+        self._navigation_transition_active = state != QAbstractAnimation.State.Stopped
+        sizing = self._navigation_width
+        if not self._navigation_transition_active and sizing is not None:
+            self.hBoxLayout.activate()
+            sizing.end()
         if getattr(self, "_closing", False):
             # 关闭屏障仍可处理动画信号，不得重新启动已清理的布局计时器。
             return
@@ -1198,6 +1215,9 @@ class MainFrame(FluentWindow):
     def _page_change_batch(self):
         """同宿主路由和跨宿主切换共用绘制批次；构建期及纯协调测试保持同步兼容。"""
 
+        sizing = getattr(self, "_navigation_width", None)
+        if sizing is not None:
+            sizing.clear_preview()
         transition = getattr(self, "_page_transition", None)
         if transition is None:
             return nullcontext()
@@ -1305,14 +1325,17 @@ class MainFrame(FluentWindow):
             self._sync_navigation_width_mode()
         else:
             animation = navigation.panel.expandAni
+            # 结束信号同步送达，先隐藏才能阻止排队的反向点击重新启动展开。
+            navigation.hide()
             if animation.state() != QAbstractAnimation.State.Stopped:
                 animation.setCurrentTime(animation.duration())
-            navigation.hide()
         self._sync_sidebar_toggle()
         self._navigation_reflow_timer.start(0)
 
     def _toggle_navigation_panel(self, *_args) -> None:
-        """三横线只改变左栏占宽，展开时正文随动画同步让出空间。"""
+        """手动收放优先向窗外延伸，空间不足时保持窗口边界不动。"""
+        if self._closing or not self._startup_complete:
+            return
         panel = self.navigationInterface.panel
         self._navigation_layout_timer.stop()
         animation = panel.expandAni
@@ -1326,11 +1349,24 @@ class MainFrame(FluentWindow):
         if self._navigation_expanded_by_user:
             self._expand_navigation_panel(use_animation=True)
         else:
+            self._begin_navigation_width_change(self.NAVIGATION_COMPACT_WIDTH)
             panel.collapse()
+
+    def _begin_navigation_width_change(self, target: int) -> None:
+        """同一窗口只订阅一次导航动画，自动宽度断点不主动改变窗口大小。"""
+        panel = self.navigationInterface.panel
+        if self._navigation_width is None:
+            self._navigation_width = NavigationWidth(
+                self, self._content_surface, panel.expandAni,
+            )
+        self._page_transition.cancel()
+        self._navigation_width.begin(panel.width(), target)
 
     def _expand_navigation_panel(self, *, use_animation: bool) -> None:
         """无动画展开时 Fluent 不发送模式通知，需同步一次入口和正文。"""
         panel = self.navigationInterface.panel
+        if use_animation and self._navigation_expanded_by_user:
+            self._begin_navigation_width_change(panel.expandWidth)
         panel.expand(use_animation)
         if not use_animation:
             self._on_navigation_display_mode_changed(panel.displayMode)
@@ -1343,7 +1379,7 @@ class MainFrame(FluentWindow):
         expanded = self._navigation_expanded_by_user
         if expanded is None:
             expanded = self.width() >= self.NAVIGATION_EXPAND_BREAKPOINT
-        if panel.expandAni.state() == QAbstractAnimation.State.Running:
+        if panel.expandAni.state() != QAbstractAnimation.State.Stopped:
             self._navigation_layout_timer.start()
             return
         if expanded and panel.displayMode != NavigationDisplayMode.EXPAND:
@@ -1381,6 +1417,7 @@ class MainFrame(FluentWindow):
         panel = self.navigationInterface.panel
         self._sync_navigation_typography()
         if panel.displayMode == NavigationDisplayMode.COMPACT:
+            self._release_navigation_width()
             # 上游收起尾沿会重新设置 QStyle，清除面板背景填充和调色板。
             # 恢复当前材质策略，避免关闭云母后透明或开启后重新被实色遮挡。
             panel.setPalette(self.navigationInterface.palette())
@@ -1395,6 +1432,13 @@ class MainFrame(FluentWindow):
             )
             self._navigation_scroll_timer.start(0)
         self._navigation_reflow_timer.start(0)
+
+    def _release_navigation_width(self) -> None:
+        """最大化期间收起时，等待系统还原普通窗口后退回临时宽度。"""
+        if self._closing or self._navigation_width is None:
+            return
+        if self.navigationInterface.panel.displayMode == NavigationDisplayMode.COMPACT:
+            self._navigation_width.release()
 
     def _settle_navigation_content_layout(self) -> None:
         """用导航动画结束后的真实 viewport 重新规划响应式控件。"""
@@ -1657,6 +1701,9 @@ class MainFrame(FluentWindow):
         """主题变化后刷新窗口与页面状态，并持久化主题选择。"""
         if self._closing:
             return
+        sizing = getattr(self, "_navigation_width", None)
+        if sizing is not None:
+            sizing.clear_preview()
         transition = getattr(self, "_page_transition", None)
         if transition is not None:
             transition.cancel()
@@ -1784,6 +1831,9 @@ class MainFrame(FluentWindow):
     def _sync_material_surface_styles(self) -> None:
         """标题和导航共用窗后材质，内容区固定使用主题底色，避免壁纸染色。"""
 
+        sizing = getattr(self, "_navigation_width", None)
+        if sizing is not None:
+            sizing.clear_preview()
         transition = getattr(self, "_page_transition", None)
         if transition is not None:
             transition.cancel()
@@ -1984,12 +2034,33 @@ class MainFrame(FluentWindow):
     def _sync_caption_button_position(self) -> None:
         """普通窗口将整组按键居中，最大化时保留屏幕顶边和右上角的点击区域。"""
         bar = getattr(self, "titleBar", None)
+        if sys.platform == "darwin" and self.isVisible():
+            # 标题栏高度或窗口状态改变时，系统按钮也可能换回默认位置。
+            self._sync_mac_caption_tracking()
+            return
         if sys.platform != "win32" or not isinstance(bar, FluentTitleBar):
             return
         top = 0
         if not self.isMaximized() and not self.isFullScreen():
             top = max(0, (bar.height() - bar.closeBtn.height()) // 2)
         bar.buttonLayout.setContentsMargins(0, top, 0, 0)
+
+    def systemTitleBarRect(self, size: QSize) -> QRect:  # noqa: N802
+        """保留 Fluent 的右侧位置，按 Qt 实际标题栏中线摆放 macOS 原生按钮。"""
+        rect = super().systemTitleBarRect(size)
+        if sys.platform == "darwin" and isinstance(self.titleBar, FluentTitleBar) and self.width():
+            # 无边框库传入 AppKit 点。两侧宽度之比只包含手动缩放，不能再乘 Retina 倍率。
+            middle = round(self.titleBar.height() * size.width() / self.width() / 2)
+            rect.translate(0, middle - rect.center().y())
+        return rect
+
+    def _sync_mac_caption_tracking(self) -> None:
+        """原生按钮在系统布局后移动到右侧，同步鼠标进出区域。"""
+        if sys.platform != "darwin":
+            return
+        material = getattr(self, "_mac_material", None)
+        if material is not None and not getattr(self, "_closing", False):
+            material.sync_caption_buttons(self.titleBar.height(), self._updateSystemButtonRect)
 
     def _sync_navigation_typography(self) -> None:
         """同步导航显式字体及文字空间，保留原有控件、路由和选中状态。
@@ -2311,6 +2382,8 @@ class MainFrame(FluentWindow):
 
     def apply_window_size(self, w: int, h: int):
         self._cancel_user_resize_transaction()
+        if self._navigation_width is not None:
+            self._navigation_width.reset()
         preferred = normalize_window_size(w, h)
         self._preferred_window_size = QSize(preferred)
         self._apply_workspace_constraints(self._bound_screen, request_reflow=True)
@@ -2449,8 +2522,13 @@ class MainFrame(FluentWindow):
         ):
             return
         self._effective_window_size = QSize(size)
-        self._pending_user_window_size = QSize(size)
+        self._pending_user_window_size = MainFrame._layout_size_for_save(self, size)
         self._window_size_save_timer.start(self.WINDOW_SIZE_SAVE_DEBOUNCE_MS)
+
+    def _layout_size_for_save(self, size: QSize) -> QSize:
+        """显式缩放和关闭时兜底保存使用同一份普通窗口宽度。"""
+        sizing = getattr(self, "_navigation_width", None)
+        return sizing.preferred_size(size) if sizing is not None else QSize(size)
 
     def _save_pending_window_size(self) -> None:
         size = getattr(self, "_pending_user_window_size", None)
@@ -2523,7 +2601,8 @@ class MainFrame(FluentWindow):
             and not self.isFullScreen()
             and not self._restricted_workspace
         ):
-            preferred_size = normalize_window_size(self.width(), self.height())
+            size = MainFrame._layout_size_for_save(self, QSize(self.width(), self.height()))
+            preferred_size = normalize_window_size(size.width(), size.height())
         else:
             preferred_size = QSize(self._preferred_window_size)
         self._preferred_window_size = QSize(preferred_size)
@@ -2555,6 +2634,20 @@ class MainFrame(FluentWindow):
         # 顶部开关独立于导航占宽，整列隐藏时仍保留相同的标题拖动区域。
         offset = self.NAVIGATION_COMPACT_WIDTH
         self.titleBar.setGeometry(offset, 0, self.width() - offset, self.titleBar.height())
+        if sys.platform == "darwin":
+            self._sync_mac_caption_tracking()
+        sizing = getattr(self, "_navigation_width", None)
+        if sizing is not None:
+            if sizing.applying:
+                return
+            if (self._user_resize_transaction_active
+                    and event.size().width() != event.oldSize().width()):
+                sizing.reset()
+            else:
+                sizing.end()
+                if sizing.has_temporary_width():
+                    # 有些平台先发出还原状态，再送来原窗口的真实大小和位置。
+                    QTimer.singleShot(0, self, self._release_navigation_width)
         forced_size = getattr(self, "_workspace_forced_size", None)
         if (
             not getattr(self, "_applying_workspace_constraints", False)
@@ -2573,6 +2666,9 @@ class MainFrame(FluentWindow):
         super().showEvent(event)
         self._bind_window_screen()
         self._sync_mac_material()
+        if sys.platform == "darwin":
+            # 首次显示时 AppKit 会在 showEvent 返回后恢复系统默认悬停区域。
+            QTimer.singleShot(0, self, self._sync_mac_caption_tracking)
         # FluentWidget.showEvent 会在 Win11 再次应用 Mica；必须在它之后覆盖
         # 标题栏和导航壳层，否则“浅色 + 系统深色”首次启动会出现黑色侧栏。
         self._refresh_window_chrome_theme()
@@ -2594,6 +2690,8 @@ class MainFrame(FluentWindow):
             # 无边框库在原生焦点消息内重设系统强调色，消息返回后恢复应用边框。
             QTimer.singleShot(0, self, self._sync_window_border)
         if event.type() == QEvent.Type.WindowStateChange:
+            if getattr(self, "_navigation_width", None) is not None:
+                QTimer.singleShot(0, self, self._release_navigation_width)
             self._sync_caption_button_position()
             if (sys.platform == "darwin"
                     and (event.oldState() ^ self.windowState()) & Qt.WindowState.WindowMinimized):
@@ -2760,6 +2858,9 @@ class MainFrame(FluentWindow):
         self.close()
 
     def closeEvent(self, event):
+        sizing = getattr(self, "_navigation_width", None)
+        if sizing is not None:
+            sizing.end()
         transition = getattr(self, "_page_transition", None)
         if transition is not None:
             transition.cancel()

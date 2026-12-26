@@ -461,6 +461,7 @@ class SettingsPage(BannerScrollArea):
             # 关闭阶段只持久化最后选择，不再触发全量 QSS；避免退出被 700ms 阻塞。
             self._settings.set("accent_color", normalise_accent_color(pending.name()))
         self._wheel_scroll.prepare_shutdown()
+        self.accent_card.color_button.prepare_shutdown()
         self.banner_image_card.prepare_shutdown()
         for card in (self.adb_client_card, self.adb_check_card):
             card.expandAni.stop()
@@ -468,6 +469,7 @@ class SettingsPage(BannerScrollArea):
         self.adb_client_card.prepare_shutdown()
 
     def closeEvent(self, event) -> None:
+        self.accent_card.color_button.prepare_shutdown()
         self.banner_image_card.prepare_shutdown()
         super().closeEvent(event)
 
