@@ -65,6 +65,8 @@ def child_environment() -> dict[str, str]:
 
 def _launch_installer(path: Path) -> None:
     """只启动交互向导，不拼接 shell 参数、不等待或宣称安装完成。"""
+    if sys.platform != "win32":
+        raise OSError("Windows installer launch unavailable")
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.SetDllDirectoryW.argtypes = [ctypes.c_wchar_p]
     kernel.SetDllDirectoryW.restype = ctypes.c_int

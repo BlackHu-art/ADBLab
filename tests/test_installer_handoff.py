@@ -12,6 +12,38 @@ from types import SimpleNamespace
 import pytest
 
 
+def test_installer_native_apis_reject_unsupported_platform_before_file_access(
+    tmp_path, monkeypatch,
+):
+    from core import (
+        installer_handoff,
+        installer_update_process,
+        installer_update_protocol,
+        windows_installation,
+    )
+    from utils import installer_cache_file
+
+    for module in (
+        installer_handoff, installer_update_process, installer_update_protocol,
+        windows_installation, installer_cache_file,
+    ):
+        monkeypatch.setattr(module, "sys", SimpleNamespace(platform="darwin"), raising=False)
+    target = tmp_path / "mock.exe"
+    for call in (
+        lambda: installer_update_process.ParentProcess(1),
+        lambda: installer_update_process.read_pipe_line(io.BytesIO(), timeout=1),
+        lambda: installer_update_protocol._launch_installer(target),
+        lambda: windows_installation._open_running_lock(target),
+        lambda: installer_cache_file._api(),
+        lambda: installer_handoff.InstallerHandoff().prepare(object()),
+    ):
+        with pytest.raises(OSError, match="Windows"):
+            call()
+    with pytest.raises(OSError, match="Windows"), installer_update_process.locked_file(target):
+        pytest.fail("非 Windows 不应打开安装文件")
+    assert not list(tmp_path.iterdir())
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows 原生交接")
 def test_parent_handle_is_bound_to_creation_time_and_timeout():
     from core.installer_update_process import ParentProcess
@@ -259,9 +291,17 @@ def fake_handoff_attempt(tmp_path, monkeypatch, *, answer=b"INVALID"):
             return self.returncode
 
     process = Process()
+    monkeypatch.setattr(module, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(module, "ParentProcess", Parent)
     monkeypatch.setattr(module, "locked_file", lambda path: path.open("rb"))
-    monkeypatch.setattr(module.subprocess, "Popen", lambda *args, **kwargs: process)
+    # 替换 Windows 启动边界时同时提供该平台的进程标志，保留对启动方式的断言。
+    monkeypatch.setattr(module.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+
+    def start_helper(*args, **kwargs):
+        assert kwargs["creationflags"] == 0x08000000
+        return process
+
+    monkeypatch.setattr(module.subprocess, "Popen", start_helper)
     monkeypatch.setattr(module, "read_pipe_line", lambda *args, **kwargs: (
         f"READY {owner._nonce}".encode("ascii") if answer == b"READY" else answer
     ))

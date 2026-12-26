@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -297,7 +298,7 @@ class _DownloadWorker(QObject):
 class QtInstallerUpdate(QObject):
     """窗口拥有的显式下载器；GUI 发意图，监督器只调用线程安全的 wait/is_running。
 
-    已退出 QThread 随 owner 保存至最终销毁，避免监督等待与 GUI deleteLater 竞争。
+    同时只持有一个下载线程，监督等待期间由 GUI 延后释放，禁止并发销毁。
     重新检查撤销旧结果，只有最新 available 发布绑定的资产可创建一次下载。
     """
 
@@ -317,7 +318,8 @@ class QtInstallerUpdate(QObject):
         self._closing = False
         self._generation = 0
         self._thread: QThread | None = None
-        self._threads: list[QThread] = []
+        self._join_lock = threading.Lock()
+        self._thread_generation = 0
         self._worker: _DownloadWorker | None = None
         self._pending: InstallerSnapshot | None = None
         self.snapshot = InstallerSnapshot()
@@ -355,7 +357,8 @@ class QtInstallerUpdate(QObject):
                 or self._allowed_asset is None):
             return False
         self._settle()
-        if self._thread is not None or self.snapshot.status == "ready":
+        if (self._thread is not None or self.snapshot.status == "ready"
+                or self._closing or asset != self._allowed_asset):
             return False
         self._generation += 1
         thread = QThread(self)
@@ -370,10 +373,11 @@ class QtInstallerUpdate(QObject):
         worker.done.connect(worker.deleteLater)
         thread.finished.connect(self._settle)
         self._cancel_worker.connect(worker.cancel, Qt.ConnectionType.QueuedConnection)
-        self._thread, self._worker = thread, worker
-        self._threads.append(thread)
-        self._pending = None
-        thread.start()
+        with self._join_lock:
+            self._thread, self._worker = thread, worker
+            self._thread_generation = self._generation
+            self._pending = None
+            thread.start()
         self._publish(InstallerSnapshot("downloading", total=asset.size))
         return True
 
@@ -394,13 +398,24 @@ class QtInstallerUpdate(QObject):
         thread = self._thread
         if thread is None:
             return
-        if not thread.wait(0):
-            if not self._closing and (self._pending is not None or not thread.isRunning()):
+        # 工作线程退出可能早于排队的结果信号，未收到终态时不得放开同一代重试。
+        if self._pending is None and self._thread_generation == self._generation:
+            return
+        if not self._join_lock.acquire(blocking=False):
+            if not self._closing:
                 self._join_timer.start()
             return
-        self._join_timer.stop()
-        self._thread = self._worker = None
-        pending, self._pending = self._pending, None
+        try:
+            if not thread.wait(0):
+                if not self._closing:
+                    self._join_timer.start()
+                return
+            self._join_timer.stop()
+            self._thread = self._worker = None
+            pending, self._pending = self._pending, None
+            thread.deleteLater()
+        finally:
+            self._join_lock.release()
         if pending is not None:
             self._publish(pending)
 
@@ -415,6 +430,7 @@ class QtInstallerUpdate(QObject):
         if self._thread is not None:
             self._thread.requestInterruption()
             self._cancel_worker.emit()
+            self._settle()
 
     @Slot()
     def cancel(self) -> None:
@@ -436,14 +452,17 @@ class QtInstallerUpdate(QObject):
     def wait(self, timeout: float) -> bool:
         """供监督后台使用秒级总预算，确认每条实际线程已 join；不操作 Qt 控件。"""
 
-        deadline = time.monotonic() + max(0.0, timeout)
-        for thread in tuple(self._threads):
+        timeout = min(max(0.0, timeout), 2_147_483.0)
+        deadline = time.monotonic() + timeout
+        if not self._join_lock.acquire(timeout=timeout):
+            return False
+        try:
             remaining = max(0.0, deadline - time.monotonic())
-            if not thread.wait(math.ceil(min(remaining, 2_147_483.0) * 1000)):
-                return False
-        return True
+            return self._thread is None or self._thread.wait(math.ceil(remaining * 1000))
+        finally:
+            self._join_lock.release()
 
     def is_running(self) -> bool:
         """未取得零等待 join 证明前均视为仍有资源，由关闭监督继续等待。"""
 
-        return any(not thread.wait(0) for thread in tuple(self._threads))
+        return not self.wait(0)

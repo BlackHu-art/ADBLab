@@ -15,6 +15,8 @@ from typing import BinaryIO
 def _api():
     """延迟加载 API，使非 Windows 仍可导入纯校验服务。"""
 
+    if sys.platform != "win32":
+        raise OSError("Windows installer cache API unavailable")
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     declarations = {
         "CreateFileW": ([wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
@@ -122,6 +124,8 @@ class LockedCacheFile:
         return self._stream
 
     def _set_information(self, kind: int, buffer, size: int) -> None:
+        if sys.platform != "win32":
+            raise OSError("Windows installer cache handle unavailable")
         import msvcrt
 
         handle = msvcrt.get_osfhandle(self.stream.fileno())

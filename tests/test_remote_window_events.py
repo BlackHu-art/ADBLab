@@ -47,7 +47,27 @@ class FakeUser32:
                 callback(handle, event, hwnd, object_id, child_id, 99, 1234)
 
 
+def test_non_windows_backend_rejects_native_setup_before_creating_hooks(monkeypatch):
+    from types import SimpleNamespace
+
+    from services.remote.windowing import events, win32
+
+    for module in (events, win32):
+        monkeypatch.setattr(module, "sys", SimpleNamespace(platform="darwin"), raising=False)
+    user = FakeUser32()
+    with pytest.raises(OSError, match="Windows"):
+        win32._Win32WindowApi()
+    with pytest.raises(OSError, match="Windows"):
+        events.WinEventSubscription(user, 1, 2, lambda: None)
+    assert not user.registered
+
+
 def _subscribe(monkeypatch, user, callback):
+    from types import SimpleNamespace
+
+    from services.remote.windowing import events
+
+    monkeypatch.setattr(events, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE, raising=False)
     api = object.__new__(window_tracking._Win32WindowApi)
     api._user32 = user

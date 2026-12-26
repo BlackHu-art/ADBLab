@@ -1,8 +1,8 @@
 """独立侧栏原生材质只消费宿主状态，失败后保持可读实色底板。"""
 
 import pytest
-from PySide6.QtCore import QEvent, QPoint, Qt
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QColor, QEnterEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget
 
@@ -51,9 +51,16 @@ def test_toolbar_surfaces_keep_nonzero_alpha_for_blank_hit_targets(
                 else:
                     assert alpha == 255
             # 让实际样式系统绘制各输入状态；不能让最低 alpha 覆盖原有反馈。
-            sample = button.mapTo(surface, QPoint(4, button.height() // 2))
-            QTest.mouseMove(button, QPoint(4, button.height() // 2))
-            qt_application.processEvents()
+            local = QPoint(4, button.height() // 2)
+            sample = button.mapTo(surface, local)
+            # 两个工具窗都可拒绝激活，先核对命中，再投递进入事件，避免依赖桌面指针位置。
+            window = surface.window()
+            point = surface.mapTo(window, sample)
+            assert window.childAt(point) is button
+            qt_application.sendEvent(button, QEnterEvent(
+                QPointF(local), QPointF(point), QPointF(button.mapToGlobal(local)),
+            ))
+            QTest.mouseMove(window.windowHandle(), point)
             assert button.underMouse()
             for pressed in (False, True):
                 if pressed:
@@ -64,7 +71,8 @@ def test_toolbar_surfaces_keep_nonzero_alpha_for_blank_hit_targets(
                 expected = BaseStyles.color("BUTTON_PRESSED" if pressed else "BUTTON_HOVER")
                 assert feedback == QColor(expected)
             QTest.mouseRelease(button, Qt.MouseButton.LeftButton)
-            QTest.mouseMove(surface, QPoint(20, 4))
+            qt_application.sendEvent(button, QEvent(QEvent.Type.Leave))
+            assert not button.underMouse()
             assert toolbar.popup_window.isVisible()
         more = toolbar._more_button
         assert more.isChecked()
@@ -97,6 +105,7 @@ def test_toolbar_mica_follows_host_and_theme_without_recreating_controls(
     monkeypatch.setattr(material, "_apply_native_mica", lambda hwnd, enabled, dark: (
         calls.append((hwnd, enabled, dark)), enabled,
     )[1])
+    BaseStyles.switch_theme("Light")
     host = Host()
     toolbar = RemoteToolbar(host)
     try:

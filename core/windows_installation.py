@@ -40,6 +40,8 @@ class InstallationUnavailable(RuntimeError):
 
 def _windows_api():
     """延迟加载指针宽度正确的 Win32 接口，其他平台不触及动态链接库。"""
+    if sys.platform != "win32":
+        raise OSError("Windows installation API unavailable")
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateFileW.argtypes = [
         wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
@@ -53,6 +55,8 @@ def _windows_api():
 
 def _open_running_lock(path: Path) -> int:
     """只打开既有稳定锁；读者共享读、拒绝写和删除，句柄不可继承。"""
+    if sys.platform != "win32":
+        raise OSError("Windows installation lock unavailable")
     handle = _windows_api().CreateFileW(str(path), 0x80000000, 1, None, 3, 0x80, None)
     if handle == ctypes.c_void_p(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
@@ -68,6 +72,8 @@ class InstallationGuard:
     def close(self) -> None:
         """幂等释放当前进程的句柄，不修改或删除锁文件。"""
         if self._handle is not None:
+            if sys.platform != "win32":
+                raise OSError("Windows installation lock unavailable")
             handle, self._handle = self._handle, None
             if not _windows_api().CloseHandle(handle):
                 raise ctypes.WinError(ctypes.get_last_error())

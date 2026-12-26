@@ -80,6 +80,8 @@ class InstallerHandoff:
             raise InterruptedError("handoff cancelled")
         if self._process is not None:
             raise RuntimeError("handoff already prepared")
+        if sys.platform != "win32":
+            raise OSError("Windows installer handoff unavailable")
         verified = verify_download(verified.path, verified.asset, cancelled=self._cancel.is_set)
         with ParentProcess(os.getpid()) as parent:
             nonce = secrets.token_hex(16)

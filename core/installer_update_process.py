@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import os
 import stat
+import sys
 import time
 from contextlib import contextmanager
 from ctypes import wintypes
@@ -15,6 +16,8 @@ from typing import IO
 
 def _api():
     """延迟加载原生 API，显式声明指针宽度，非 Windows 不接触 WinDLL。"""
+    if sys.platform != "win32":
+        raise OSError("Windows installer API unavailable")
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     declarations = {
         "OpenProcess": ([wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE),
@@ -37,6 +40,13 @@ def _api():
     return kernel
 
 
+def _last_error() -> OSError:
+    """仅在原生调用失败时读取当前线程的错误，保留原始 Win32 错误码。"""
+    if sys.platform != "win32":
+        return OSError("Windows installer API unavailable")
+    return ctypes.WinError(ctypes.get_last_error())
+
+
 class ParentProcess:
     """持有同一个进程对象；创建时间仅用于首次握手，不反复按 PID 查询。"""
 
@@ -44,11 +54,11 @@ class ParentProcess:
         self._kernel = _api()
         self._handle = self._kernel.OpenProcess(0x100000 | 0x1000, False, pid)
         if not self._handle:
-            raise ctypes.WinError(ctypes.get_last_error())
+            raise _last_error()
         try:
             values = [wintypes.FILETIME() for _ in range(4)]
             if not self._kernel.GetProcessTimes(self._handle, *map(ctypes.byref, values)):
-                raise ctypes.WinError(ctypes.get_last_error())
+                raise _last_error()
             self.created = (values[0].dwHighDateTime << 32) | values[0].dwLowDateTime
             if created is not None and created != self.created:
                 raise ValueError("parent identity mismatch")
@@ -60,14 +70,14 @@ class ParentProcess:
         """有界等待本进程对象终止，不终止或恢复任何进程。"""
         result = self._kernel.WaitForSingleObject(self._handle, max(0, int(timeout * 1000)))
         if result == 0xFFFFFFFF:
-            raise ctypes.WinError(ctypes.get_last_error())
+            raise _last_error()
         return result == 0
 
     @property
     def exit_code(self) -> int:
         result = wintypes.DWORD()
         if not self._kernel.GetExitCodeProcess(self._handle, ctypes.byref(result)):
-            raise ctypes.WinError(ctypes.get_last_error())
+            raise _last_error()
         return result.value
 
     def close(self) -> None:
@@ -98,6 +108,8 @@ def check_plain_path(path: Path) -> None:
 @contextmanager
 def locked_file(path: Path):
     """拒绝写入和删除共享，并核对打开的实际路径；锁覆盖验证到启动。"""
+    if sys.platform != "win32":
+        raise OSError("Windows installer handles unavailable")
     import msvcrt
 
     path = Path(path)
@@ -105,7 +117,7 @@ def locked_file(path: Path):
     kernel = _api()
     handle = kernel.CreateFileW(str(path), 0x80000000, 1, None, 3, 0x00200000, None)
     if handle == ctypes.c_void_p(-1).value:
-        raise ctypes.WinError(ctypes.get_last_error())
+        raise _last_error()
     try:
         name = ctypes.create_unicode_buffer(32768)
         length = kernel.GetFinalPathNameByHandleW(handle, name, len(name), 0)
@@ -126,6 +138,8 @@ def locked_file(path: Path):
 
 def read_pipe_line(stream: IO[bytes], *, timeout: float, cancel: Event | None = None) -> bytes:
     """用原始管道避免缓冲预读；取消、EOF、超长和期限分别失败，不阻塞退出。"""
+    if sys.platform != "win32":
+        raise OSError("Windows installer handles unavailable")
     import msvcrt
 
     descriptor = stream.fileno()
@@ -140,7 +154,7 @@ def read_pipe_line(stream: IO[bytes], *, timeout: float, cancel: Event | None = 
         if not kernel.PeekNamedPipe(handle, None, 0, None, ctypes.byref(available), None):
             if ctypes.get_last_error() in {109, 232}:
                 raise EOFError("handoff channel closed")
-            raise ctypes.WinError(ctypes.get_last_error())
+            raise _last_error()
         if available.value:
             char = os.read(descriptor, 1)
             if char == b"\n":

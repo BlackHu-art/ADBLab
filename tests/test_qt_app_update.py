@@ -1,10 +1,20 @@
 """更新检查的请求、终态、限流和 QObject 生命周期契约。"""
 
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QAbstractAnimation, QIODevice, QSize, Qt, QTimer
+from PySide6.QtCore import (
+    QAbstractAnimation,
+    QCoreApplication,
+    QEvent,
+    QIODevice,
+    QSize,
+    Qt,
+    QThread,
+    QTimer,
+)
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtTest import QSignalSpy, QTest
@@ -12,7 +22,7 @@ from qfluentwidgets import NavigationDisplayMode
 from shiboken6 import isValid
 
 from tests.test_app_update import release_payload
-from tests.ui_geometry_helpers import wait_until
+from tests.ui_geometry_helpers import activate_test_window, wait_until
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
@@ -40,6 +50,82 @@ def test_installer_download_is_rejected_on_unsupported_platform(
     finally:
         owner.prepare_shutdown()
         assert owner.wait(5)
+        owner.deleteLater()
+
+
+def test_installer_failure_retries_release_finished_threads(qt_application, monkeypatch, tmp_path):
+    """只模拟 Windows 准入和缓存错误，实际线程、排队结果和销毁均走 Qt。"""
+    from gui.adapters import installer_update
+    from tests.test_qt_installer_update import asset_for, release_for
+
+    def disk_failure(*args, **kwargs):
+        raise OSError("synthetic disk error")
+
+    monkeypatch.setattr(installer_update, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(installer_update, "find_cached", disk_failure)
+    owner = installer_update.QtInstallerUpdate(cache_root=tmp_path)
+    asset = asset_for()
+    owner.set_release(release_for(asset))
+    try:
+        for _ in range(100):
+            assert owner.start(asset)
+            wait_until(qt_application, lambda: owner.snapshot.status == "error")
+            assert owner.snapshot.error == "disk"
+            assert not owner.is_running()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert not owner.findChildren(QThread)
+    finally:
+        owner.prepare_shutdown()
+        assert owner.wait(3)
+        owner.deleteLater()
+
+
+def test_finished_installer_cannot_restart_before_queued_result_or_race_shutdown(
+    qt_application, monkeypatch, tmp_path,
+):
+    """延后主线程收信时，不能重启旧下载，也不能释放仍被监督等待的对象。"""
+    from gui.adapters import installer_update
+    from tests.test_qt_installer_update import asset_for, release_for
+
+    release = threading.Event()
+    entered = threading.Event()
+
+    def hold_cache(*args, **kwargs):
+        entered.set()
+        assert release.wait(3)
+        raise OSError("synthetic disk error")
+
+    monkeypatch.setattr(installer_update, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(installer_update, "find_cached", hold_cache)
+    owner = installer_update.QtInstallerUpdate(cache_root=tmp_path)
+    asset = asset_for()
+    owner.set_release(release_for(asset))
+    result = []
+    waiter = threading.Thread(target=lambda: result.append(owner.wait(3)))
+    try:
+        assert owner.start(asset) and entered.wait(2)
+        release.set()
+        assert owner.wait(3)
+        assert not owner.start(asset)
+        wait_until(qt_application, lambda: owner.snapshot.status == "error")
+        release.clear()
+        entered.clear()
+        assert owner.start(asset) and entered.wait(2)
+        owner.prepare_shutdown()
+        waiter.start()
+        assert not owner.start(asset)
+        assert owner.is_running()
+        release.set()
+        wait_until(qt_application, lambda: not waiter.is_alive())
+        assert result == [True]
+        assert not owner.is_running()
+        assert owner.snapshot.status == "downloading"
+    finally:
+        release.set()
+        if waiter.ident is not None:
+            waiter.join(3)
+        owner.prepare_shutdown()
+        assert owner.wait(3)
         owner.deleteLater()
 
 
@@ -491,7 +577,7 @@ def test_update_check_keeps_focus_and_theme_independent(
     monkeypatch.setattr(window._app_update, "COOLDOWN_SECONDS", 0.02)
     try:
         window.show()
-        window.activateWindow()
+        activate_test_window(window)
         window.navigationInterface.widget("settingsPage").click()
         page = window._settings_page
         panel = window.navigationInterface.panel
@@ -501,6 +587,7 @@ def test_update_check_keeps_focus_and_theme_independent(
         wait_until(
             qt_application,
             lambda: page.isVisible() and panel.displayMode == expected_mode
+            and window._page_transition.animation.state() == QAbstractAnimation.State.Stopped
             and panel.expandAni.state() == QAbstractAnimation.State.Stopped,
         )
         about = page.about_panel

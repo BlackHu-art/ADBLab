@@ -12,7 +12,7 @@ from shiboken6 import isValid
 
 from core.tasks.supervision import StopDisposition, TaskStopResult
 from gui.features.about import AboutPanel
-from tests.ui_geometry_helpers import wait_until
+from tests.ui_geometry_helpers import activate_test_window, wait_until
 
 pytestmark = pytest.mark.ui
 
@@ -613,6 +613,7 @@ def test_install_confirmation_respects_large_text_and_parent_bounds(qt_applicati
     monkeypatch.setattr(MessageBox, "exec", inspect_dialog)
     parent.show()
     try:
+        activate_test_window(parent)
         assert not MainFrame._confirm_installer_exit(parent)
         assert observations[0][0] == 22
         assert observations[0][1] <= parent.width() - 32
