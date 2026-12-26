@@ -641,7 +641,7 @@ pip 缓存按系统与架构隔离，同时考虑 requirements 和 constraints �
   `logs/startup-diagnostics.log`，无需主窗成功打开。正常启动和 Debug 启动需分别测量，不把
   单次耗时当作固定性能指标；启动时序见 [ARCHITECTURE](../project-knowledge/ARCHITECTURE.md#启动与组合根)。
 - 普通 ADB 失败：packaging self-check 可确认依赖与打包资源存在，Windows/Linux 还执行内置工具
-  版本命令；它不验证设备连接。继续查看任务中心“本次操作”的错误详情及设置页 ADB 维护状态；
+  版本命令，无法据此判断设备是否已连接。请在任务中心展开对应的失败卡片，核对错误详情和设置页的 ADB 维护状态。
   实时采集内容保留在对应功能页，归属见 [OPERATION_RESULTS](OPERATION_RESULTS.md)。应用自身异常在设置页导出诊断。
 - 设备扫描：检查 `continuous_device_scan` 和 `device_scan_interval_ms`；原生扫描在有活跃
   CommandRunner 命令时跳过本轮，快速扫描不受该忙碌判断阻塞。能力恢复检查在忙碌判断前提交，

@@ -92,15 +92,16 @@ class LiveLogcatStream(QObject):
         if self._frame._closing:
             return
         reading = self._rebuild_reading or self._capture_rebuild_reading()
-        self._cancel_render()
-        self._frame._pending_evicted_visible = 0
         visible_entries = [
             entry for entry in self._frame.entries if self._passes(entry[1], entry[0])
         ]
+        # 换掉旧队列前，查找器仍可按原记录身份换算新编号。
+        self._frame.search.reindex(filtered=visible_entries)
+        self._cancel_render()
+        self._frame._pending_evicted_visible = 0
         self._frame._rendered_visible_entries.clear()
         self._frame._pending_visible_entries.extend(visible_entries)
         self._frame._pending_visible_lines.extend(entry[0] for entry in visible_entries)
-        self._frame.search.reindex()
         self._rebuild_remaining = len(visible_entries)
         self._rebuild_reading = reading
         output = self._frame.output
@@ -125,7 +126,7 @@ class LiveLogcatStream(QObject):
                 (entry for entry in frame.entries if id(entry) not in discarded),
                 maxlen=frame.MAX_BUFFER,
             )
-            frame.search.reindex()
+            frame.search.discard_tail(len(discarded))
         if not self._rebuild_remaining:
             self._cancel_render()
             if frame._pending_evicted_visible and frame._view_active:
@@ -204,6 +205,7 @@ class LiveLogcatStream(QObject):
     def _on_output_selection(self) -> None:
         """分片间的用户选择优先于筛选开始时保存的旧选区。"""
         if not self._frame._updating_output:
+            self._frame.search.manual_scroll()
             self._rebuild_reading = None
 
     def _update_content_actions(self, has_visible_content: bool | None = None):
@@ -331,10 +333,10 @@ class LiveLogcatStream(QObject):
         """手动上翻暂停跟随；程序追加和重排不改变用户的阅读选择。"""
         if self._frame._updating_output or self._frame._closing:
             return
-        self._frame.search.manual_scroll()
         self._rebuild_reading = None
         bar = self._frame.output.verticalScrollBar()
         follow = bar.value() == bar.maximum()
+        self._frame.search.manual_scroll(follow=follow)
         self._frame.follow_action.setChecked(follow)
         if follow:
             self._frame._unseen_lines = 0
@@ -343,8 +345,9 @@ class LiveLogcatStream(QObject):
     @Slot()
     def _toggle_follow(self):
         """跟随只控制阅读位置，不停止设备采集或日志缓冲。"""
-        self._frame.search.manual_scroll()
-        if self._frame.follow_btn.isChecked():
+        follow = self._frame.follow_btn.isChecked()
+        self._frame.search.manual_scroll(follow=follow)
+        if follow:
             self._frame._unseen_lines = 0
             self._frame.output.verticalScrollBar().setValue(
                 self._frame.output.verticalScrollBar().maximum()
@@ -659,6 +662,14 @@ class LiveLogcatStream(QObject):
         else:
             self._frame.output.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
             self._frame.output.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            # 关闭换行后 Qt 可能只重排可见块，文档已变宽但横向滚动范围仍为零。
+            # 同步实际宽度，让后续查找能把长行中间的命中滚入视口。
+            output = self._frame.output
+            layout = output.document().documentLayout()
+            size = layout.documentSize()
+            known_width = output.viewport().width() + output.horizontalScrollBar().maximum()
+            if size.width() > known_width + 1:
+                layout.documentSizeChanged.emit(size)
             self._frame.status_bar.setText(
                 tr("已关闭自动换行，可横向滚动查看完整日志"), tr("换行已关"),
             )
@@ -885,8 +896,16 @@ class LiveLogcatStream(QObject):
         anchor = QTextCursor(block)
         frame._updating_output = True
         try:
+            # 直接调低上限时 Qt 会逐块清理，数万行会阻塞设置页。先一次移除连续旧前缀。
+            if previous > lines:
+                trim = QTextCursor(document)
+                trim.setPosition(
+                    document.findBlockByNumber(previous - lines).position(),
+                    QTextCursor.MoveMode.KeepAnchor,
+                )
+                trim.removeSelectedText()
             document.setMaximumBlockCount(lines)
-            # Qt 会立即裁掉超出上限的头部。等级筛选等原因造成的剩余差额仍分批处理。
+            # 等级筛选或待绘制记录造成的剩余差额仍分批处理。
             removed = previous - document.blockCount()
             if removed:
                 frame._pending_evicted_visible = max(0, frame._pending_evicted_visible - removed)
@@ -988,7 +1007,10 @@ class LiveLogcatStream(QObject):
                 if (lines or evicted) and char_count + size > self.RENDER_BATCH_CHARS:
                     break
                 char_count += size
-                lines.append(self._frame._pending_visible_lines.popleft())
+                # Qt 会把段落符与内部框架分隔符拆成多个文本块，导致后续查找和淘汰错行。
+                # 仅显示层用等长的软换行，保留缓存中的原文供导出。
+                text = self._frame._pending_visible_lines.popleft()
+                lines.append(re.sub(r"[\r\n\u2029\ufdd0\ufdd1]", "\u2028", text))
                 self._frame._rendered_visible_entries.append(
                     self._frame._pending_visible_entries.popleft()
                 )

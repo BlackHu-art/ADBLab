@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import weakref
 from collections import deque
+from collections.abc import Iterable
 from itertools import chain
 from typing import TYPE_CHECKING
 
@@ -52,6 +53,8 @@ def _spans(text: str, keyword: str):
             while stop < len(folded) and offsets[stop] == offsets[stop - 1]:
                 stop += 1
             yield offsets[start], offsets[stop]
+            # 一个原字符可能折叠为多个字符，例如 ß → ss，不重复定位同一字符。
+            end = stop
         start = folded.find(keyword, end)
 
 
@@ -65,7 +68,8 @@ class LogcatSearch(QObject):
         self.total = self.current = 0
         self._counts: deque[int] = deque()
         self._row = self._occurrence = 0
-        self._locate = self._resume = False
+        self._locate = False
+        self._resume_horizontal: int | None = None
         self._painted = None
         field = page.keyword_input
         self.counter = CaptionLabel(field)
@@ -120,35 +124,63 @@ class LogcatSearch(QObject):
         self.query = query
         self.reindex()
         self._page._stream_controller._update_content_actions()
-        if not query and self._resume:
-            self._resume = False
+        if not query and self._resume_horizontal is not None:
             self._page.follow_action.setChecked(True)
             self._page._stream_controller._toggle_follow()
 
-    def reindex(self):
-        """仅查找词或筛选范围改变时扫描缓存，追加和淘汰在队列两端增量更新。"""
+    def reindex(self, *, filtered: Iterable[tuple[str, str, int]] | None = None) -> None:
+        """改查找词时定位第一处。改等级或进程时保留命中身份，让正文恢复用户的阅读位置。"""
+        page = self._page
+        rendered, pending = page._rendered_visible_entries, page._pending_visible_entries
+        previous = None
+        occurrence = self._occurrence
+        if filtered is None:
+            filtered = chain(rendered, pending)
+            self._locate = bool(self.query)
+        elif self.current:
+            if self._row < len(rendered):
+                previous = rendered[self._row]
+            else:
+                previous = pending[self._row - len(rendered)]
         self._counts.clear()
         self.total = self.current = 0
-        self._locate = bool(self.query)
         self._painted = None
-        page = self._page
-        if self.query:
-            for text, _, _ in chain(page._rendered_visible_entries, page._pending_visible_entries):
-                self.append(text)
-        else:
+        if not self.query:
             page.output.setExtraSelections([])
+            return
+        for row, entry in enumerate(filtered):
+            self.append(entry[0])
+            if entry is previous:
+                self.current = self.total - self._counts[-1] + occurrence + 1
+                self._row, self._occurrence = row, occurrence
 
     def append(self, text: str):
         """同步登记可见记录，不为每次命中保留光标或复制日志。"""
         if not self.query:
             return
-        count = text.casefold().count(self.query)
+        folded = text.casefold()
+        if len(folded) == len(text):
+            count = folded.count(self.query)
+        else:
+            count = sum(1 for _ in _spans(text, self.query))
         if count and not self.total:
             self.current = 1
             self._row = len(self._counts)
             self._occurrence = 0
         self._counts.append(count)
         self.total += count
+
+    def discard_tail(self, rows: int) -> None:
+        """切换应用只撤回队尾待绘制记录，保留此前的命中及用户阅读位置。"""
+        if not self.query:
+            return
+        for _ in range(rows):
+            self.total -= self._counts.pop()
+        if self.current > self.total:
+            if self.total:
+                self._select(self.total)
+            else:
+                self.current = 0
 
     def evict(self):
         """与逻辑可见队列同步淘汰，优先维持原命中，不随日志滚动切换目标。"""
@@ -187,9 +219,13 @@ class LogcatSearch(QObject):
             self._locate = True
             self.refresh()
 
-    def manual_scroll(self):
-        """用户主动滚动或切换跟随后，新日志和清空查找均不覆盖其选择。"""
-        self._locate = self._resume = False
+    def manual_scroll(self, *, follow: bool = False) -> None:
+        """用户接管阅读位置，仅恢复跟随时还原被查找临时改变的横向位置。"""
+        horizontal = self._resume_horizontal
+        self._locate = False
+        self._resume_horizontal = None
+        if follow and horizontal is not None:
+            self._page.output.horizontalScrollBar().setValue(horizontal)
 
     def refresh(self):
         """按绘制批次同步计数，目标尚未绘制时等待后续批次。"""
@@ -234,14 +270,16 @@ class LogcatSearch(QObject):
         block = output.document().findBlockByNumber(self._row + page._pending_evicted_visible)
         if not block.isValid():
             return
-        for n, (start, _) in enumerate(_spans(block.text(), self.query)):
+        # 换行在视图中可能显示为等长的软换行，查找与导出都按原文匹配。
+        text = page._rendered_visible_entries[self._row][0]
+        for n, (start, _) in enumerate(_spans(text, self.query)):
             if n == self._occurrence:
                 break
         else:
             return
         page._stream_controller._rebuild_reading = None
         if page.follow_action.isChecked():
-            self._resume = True
+            self._resume_horizontal = output.horizontalScrollBar().value()
             page.follow_action.setChecked(False)
         page._updating_output = True
         try:
@@ -268,7 +306,11 @@ class LogcatSearch(QObject):
         if block.blockNumber() < page._pending_evicted_visible:
             block = output.document().findBlockByNumber(page._pending_evicted_visible)
         rect = output.viewport().rect()
-        bottom = output.cursorForPosition(rect.bottomRight()).blockNumber()
+        rendered = page._rendered_visible_entries
+        bottom = min(
+            output.cursorForPosition(rect.bottomRight()).blockNumber(),
+            page._pending_evicted_visible + len(rendered) - 1,
+        )
         active = self._row + page._pending_evicted_visible if self.current else -1
         key = (
             block.blockNumber(), bottom, output.document().revision(), active, self._occurrence,
@@ -287,7 +329,8 @@ class LogcatSearch(QObject):
                 end_point = QPoint(rect.right(), min(rect.bottom(), int(bounds.bottom()) - 1))
                 left = output.cursorForPosition(top).positionInBlock()
                 right = output.cursorForPosition(end_point).positionInBlock()
-            for n, (start, end) in enumerate(_spans(block.text(), self.query)):
+            text = rendered[block.blockNumber() - page._pending_evicted_visible][0]
+            for n, (start, end) in enumerate(_spans(text, self.query)):
                 if start > right:
                     break
                 if end <= left:

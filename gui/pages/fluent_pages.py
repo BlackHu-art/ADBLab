@@ -16,6 +16,7 @@ from PySide6.QtGui import (
     QPixmap,
 )
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -656,7 +657,9 @@ class SettingsPage(BannerScrollArea):
         margins = self.expand_layout.contentsMargins()
         width = max(1, viewport_width - margins.left() - margins.right())
         self.banner_image_card.reflow_actions(width)
-        self.accent_card.color_button.reflow(_SettingsCardPresentation.body_width(width))
+        body_width = _SettingsCardPresentation.body_width(width)
+        self.accent_card.color_button.reflow(body_width)
+        self.log_size_card.reflow_controls(body_width)
         for presentation in self._card_presentations:
             presentation.reflow(width)
         for group in self._setting_groups:
@@ -916,32 +919,65 @@ class _LogOutputSettingCard(ComboSettingCard):
             parent,
         )
         self.controls = QWidget(self)
-        row = QHBoxLayout(self.controls)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(10)
+        self._row = QHBoxLayout(self.controls)
+        self._row.setContentsMargins(0, 0, 0, 0)
         self.hBoxLayout.removeWidget(self.combo_box)
         self.combo_box.setAccessibleName(self.titleLabel.text())
         self.combo_box.setAccessibleDescription(self.contentLabel.text())
-        row.addWidget(self.combo_box)
+        self._row.addWidget(self.combo_box, 0, Qt.AlignmentFlag.AlignRight)
+        self._line_controls = QHBoxLayout()
+        self._row.addLayout(self._line_controls)
         lines_title = tr("实时日志缓存行数")
         self.lines_label = QLabel(tr("日志行数"), self.controls)
         self.lines_label.setToolTip(lines_title)
-        row.addWidget(self.lines_label)
+        self._line_controls.addWidget(self.lines_label, 0, Qt.AlignmentFlag.AlignRight)
         self.lines_combo = configure_combo_menu(ComboBox(self.controls))
         self.lines_combo.addItems([str(value) for value in LOGCAT_LINE_OPTIONS])
         self.lines_combo.setCurrentText(str(lines))
         self.lines_combo.setAccessibleName(lines_title)
         self.lines_combo.setToolTip(lines_title)
         self.lines_label.setBuddy(self.lines_combo)
-        row.addWidget(self.lines_combo)
+        self._line_controls.addWidget(self.lines_combo, 0, Qt.AlignmentFlag.AlignRight)
 
     def fit_combo_widths(self) -> None:
         """按最长选项预留宽度，行数标签由 Qt 按单行自然宽度排版。"""
+        self._compact = False
+        self._font_rule = self.combo_box.property("adblabFontQss")
+        self._measure_controls()
+        self._natural_width = self._row_width
+
+    def _measure_controls(self) -> None:
+        spacing = 6 if self._compact else 10
+        self._row.setSpacing(spacing)
+        self._line_controls.setSpacing(spacing)
         for combo in (self.combo_box, self.lines_combo):
             measure = combo.fontMetrics().horizontalAdvance
             padding = combo.sizeHint().width() - measure(combo.currentText())
             widest = max(measure(combo.itemText(i)) for i in range(combo.count()))
             combo.setFixedWidth(padding + widest)
+        self._lines_width = self.lines_label.sizeHint().width() + spacing + self.lines_combo.width()
+        self._row_width = self.combo_box.width() + spacing + self._lines_width
+
+    def reflow_controls(self, available: int) -> None:
+        """先收紧两项的内距，再按实际字号逐级换行，保留完整标签与下拉箭头。"""
+        compact = self._natural_width > available
+        if compact != self._compact:
+            self._compact = compact
+            rule = self._font_rule
+            if compact:
+                rule += "ComboBox { padding-left: 6px; padding-right: 26px; }"
+            for combo in (self.combo_box, self.lines_combo):
+                set_fluent_font_rule(combo, rule)
+            self._measure_controls()
+        for layout, width in (
+            (self._row, self._row_width), (self._line_controls, self._lines_width),
+        ):
+            layout.setDirection(
+                QBoxLayout.Direction.TopToBottom if width > available
+                else QBoxLayout.Direction.LeftToRight
+            )
+        # 只有内层换行时，外层仍会缓存上一档的高度；卡片在本轮就要据此测高。
+        self._row.invalidate()
 
 
 class AccentColorSettingCard(SettingCard):

@@ -74,6 +74,169 @@ def test_keyword_navigates_occurrences_across_batches_and_resumes_follow(page, q
     assert page.follow_action.isChecked()
 
 
+@pytest.mark.parametrize("resume", ["escape", "follow"])
+def test_resuming_after_long_line_search_restores_horizontal_position(page, qt_application, resume):
+    """定位到长行末尾后，恢复跟随不能把后续短日志留在视口左侧。"""
+    page._on_line("x" * 3000 + "target", "I")
+    _feed(page, 150, width=0)
+    page._flush_pending_lines()
+    horizontal = page.output.horizontalScrollBar()
+    vertical = page.output.verticalScrollBar()
+    assert horizontal.value() == 0
+    page.keyword_input.setText("target")
+    assert horizontal.value() > 0
+    if resume == "escape":
+        QTest.keyClick(page.keyword_input, Qt.Key.Key_Escape)
+    else:
+        page.follow_action.trigger()
+        assert page.keyword_input.text() == "target"
+    qt_application.processEvents()
+    assert page.follow_action.isChecked()
+    assert vertical.value() == vertical.maximum()
+    assert horizontal.value() == 0
+
+
+def test_manual_horizontal_scroll_cancels_search_follow_restore(page):
+    _feed(page, 150)
+    page._flush_pending_lines()
+    page.keyword_input.setText("record")
+    output = page.output
+    output.horizontalScrollBar().setValue(120)
+    assert output.horizontalScrollBar().value() == 120
+    top = output.firstVisibleBlock().text()
+    page.keyword_input.clear()
+    assert not page.follow_action.isChecked()
+    assert output.firstVisibleBlock().text() == top
+    assert output.horizontalScrollBar().value() == 120
+
+
+def test_selection_takes_priority_over_first_future_match(page):
+    _feed(page, 5, width=0)
+    page._flush_pending_lines()
+    page.keyword_input.setText("target")
+    cursor = QTextCursor(page.output.document())
+    cursor.select(QTextCursor.SelectionType.WordUnderCursor)
+    page.output.setTextCursor(cursor)
+    assert page.output.textCursor().selectedText() == "record"
+    page._on_line("new target", "I")
+    page._flush_pending_lines()
+    assert page.search.counter.text() == "1/1"
+    assert page.output.textCursor().selectedText() == "record"
+    page.search.next.trigger()
+    assert page.output.textCursor().block().text() == "new target"
+
+
+def test_package_switch_keeps_current_match_when_discarding_pending_tail(page, monkeypatch):
+    """旧应用撤回未绘制的批次时，不重定位仍保留的历史命中。"""
+    monkeypatch.setattr(LogcatWorker, "start", lambda _worker: None)
+    page._start()
+    for i in range(240):
+        page._on_line("target" if i in (5, 120, 225) else str(i), "I")
+    page._flush_pending_lines()
+    page.keyword_input.setText("target")
+    page.search.next.trigger()
+    assert page.output.textCursor().blockNumber() == 120
+    top = page.output.firstVisibleBlock().text()
+    page._on_line("old target", "I")
+    page._apply_package_filter("com.example.new")
+    assert page.search.counter.text() == "2/3"
+    assert page.output.textCursor().blockNumber() == 120
+    assert page.output.firstVisibleBlock().text() == top
+    assert page._stream_controller.visible_lines() == ("target",) * 3
+
+
+@pytest.mark.parametrize("steps,expected,next_row", [(3, "2/6", 1201), (5, "4/6", 1400)])
+def test_changing_level_keeps_selected_text_and_current_occurrence(
+    page, qt_application, steps, expected, next_row,
+):
+    """筛选改变命中编号时，保留原记录中的第二处命中和用户随后选中的正文。"""
+    for i in range(1500):
+        suffix = " target target" if i in (9, 11, 1201, 1400) else ""
+        page._on_line(f"entry {i}{suffix}", "W" if i % 3 else "I")
+    _finish(page, qt_application)
+    page.keyword_input.setText("target")
+    for _ in range(steps):
+        page.search.next.trigger()
+    assert page.search.counter.text() == f"{steps + 1}/8"
+    cursor = QTextCursor(page.output.document().findBlockByNumber(704))
+    cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock)
+    cursor.select(QTextCursor.SelectionType.WordUnderCursor)
+    page.output.setTextCursor(cursor)
+    page.output.verticalScrollBar().setValue(700)
+    top = page.output.firstVisibleBlock().text()
+    page.level_combo.setCurrentIndex(page.level_combo.findData("W"))
+    _finish(page, qt_application)
+    assert page.output.textCursor().selectedText() == "704"
+    assert page.output.firstVisibleBlock().text() == top
+    assert page.search.counter.text() == expected
+    page.search.next.trigger()
+    assert page.output.textCursor().block().text() == f"entry {next_row} target target"
+    assert page.output.textCursor().positionInBlock() == len(f"entry {next_row} ")
+
+
+def test_logcat_search_counts_each_source_character_once(page):
+    page._on_line("🔋 ß S", "I")
+    page._flush_pending_lines()
+    page.keyword_input.setText("s")
+    assert page.search.counter.text() == "1/2"
+    assert [s.cursor.selectedText() for s in page.output.extraSelections()] == ["ß", "S"]
+    page.search.next.trigger()
+    assert page.output.textCursor().positionInBlock() == 5
+    page.keyword_input.setText("ss")
+    assert page.search.counter.text() == "1/1"
+    assert page.output.textCursor().positionInBlock() == 3
+
+
+def test_embedded_paragraph_does_not_shift_search_or_change_export(page):
+    lines = ("header", "E: exception\u2029continuation", "E: target")
+    for line in lines:
+        page._on_line(line, "E")
+    page._flush_pending_lines()
+    page.keyword_input.setText("target")
+    assert page.output.document().blockCount() == len(lines)
+    assert page.output.textCursor().blockNumber() == 2
+    assert [s.cursor.selectedText() for s in page.output.extraSelections()] == ["target"]
+    page.keyword_input.clear()
+    assert page._stream_controller.visible_lines() == lines
+
+
+@pytest.mark.parametrize("separator", ["\u2029", "\u2028", "\n"])
+def test_pasted_query_uses_same_original_line_for_highlighting_and_export(page, separator):
+    """显示相同的换行符在原文中可能不同，命中、着色和导出应指向同一条记录。"""
+    lines = [f"🔋 error{mark}details" for mark in ("\u2029", "\u2028", "\n")]
+    for line in lines:
+        page._on_line(line, "E")
+    page._flush_pending_lines()
+    query = f"error{separator}details"
+    row = lines.index(f"🔋 {query}")
+    page.keyword_input.setText(query)
+    assert page.search.counter.text() == "1/1"
+    assert page.output.textCursor().blockNumber() == row
+    assert page.output.textCursor().positionInBlock() == 3
+    assert [s.cursor.blockNumber() for s in page.output.extraSelections()] == [row]
+    assert page._stream_controller.visible_lines() == (lines[row],)
+
+
+def test_search_renders_next_occurrence_after_disabling_wrap(page, qt_application):
+    long_line = "a" * 2500 + "target" + "a" * 1000 + "target" + "a" * 10
+    for i in range(90):
+        page._on_line(long_line if i in (7, 36, 60) else str(i), "I")
+    page._flush_pending_lines()
+    page.wrap_action.trigger()
+    qt_application.processEvents()
+    page.keyword_input.setText("target")
+    page.search.next.trigger()
+    page.search.next.trigger()
+    page.wrap_action.trigger()
+    qt_application.processEvents()
+    page.search.next.trigger()
+    qt_application.processEvents()
+    assert page.search.counter.text() == "4/6"
+    assert page.output.textCursor().blockNumber() == 36
+    assert page.output.viewport().rect().intersects(page.output.cursorRect())
+    assert any(s.cursor.selectedText() == "target" for s in page.output.extraSelections())
+
+
 def test_logcat_limit_trims_paused_session_and_keeps_live_search_in_sync(page, qt_application):
     """离开页面调整容量时，仅淘汰最旧记录，恢复后跳到新出现的命中。"""
     page.set_logcat_max_lines(12000)
@@ -106,6 +269,30 @@ def test_logcat_limit_trims_paused_session_and_keeps_live_search_in_sync(page, q
     assert page.search.counter.text() == "2/2"
     assert page.output.textCursor().block().text() == "target next"
     assert page.output.firstVisibleBlock().text() == top
+
+
+def test_trimming_rendered_logs_keeps_reading_selection_and_pending_export(page, qt_application):
+    """缩小缓存时已绘制和待绘制日志共享上限，读到的旧行和选区跟随原记录。"""
+    page.set_logcat_max_lines(12000)
+    history = _feed(page, 12000, width=80)
+    _finish(page, qt_application)
+    page.keyword_input.setText("10000")
+    cursor = page.output.textCursor()
+    cursor.select(QTextCursor.SelectionType.WordUnderCursor)
+    page.output.setTextCursor(cursor)
+    assert cursor.selectedText() == "10000"
+    top = page.output.firstVisibleBlock().text()
+    page.deactivate()
+    page._on_line("pending 10000", "I")
+    page.set_logcat_max_lines(8000)
+    assert page.search.counter.text() == "1/2"
+    assert page._stream_controller.visible_lines() == (history[10000], "pending 10000")
+    page.activate()
+    _finish(page, qt_application)
+    assert page.output.toPlainText().splitlines() == [*history[4001:], "pending 10000"]
+    assert page.output.firstVisibleBlock().text() == top
+    assert page.output.textCursor().selectedText() == "10000"
+    assert page.output.textCursor().blockNumber() == 5999
 
 
 @pytest.mark.parametrize("during_dialog", [False, True])

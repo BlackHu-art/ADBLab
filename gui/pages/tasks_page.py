@@ -279,6 +279,7 @@ class TaskCenterPage(QWidget):
         self.table = TaskTable(content, external_details=external_details)
         self.table.view.setViewportMargins(0, 0, WORKSPACE_INSET, 0)
         content_layout.addWidget(self.table, 1, 0, 1, 2)
+        self._scroll.verticalScrollBar().rangeChanged.connect(self._sync_timeline_inset)
         self.empty_state = QWidget(content)
         self.empty_state.setMinimumWidth(0)
         self.empty_state.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
@@ -1163,6 +1164,8 @@ class TaskCenterPage(QWidget):
     def _refresh_typography(self, *_args) -> None:
         apply_label_role(self.title_label, FontRole.TITLE, bold=True)
         apply_label_role(self.empty_title, FontRole.UI, bold=True)
+        # 短窗优先让时间线独立滚动，至少留出两行控件和可拖动的滑块空间。
+        self.table.view.setMinimumHeight(max(96, 2 * BaseStyles.control_height()))
         for control in (self.search_edit, self.clear_filters_button):
             configure_fluent_control(control)
         for label in (self.count_label, self.empty_label, self.detail_meta, self.device_summary):
@@ -1172,6 +1175,14 @@ class TaskCenterPage(QWidget):
         self.operation_output.setFont(BaseStyles.font_for_role(FontRole.LOG))
         self._stacked_search = None
         self._reflow_header()
+
+    def _sync_timeline_inset(self, minimum: int, maximum: int) -> None:
+        """极短窗口需要外层滚动时，让出右侧轨道，卡片与页头的对齐保持不变。"""
+        outside = WORKSPACE_INSET if maximum > minimum else 0
+        if self.table.contentsMargins().right() == outside:
+            return
+        self.table.setContentsMargins(0, 0, outside, 0)
+        self.table.view.setViewportMargins(0, 0, WORKSPACE_INSET - outside, 0)
 
     def _sync_theme_state(self, *_args) -> None:
         """独立页面使用主题底色；嵌入主窗口时继续透出既有共享材质。"""

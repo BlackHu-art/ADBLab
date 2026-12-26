@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-17
+last_verified: 2026-12-26
 related: [PROJECT_OVERVIEW.md, ARCHITECTURE.md, BUSINESS_FLOW.md]
 ---
 
@@ -47,7 +47,7 @@ related: [PROJECT_OVERVIEW.md, ARCHITECTURE.md, BUSINESS_FLOW.md]
 | 执行模式 | 本次运行的执行方式三选一（自动选择/手动快速/手动原生），只影响后续命令 | `gui/widgets/adb_client_card.py::AdbEnvironmentSettingCard` |
 | DeviceStore | 按 alias 保存含 `ip` 标识和属性的 YAML 元数据存储；历史记录不代表当前在线设备或复选目标 | `models/device_store.py` |
 | RunLibrary / RunLibraryController | 跨重启测试结果与参数方案；Qt 控制器串行执行存储操作 | `services/run_library.py`、`gui/run_library.py` |
-| TaskHistoryStore | 进程内兼容任务终态历史；主窗口的“本次操作”由 ActionResults 提供，“测试结果”由 RunLibrary 提供 | `services/task_history.py`、`gui/pages/tasks_page.py` |
+| TaskHistoryStore | 供未接入测试库的独立任务页使用的进程内终态记录。主窗口时间线的[记录来源与存储期限](DATA_FLOW.md#测试结果与方案)按任务类型区分 | `services/task_history.py`、`gui/pages/tasks_page.py` |
 | ActionResults / ActionResult | 通用用户操作的请求登记与不可变结果快照；提交时冻结目标和显示名称，不拥有执行资源、不跨重启保存 | `services/tasks/action_results.py` |
 | ActionJob / ActionEnvelope | 异步命令携带的 request/job/target 身份及载荷包装，可与原 OperationMetadata 同时存在 | `services/tasks/action_results.py`、`models/adb_model.py` |
 | ActionFeedbackPresenter | 主窗口拥有的结果分发器，向任务中心、Toast 和专用阅读器投影明确结果，不从日志推断成功 | `gui/action_feedback.py` |

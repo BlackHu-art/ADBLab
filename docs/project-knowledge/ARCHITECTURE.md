@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-20
+last_verified: 2026-12-26
 related: [MODULE_MAP.md, BUSINESS_FLOW.md, DATA_FLOW.md, DEPENDENCY_MAP.md, UI_IMPLEMENTATION.md]
 ---
 
@@ -421,8 +421,9 @@ QObject 树释放，不把 Qt 网络对象交给后台等待线程操作。
   隐藏或失选不迁移资源所有权；仅显示元数据进入内存，不复制日志或新增持久化格式。
   镜像快照只读原面板的进程归属和服务的编码器登记；准备线程交还的客户端由既有后台队列
   核对退出，展示与停止前的版本复核均不访问原生进程。性能页承担所有代次尚未交付并退出的归档。
-- 主窗口向任务中心注入 `RunLibraryController`，在归档卡片内显示持久化测试记录。
-  `TaskHistoryStore` 与旧历史卡保留为兼容入口；主窗口中的旧历史卡隐藏，不是通用操作正文的存储源。
+- 主窗口向任务中心注入 `RunLibraryController`，时间线从测试库读取归档记录。
+  只有未接入测试库的独立任务页才从 `TaskHistoryStore` 读取兼容历史。
+  [数据流](DATA_FLOW.md#测试结果与方案)说明了各类记录的保留范围。
 - `LogService` 跨线程缓冲技术日志；警告/错误进入有界 `DiagnosticJournal`，设置页显示摘要，
   文件队列在后台保存并在关闭时排空。运行时环境检测经对象所属 GUI 线程的专用入口记录 INFO，
   同样有界保存，但不计入异常摘要或触发异常 Toast。既有 `log(level, message, *args)`

@@ -11,9 +11,11 @@ from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget
 
+from core.settings_manager import AppSettings
 from gui.pages.tasks_page import TaskCenterPage
 from gui.run_library import RunLibraryController
 from gui.session_tasks import SessionTaskSnapshot
+from gui.styles import BaseStyles
 from gui.task_feedback import TaskFeedbackCoordinator
 from gui.widgets.task_detail_drawer import TaskDetailDrawer
 from services.run_library import RunLibrary, RunRecord
@@ -21,6 +23,7 @@ from services.tasks.action_results import ActionItem, ActionResult, ActionSpec
 from tests.ui_geometry_helpers import (
     activate_test_window,
     assert_contained,
+    mapped_rect,
     wait_for_stable_geometry,
     wait_until,
 )
@@ -468,3 +471,42 @@ def test_last_card_click_reveals_result_and_escape_returns_focus(timeline, qt_ap
     QTest.keyClick(page.action_results.find_button, Qt.Key.Key_Escape)
     assert page.selected_key == ""
     assert row.title.hasFocus()
+
+
+def test_short_search_results_keep_timeline_handle_draggable(timeline, qt_application, monkeypatch):
+    """搜索统计换行后仍能命中时间线滑块，极短窗口的外层滚动条不能盖住它。"""
+    page, _, _, clock = timeline
+    settings = {"ui_font_size": 22, "font_family": "Arial"}
+    monkeypatch.setattr(AppSettings, "instance", classmethod(lambda _cls: settings))
+    BaseStyles.reload_from_settings()
+    page.resize(480, 510)
+    for i in range(12):
+        page.present_action_result(_result(str(i), clock() - i))
+    page.search_edit.setText("安装")
+    view = page.table.view
+    track = view.delegate.vScrollBar
+    outer = page._scroll.delegate.vScrollBar
+    wait_for_stable_geometry(qt_application, (page, page.count_label, view, track))
+    assert page.count_label.isVisible() and track.isVisible()
+    # 以实际字体下的页头和统计高度为准，模拟显示缩放后只剩很少可用高度的工作区。
+    fixed_height = page.height() - view.height()
+    for room in (130, 60, 240):
+        page.resize(page.width(), fixed_height + room)
+        wait_for_stable_geometry(qt_application, (page, page.table, view, track, outer))
+        assert track.isVisible()
+        if room >= 130:
+            assert not outer.isVisible()
+            assert 0 <= page.rect().right() - mapped_rect(track, page).right() <= 2
+        else:
+            assert outer.isVisible()
+            assert not mapped_rect(outer, page).intersects(mapped_rect(track, page))
+        card = page.table.rows["action:0"].card
+        assert mapped_rect(card, page).right() == mapped_rect(page.search_edit, page).right()
+        point = track.handle.rect().center()
+        assert page.childAt(track.handle.mapTo(page, point)) is track.handle
+        end = point + QPoint(0, 18)
+        QTest.mousePress(track.handle, Qt.MouseButton.LeftButton, pos=point)
+        QTest.mouseMove(track.handle, end)
+        QTest.mouseRelease(track.handle, Qt.MouseButton.LeftButton, pos=end)
+        assert view.verticalScrollBar().value() > 0
+        view.verticalScrollBar().setValue(0)

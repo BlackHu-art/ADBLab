@@ -386,7 +386,11 @@ def test_setting_cards_keep_full_text_and_actions_inside_viewport(
     lines = mapped_rect(card.lines_combo, card)
     assert size.right() < caption.left() < caption.right() < lines.left()
     assert label.width() >= label.fontMetrics().horizontalAdvance(label.text())
-    assert label.heightForWidth(label.width()) <= label.fontMetrics().height() + 2
+    # 中文可能由另一款字体绘制，按实际字形的单行高度校验换行与裁切。
+    single_line = label.fontMetrics().size(Qt.TextFlag.TextSingleLine, label.text())
+    assert not label.wordWrap()
+    assert label.heightForWidth(label.width()) <= single_line.height() + 2
+    assert label.height() >= single_line.height()
     assert size.center().y() == lines.center().y()
     for card, control in _setting_card_controls(page):
         assert card.isVisibleTo(page)
@@ -416,6 +420,37 @@ def test_setting_cards_keep_full_text_and_actions_inside_viewport(
         visible = control.mapTo(page.viewport(), QPoint())
         assert visible.y() >= 0
         assert visible.y() + control.height() <= page.viewport().height()
+
+
+@pytest.mark.parametrize("language", ["zh_CN", "zh_HK", "en_US"])
+def test_logcat_controls_fit_when_resizing_with_large_text(qt_application, make_page, language):
+    """日志行数的标签和下拉箭头须全部可见，缩小再放宽后仍能恢复同行。"""
+    page = make_page(width=812, font_size=22, language=language)
+    card = page.log_size_card
+    label = card.lines_label
+    for width in (812, 420, 380, 300, 380, 812):
+        page.resize(width, 640)
+        wait_until(qt_application, lambda: not page._settings_reflow_timer.isActive())
+        _settle_settings(qt_application, page)
+        page.ensureWidgetVisible(card, 0, 0)
+        qt_application.processEvents()
+        for widget in (card.combo_box, label, card.lines_combo):
+            assert_contained(widget, card.controls)
+            assert widget.visibleRegion().boundingRect() == widget.rect()
+        assert label.width() >= label.fontMetrics().horizontalAdvance(label.text())
+        size = mapped_rect(card.combo_box, card)
+        caption = mapped_rect(label, card)
+        lines = mapped_rect(card.lines_combo, card)
+        if caption.right() < lines.left():
+            assert caption.center().y() == lines.center().y()
+        else:
+            assert caption.bottom() < lines.top()
+        if width == 812:
+            assert size.right() < caption.left()
+            assert caption.right() < lines.left()
+            assert size.center().y() == lines.center().y()
+        else:
+            assert size.right() < caption.left() or size.bottom() < caption.top()
 
 
 def test_logcat_line_choice_persists_independently_and_notifies_on_reset(settings_page):

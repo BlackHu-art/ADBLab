@@ -225,8 +225,8 @@ Bugreport、ANR、设备日志提取在生成文件后显示紧凑的“已生�
   WARNING/ERROR/CRITICAL 进入 stderr；慢命令只记录固定类别、耗时、退出码和输出长度，
   不记录动态命令 token；诊断脱敏覆盖认证方案与带空格的引号凭据。详见
   [日志架构](../project-knowledge/ARCHITECTURE.md#主题字体与日志)。
-- “输出文本字号”兼容 `log_font_size`；`log_max_lines` 沿用旧键名，仍是性能采集文本缓冲的上限。
-  主题、配置 schema、设备历史和采集格式不变。
+- “输出文本字号”使用 `log_font_size`。性能采集文本缓冲上限 `log_max_lines` 与
+  [实时日志缓存行数](LOG_EXPORT.md#查找和缓存)分别设置，均不改变任务卡的正文保留预算。
 
 ## 维护验证
 

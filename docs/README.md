@@ -21,7 +21,7 @@
 | ADB 执行环境自动适配与独立快速命令 | [ADB_FAST](guides/ADB_FAST.md) |
 | 实时日志、保存筛选结果和提取设备报告 | [实时日志的保存与设备操作](guides/LOG_EXPORT.md) |
 | iPhone、iPad 的 USB 识别、逐台镜像与实时日志 | [iOS 设备使用指南](guides/IOS_USB_MIRROR.md) |
-| 操作结果归属、全文与附件交互、应用诊断 | [OPERATION_RESULTS](guides/OPERATION_RESULTS.md) |
+| 任务中心时间线、卡内详情、失败提示、附件与应用诊断 | [操作反馈与任务记录](guides/OPERATION_RESULTS.md) |
 | 测试选择、隔离、质量工具与注释规范 | [TESTING_GUIDE](guides/TESTING_GUIDE.md) |
 | 协作、授权与修改范围 | [AGENTS.md](../AGENTS.md) |
 | 文档组织、事实核实与清理 | [CONTRIBUTING_DOCS](CONTRIBUTING_DOCS.md) |
@@ -124,6 +124,20 @@
 当前连接行为以 [BUSINESS_FLOW](project-knowledge/BUSINESS_FLOW.md#2-连接设备与读取信息) 为准，
 历史验证边界见归档中的[无线配对](archive/ledgers/2026-09-25-wireless-pairing.md)和
 [页内连接](archive/ledgers/2026-09-25-inline-device-connection.md)验收记录。
+
+### 任务中心旧方案
+
+主窗口已采用[时间线和卡内详情](guides/OPERATION_RESULTS.md)。下表保留早期列表、抽屉和表格的设计依据，
+后续变化见[任务中心接续入口](memory/README.md#任务中心接续入口)。
+
+| 阶段 | 历史设计 | 实施记录 |
+| --- | --- | --- |
+| 单页列表 | 设计要点见实施记录 | [列表与行内展开](superpowers/plans/2026-11-07-task-center-single-page.md) |
+| 右侧抽屉 | [布局与导航状态](superpowers/specs/2026-11-08-task-drawer-design.md) | [共用抽屉](superpowers/plans/2026-11-08-task-drawer.md) |
+| 抽屉交互 | [外侧点击收起](superpowers/specs/2026-11-08-task-drawer-refinement-design.md) | [焦点与收起](superpowers/plans/2026-11-08-task-drawer-refinement.md) |
+| 结果阅读 | [完整结果与主题](superpowers/specs/2026-11-08-task-drawer-direct-results-design.md) | [正文与操作区](superpowers/plans/2026-11-08-task-drawer-direct-results.md) |
+| 任务表格 | [当前任务与持续会话](superpowers/specs/2026-11-08-task-inspector-session-state-design.md) | [表格与运行图标](superpowers/plans/2026-11-08-task-inspector-session-state.md) |
+| 操作反馈 | [成功时不打断操作](superpowers/specs/2026-11-08-task-feedback-quiet-success-design.md) | [失败时展示侧栏](superpowers/plans/2026-11-08-task-feedback-quiet-success.md) |
 
 ## 文档验证
 
