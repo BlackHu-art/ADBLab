@@ -72,7 +72,9 @@ Select existing 重新选择上述 Python 路径，让 IDE 刷新解释器与包
 
 - 不需要在仓库内创建普通运行配置。首次读取后，AppSettings 会把旧 `resources/app_settings.json` 迁移到用户配置目录。
 - Windows 用户数据根默认是 `%LOCALAPPDATA%\ADBLab`；具体由 `utils/user_data.py` 决定。
-- 默认保存目录由 `AppSettings.save_directory` 返回；未配置或目录不存在时使用用户主目录下 `ADBLab`。
+- 未配置保存目录或目录不存在时，使用用户主目录下的 `ADBLab`。`AppSettings.save_directory`
+  会访问磁盘。仅展示路径时用 `save_directory_candidate()`，后台检查提交时的配置用
+  `resolve_save_directory()`。一次目录离线不会改写用户设置。
 - MobilePerf 在每次启动时复制并规范化本次输出配置：空值使用 `~/ADBLab/mobileperf`，相对路径
   以 `~/ADBLab` 为基准，绝对路径和完整 UNC 按平台规则保留。不接受 `C:results` 等盘符相对路径、
   不完整根路径或安装资源内部目录；目录不可创建/写入时在 worker 启动前失败。不会改写历史配置

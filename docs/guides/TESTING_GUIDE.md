@@ -25,6 +25,8 @@
   收集时也根据 `_QT_FIXTURES` 自动给直接或间接依赖 Qt 夹具的节点加上 `ui`，保留 `integration` 标记。
   少数文件在文件内就地 `pytestmark` 或函数级 `@pytest.mark` 标注；新增 Qt 测试文件时同步登记，
   混合文件按节点标记 Qt 用例，不能因为文件名像纯逻辑就漏标。
+  两份整文件清单互斥。录屏工具栏测试登记在集成清单中，通过 Qt 夹具自动取得 `ui` 标记，
+  可用 `-m "ui and integration"` 选取。
   `unit` marker 已注册但尚未系统分配，不能把 `not ui` 等同为显式 unit 集。
 - `not ui` 只改变测试选择，不承诺完全不导入 Qt：全集收集及部分 Controller 模块仍会导入 Qt。
   `test_test_collection.py` 另以禁止 Qt 导入的子进程验证明确的纯逻辑集合，并验证纯逻辑与 Qt
@@ -49,7 +51,7 @@
 | UI、主题与响应式 | `test_main_window_layout.py`、`test_responsive_*.py`、`test_*typography.py` | 导航、主题、字体、DPI、断点重排、无障碍与瞬态交互 |
 | Monkey 与性能页交互 | `test_monkey_layout.py`、`test_monkey_preparation.py`、`test_performance_responsive.py` | 分组布局、查询显隐、输入保留、诊断常显与日志结果可达；这些 Qt 用例纳入 `ui` marker |
 | 界面语言与材质 | `test_i18n.py`、`test_application_languages.py`、`test_dialog_languages.py`、`test_navigation_rendering.py` | 词库与格式参数、实际主导航及业务页语言、显示标签与设备参数隔离、共享材质及动画中间帧；这些 Qt 用例纳入 `ui` marker |
-| App、文件与媒体 | `test_app_manager_selection.py`、`test_file_explorer_service.py`、`test_screenshot_page.py`、`test_screenshot_io.py` | 应用管理、路径/传输、截图批次、后台解码缓存、删除快照和页面释放 |
+| App、文件与媒体 | `test_app_manager_selection.py`、`test_file_explorer_service.py`、`test_screenshot_page.py`、`test_screenshot_io.py`、`test_recording_action_admission.py` | 应用管理、路径与传输、截图批次、后台解码、删除快照、页面释放、录屏停止与保存重试 |
 | Remote 与 MobilePerf | `test_remote_services.py`、`test_model_mobileperf.py`、`test_mobileperf_runner_concurrency.py` | scrcpy/输入、隔离子进程、报告与并发排空；采样预算与周期共享见 `test_mobileperf_query_budget.py`、`test_mobileperf_sampling.py`，结果图表见 `test_perf_chart_data.py` |
 | 远端进程归属与停止 | `test_monkey_process_ownership.py`、`test_monkey_lease_shell.py`、`test_recording_ownership.py`、`test_mobileperf_owned_processes.py`、`test_mobileperf_monkey_lifecycle.py` | 按本次任务的 PID/starttime 和租约停止、取消后保留未确认义务、宿主 worker 退出后的客户端收尾；不把本机进程退出等同于设备任务已释放 |
 | 生命周期与探针 | `test_model_shutdown_admission.py`、`test_window_lifecycle.py`、`test_gui_startup.py`、`test_mainframe_startup.py`、`test_startup_splash.py`、`test_startup_process.py`、`test_startup_diagnostics.py`、`live_logcat_close_probe.py` | 关闭准入、启动首帧与历史加载门禁、早期失败诊断与清理错误优先级、父 GUI 阻塞时动画刷新、QObject 晚到回调、线程/进程释放；启动相关 Qt 测试归入 `ui` marker |

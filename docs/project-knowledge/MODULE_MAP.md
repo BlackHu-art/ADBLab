@@ -17,6 +17,8 @@ related: [ARCHITECTURE.md, BUSINESS_FLOW.md, DEPENDENCY_MAP.md, UI_IMPLEMENTATIO
 | --- | --- | --- |
 | `gui/features/`、`gui/pages/` | 按功能组织页面与协作者、首页和工作区容器 | 旧 dialogs 指向同一实现；fluent_pages 保留设置实现和首页/容器导出 |
 | `controllers/`、`controllers/media/` | 信号协调、模型装配、截图/录屏/诊断处理 | 旧媒体组合 mixin 和 Controller 公共入口保留 |
+| [媒体保存目录](../../services/media_directory.py)、[截图目标](../../services/screenshot.py)、[录屏会话](../../services/screen_record.py) | 提交时固定目录设置，同批共享后台检查结果，分别管理图片回执和按设备停止 | 模型负责采集和进程。见 `test_screenshot_capture.py`、`test_controller_media_boundaries.py` |
+| [投屏启动批次](../../services/remote/scrcpy_batch.py) | 共享客户端、工具和录屏目录检查，各设备的预检预算与取消独立 | 投屏服务负责进程。见 `test_remote_services.py`、`test_remote_sessions.py` |
 | `services/tasks/`、`services/devices/` | 业务操作身份与结果、设备上下文和批次用例 | 纯 Python；不持有 QWidget 或用户数据目录 |
 | `core/tasks/` | 取消、资源监督及显式 Qt 监督器 | 纯包根不导入 Qt；业务状态不归资源监督器所有 |
 | `gui/adapters/`、`gui/workers/` | 运行时服务的 Qt 适配，以及设备发现、应用和文件 Qt worker | 包根轻量；两个 models 旧模块为同模块兼容入口；窗口/页面仍拥有实例与关闭流程 |
@@ -62,7 +64,7 @@ Qt worker 旧/新导入身份、依赖重绑定及新入口导入边界由
 | --- | --- | --- | --- |
 | Controller 与业务用例 | Qt 信号路由、结果聚合、operation 身份/所有权/代次、批次状态机和录屏保存重试身份；不直接实现 UI | `controllers/`、`services/tasks/`、`services/devices/`、`services/apps/install_batch.py`、`services/screen_record.py` | `test_phase1_operations.py`、`test_device_batch_use_case.py`、`test_phase2_install_batch_gate.py`、`test_recording_publication.py` |
 | Controller 模型装配 | 无参工厂按原顺序创建独占模型；保留公开构造、模型属性、信号接线与关闭归属 | `controllers/model_dependencies.py`、`controllers/__init__.py`、`controllers/_base.py` | `test_controller_model_factory.py`、`test_controller_model_injection.py`、`test_controller_model_wiring.py` |
-| Controller 媒体协调 | 截图 operation、录屏保存/重试与诊断分别拥有方法和处理器表；旧 mixin 组合入口保留 | `controllers/media/screenshot.py`、`controllers/media/recording.py`、`controllers/media/diagnostics.py`、`controllers/_media.py` | `test_controller_media_boundaries.py`、`test_phase2_screenshot_gate.py`、`test_recording_publication.py`、`test_diagnostic_artifact_identity.py` |
+| Controller 媒体协调 | 分别处理截图操作、录屏停止与保存重试、诊断结果。保留原有组合入口 | `controllers/media/screenshot.py`、`controllers/media/recording.py`、`controllers/media/diagnostics.py`、`controllers/_media.py` | `test_controller_media_boundaries.py`、`test_phase2_screenshot_gate.py`、`test_recording_action_admission.py`、`test_recording_publication.py`、`test_diagnostic_artifact_identity.py` |
 | 连续设备发现 Qt 适配 | 扫描线程与带代次载荷；窗口仍拥有线程、接线、防抖及关闭，旧类入口为同对象导出 | `gui/workers/device_discovery.py`、`gui/main_frame.py` | `test_device_discovery_adapter.py`、`test_device_scan_cleanup.py`、`test_device_scan_lifecycle.py`、`test_qt_adb_runtime.py` |
 | APK 文件选择 | 同步选择接口与 Qt 文件框适配；保留原路径、取消含义和 Controller 入口，窗口显式注入，旧构造提供兼容默认值 | `services/apps/apk_selection.py`、`gui/adapters/apk_file_picker.py` | `test_apk_file_picker.py`、`test_controller_apk_picker.py`、`test_action_feedback.py`、`test_dialog_languages.py` |
 | 设备连接生命周期 | 无线历史动态准入与重启通知接口；适配器封装窗口依赖，保留后绑定、关闭检查和既有执行/存储归属 | `services/devices/device_connection_lifecycle.py`、`gui/adapters/device_connection_lifecycle.py`、`controllers/_device.py` | `test_device_connection_lifecycle.py`、`test_controller_device_lifecycle.py`、`test_wireless_connection_history.py`、`test_adb_environment_integration.py`、`test_action_feedback.py` |
