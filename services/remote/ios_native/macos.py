@@ -58,7 +58,10 @@ def _delegate_type():
 
     protocol = runtime.protocolNamed('AVCaptureVideoDataOutputSampleBufferDelegate')
 
-    class ADBLabUSBFrameDelegate(ns_object, protocol):
+    # 协议是 PyObjC 元类的注册参数，回调签名由运行时依据协议生成。
+    delegate_options = {"protocols": [protocol]}
+
+    class ADBLabUSBFrameDelegate(ns_object, **delegate_options):
         frame_dimensions = runtime.ivar()
         sample_renderer = runtime.ivar()
         latest_image = runtime.ivar()
@@ -90,6 +93,13 @@ def _delegate_type():
                 self.frame_dimensions = dimensions
 
     return ADBLabUSBFrameDelegate
+
+
+def check_frame_delegate() -> bool:
+    """验证打包后的回调协议与接收类，无需枚举设备或开启采集会话。"""
+    delegate = _delegate_type().alloc().init()
+    selector = b"captureOutput:didOutputSampleBuffer:fromConnection:"
+    return bool(delegate.respondsToSelector_(selector))
 
 
 class WiredSourceDiscovery:

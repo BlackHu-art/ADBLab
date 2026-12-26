@@ -25,6 +25,15 @@ _REMOTE_ASSETS = (
     ("remote-portrait.svg", "device-mobile.svg"),
     ("remote-landscape.svg", "rectangle.svg"),
     ("remote-recents.svg", "cards.svg"),
+    ("remote-settings.svg", "sliders-horizontal.svg"),
+    ("remote-always-on-top.svg", "push-pin.svg"),
+    ("remote-fullscreen.svg", "arrows-out.svg"),
+    ("remote-show-touches.svg", "hand-tap.svg"),
+    ("remote-stay-awake.svg", "sun.svg"),
+    ("remote-screen-off.svg", "device-mobile-slash.svg"),
+    ("remote-no-audio.svg", "speaker-slash.svg"),
+    ("remote-record.svg", "video-camera.svg"),
+    ("remote-record-only.svg", "record.svg"),
 )
 
 
@@ -78,3 +87,4 @@ def test_remote_aliases_do_not_replace_shared_compatibility_icons():
     assert get_fluent_icon("skip-forward.svg") is FluentIcon.SKIP_FORWARD
     assert get_fluent_icon("backspace.svg") is FluentIcon.REMOVE
     assert get_fluent_icon("keyboard.svg") is FluentIcon.COMMAND_PROMPT
+    assert get_fluent_icon("video-camera.svg") is FluentIcon.VIDEO

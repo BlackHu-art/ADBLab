@@ -1,5 +1,6 @@
 """通过真实双向管道验证逐台镜像的身份交付、首帧和资源回收。"""
 
+import subprocess
 import sys
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -129,6 +130,48 @@ def test_ios_internal_entry_prepares_windowed_stdio(monkeypatch):
     ))
     assert main._dispatch_cli(["--ios-mirror-worker"]) == 21
     assert calls == [{"with_input": True}]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="需要原生 AVFoundation 协议")
+def test_preview_self_check_creates_delegate_without_device_or_input():
+    """走真实独立进程入口，不能等待设备标识、枚举手机或弹出窗口。"""
+    from gui.workers.ios_mirror import _worker_command
+
+    result = subprocess.run(
+        [*_worker_command(), "--self-check"], input=b"", capture_output=True,
+        timeout=15, check=False,
+    )
+    assert result.returncode == 0
+    assert result.stdout == b"ios-frame-delegate: ready\n"
+
+
+@pytest.mark.parametrize("frozen", [True, False])
+@pytest.mark.parametrize("status", ["ready", "empty", "failed", "timeout", "missing"])
+def test_preview_probe_requires_successful_child_and_confirmation(
+    monkeypatch, frozen, status,
+):
+    from core.exec import CommandResult
+    from gui.workers import ios_mirror
+
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        assert kwargs == {"native_only": True, "input_bytes": b"", "timeout": 15}
+        if status in ("timeout", "missing"):
+            return CommandResult(success=False, error=status)
+        output = "" if status == "empty" else "ios-frame-delegate: ready\n"
+        return CommandResult(success=status != "failed", output=output)
+
+    monkeypatch.setattr(sys, "frozen", frozen, raising=False)
+    monkeypatch.setattr(ios_mirror.CommandRunner, "run", run)
+    assert ios_mirror.check_preview_worker() is (status == "ready")
+    assert len(calls) == 1
+    assert calls[0][0] == sys.executable
+    assert calls[0][-2:] == ["--ios-mirror-worker", "--self-check"]
+    assert len(calls[0]) == (3 if frozen else 4)
+    if not frozen:
+        assert calls[0][1].endswith("main.py")
 
 
 def test_binding_commits_after_first_frame_and_is_reused(qt_application, monkeypatch):

@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QApplication
 from core.exec import ProcessRunner
 from gui.features.performance import PerformancePage
 from gui.panels.remote_panel import RemotePanel
+from gui.panels.remote_panel_ios import IOSMirrors
 from services.mobileperf_runner import MobilePerfRunConfig, MobilePerfRunner
 
 
@@ -67,6 +68,8 @@ def test_remote_input_is_available_without_a_running_mirroring_session():
 
 def test_remote_multi_device_start_snapshots_every_selected_target(tmp_path):
     panel = RemotePanel.__new__(RemotePanel)
+    panel._ios_mirrors = IOSMirrors(None)
+    panel.task_snapshot = Mock(return_value=None)
     panel.panel = Mock(selected_devices=["device-a", "device-b"])
     panel._process = None
     panel._launch_worker = None
@@ -149,7 +152,8 @@ def test_mobileperf_result_lookup_excludes_artifacts_that_predate_current_start(
         assert runner.latest_result_dir() == ""
         assert runner.latest_report_file() == ""
 
-        new_dir = package_root / "2026_07_25_10_05_00"
+        run_id = process_runner.start.call_args.kwargs["env"]["MOBILEPERF_RUN_ID"]
+        new_dir = package_root / f"2026_07_25_10_05_00_{run_id}"
         new_dir.mkdir()
         new_report = new_dir / "summary_new.xlsx"
         new_report.write_text("new", encoding="utf-8")

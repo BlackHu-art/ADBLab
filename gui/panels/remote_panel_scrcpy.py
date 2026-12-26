@@ -102,6 +102,7 @@ class RemotePanelScrcpy:
 
     def __init__(self, frame):
         self._frame = frame
+        self._stopping_keys: set[str] = set()
 
     def _start_scrcpy(self, requested_devices=None):
         """只为当前已选且未活动的设备排队，追加共享本轮冻结的配置。"""
@@ -321,6 +322,12 @@ class RemotePanelScrcpy:
         pending = any(session.state == "preparing" for session in sessions.values())
         worker = getattr(frame, "_launch_worker", None)
         if getattr(frame, "_stop_all_pending", False):
+            # 单台请求可能先于全停发出。等各台完成各自的尝试后，为残留资源开放重试。
+            if not any(s.stop_inflight for s in sessions.values()) and any(
+                s.resource_owned and s.error_type == "StopFailed" for s in sessions.values()
+            ):
+                frame._stop_all_pending = False
+        if getattr(frame, "_stop_all_pending", False):
             busy_threads = any(
                 thread.is_alive() for thread in getattr(frame, "_scrcpy_threads", ())
             )
@@ -408,22 +415,58 @@ class RemotePanelScrcpy:
             session.state = "stopped"
             self._refresh_sessions()
             return
-        session.state = "stopping"
-        session.stop_inflight = True
-        key = session.key
+        self._stop_sessions((session,))
+
+    def _stop_sessions(self, sessions: tuple[RemoteDeviceSession, ...]) -> None:
+        """按原会话和进程键合并停止。全停共享时间预算，每台独立交付结果。"""
+        frame = self._frame
+        targets = tuple(
+            (session.config.device, session, session.key) for session in sessions
+            if session.resource_owned and not session.stop_inflight
+        )
+        for _, session, _ in targets:
+            # 设备卡和任务中心优先显示停止失败。重试接纳后只由本次完成回调决定是否再报错。
+            if session.error_type == "StopFailed":
+                session.error_type = ""
+            session.state = "stopping"
+            session.stop_inflight = True
         self._refresh_sessions()
+        if not targets:
+            return
+        with frame._shutdown_lifecycle_lock():
+            self._stopping_keys.update(key for _, _, key in targets)
 
         def stop(_argument):
-            stopped = False
-            try:
-                frame._scrcpy_service.stop(key, timeout=2)
-                stopped = not frame._scrcpy_service.is_active(key)
-            except Exception as exc:
-                frame._log("ERROR", f"scrcpy stop failed: {type(exc).__name__}")
-            frame._device_stop_completed_requested.emit(device, session, stopped)
+            deadline = time.monotonic() + 2
+            for device, original, key in targets:
+                stopped = False
+                try:
+                    frame._scrcpy_service.stop(key, timeout=max(0, deadline - time.monotonic()))
+                    stopped = not frame._scrcpy_service.is_active(key)
+                except Exception as exc:
+                    frame._log("ERROR", f"scrcpy stop failed: {type(exc).__name__}")
+                finally:
+                    with frame._shutdown_lifecycle_lock():
+                        self._stopping_keys.discard(key)
+                frame._device_stop_completed_requested.emit(device, original, stopped)
 
-        if not self._start_process_task(stop, None, session=session):
-            self._on_device_stop_completed(device, session, False)
+        if not self._start_process_task(
+            stop, None, sessions=tuple(original for _, original, _ in targets),
+        ):
+            with frame._shutdown_lifecycle_lock():
+                self._stopping_keys.difference_update(key for _, _, key in targets)
+            for device, original, _ in targets:
+                self._on_device_stop_completed(device, original, False)
+
+    @staticmethod
+    def _finish_session(session: RemoteDeviceSession, *, stopped: bool) -> None:
+        """轮询和停止回调共享同一终态，已释放的进程不再等待迟到的停止结果。"""
+        session.process = None
+        session.resource_owned = False
+        session.stop_inflight = False
+        session.state = "stopped" if stopped else "failed"
+        if stopped:
+            session.error_type = ""
 
     def _on_device_stop_completed(self, device: str, original_session, stopped: bool) -> None:
         """单台停止失败保留原进程及停止入口，成功才释放当前代次。"""
@@ -431,14 +474,19 @@ class RemotePanelScrcpy:
         if getattr(frame, "_closing", False):
             return
         session = getattr(frame, "_device_sessions", {}).get(device)
-        if session is None or session is not original_session:
+        if (session is None or session is not original_session or not session.stop_inflight
+                or not session.resource_owned):
             return
-        session.stop_inflight = False
+        if not stopped:
+            # 超时到交付期间进程可能已经退出，只有仍在运行的资源才需要重试。
+            try:
+                stopped = not frame._scrcpy_service.is_active(session.key)
+            except (OSError, RuntimeError) as exc:
+                frame._log("WARNING", f"scrcpy stop check failed: {type(exc).__name__}")
         if stopped:
-            session.process = None
-            session.resource_owned = False
-            session.state = "stopped"
+            self._finish_session(session, stopped=True)
         else:
+            session.stop_inflight = False
             session.state = "connecting"
             session.error_type = "StopFailed"
         self._refresh_sessions()
@@ -453,41 +501,13 @@ class RemotePanelScrcpy:
         worker = getattr(frame, "_launch_worker", None)
         if worker is not None:
             frame._request_launch_worker_interruption_once(worker)
-        keys = []
-        for session in frame._device_sessions.values():
+        sessions = tuple(frame._device_sessions.values())
+        for session in sessions:
             session.cancel_event.set()
             session.stop_requested = True
             if session.state == "preparing":
                 session.state = "stopped"
-            elif session.resource_owned:
-                session.state = "stopping"
-                keys.append(session.key)
-        self._refresh_sessions()
-        if not keys:
-            return
-        claim = frame._claim_scrcpy_stop()
-        if claim is None:
-            return
-
-        def stop_all(_argument):
-            succeeded = True
-            deadline = time.monotonic() + 2
-            for key in keys:
-                try:
-                    frame._scrcpy_service.stop(key, timeout=max(0, deadline - time.monotonic()))
-                    succeeded = not frame._scrcpy_service.is_active(key) and succeeded
-                except Exception as exc:
-                    succeeded = False
-                    frame._log("ERROR", f"scrcpy stop failed: {type(exc).__name__}")
-            if not succeeded:
-                frame._release_scrcpy_stop_claim(claim)
-            frame._stop_completed_requested.emit(succeeded)
-
-        if not self._start_process_task(
-            stop_all, None, sessions=tuple(frame._device_sessions.values()),
-        ):
-            frame._release_scrcpy_stop_claim(claim)
-            self._on_stop_completed(False)
+        self._stop_sessions(sessions)
 
     def _on_batch_launch_ready(self, plans: list) -> None:
         """独立启动同一批次的各台设备；单台失败不会丢失其他进程的停止归属。"""
@@ -736,10 +756,7 @@ class RemotePanelScrcpy:
                         if process is not None:
                             session.state = "stopping"
                         continue
-                    session.process = None
-                    session.resource_owned = False
-                    stopped = session.stop_requested or rc == 0
-                    session.state = "stopped" if stopped else "failed"
+                    self._finish_session(session, stopped=session.stop_requested or rc == 0)
                     if rc is not None and rc != 0:
                         # 主动终止也可返回非零；资源已释放时只保留退出码诊断。
                         level = "DEBUG" if session.stop_requested else "WARNING"
@@ -840,21 +857,7 @@ class RemotePanelScrcpy:
         if getattr(self._frame, "_closing", False):
             return
         if hasattr(self._frame, "_device_sessions"):
-            frame = self._frame
-            if not stopped:
-                frame._stop_all_pending = False
-            for session in frame._device_sessions.values():
-                if session.state == "stopping":
-                    if stopped or not frame._scrcpy_service.is_active(session.key):
-                        session.process = None
-                        session.resource_owned = False
-                        session.state = "stopped"
-                    else:
-                        session.state = "connecting"
-                        session.error_type = "StopFailed"
-            self._refresh_sessions()
-            if not stopped:
-                frame._update_status("Stop Failed", None)
+            # 旧单进程入口的结果未携带会话身份，不能修改逐台会话。
             return
         if stopped:
             self._frame._process = None
@@ -1057,8 +1060,10 @@ class RemotePanelScrcpy:
         if requested_keys is None:
             requested_keys = set()
             self._frame._scrcpy_stop_requested_keys = requested_keys
+        with self._frame._shutdown_lifecycle_lock():
+            stopping_keys = self._stopping_keys.copy()
         for key in resolved_keys:
-            if key in requested_keys:
+            if key in requested_keys or key in stopping_keys:
                 continue
             try:
                 requested = resolved_service.request_stop(key)

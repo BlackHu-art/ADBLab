@@ -163,6 +163,7 @@ def test_gui_self_check_runs_real_qt_and_honors_platform(tmp_path, platform_plug
 @pytest.fixture
 def isolated_packaging_tools(monkeypatch):
     """界面能力用例不依赖本机工具准备状态；工具完整性由专项测试覆盖。"""
+    monkeypatch.setattr("gui.workers.ios_mirror.check_preview_worker", lambda: True)
     monkeypatch.setattr("utils.tool_check.check_bundled_tools", lambda: [])
     monkeypatch.setattr("utils.scrcpy_bridge.resolve_scrcpy_bridge", lambda: "synthetic-bridge")
     monkeypatch.setattr(
@@ -263,6 +264,24 @@ def test_packaging_does_not_resolve_windows_installer_helper_on_other_platforms(
     output = capsys.readouterr().out
     assert "OK runtime:scrcpy-adb-bridge" in output
     assert "installer-update-handoff" not in output
+    assert ("OK runtime:ios-frame-delegate" in output) == (platform == "darwin")
+
+
+def test_packaging_rejects_unusable_mac_frame_delegate(
+    qt_application, isolated_app_settings, isolated_packaging_tools,
+    tmp_path, monkeypatch, capsys,
+):
+    """协议注册失败必须阻止通过自检，即使所有 Python 模块都可导入。"""
+    def broken_delegate():
+        raise TypeError("synthetic protocol registration failure")
+
+    monkeypatch.setattr(main, "sys", SimpleNamespace(platform="darwin", modules=sys.modules))
+    monkeypatch.setattr(main, "user_data_root", lambda: tmp_path)
+    monkeypatch.setenv("MOBILEPERF_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setattr("gui.workers.ios_mirror.check_preview_worker", broken_delegate)
+    assert main._self_check_packaging() == 1
+    output = capsys.readouterr().out
+    assert "runtime:ios-frame-delegate" in output and "TypeError" in output
 
 
 @pytest.mark.parametrize("available", [False, True])

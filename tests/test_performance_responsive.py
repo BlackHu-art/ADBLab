@@ -698,16 +698,33 @@ def test_single_layout_preserves_focus_identity_and_signal_count(qt_application)
         dialog.close()
 
 
+@pytest.fixture(params=[
+    Qt.TabFocusBehavior.TabFocusAllControls, Qt.TabFocusBehavior.TabFocusTextControls,
+])
+def performance_tab_behavior(qt_application, request):
+    """同一组交互在两种原生 Tab 偏好下都要成立，不改变用户系统设置。"""
+    hints = qt_application.styleHints()
+    previous = hints.tabFocusBehavior()
+    hints.setTabFocusBehavior(request.param)
+    try:
+        yield
+    finally:
+        hints.setTabFocusBehavior(previous)
+
+
+@pytest.mark.usefixtures("performance_tab_behavior")
 def test_original_dropdown_remains_keyboard_reachable_without_extra_button(qt_application):
     """数字预设使用 EditableComboBox 自带下拉按钮，且不出现额外 presetMenuButton。"""
 
     dialog, _runner = _build_performance_page()
     try:
         dialog.show()
+        dialog.activateWindow()
         field = dialog.frequency_input
-        qt_application.processEvents()
+        wait_until(qt_application, dialog.isActiveWindow)
 
         field.focus_editor()
+        assert field.hasFocus()
         QTest.keyClick(field, Qt.Key.Key_Tab)
         assert field.dropButton.hasFocus()
         activated = QSignalSpy(field.dropButton.clicked)
@@ -1382,6 +1399,7 @@ def test_performance_large_font_running_summary_and_actions_remain_readable(
 
 
 @pytest.mark.parametrize("width", (420, 1200))
+@pytest.mark.usefixtures("performance_tab_behavior")
 def test_performance_result_buttons_sync_click_keyboard_and_programmatic_selection(
     qt_application, width,
 ):
@@ -1391,6 +1409,8 @@ def test_performance_result_buttons_sync_click_keyboard_and_programmatic_selecti
     try:
         dialog.resize(width, 900)
         dialog.show()
+        dialog.activateWindow()
+        wait_until(qt_application, dialog.isActiveWindow)
         toggle = dialog._chart_toggle
         log_button, chart_button = (toggle.items[key] for key in ("log", "chart"))
         for button in (log_button, chart_button):

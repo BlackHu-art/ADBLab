@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import glob
 import json
 import os
 import re
@@ -592,26 +591,16 @@ class MobilePerfRunner:
         return self._resolved_run_config(cfg).save_path
 
     def latest_result_dir(self, config: MobilePerfRunConfig | None = None) -> str:
-        cfg = config or self._last_config
-        root = self._package_result_root(cfg)
-        if not root.exists():
-            return ""
-        dirs = [path for path in root.iterdir() if path.is_dir()]
-        baseline_dirs, baseline_reports = self._result_baseline_for(root)
-        dirs = [
-            path
-            for path in dirs
-            if self._path_signature(path) != baseline_dirs.get(self._path_key(path))
-            or self._contains_current_report(path, baseline_reports)
-        ]
-        if not dirs:
-            return ""
-        return str(max(dirs, key=lambda path: path.stat().st_mtime))
+        """与异步归档共用运行标识，未启动时仍支持旧目录的独立查找。"""
+        return self._result_query(config).discover().result_dir
 
     def freeze_result_query(self) -> PerformanceResultQuery:
         """只复制运行归属，不执行 I/O；结果发现由页面监督的后台任务完成。"""
+        return self._result_query()
+
+    def _result_query(self, config: MobilePerfRunConfig | None = None) -> PerformanceResultQuery:
         with self._state_lock:
-            root = self._package_result_root(self._last_config)
+            root = self._package_result_root(config or self._last_config)
             directories, reports = self._result_baseline_for(root)
             return PerformanceResultQuery(
                 str(root), tuple(directories.items()), tuple(reports.items()),
@@ -622,21 +611,7 @@ class MobilePerfRunner:
         self, config: MobilePerfRunConfig | None = None, *, result_dir: str | None = None,
     ) -> str:
         """按本次目录快照找有效新报告；未提供目录时保持独立发现，空字符串表示无结果。"""
-        if result_dir is None:
-            result_dir = self.latest_result_dir(config)
-        if not result_dir:
-            return ""
-        reports = glob.glob(os.path.join(result_dir, "summary_*.xlsx"))
-        root = self._package_result_root(config or self._last_config)
-        _, baseline_reports = self._result_baseline_for(root)
-        reports = [
-            report
-            for report in reports
-            if self._is_current_valid_report(Path(report), baseline_reports)
-        ]
-        if not reports:
-            return ""
-        return max(reports, key=os.path.getmtime)
+        return self._result_query(config).discover(result_dir=result_dir).report_file
 
     def _read_logs(self, context: _MobilePerfRunContext):
         """排空所属运行的 stdout，并按批次转发业务输出。"""
@@ -973,24 +948,6 @@ class MobilePerfRunner:
         if self._path_key(root) != self._baseline_package_root:
             return {}, {}
         return self._baseline_result_dirs, self._baseline_reports
-
-    def _contains_current_report(
-        self,
-        result_dir: Path,
-        baseline_reports: dict[str, tuple[int, int]],
-    ) -> bool:
-        return any(
-            self._is_current_valid_report(report, baseline_reports)
-            for report in result_dir.glob("summary_*.xlsx")
-        )
-
-    def _is_current_valid_report(
-        self,
-        report: Path,
-        baseline_reports: dict[str, tuple[int, int]],
-    ) -> bool:
-        signature = self._path_signature(report)
-        return signature[1] > 0 and signature != baseline_reports.get(self._path_key(report))
 
     def _package_result_root(self, config: MobilePerfRunConfig | None) -> Path:
         root = Path(self.expected_result_root(config))

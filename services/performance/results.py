@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from services.performance_metadata import MetadataRead, metadata_filename, read_metadata
+
+_RUN_FOLDER = re.compile(r"[0-9]{4}(?:_[0-9]{2}){5}_([a-f0-9]{32})")
 
 
 def path_key(path: Path) -> str:
@@ -37,32 +40,55 @@ class PerformanceResultQuery:
     finished_at_ns: int = field(default_factory=time.time_ns)
     run_id: str = ""
 
-    def discover(self) -> PerformanceArtifacts:
-        """在后台单次遍历目录及报告，保留可确认的部分结果和错误事实。"""
+    def _folder_metadata(self, folder: Path) -> MetadataRead | None:
+        """独立目录可在元数据写入失败时证明归属，旧目录须核对元数据中的运行编号。"""
+        if not self.run_id:
+            return MetadataRead(status="legacy")
+        if folder.is_symlink() or path_key(folder.parent) != path_key(Path(self.root)):
+            return None
+        identity = _RUN_FOLDER.fullmatch(folder.name)
+        if identity and identity[1] != self.run_id:
+            return None
+        metadata = read_metadata(
+            folder / metadata_filename(self.run_id), expected_run_id=self.run_id,
+            finished_at_ns=self.finished_at_ns,
+        )
+        if identity:
+            return metadata
+        if not metadata.path:
+            return None
+        # 旧版同秒目录可能混入多轮采样，无法把共用的 CSV 与报告归给其中一轮。
+        for item in folder.glob("performance_metadata_*.json"):
+            if (item.name != Path(metadata.path).name
+                    and item.stat().st_mtime_ns <= self.finished_at_ns):
+                return None
+        return metadata
+
+    def discover(self, *, result_dir: str | None = None) -> PerformanceArtifacts:
+        """后台按一次快照查找报告；指定目录时只读该目录，仍须验证运行归属。"""
         directories = dict(self.baseline_dirs)
         reports = dict(self.baseline_reports)
         found: list[tuple[int, str, str, MetadataRead]] = []
         error = False
         try:
             root = Path(self.root)
-            if not root.exists():
+            if result_dir == "" or (result_dir is None and not root.exists()):
                 return PerformanceArtifacts(
                     metadata_status="missing" if self.run_id else "legacy",
                 )
-            for folder in root.iterdir():
+            for folder in (root.iterdir() if result_dir is None else (Path(result_dir),)):
                 if not folder.is_dir():
                     continue
                 try:
+                    metadata = self._folder_metadata(folder)
+                    if metadata is None:
+                        continue
                     folder_stat = folder.stat()
                     signature = folder_stat.st_mtime_ns, folder_stat.st_size
-                    metadata = (
-                        read_metadata(
-                            folder / metadata_filename(self.run_id), expected_run_id=self.run_id,
-                            finished_at_ns=self.finished_at_ns,
-                        ) if self.run_id else MetadataRead(status="legacy")
-                    )
                     current_reports = []
                     for report in folder.glob("summary_*.xlsx"):
+                        if self.run_id and report.is_symlink():
+                            continue
                         stat = report.stat()
                         if (report.is_file() and stat.st_size > 0
                                 and stat.st_mtime_ns <= self.finished_at_ns
@@ -84,9 +110,7 @@ class PerformanceResultQuery:
             return PerformanceArtifacts(
                 error=error, metadata_status="missing" if self.run_id else "legacy",
             )
-        # 随机运行标识比目录时间更精确；后续运行即使复用目录也不能抢占旧快照。
-        owned = [item for item in found if item[3].path]
-        _, folder, report, metadata = max(owned or found, key=lambda item: item[:3])
+        _, folder, report, metadata = max(found, key=lambda item: item[:3])
         return PerformanceArtifacts(
             folder, report, error, metadata.path, metadata.app_version, metadata.status,
         )

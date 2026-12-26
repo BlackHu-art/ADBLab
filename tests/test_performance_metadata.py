@@ -272,7 +272,7 @@ def test_result_query_imports_only_its_metadata_even_after_next_run_changes_fold
 def test_new_run_missing_metadata_keeps_report_and_marks_metadata_unknown(tmp_path):
     from services.mobileperf_runner import PerformanceResultQuery
 
-    directory = tmp_path / "run"
+    directory = tmp_path / f"2026_12_20_01_02_03_{RUN_ID}"
     directory.mkdir()
     report = directory / "summary_demo.xlsx"
     report.write_bytes(b"report")
@@ -282,6 +282,31 @@ def test_new_run_missing_metadata_keeps_report_and_marks_metadata_unknown(tmp_pa
     assert result.report_file == str(report)
     assert result.metadata_status == "missing"
     assert result.app_version == "" and not result.error
+
+
+@pytest.mark.parametrize("later", [False, True])
+def test_numbered_query_never_borrows_another_run_or_unmarked_directory(tmp_path, later):
+    from services.mobileperf_runner import PerformanceResultQuery
+
+    other = tmp_path / "other-run"
+    other.mkdir()
+    _write(other, _capture(run_id="b" * 32))
+    report = other / "summary_device_b.xlsx"
+    report.write_bytes(b"official B report")
+    (other / "cpuinfo.csv").write_bytes(b"B samples")
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    (legacy / "summary_no_owner.xlsx").write_bytes(b"old report")
+    identifiers = ["b" * 32, RUN_ID] if later else [RUN_ID, "b" * 32]
+    results = {
+        run_id: PerformanceResultQuery(str(tmp_path), (), (), run_id=run_id).discover()
+        for run_id in identifiers
+    }
+    unowned = results[RUN_ID]
+    assert not unowned.result_dir and not unowned.report_file and not unowned.metadata_file
+    assert unowned.metadata_status == "missing" and not unowned.app_version
+    assert results["b" * 32].report_file == str(report)
+    assert results["b" * 32].result_dir == str(other)
 
 
 def test_legacy_result_query_keeps_compatibility_without_metadata(tmp_path):
@@ -295,6 +320,7 @@ def test_legacy_result_query_keeps_compatibility_without_metadata(tmp_path):
 
     assert result.metadata_status == "legacy"
     assert result.metadata_file == "" and not result.error
+    assert result.report_file == str(directory / "summary_old.xlsx")
 
 
 def test_new_run_without_result_root_marks_metadata_unknown(tmp_path):

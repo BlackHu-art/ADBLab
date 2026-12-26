@@ -33,6 +33,8 @@ def host(monkeypatch, tmp_path):
         page = PerformancePage(key.device_id, "com.example.demo")
         runner = Mock()
         runner.is_running.return_value = False
+        runner.has_active_resources.side_effect = lambda: runner.is_running()
+        runner.is_current_run_complete.side_effect = lambda: not runner.is_running()
         runner.latest_result_dir.return_value = ""
         runner.latest_report_file.return_value = ""
         runner.last_config = None

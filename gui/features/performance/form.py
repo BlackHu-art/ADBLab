@@ -256,6 +256,8 @@ class _PerformanceViewToggle(QWidget):
 
     def addItem(self, route_key: str, text: str) -> None:
         button = TogglePushButton(text, self)
+        # 使用相同的焦点策略，互斥组仍由 Qt 仅将当前选项保留在 Tab 链中。
+        button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         button.setProperty("routeKey", route_key)
         button.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self.items[route_key] = button
@@ -848,6 +850,8 @@ class PerformanceLauncherForm:
             tr("Ignore security exceptions"), tr("Kill Monkey after error"),
         )
         for checkbox, accessible_name in zip(flags, accessible_names):
+            # 原生样式可能将勾选框的点击区域伸入相邻网格，按完整控件矩形分配列宽。
+            checkbox.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
             checkbox.setChecked(True)
             checkbox.setAccessibleName(accessible_name)
             checkbox.setToolTip(checkbox.text())

@@ -56,10 +56,10 @@ class RuntimeData(metaclass=_RuntimeDataMeta):
     # 无活动运行时的类级回退值。
     old_pid: int | None = None
     packages = None
-    package_save_path = None
-    start_time = None
+    package_save_path: str | None = None
+    start_time: str | None = None
     exit_event = threading.Event()
-    top_dir = None
+    top_dir: str | None = None
     config_dic = {}
     adb_execution: MobilePerfAdbExecutor | None = None
 

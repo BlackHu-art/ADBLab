@@ -17,6 +17,8 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QStackedWidget,
+    QStyle,
+    QStyleOptionFrame,
     QWidget,
 )
 from qfluentwidgets import (
@@ -525,7 +527,7 @@ class PerformancePage(QWidget):
     def _with_device_suffix(self, path: str) -> str:
         path = self._normalize_local_path(path)
         if not path:
-            return ""
+            return self._default_save_path()
         tag = self._device_tag()
         if os.path.basename(os.path.normpath(path)) == tag:
             return path
@@ -798,8 +800,15 @@ class PerformancePage(QWidget):
         if not hasattr(self, "monkey_throttle_combo"):
             return
         for field in self._all_numeric_inputs():
-            padding = 44 if isinstance(field, StrictIntComboBox) else 28
-            width = field.fontMetrics().horizontalAdvance(str(field.maximum())) + padding
+            # 输入框边距由当前主题决定，下拉箭头另占文本边距；给光标两侧各留两像素。
+            option = QStyleOptionFrame()
+            field.initStyleOption(option)
+            contents = field.style().subElementRect(
+                QStyle.SubElement.SE_LineEditContents, option, field,
+            )
+            margins = field.textMargins()
+            padding = field.width() - contents.width() + margins.left() + margins.right()
+            width = field.fontMetrics().horizontalAdvance(str(field.maximum())) + padding + 4
             field.setMinimumWidth(max(96, width))
         for field in (
             self.package_edit, self.save_path_edit, self.exception_edit, self.phone_log_edit,

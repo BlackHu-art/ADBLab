@@ -147,7 +147,8 @@ def test_worker_baseline_and_discovery_share_independent_snapshot(output_runner,
         assert parser["Common"]["save_path"] == str(root)
         assert processes.start.call_args.kwargs["cwd"] == str(runner._project_root)
         assert runner.latest_result_dir(config) == ""
-        current = root / "com.example.app" / "current"
+        run_id = processes.start.call_args.kwargs["env"]["MOBILEPERF_RUN_ID"]
+        current = root / "com.example.app" / f"2026_12_20_01_02_03_{run_id}"
         current.mkdir()
         report = current / "summary_current.xlsx"
         report.write_bytes(b"new report")
@@ -166,6 +167,19 @@ def test_worker_baseline_and_discovery_share_independent_snapshot(output_runner,
     assert finished.wait(1)
     assert not config_directory.exists()
     assert not runner.is_running()
+
+
+def test_numbered_runner_rejects_foreign_report_in_both_lookup_paths(output_runner):
+    runner, _processes, home = output_runner
+    config = MobilePerfRunConfig(package="com.example.app")
+    runner.start(config)
+    foreign = home / "ADBLab" / "mobileperf" / "com.example.app" / "another-run"
+    foreign.mkdir(parents=True)
+    (foreign / "summary_demo.xlsx").write_bytes(b"other device")
+    assert not runner.latest_result_dir()
+    assert not runner.latest_report_file()
+    assert not runner.latest_report_file(result_dir=str(foreign))
+    assert not runner.freeze_result_query().discover().result_dir
 
 
 @pytest.mark.parametrize("target", ["install", "install/reports", "install/_internal/reports"])

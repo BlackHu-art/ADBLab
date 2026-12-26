@@ -15,12 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
     QWidgetItem,
 )
-from qfluentwidgets import (
-    BodyLabel,
-    FluentIcon,
-    TransparentPushButton,
-    themeColor,
-)
+from qfluentwidgets import BodyLabel, TransparentPushButton
 from shiboken6 import delete
 
 from core.settings_manager import SCRCPY_SETTING_DEFAULTS, AppSettings
@@ -201,6 +196,7 @@ class RemotePanelForm(QObject):
         expanded = not frame._mirror_diagnostic_reveal.expanded
         frame._mirror_diagnostic_reveal.set_expanded(expanded)
         frame.btn_mirror_diagnostics.setText(tr("收起原因") if expanded else tr("查看原因"))
+        frame.btn_mirror_diagnostics.setAccessibleName(frame.btn_mirror_diagnostics.text())
         frame.apply_responsive_width(0)
 
     @Slot()
@@ -243,7 +239,7 @@ class RemotePanelForm(QObject):
             get_fluent_icon("info.svg"), tr("查看原因"),
         )
         frame.btn_mirror_diagnostics.setProperty("iconName", "info.svg")
-        frame.btn_mirror_diagnostics.setToolTip(tr("查看原因"))
+        set_function_tooltip(frame.btn_mirror_diagnostics, tr("展开或收起各设备的镜像失败原因"))
         frame.btn_mirror_diagnostics.setAccessibleName(tr("查看原因"))
         frame.btn_mirror_diagnostics.clicked.connect(self._toggle_mirror_diagnostics)
         frame.btn_mirror_diagnostics.setSizePolicy(
@@ -429,18 +425,22 @@ class RemotePanelForm(QObject):
     def _build_options(self, layout: QVBoxLayout) -> None:
         frame = self._frame
         self._option_buttons = []
-        for name, title, icon, tooltip in (
-            ("chk_aot", "窗口置顶", "push-pin.svg", "让镜像窗口保持在其他窗口上方"),
-            ("chk_fullscreen", "全屏", "arrows-out.svg", "以全屏模式启动"),
-            ("chk_showtouches", "显示触点", "hand-tap.svg",
+        for name, title, icon_name, tooltip in (
+            ("chk_aot", "窗口置顶", "remote-always-on-top.svg", "让镜像窗口保持在其他窗口上方"),
+            ("chk_fullscreen", "全屏", "remote-fullscreen.svg", "以全屏模式启动"),
+            ("chk_showtouches", "显示触点", "remote-show-touches.svg",
              "显示手指在设备屏幕上的触点，不显示电脑鼠标点击"),
-            ("chk_stayawake", "保持唤醒", "sun.svg", "镜像期间保持设备屏幕唤醒"),
-            ("chk_turnscreenoff", "关闭屏幕", "device-mobile-slash.svg", "连接后关闭设备屏幕"),
-            ("chk_noaudio", "禁用音频", "speaker-slash.svg", "不转发设备音频"),
-            ("chk_record", "保存录屏", "video-camera.svg", "将镜像画面录制到文件"),
-            ("chk_noplayback", "仅录制", "record.svg", "只录制文件，不显示镜像窗口"),
+            ("chk_stayawake", "保持唤醒", "remote-stay-awake.svg", "镜像期间保持设备屏幕唤醒"),
+            ("chk_turnscreenoff", "关闭屏幕", "remote-screen-off.svg", "连接后关闭设备屏幕"),
+            ("chk_noaudio", "禁用音频", "remote-no-audio.svg", "不转发设备音频"),
+            ("chk_record", "保存录屏", "remote-record.svg", "将镜像画面录制到文件"),
+            ("chk_noplayback", "仅录制", "remote-record-only.svg", "只录制文件，不显示镜像窗口"),
         ):
-            button = RemoteOptionButton(tr(title), ResourceIcon(icon))
+            icon = get_fluent_icon(icon_name)
+            if not isinstance(icon, ResourceIcon):
+                raise TypeError(f"Remote option requires a tintable resource icon: {icon_name}")
+            button = RemoteOptionButton(tr(title), icon)
+            button.setProperty("iconName", icon_name)
             set_function_tooltip(button, tooltip)
             setattr(frame, name, button)
             self._option_buttons.append(button)
@@ -487,11 +487,12 @@ class RemotePanelForm(QObject):
         toggle = self._frame.settings_toggle
         if toggle.isChecked():
             label = tr("收起设置")
-            color = themeColor()
-            toggle.setIcon(FluentIcon.UP.colored(color, color))
+            icon_name = "remote-collapse-settings.svg"
         else:
             label = tr("Android 投屏设置")
-            toggle.setIcon(ResourceIcon("sliders-horizontal.svg"))
+            icon_name = "remote-settings.svg"
+        toggle.setProperty("iconName", icon_name)
+        toggle.setIcon(get_fluent_icon(icon_name))
         toggle.setText(label)
         toggle.setAccessibleName(label)
 

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QRectF
 from PySide6.QtGui import QColor, QIcon
-from qfluentwidgets import FluentIcon, FluentIconBase, Theme
+from qfluentwidgets import FluentIcon, FluentIconBase, Theme, themeColor
 from qfluentwidgets.common.icon import getIconColor
 
 from gui.styles.cached_icon import CachedSvgIconEngine
@@ -166,6 +166,15 @@ _FLUENT_ICONS = {
         (ResourceIcon("arrow-line-up.svg"), ("remote-notification-collapse.svg",)),
         (ResourceIcon("rectangle.svg"), ("remote-landscape.svg",)),
         (ResourceIcon("cards.svg"), ("remote-recents.svg",)),
+        (ResourceIcon("sliders-horizontal.svg"), ("remote-settings.svg",)),
+        (ResourceIcon("push-pin.svg"), ("remote-always-on-top.svg",)),
+        (ResourceIcon("arrows-out.svg"), ("remote-fullscreen.svg",)),
+        (ResourceIcon("hand-tap.svg"), ("remote-show-touches.svg",)),
+        (ResourceIcon("sun.svg"), ("remote-stay-awake.svg",)),
+        (ResourceIcon("device-mobile-slash.svg"), ("remote-screen-off.svg",)),
+        (ResourceIcon("speaker-slash.svg"), ("remote-no-audio.svg",)),
+        (ResourceIcon("video-camera.svg"), ("remote-record.svg",)),
+        (ResourceIcon("record.svg"), ("remote-record-only.svg",)),
     )
     for name in names
 }
@@ -174,6 +183,10 @@ _FLUENT_ICONS = {
 def get_fluent_icon(name: str) -> FluentIconBase:
     """解析操作语义；遗漏映射立即报错，避免界面悄然显示空图标。"""
 
+    if name == "remote-collapse-settings.svg":
+        # 隐藏页可能在开合之后才刷新图标，此时仍须使用最新强调色。
+        color = themeColor()
+        return FluentIcon.UP.colored(color, color)
     return _FLUENT_ICONS[name]
 
 

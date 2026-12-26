@@ -2,7 +2,7 @@
 
 import pytest
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt
-from PySide6.QtGui import QColor, QGuiApplication, QImage, QRegion
+from PySide6.QtGui import QColor, QImage, QRegion
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QWidget
 from qfluentwidgets import TransparentPushButton, TransparentToolButton, themeColor
@@ -59,9 +59,8 @@ def _assert_no_rectangular_border(button):
 
 
 def _move_pointer(window, point):
-    # QWidget 在原生后端移动桌面指针；离屏窗口通过 QWindow 路由到命中的子控件。
-    target = window.windowHandle() if QGuiApplication.platformName() == "offscreen" else window
-    QTest.mouseMove(target, point)
+    # 从同一个窗口投递，让 Qt 判定真实命中与离开，避免原生桌面指针停在前一轮的按钮上。
+    QTest.mouseMove(window.windowHandle(), point)
 
 
 @pytest.mark.parametrize("theme", ("Light", "Dark"))
@@ -132,11 +131,14 @@ def _assert_option_colors(button, accent, *, highlighted):
 def test_option_icon_and_text_follow_accent_on_a_transparent_surface(
     remote_layout, qt_application, theme,
 ):
-    _panel, remote, scroll, _content, _settings = remote_layout
+    panel, remote, scroll, _content, _settings = remote_layout
     original = BaseStyles.accent_color()
     try:
         BaseStyles.switch_theme(theme)
         BaseStyles.set_accent_color("#0078d4")
+        options = tuple(getattr(remote, name) for name in _OPTION_NAMES)
+        assert all(button.property("iconName") for button in options)
+        panel._refresh_theme_icons(options, panel._theme_icon_generation)
         _move_pointer(scroll.window(), QPoint(1, 1))
         remote.settings_toggle.setFocus(Qt.FocusReason.TabFocusReason)
         for name in _OPTION_NAMES:
@@ -331,7 +333,7 @@ def test_session_surface_follows_mica_backdrop_changes(qt_application, theme):
 def test_settings_collapse_icon_matches_connection_after_theme_and_keyboard_changes(
     remote_layout, qt_application,
 ):
-    _panel, remote, _scroll, _content, _settings = remote_layout
+    panel, remote, _scroll, _content, _settings = remote_layout
     hub = mount_mirror_hub(remote)
     hub.set_connection_expanded(True)
     toggle = remote.settings_toggle
@@ -347,6 +349,9 @@ def test_settings_collapse_icon_matches_connection_after_theme_and_keyboard_chan
             BaseStyles.set_accent_color(accent)
             qt_application.processEvents()
             arrow = icon(hub.connect_button)
+            # 隐藏页的延迟刷新可能晚于开合操作，始终以按钮当前状态为准。
+            assert toggle.property("iconName") == "remote-collapse-settings.svg"
+            panel._refresh_theme_icons((toggle,), panel._theme_icon_generation)
             assert icon(toggle) == arrow
             # Fluent 在按钮绘制时才给箭头着色；QIcon 快照只保留原始形状。
             rendered = _option_image(toggle)
@@ -361,6 +366,8 @@ def test_settings_collapse_icon_matches_connection_after_theme_and_keyboard_chan
         toggle.setFocus(Qt.FocusReason.TabFocusReason)
         QTest.keyClick(toggle, Qt.Key.Key_Space)
         assert not toggle.isChecked() and toggle.text() == "Android 投屏设置"
+        assert toggle.property("iconName") == "remote-settings.svg"
+        panel._refresh_theme_icons((toggle,), panel._theme_icon_generation)
         assert icon(toggle) != arrow
         animation = remote.settings_reveal.animation
         animation.setCurrentTime(animation.duration() // 2)

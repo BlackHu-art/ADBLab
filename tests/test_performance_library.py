@@ -161,6 +161,46 @@ def test_metadata_unavailable_does_not_turn_successful_collection_into_failure(p
     assert "元数据" in record.message and "未知" in record.message
 
 
+@pytest.mark.parametrize("failed_first", [True, False])
+def test_parallel_result_readers_keep_failed_device_free_of_foreign_charts_and_artifacts(
+    page, qt_application, tmp_path, failed_first,
+):
+    from gui.features.performance.result_tasks import PerformanceResultWorker
+    from services.mobileperf_runner import MobilePerfRunConfig, PerformanceResultQuery
+
+    controller = page._library_controller
+    root = tmp_path / "com.example.demo"
+    successful_run = root / f"2026_12_20_01_02_03_{'b' * 32}"
+    successful_run.mkdir(parents=True)
+    report = successful_run / "summary_demo.xlsx"
+    report.write_bytes(b"report from B")
+    (successful_run / "cpuinfo.csv").write_text(
+        "datetime,device_cpu_rate%\n2026-12-20 01-02-03,8\n", encoding="utf-8",
+    )
+    readers = {}
+    for index, key in enumerate(("a", "b")):
+        controller.begin(MobilePerfRunConfig(device_id=key, package=root.name))
+        query = PerformanceResultQuery(str(root), (), (), run_id=key * 32)
+        readers[key] = PerformanceResultWorker(
+            query, index, controller._active, int(key == "a"), True, False, page,
+        )
+        readers[key].start()
+    for worker in readers.values():
+        assert worker.wait(3000)
+    for key in (("a", "b") if failed_first else ("b", "a")):
+        worker = readers[key]
+        controller.finish(
+            active=worker.active, artifact_snapshot=worker.artifacts, exit_code=worker.exit_code,
+        )
+    records = {record.run_id: record for record in controller._library.records}
+    failed, succeeded = (records[reader.active.run_id] for reader in readers.values())
+    assert failed.state == "failed" and not failed.artifacts
+    assert not readers["a"].metrics
+    assert succeeded.state == "succeeded"
+    assert str(report) in {artifact.path for artifact in succeeded.artifacts}
+    assert readers["b"].metrics["cpu"].values == [(0.0, 8.0)]
+
+
 def test_performance_parameters_round_trip_without_device_binding_or_start(page):
     page.monkey_check.setChecked(True)
     page.frequency_input.setValue(7)

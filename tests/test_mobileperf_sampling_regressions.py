@@ -1,6 +1,7 @@
 """覆盖 MobilePerf 首次清理和异常采样路径的节拍与归属。"""
 
 import queue
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -28,13 +29,13 @@ def runtime(tmp_path):
 def test_first_startup_cleans_only_owned_heap_after_result_directory_exists(monkeypatch, tmp_path):
     RuntimeData.begin_run()
     try:
-        result_dir = tmp_path / "com.example.app" / "test-start"
-        owned = HeapOwnership(str(result_dir), "test-device")
-        remote = owned.reserve("com.example.app")
-        owned.mark_pulled(remote)
-        rows = owned.entries()
-        rows[0]["created"] = 0
-        owned._write(rows)
+        old_dir = tmp_path / "com.example.app" / "test-start"
+        previous = HeapOwnership(str(old_dir), "test-device")
+        previous.mark_pulled(previous.reserve("com.example.app"))
+        old_rows = previous.entries()
+        old_rows[0]["created"] = 0
+        previous._write(old_rows)
+        expected = []
         RuntimeData.package_save_path = None
         RuntimeData.top_dir = str(tmp_path)
 
@@ -64,12 +65,30 @@ def test_first_startup_cleans_only_owned_heap_after_result_directory_exists(monk
         startup.logcat_monitor = None
         startup._adb_execution = None
         startup.device = SimpleNamespace(adb=adb)
+        clear_heapdump = startup.clear_heapdump
+
+        def seed_owned_manifest():
+            # 每次采集独占目录。只为本次清理注入已拉取条目，保留相邻历史目录。
+            directory = Path(RuntimeData.package_save_path)
+            assert directory.is_dir() and directory != old_dir
+            owned = HeapOwnership(str(directory), "test-device")
+            remote = owned.reserve("com.example.app")
+            owned.mark_pulled(remote)
+            rows = owned.entries()
+            rows[0]["created"] = 0
+            owned._write(rows)
+            expected.append((owned, remote))
+            clear_heapdump()
+
+        startup.clear_heapdump = seed_owned_manifest
         startup.save_device_info = lambda: RuntimeData.exit_event.set()
         startup.stop = Mock()
         startup._run_collection(time_out=10)
 
+        (owned, remote), = expected
         adb._owned_heap_command.assert_called_once_with(["shell", f"rm -f -- '{remote}'"], 10)
         assert owned.entries() == []
+        assert previous.entries() == old_rows
     finally:
         RuntimeData.end_run()
 

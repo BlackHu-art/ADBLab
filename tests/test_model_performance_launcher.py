@@ -159,6 +159,8 @@ def test_performance_page_build_config_uses_title_device_and_device_save_dir(tmp
     assert not hasattr(dialog, "mailbox_edit")
     assert "mailbox" not in [label.text() for label in dialog.findChildren(QLabel)]
     assert Path(cfg.save_path).name == "127.0.0.1_5555"
+    dialog.save_path_edit.clear()
+    assert dialog.build_config().save_path == dialog._default_save_path()
     assert dialog.serialnum_label.text() == "127.0.0.1:5555"
     assert dialog.serialnum_label.objectName() == "onlineDeviceLabel"
     assert dialog.serialnum_label.lightColor.name() == BaseStyles.color_for(

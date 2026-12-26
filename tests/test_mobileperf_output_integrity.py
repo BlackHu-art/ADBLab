@@ -104,6 +104,38 @@ def _worker_environment(monkeypatch, tmp_path, package="com.example.app"):
     return config, config_path, events, checked_packages
 
 
+@pytest.mark.parametrize("device_available", [True, False])
+def test_worker_preflight_failure_returns_error_without_collecting_or_reporting(
+    monkeypatch, tmp_path, device_available,
+):
+    _config, config_path, events, _packages = _worker_environment(monkeypatch, tmp_path)
+    adb = SimpleNamespace(is_connected=lambda _device: device_available,
+                          is_app_installed=lambda _package: False)
+    monkeypatch.setattr(startup, "AndroidDevice", lambda serial: SimpleNamespace(adb=adb))
+    monkeypatch.setattr(startup.StartUp, "_wait_for_stop", lambda *_args: False)
+    assert main._run_mobileperf_worker(["--config", config_path]) != 0
+    assert events == ["executor-closed"]
+    assert not (tmp_path / "com.example.app").exists()
+    assert RuntimeData._instance is None
+
+
+def test_workers_in_the_same_second_write_isolated_results(monkeypatch, tmp_path):
+    _config, path, events, _packages = _worker_environment(monkeypatch, tmp_path)
+    timestamp = "2026_12_20_01_02_03"
+    monkeypatch.setattr(startup.TimeUtils, "getCurrentTimeUnderline", lambda: timestamp)
+    for run_id in ("a" * 32, "b" * 32):
+        monkeypatch.setenv("MOBILEPERF_RUN_ID", run_id)
+        assert main._run_mobileperf_worker(["--config", path]) == 0
+    assert events.count("executor-closed") == 2
+    package_root = tmp_path / "com.example.app"
+    assert {folder.name for folder in package_root.iterdir()} == {
+        f"{timestamp}_{'a' * 32}", f"{timestamp}_{'b' * 32}",
+    }
+    for folder in package_root.iterdir():
+        assert (folder / "cpuinfo.csv").is_file()
+        assert len(list(folder.glob("summary_*.xlsx"))) == 1
+
+
 def test_worker_report_failure_reaches_exit_boundary_after_all_cleanup(monkeypatch, tmp_path):
     _config, config_path, events, _packages = _worker_environment(monkeypatch, tmp_path)
     _fail_second_zip_member(monkeypatch)

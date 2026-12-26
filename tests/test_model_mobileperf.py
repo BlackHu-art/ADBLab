@@ -644,7 +644,7 @@ def test_mobileperf_monkey_builds_command_from_configurable_options():
     assert monkey._event_percentage_total() == 100
 
 
-def test_mobileperf_startup_passes_collection_timeout_to_monkey(monkeypatch):
+def test_mobileperf_startup_passes_collection_timeout_to_monkey(monkeypatch, tmp_path):
     from mobileperf.android import startup as startup_module
     from mobileperf.android.startup import StartUp
 
@@ -661,7 +661,7 @@ def test_mobileperf_startup_passes_collection_timeout_to_monkey(monkeypatch):
         "monkey": "true",
         "main_activity": "",
         "activity_list": "",
-        "save_path": "",
+        "save_path": str(tmp_path),
         "monkey_throttle": 1000,
         "monkey_seed": 42,
         "monkey_ignore_crashes": "false",
@@ -699,7 +699,7 @@ def test_mobileperf_startup_passes_collection_timeout_to_monkey(monkeypatch):
         from mobileperf.android.globaldata import RuntimeData
 
         RuntimeData.begin_run()
-        startup.run()
+        assert startup.run() != 0
 
     monkey_cls.assert_not_called()
 
@@ -713,7 +713,6 @@ def test_mobileperf_startup_passes_collection_timeout_to_monkey(monkeypatch):
         patch.object(startup_module, "ThreadNumMonitor"),
         patch.object(startup_module, "Monkey") as monkey_cls,
         patch.object(startup_module, "LogcatMonitor"),
-        patch.object(startup_module.FileUtils, "makedir"),
         patch.object(
             startup_module.TimeUtils, "getCurrentTimeUnderline", return_value="2026_06_13_10_00_00"
         ),

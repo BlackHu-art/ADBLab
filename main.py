@@ -104,6 +104,15 @@ def _dispatch_cli(argv: list[str]) -> int | None:
         prepare_worker_stdio(with_input=True)
         from gui.workers.ios_mirror_preview import run_worker
 
+        if argv[1:] == ["--self-check"]:
+            if sys.platform != "darwin":
+                return 2
+            from services.remote.ios_native.macos import check_frame_delegate
+
+            if not check_frame_delegate():
+                return 1
+            print("ios-frame-delegate: ready", flush=True)
+            return 0
         return run_worker()
     if argv[0] == "--mobileperf-worker":
         return _run_mobileperf_worker(argv[1:])
@@ -132,8 +141,7 @@ def _run_mobileperf_worker(argv: list[str]) -> int:
     from mobileperf.android.startup import StartUp
 
     startup = StartUp(config_path=args.config)
-    startup.run()
-    return 0
+    return startup.run()
 
 
 def _run_self_check(argv: list[str]) -> int:
@@ -187,6 +195,15 @@ def _self_check_packaging() -> int:
     importable("qfluentwidgets")
     importable("mobileperf.android.startup")
     importable("gui.generated.translations_rc")
+
+    if sys.platform == "darwin":
+        # 框架可导入不代表 PyObjC 能注册并实例化画面接收类。
+        try:
+            from gui.workers.ios_mirror import check_preview_worker
+
+            check("runtime:ios-frame-delegate", check_preview_worker())
+        except Exception as exc:
+            check("runtime:ios-frame-delegate", False, type(exc).__name__)
 
     # Fluent 会吞掉图像依赖的导入失败；主包可导入仍可能让覆盖菜单退回实色。
     try:

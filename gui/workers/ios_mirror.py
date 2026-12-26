@@ -14,7 +14,7 @@ from uuid import UUID
 
 from PySide6.QtCore import QObject, Signal
 
-from core.exec import ProcessRunner
+from core.exec import CommandRunner, ProcessRunner
 from core.settings_manager import AppSettings
 from gui.i18n import resolve_language, tr
 from services.devices.ios_identity import normalize_udid
@@ -49,6 +49,14 @@ def _worker_command() -> list[str]:
     if not getattr(sys, "frozen", False):
         command.append(str(Path(__file__).resolve().parents[2] / "main.py"))
     return [*command, "--ios-mirror-worker"]
+
+
+def check_preview_worker() -> bool:
+    """仅供 macOS 离线打包自检，按实际预览入口验证子进程的框架与回调注册。"""
+    result = CommandRunner.run(
+        [*_worker_command(), "--self-check"], timeout=15, input_bytes=b"", native_only=True,
+    )
+    return result.success and result.output.strip() == "ios-frame-delegate: ready"
 
 
 def _worker_launch():

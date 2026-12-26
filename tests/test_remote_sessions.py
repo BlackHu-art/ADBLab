@@ -485,6 +485,89 @@ def test_single_stop_and_retry_preserve_other_mirror(remote_session, qt_applicat
     assert service.processes["second"] is second_process
 
 
+@pytest.mark.parametrize("poll_first", [True, False])
+def test_stop_timeout_and_exit_cannot_reopen_terminal_session(
+    remote_session, qt_application, monkeypatch, poll_first,
+):
+    remote, service = remote_session
+    select_targets(remote, ["first"])
+    remote._start_scrcpy()
+    assert _wait(qt_application, lambda: len(service.started) == 1 and not remote._launch_worker)
+    session = remote._device_sessions["first"]
+    original = service.processes["first"]
+    completed = threading.Event()
+    monkeypatch.setattr(service, "stop", lambda *args, **kwargs: completed.set())
+    remote._stop_device_scrcpy("first")
+    assert completed.wait(1)
+    if not poll_first:
+        assert _wait(qt_application, lambda: not session.stop_inflight)
+        assert remote.device_operations()["first"].enabled
+        assert remote.task_snapshots()[0].stop_enabled
+    original.finish(1)
+    remote._poll_process()
+    assert _wait(qt_application, lambda: not remote.task_snapshots()[0].resource_owned)
+    assert session.state == "stopped" and not session.resource_owned
+    assert not session.stop_inflight and not session.error_type
+    assert remote.device_operations()["first"].enabled
+    assert not remote.task_snapshots()[0].busy
+    device_cards(remote)["first"].remote_button.click()
+    assert _wait(qt_application, lambda: len(service.started) == 2)
+    remote._on_device_stop_completed("first", session, False)
+    assert service.processes["first"] is not original
+    assert remote._device_sessions["first"].resource_owned
+
+
+@pytest.mark.parametrize("single_first", [True, False])
+@pytest.mark.parametrize("timeout", [True, False])
+def test_single_stop_and_stop_all_share_one_attempt_per_process(
+    remote_session, qt_application, monkeypatch, single_first, timeout,
+):
+    remote, service = remote_session
+    select_targets(remote, ["first", "second"])
+    remote._start_scrcpy()
+    assert _wait(qt_application, lambda: len(service.started) == 2 and not remote._launch_worker)
+    first = remote._device_sessions["first"]
+    second = remote._device_sessions["second"]
+    entered, release = threading.Event(), threading.Event()
+    attempts = []
+    original = service.stop
+
+    def stop(key, **kwargs):
+        attempts.append(key)
+        if key == first.key:
+            entered.set()
+            release.wait(3)
+            if timeout:
+                return
+        original(key, **kwargs)
+
+    monkeypatch.setattr(service, "stop", stop)
+    try:
+        if single_first:
+            remote._stop_device_scrcpy("first")
+        else:
+            remote._stop_scrcpy()
+        assert entered.wait(1)
+        if single_first:
+            remote._stop_scrcpy()
+        else:
+            remote._stop_device_scrcpy("first")
+        assert not remote.device_operations()["first"].enabled
+        assert not remote.task_snapshots()[0].stop_enabled
+    finally:
+        release.set()
+    assert _wait(qt_application, lambda: not second.resource_owned and not first.stop_inflight)
+    assert Counter(attempts) == Counter([first.key, second.key])
+    if timeout:
+        assert first.resource_owned
+        assert remote.task_snapshots()[0].stop_enabled
+        assert remote.device_operations()["first"].enabled
+        monkeypatch.setattr(service, "stop", original)
+        remote._stop_device_scrcpy("first")
+    assert _wait(qt_application, lambda: remote._session_state == remote._SESSION_IDLE)
+    assert all(row.enabled for row in remote.device_operations().values())
+
+
 def test_mirror_ready_requires_explicit_video_output_and_exit_exposes_retry(
     remote_session, qt_application,
 ):
@@ -847,6 +930,52 @@ def test_recording_start_confirms_record_only_mode_and_redacts_output_path(
     assert device_cards(remote)["first"].mirror_status.text() == expected
     assert any("Recording started" in message for message in messages)
     assert all("private-example" not in message for message in messages)
+
+
+@pytest.mark.parametrize("source", ["device", "task", "all"])
+def test_stop_retry_replaces_previous_timeout_until_this_attempt_finishes(
+    remote_session, qt_application, monkeypatch, source,
+):
+    """重试期间各入口都显示正在停止，重试仍超时才重新开放操作并提示失败。"""
+    remote, service = remote_session
+    select_targets(remote, ["first"])
+    remote._start_scrcpy()
+    assert _wait(qt_application, lambda: service.started == ["first"] and not remote._launch_worker)
+    original_stop = service.stop
+    monkeypatch.setattr(service, "stop", lambda *args, **kwargs: None)
+    card = device_cards(remote)["first"]
+    card.remote_button.click()
+    assert _wait(qt_application, lambda: card.mirror_status.text() == "停止失败")
+    failed, = remote.task_snapshots()
+    assert failed.state == "failed" and failed.stop_enabled
+    entered, release = threading.Event(), threading.Event()
+
+    def timeout(*args, **kwargs):
+        entered.set()
+        release.wait(3)
+
+    monkeypatch.setattr(service, "stop", timeout)
+    try:
+        if source == "device":
+            card.remote_button.click()
+        elif source == "task":
+            assert remote.request_task_snapshot_stop(failed.key, failed.revision)
+        else:
+            remote.btn_stop.click()
+        assert entered.wait(1)
+        retry, = remote.task_snapshots()
+        assert retry.state == "stopping" and retry.busy and not retry.stop_enabled
+        assert card.mirror_status.text() == "正在停止…"
+        assert "正在停止" in _session_summary(remote)
+        assert not card.remote_button.isEnabled() and not remote.btn_stop.isEnabled()
+    finally:
+        release.set()
+    assert _wait(qt_application, lambda: card.mirror_status.text() == "停止失败")
+    assert remote.task_snapshots()[0].stop_enabled
+    assert card.remote_button.isEnabled() and remote.btn_stop.isEnabled()
+    monkeypatch.setattr(service, "stop", original_stop)
+    card.remote_button.click()
+    assert _wait(qt_application, lambda: card.mirror_status.text() == "已停止")
 
 
 def test_successful_stop_retry_clears_previous_stop_error(remote_session, qt_application):

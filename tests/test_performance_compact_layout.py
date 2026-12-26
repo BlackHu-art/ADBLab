@@ -12,6 +12,7 @@ from tests.test_performance_library import _Library
 from tests.test_performance_responsive import (
     _build_performance_page,
     _editor,
+    _wait_for_monkey_reveal,
     isolated_performance_settings,  # noqa: F401  复用隔离配置，避免访问真实用户设置。
 )
 from tests.ui_geometry_helpers import (
@@ -124,6 +125,7 @@ def test_compact_controls_wrap_without_overlap_or_losing_configuration_lock(
             page.monkey_throttle_input, page.monkey_seed_input, *page.monkey_pct_inputs.values(),
             *_result_controls(page), page.start_btn, page.stop_btn,
         )
+        _wait_for_monkey_reveal(qt_application, page)
         wait_for_stable_geometry(qt_application, (page, page._config_group, *controls))
         assert all(control.isEnabled() for control in _preset_controls(page))
         assert page.width() == width

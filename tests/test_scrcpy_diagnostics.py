@@ -36,8 +36,10 @@ def _launch_with_captured_readers(remote, service, app, monkeypatch, *, backend=
         plans.append(plan)
         return plan
 
-    def capture(target, argument, *extra):
+    def capture(target, argument, *extra, session):
         if target.__name__ in {"_read_process_stderr", "_read_process_stdout"}:
+            assert session is remote._device_sessions[_DEVICE]
+            assert session.process is argument
             readers.append((target, (argument, *extra)))
         return True
 

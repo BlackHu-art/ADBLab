@@ -841,6 +841,7 @@ def test_pairing_packaging_checks_png_writer_and_license_without_adb(
 
     monkeypatch.setattr(main, "user_data_root", lambda: tmp_path)
     monkeypatch.setenv("MOBILEPERF_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setattr("gui.workers.ios_mirror.check_preview_worker", lambda: True)
     monkeypatch.setattr("utils.tool_check.check_bundled_tools", lambda: [])
     monkeypatch.setattr("utils.scrcpy_bridge.resolve_scrcpy_bridge", lambda: "synthetic-bridge")
     monkeypatch.setattr(

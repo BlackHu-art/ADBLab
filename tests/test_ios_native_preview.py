@@ -317,8 +317,9 @@ def _exercise_touch_preview(hid_lost):
 
     from PySide6.QtCore import QPoint, Qt, QTimer
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QLabel, QToolButton
+    from PySide6.QtWidgets import QApplication, QToolButton
 
+    from gui.styles import BaseStyles  # noqa: F401 先于 QApplication 初始化主题与缩放策略
     from gui.workers import ios_mirror_preview as preview
 
     qt_application = QApplication([])
@@ -376,16 +377,20 @@ def _exercise_touch_preview(hid_lost):
     watch = QTimer()
 
     phase = "starting"
+    last_state = ()
 
     def drive():
-        nonlocal phase
+        nonlocal phase, last_state
         surface = next((w for w in qt_application.allWidgets()
                         if isinstance(w, preview._TapSurface) and w.isVisible()), None)
         if surface is None or "ready" not in output.getvalue():
             return
         window = surface.window()
-        label = window.findChild(QLabel)
+        # 浮动工具栏也有装饰标签。只检查视频下方的提示和实际的主页按钮。
+        label = window.hint
+        button = window.findChild(QToolButton, "iosPreviewButton_home")
         connected = window.windowTitle() == "ADBLab · iOS · " + touch.backend_name
+        last_state = (phase, connected, label.isVisible(), button.isVisible(), button.isEnabled())
 
         def click():
             QTest.mouseClick(surface, Qt.MouseButton.LeftButton,
@@ -406,15 +411,15 @@ def _exercise_touch_preview(hid_lost):
         elif phase == "reconnecting" and len(preparing_threads) == 2 and connected:
             click()
             phase = "finishing"
-        elif phase == "finishing" and phases == ["down", "down", "up"] and not label.isVisible():
-            button = window.findChild(QToolButton, "iosPreviewButton_home")
+        elif (phase == "finishing" and phases == ["down", "down", "up"]
+              and not label.isVisible() and button.isVisible() and button.isEnabled()):
             QTest.mouseClick(button, Qt.MouseButton.LeftButton)
             disabled_while_queued.append(not button.isEnabled() and not buttons)
             QTest.mouseClick(button, Qt.MouseButton.LeftButton)
             release_up.set()
             phase = "button_failed"
-        elif (phase == "button_failed" and connected
-              and label.isVisible() and window.controls.isEnabled()):
+        elif (phase == "button_failed" and connected and len(buttons) == 1
+              and label.isVisible() and window.controls.isEnabled() and button.isEnabled()):
             click()
             phase = "touch_after_button"
         elif phase == "touch_after_button" and phases[-2:] == ["down", "up"] and len(phases) == 5:
@@ -441,7 +446,9 @@ def _exercise_touch_preview(hid_lost):
         watch.stop()
         timeout.stop()
     assert len(preparing_threads) == 2 and main_thread not in preparing_threads
-    assert len(calls) == 3 and phases == ["down", "down", "up", "down", "up"], (phases, phase)
+    assert len(calls) == 3 and phases == ["down", "down", "up", "down", "up"], (
+        phases, last_state, disabled_while_queued, [name for name, _thread in buttons],
+    )
     assert disabled_while_queued == [True]
     assert [button for button, thread in buttons if thread != main_thread] == ["home", "home"]
     if hid_lost:
