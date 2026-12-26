@@ -12,7 +12,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, cast
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal, Slot
-from PySide6.QtGui import QImage, QKeyEvent, QKeySequence, QShortcut
+from PySide6.QtGui import QImage, QKeyEvent, QKeySequence, QMouseEvent, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -57,6 +57,8 @@ class _PreviewWindow(QWidget):
         self.controls.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         self._cocoa_windows: tuple[Any, Any] | None = None
         self._focus_entry: tuple[QToolButton, Qt.FocusReason] | None = None
+        self._pressed_button: QToolButton | None = None
+        self.surface.installEventFilter(self)
         self.controls.installEventFilter(self)
         self._buttons: dict[str, QToolButton] = {}
         self._build_controls()
@@ -277,6 +279,26 @@ class _PreviewWindow(QWidget):
         return super().focusNextPrevChild(forward)
 
     def eventFilter(self, watched, event) -> bool:
+        kind = event.type()
+        if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick,
+                    QEvent.Type.Wheel, QEvent.Type.KeyPress):
+            # 在 Qt 按钮、横条长按或 WDA 双击缓存记录起点之前，拦下隐藏期间迟到的输入。
+            if not watched.isVisible() or not self.surface.input_visible():
+                return True
+        if isinstance(watched, QToolButton):
+            if (kind in (QEvent.Type.Hide, QEvent.Type.WindowDeactivate)
+                    or kind == QEvent.Type.EnabledChange and not watched.isEnabled()):
+                watched.setDown(False)
+                if watched is self._pressed_button:
+                    self._pressed_button = None
+            elif isinstance(event, QMouseEvent):
+                if event.button() == Qt.MouseButton.LeftButton:
+                    released = kind == QEvent.Type.MouseButtonRelease
+                    self._pressed_button = None if released else watched
+                elif (kind == QEvent.Type.MouseMove and event.buttons() & Qt.MouseButton.LeftButton
+                      and watched is not self._pressed_button):
+                    # Qt 会在拖回按钮时恢复按下态，已中断的拖动不能再激活它。
+                    return True
         if (watched is self.controls and event.type() == QEvent.Type.WindowActivate
                 and self._focus_entry is not None):
             # 系统先恢复浮窗原来的焦点，再应用本次 Tab 方向与焦点环。
@@ -548,7 +570,12 @@ def _preview(udid, source, output, binding: str) -> int:
 
     def drain_pointer():
         nonlocal sending_button, sending_keyboard
-        if touch_ready and pending is None and not stopping.is_set() and window.isVisible():
+        if touch_ready and pending is None and not stopping.is_set():
+            if not surface.input_visible():
+                # 隐藏时仍要释放已经送出的触点，不能等到下一次点击才抬指。
+                if not pointers.contact_active:
+                    return
+                pointers.interrupt()
             packet = pointers.take(batch_backspaces=touch.can_batch_backspaces)
             if packet is not None and len(packet) == 2:
                 sending_keyboard = keyboard_focus
@@ -564,7 +591,7 @@ def _preview(udid, source, output, binding: str) -> int:
 
     def send_pointer(phase, x, y, aspect, stamp):
         nonlocal needs_keyboard_refocus
-        if not ready or buttons:
+        if not ready or buttons or not surface.input_visible():
             return
         if not touch_ready:
             if phase in ("down", "double_down") and pending is None:
@@ -581,6 +608,11 @@ def _preview(udid, source, output, binding: str) -> int:
 
     def interrupt_pointer():
         pointers.interrupt()
+        if buttons and not surface.input_visible():
+            # 队首若已送出，回执仍须负责出队及报错；其余按键不能在恢复后补发。
+            while len(buttons) > int(sending_button):
+                buttons.pop()
+            sync_buttons()
         drain_pointer()
 
     def discard_keyboard():
@@ -595,7 +627,8 @@ def _preview(udid, source, output, binding: str) -> int:
         window.fit_frame(backend.frame_size)
 
     def send_keyboard(kind: str, value: str):
-        if not ready or not touch_ready or stopping.is_set() or buttons or needs_keyboard_refocus:
+        if (not ready or not touch_ready or stopping.is_set() or buttons
+                or needs_keyboard_refocus or not surface.input_visible()):
             return
         # WDA 可能仍在合并刚松开的点按；先提交选中输入框的动作。
         surface.finish_before_button()
@@ -614,7 +647,7 @@ def _preview(udid, source, output, binding: str) -> int:
         surface.set_keyboard_enabled(touch_ready)
 
     def press_button(name: str):
-        if not ready or stopping.is_set() or not window.isVisible():
+        if not ready or stopping.is_set() or not surface.input_visible():
             return
         if not touch_ready:
             if pending is None:

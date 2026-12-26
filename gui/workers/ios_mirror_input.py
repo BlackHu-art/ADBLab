@@ -122,9 +122,14 @@ class _TapSurface(QWidget):
             self._composing = False
             self.keyboard_focus_lost.emit()
 
+    def input_visible(self) -> bool:
+        """最小化时 Qt 可能保留焦点与可见标记，隐藏过程中也可能先失焦再收到 Hide。"""
+        window = self.window()
+        return self.isVisible() and not window.isHidden() and not window.isMinimized()
+
     def _accepts_keyboard(self) -> bool:
         return (self.testAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled)
-                and self.hasFocus() and self.isVisible()
+                and self.hasFocus() and self.input_visible()
                 and QApplication.activeWindow() is self.window())
 
     def keyPressEvent(self, event: QKeyEvent) -> None:

@@ -177,7 +177,7 @@ def test_pointer_leave_and_resize_keep_keyboard_input(preview, qt_application):
     assert lost.count() == 1
 
 
-@pytest.mark.parametrize("scenario", ["focus_loss", "cold_start"])
+@pytest.mark.parametrize("scenario", ["focus_loss", "cold_start", "minimize"])
 def test_preview_serializes_pointer_and_keyboard_and_recovers(scenario):
     command = ("from tests.test_ios_mirror_keyboard import _exercise_preview_keyboard; "
                f"_exercise_preview_keyboard({scenario!r})")
@@ -258,12 +258,31 @@ def _exercise_preview_keyboard(scenario):
             wait_until(app, lambda: calls[-1] == ("text", "hold"))
             _ime(surface, commit="queued")
             QTest.keyClick(surface, Qt.Key.Key_Backspace)
-            if scenario == "focus_loss":
-                QTest.keyClick(surface, Qt.Key.Key_Tab)
-                wait_until(app, lambda: window._buttons["home"].hasFocus())
+            if scenario in {"focus_loss", "minimize"}:
+                if scenario == "minimize":
+                    _ime(surface, preedit="wei")
+                    window.showMinimized()
+                    wait_until(app, window.isMinimized)
+                    # 最小化后，系统仍可能把已在途的输入法提交和按键送到原控件。
+                    received = QSignalSpy(surface.keyboard_input)
+                    _ime(surface, commit="旧输入")
+                    QTest.keyClicks(surface, "x")
+                    _ime(surface, preedit="stale")
+                    assert received.count() == 0
+                else:
+                    QTest.keyClick(surface, Qt.Key.Key_Tab)
+                    wait_until(app, lambda: window._buttons["home"].hasFocus())
                 count = len(finished)
                 release_keyboard.set()
                 wait_until(app, lambda: len(finished) > count)
+                if scenario == "minimize":
+                    # 处理窗口隐藏前已排入 Qt 的信号，也不能把它转成下一次点击的前置输入。
+                    surface.keyboard_input.emit("text", "late")
+                    window.showNormal()
+                    home = window._buttons["home"]
+                    QTest.mouseClick(home, Qt.MouseButton.LeftButton)
+                    wait_until(app, lambda: touch.press_button.call_count == 1 and home.isEnabled())
+                    assert calls == [*before_hold, ("text", "hold")]
                 window.activateWindow()
                 wait_until(app, lambda: app.activeWindow() is window)
             else:
@@ -276,7 +295,11 @@ def _exercise_preview_keyboard(scenario):
                 assert window.windowTitle().endswith("WDA")
                 _ime(surface, commit="before-retap")
             _focus_video(surface)
-            _ime(surface, commit="fresh")
+            if scenario == "minimize":
+                # 新按键能直接输入，不能受最小化期间的预编辑状态影响。
+                QTest.keyClicks(surface, "fresh")
+            else:
+                _ime(surface, commit="fresh")
             wait_until(app, lambda: ("text", "fresh") in delivered)
             assert delivered == [*ordered, ("text", "fresh")]
             assert calls == [*before_hold, ("text", "hold"), "down", "up", ("text", "fresh")]

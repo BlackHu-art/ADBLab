@@ -142,6 +142,116 @@ def test_wda_double_click_is_one_gesture_and_focus_loss_cancels_deferred_single(
         window.close()
 
 
+@pytest.mark.parametrize("suspend", ["hide", "minimize"])
+def test_preview_drops_tool_and_surface_presses_across_suspension(qt_application, suspend):
+    from types import SimpleNamespace
+
+    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent, QWheelEvent
+    from PySide6.QtTest import QTest
+
+    from gui.workers.ios_mirror_preview import _PreviewWindow
+    from tests.ui_geometry_helpers import wait_until
+
+    window = _PreviewWindow(SimpleNamespace(frame_size=(200, 400)), home_indicator=True)
+    window.resize(200, 400)
+    window.set_touch_enabled(True)
+    window.set_copy_enabled(True)
+    surface = window.surface
+    surface.combine_taps = True
+    actions = []
+    window.button_requested.connect(actions.append)
+    window.copy_requested.connect(lambda: actions.append("copy"))
+    surface.pointer.connect(lambda phase, *_: actions.append(phase))
+    left = Qt.MouseButton.LeftButton
+    home, up, down, copy = window._buttons.values()
+    try:
+        window.show()
+        wait_until(qt_application, home.isVisible)
+        QTest.mousePress(home, left)
+        assert home.isDown()
+        if suspend == "hide":
+            window.hide()
+        else:
+            window.showMinimized()
+            if qt_application.platformName() == "cocoa":
+                wait_until(qt_application, lambda: not window.windowHandle().isExposed())
+        wait_until(qt_application, lambda: not home.isVisible())
+        # 按下事件迟到时，工具栏和画面都不能记录下一次松开的起点。
+        QTest.mousePress(up, left)
+        QTest.keyPress(down, Qt.Key.Key_Space)
+        QTest.mouseClick(copy, left)
+        center = surface.rect().center()
+        pos = QPointF(center)
+        qt_application.sendEvent(surface, QWheelEvent(
+            pos, pos, QPoint(0, -2), QPoint(), Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.ScrollUpdate, False,
+        ))
+        QTest.mouseClick(surface, left, pos=center)
+        bar = QPoint(surface.width() // 2, surface.height() - 2)
+        QTest.mousePress(surface, left, pos=bar)
+        window.showNormal()
+        wait_until(qt_application, home.isVisible)
+        QTest.mouseRelease(surface, left, pos=bar)
+        # 按住移回按钮时 Qt 可能重新置为按下，不能把它当成恢复后的新操作。
+        pos = QPointF(home.rect().center())
+        qt_application.sendEvent(home, QMouseEvent(
+            QEvent.Type.MouseMove, pos, pos, Qt.MouseButton.NoButton, left,
+            Qt.KeyboardModifier.NoModifier,
+        ))
+        QTest.mouseRelease(home, left)
+        QTest.mouseRelease(up, left)
+        QTest.keyRelease(down, Qt.Key.Key_Space)
+        assert actions == []
+        QTest.mouseClick(home, left)
+        QTest.keyClick(up, Qt.Key.Key_Space)
+        QTest.mouseClick(copy, left)
+        QTest.mouseClick(surface, left, pos=bar)
+        QTest.mouseClick(surface, left, pos=center)
+        surface.finish_before_button()
+        assert actions == ["home", "volumeup", "copy", "home", "down", "up"]
+    finally:
+        window.close()
+
+
+@pytest.mark.parametrize("interrupt", ["deactivate", "disable"])
+def test_toolbar_drag_back_requires_uninterrupted_press(qt_application, interrupt):
+    from types import SimpleNamespace
+
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtTest import QTest
+
+    from gui.workers.ios_mirror_preview import _PreviewWindow
+
+    window = _PreviewWindow(SimpleNamespace(frame_size=(200, 400)))
+    window.set_touch_enabled(True)
+    home = window._buttons["home"]
+    actions = []
+    window.button_requested.connect(actions.append)
+    left = Qt.MouseButton.LeftButton
+    try:
+        window.show()
+        qt_application.processEvents()
+        for cancel in (True, False):
+            QTest.mousePress(home, left)
+            if cancel:
+                if interrupt == "deactivate":
+                    qt_application.sendEvent(window.controls, QEvent(QEvent.Type.WindowDeactivate))
+                else:
+                    window.set_touch_enabled(False)
+                    window.set_touch_enabled(True)
+            for pos in (QPointF(-1, -1), QPointF(home.rect().center())):
+                qt_application.sendEvent(home, QMouseEvent(
+                    QEvent.Type.MouseMove, pos, pos, Qt.MouseButton.NoButton, left,
+                    Qt.KeyboardModifier.NoModifier,
+                ))
+            QTest.mouseRelease(home, left)
+            assert actions == ([] if cancel else ["home"])
+    finally:
+        window.close()
+
+
 def test_wheel_tracks_pixel_deltas_and_ignores_momentum(qt_application):
     from types import SimpleNamespace
 
@@ -298,19 +408,99 @@ def test_pointer_backpressure_keeps_boundaries_and_aborts_undelivered_gestures()
 
 @pytest.mark.parametrize("hid_lost", [False, True])
 def test_preview_remains_live_and_switches_only_future_gestures(hid_lost):
+    _run_touch_preview(hid_lost)
+
+
+@pytest.mark.parametrize("suspend", ["hide", "minimize"])
+def test_preview_discards_queued_home_while_hidden_and_accepts_fresh_input(suspend):
+    _run_touch_preview(False, suspend)
+
+
+def test_preview_releases_in_flight_contact_before_reshow():
     import subprocess
 
-    # 与生产一致，辅助窗口拥有独立的 QApplication、译本和退出事件循环。
     program = (
-        "from tests.test_ios_native_preview import _exercise_touch_preview; "
-        f"_exercise_touch_preview({hid_lost!r})"
+        "from tests.test_ios_native_preview import _exercise_hidden_contact; "
+        "_exercise_hidden_contact()"
     )
     result = subprocess.run([sys.executable, "-c", program], capture_output=True,
                             text=True, timeout=15)
     assert result.returncode == 0, result.stderr
 
 
-def _exercise_touch_preview(hid_lost):
+def _exercise_hidden_contact():
+    import queue
+    from threading import Event
+    from unittest.mock import Mock, patch
+
+    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    from gui.styles import BaseStyles  # noqa: F401 先于 QApplication 初始化主题与缩放策略
+    from gui.workers import ios_mirror_preview as preview
+    from tests.ui_geometry_helpers import wait_until
+
+    app = QApplication([])
+    commands = queue.Queue()
+    source = Mock(readline=lambda _limit: commands.get(timeout=10))
+    backend = Mock(frame_size=(414, 896), confirmed_binding="", poll=lambda: True)
+    touch = Mock(backend_name="USB HID")
+    release = Event()
+    phases, errors = [], []
+
+    def pointer(phase, *_):
+        phases.append(phase)
+        if phase == "down":
+            assert release.wait(2)
+
+    touch.pointer.side_effect = pointer
+
+    def drive():
+        try:
+            window = next(w for w in app.topLevelWidgets() if isinstance(w, preview._PreviewWindow))
+            surface = window.surface
+            wait_until(app, lambda: window._buttons["home"].isEnabled())
+            QTest.mousePress(surface, Qt.MouseButton.LeftButton)
+            wait_until(app, lambda: phases == ["down"])
+            window.hide()
+            release.set()
+            # 按住时隐藏，设备在窗口再次可见之前就应释放触点。
+            wait_until(app, lambda: phases == ["down", "cancel"])
+            window.show()
+            QTest.mouseRelease(surface, Qt.MouseButton.LeftButton)
+            QTest.mouseClick(surface, Qt.MouseButton.LeftButton)
+            wait_until(app, lambda: phases == ["down", "cancel", "down", "up"])
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            release.set()
+            commands.put("stop\n")
+
+    with patch.object(preview, "create_backend", return_value=backend), \
+         patch.object(preview, "TouchSession", return_value=touch):
+        QTimer.singleShot(0, drive)
+        assert preview._preview(UDID, source, io.StringIO(), "") == 0
+    if errors:
+        raise errors[0]
+    assert phases == ["down", "cancel", "down", "up"]
+    touch.close.assert_called_once()
+
+
+def _run_touch_preview(hid_lost, suspend=None):
+    import subprocess
+
+    # 与生产一致，辅助窗口拥有独立的 QApplication、译本和退出事件循环。
+    program = (
+        "from tests.test_ios_native_preview import _exercise_touch_preview; "
+        f"_exercise_touch_preview({hid_lost!r}, {suspend!r})"
+    )
+    result = subprocess.run([sys.executable, "-c", program], capture_output=True,
+                            text=True, timeout=15)
+    assert result.returncode == 0, result.stderr
+
+
+def _exercise_touch_preview(hid_lost, suspend=None):
     import queue
     from threading import Event, get_ident
     from unittest.mock import Mock
@@ -346,6 +536,8 @@ def _exercise_touch_preview(hid_lost):
     release_up = Event()
     buttons = []
     disabled_while_queued = []
+    hidden_receipts = []
+    targets = []
 
     def pointer(phase, x, y, aspect, stamp):
         assert stamp > 0
@@ -381,11 +573,21 @@ def _exercise_touch_preview(hid_lost):
 
     def drive():
         nonlocal phase, last_state
-        surface = next((w for w in qt_application.allWidgets()
-                        if isinstance(w, preview._TapSurface) and w.isVisible()), None)
-        if surface is None or "ready" not in output.getvalue():
+        window = next((w for w in qt_application.topLevelWidgets()
+                       if isinstance(w, preview._PreviewWindow)), None)
+        if window is None or "ready" not in output.getvalue():
             return
-        window = surface.window()
+        if phase == "hidden" and hidden_receipts:
+            # Cocoa 的最小化动画可能晚于 Qt 状态变化，提前恢复会被系统随后再次最小化。
+            if (suspend == "minimize" and qt_application.platformName() == "cocoa"
+                    and window.windowHandle().isExposed()):
+                return
+            window.showNormal()
+            phase = "restored"
+            return
+        surface = window.surface
+        if not surface.isVisible():
+            return
         # 浮动工具栏也有装饰标签。只检查视频下方的提示和实际的主页按钮。
         label = window.hint
         button = window.findChild(QToolButton, "iosPreviewButton_home")
@@ -393,8 +595,15 @@ def _exercise_touch_preview(hid_lost):
         last_state = (phase, connected, label.isVisible(), button.isVisible(), button.isEnabled())
 
         def click():
-            QTest.mouseClick(surface, Qt.MouseButton.LeftButton,
-                             pos=QPoint(surface.width() // 2, surface.height() // 2))
+            w, h = surface.width(), surface.height()
+            pos = QPoint(w // 2, h // 2)
+            if phase in {"first_tap", "reconnecting", "button_failed"}:
+                # 高缩放下提示行会缩小视频。奇数边长的中间像素比几何中心偏半个像素。
+                fw, fh = backend.frame_size
+                scale = min(w / fw, h / fh)
+                targets.append((.5 + (pos.x() - w / 2) / (scale * fw),
+                                .5 + (pos.y() - h / 2) / (scale * fh)))
+            QTest.mouseClick(surface, Qt.MouseButton.LeftButton, pos=pos)
 
         if phase == "starting" and preparing_threads and not connected:
             click()
@@ -416,7 +625,24 @@ def _exercise_touch_preview(hid_lost):
             QTest.mouseClick(button, Qt.MouseButton.LeftButton)
             disabled_while_queued.append(not button.isEnabled() and not buttons)
             QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+            if suspend:
+                # 等在途抬指的真实回执到达，再恢复窗口，避免用延时猜测线程先后。
+                def observe_receipt():
+                    if phase == "hidden":
+                        hidden_receipts.append((button.isEnabled(), label.isHidden(), len(buttons)))
+
+                surface.input_finished.connect(observe_receipt, Qt.ConnectionType.QueuedConnection)
+                phase = "hidden"
+                if suspend == "hide":
+                    window.hide()
+                else:
+                    window.showMinimized()
+            else:
+                phase = "button_failed"
             release_up.set()
+        elif (phase == "restored" and not window.isMinimized()
+              and button.isVisible() and button.isEnabled()):
+            QTest.mouseClick(button, Qt.MouseButton.LeftButton)
             phase = "button_failed"
         elif (phase == "button_failed" and connected and len(buttons) == 1
               and label.isVisible() and window.controls.isEnabled() and button.isEnabled()):
@@ -446,6 +672,7 @@ def _exercise_touch_preview(hid_lost):
         watch.stop()
         timeout.stop()
     assert len(preparing_threads) == 2 and main_thread not in preparing_threads
+    assert hidden_receipts == ([(True, True, 0)] if suspend else []), hidden_receipts
     assert len(calls) == 3 and phases == ["down", "down", "up", "down", "up"], (
         phases, last_state, disabled_while_queued, [name for name, _thread in buttons],
     )
@@ -455,14 +682,17 @@ def _exercise_touch_preview(hid_lost):
         assert not hints
     else:
         assert hints and "18100" in hints[0]
-    assert all(x == pytest.approx(.5, abs=.003) and y == pytest.approx(.5, abs=.003)
-               and aspect == 414 / 896 and thread != main_thread for x, y, aspect, thread in calls)
+    for (x, y, aspect, thread), target in zip(calls, targets, strict=True):
+        assert (x, y) == pytest.approx(target, abs=1e-6)
+        assert aspect == 414 / 896 and thread != main_thread
     assert cancel_threads and cancel_threads[0] != main_thread
     touch.close.assert_called_once()
     backend.close.assert_called_once()
 
 
-@pytest.mark.parametrize("outcome", ["success", "reconnect", "button_error", "stop", "close"])
+@pytest.mark.parametrize("outcome", [
+    "success", "reconnect", "button_error", "hide", "hide_error", "stop", "close",
+])
 def test_volume_clicks_remain_ordered_and_do_not_cross_reconnect_or_stop(outcome):
     import subprocess
 
@@ -503,7 +733,7 @@ def _exercise_volume_keys(outcome):
             if outcome == "reconnect":
                 touch.backend_name = "WDA"
                 raise preview.TouchError("hid_unavailable")
-            if outcome == "button_error":
+            if outcome in {"button_error", "hide_error"}:
                 raise preview.TouchError("touch_button_unavailable")
 
     touch.press_button.side_effect = send
@@ -536,13 +766,18 @@ def _exercise_volume_keys(outcome):
             elif outcome == "close":
                 window.close()
                 timer.stop()
+            elif outcome in {"hide", "hide_error"}:
+                window.hide()
+                window.show()
+                release.set()
             else:
                 release.set()
         elif phase == "draining" and outcome == "success" and len(buttons) == len(admitted):
             commands.put("stop\n")
             timer.stop()
         elif (phase == "draining" and up.isEnabled()
-              and (window.windowTitle().endswith("WDA") or window.hint.isVisible())):
+              and (window.windowTitle().endswith("WDA") or window.hint.isVisible()
+                   or (outcome == "hide" and window._buttons["home"].isEnabled()))):
             phase = "fresh"
             QTest.mouseClick(up, Qt.MouseButton.LeftButton)
         elif phase == "fresh" and len(buttons) >= 2:
@@ -563,7 +798,7 @@ def _exercise_volume_keys(outcome):
     elif outcome == "reconnect":
         assert buttons == [("USB HID", "volumedown"), ("WDA", "volumeup")]
         assert touch.prepare.call_count == 2
-    elif outcome == "button_error":
+    elif outcome in {"button_error", "hide", "hide_error"}:
         assert buttons == [("USB HID", "volumedown"), ("USB HID", "volumeup")]
         assert touch.prepare.call_count == 1
     else:
