@@ -25,7 +25,8 @@ from core.adb_query import query_timeout
 from core.exec import CommandRunner, ProcessRunner, command_outcome
 from core.monkey_process import MonkeyProcessLease
 from services.logs.devices import logcat_command, report_command
-from utils.adb_artifacts import ArtifactError, publish_new_file
+from services.screenshot import ScreenshotDestination, screenshot_identity
+from utils.adb_artifacts import PUBLISH_UNAVAILABLE, ArtifactError, publish_new_file
 from utils.adb_values import normalize_android_package
 from utils.archive import safe_extract_zip
 from utils.atomic_text import atomic_write_text
@@ -361,6 +362,7 @@ class ADBTesting(ADBModelCore):
     @async_command(long_running=True)
     def take_screenshot_async(
         self, device_ip: str, save_path: str, *, cancelled: Callable[[], bool] | None = None,
+        destination: ScreenshotDestination | None = None,
     ) -> dict:
         """在单次预算内采集并验证完整 PNG，只有成功且未取消时原子发布最终文件。"""
         deadline = time.monotonic() + 30
@@ -375,11 +377,31 @@ class ADBTesting(ADBModelCore):
         try:
             if stopped():
                 return failure("Cancelled")
+            if destination is not None:
+                if destination.device != device_ip or save_path != destination.candidate:
+                    return failure("Screenshot target identity mismatch")
+                try:
+                    save_path = destination.prepare(
+                        lambda: stopped() or time.monotonic() >= deadline,
+                    )
+                except (OSError, ValueError):
+                    return {
+                        **failure("Unable to prepare screenshot directory"),
+                        "_publication_error": PUBLISH_UNAVAILABLE,
+                    }
+                if stopped():
+                    return failure("Cancelled")
+                if not save_path or time.monotonic() >= deadline:
+                    return failure("Timeout(30s)")
             with tempfile.NamedTemporaryFile(
                 dir=os.path.dirname(os.path.abspath(save_path)), prefix=".adblab-shot-",
                 suffix=".part", delete=False,
             ) as staged:
                 temporary = staged.name
+            if stopped():
+                return failure("Cancelled")
+            if time.monotonic() >= deadline:
+                return failure("Timeout(30s)")
             direct = CommandRunner.run_to_file(
                 ["adb", "-s", device_ip, "exec-out", "screencap", "-p"],
                 temporary, timeout=max(0, deadline - time.monotonic()), cancelled=stopped,
@@ -396,7 +418,8 @@ class ADBTesting(ADBModelCore):
                 return failure("Cancelled")
             if not direct.success:
                 return failure(direct.error or "Screenshot failed")
-            if not self._is_valid_png(temporary, decode=True):
+            captured = screenshot_identity(temporary)
+            if captured is None or not self._is_valid_png(temporary, decode=True):
                 return failure("Invalid or incomplete screenshot")
             if stopped():
                 return failure("Cancelled")
@@ -412,6 +435,21 @@ class ADBTesting(ADBModelCore):
                     **failure(QCoreApplication.translate("ADBLab", source)),
                     "_publication_error": source,
                 }
+
+            def matches_capture(path: str) -> bool:
+                # 路径仍在且另一张图片也能解码，不代表它就是本次发布的文件。
+                return (
+                    screenshot_identity(path) == captured
+                    and self._is_valid_png(path)
+                    and screenshot_identity(path) == captured
+                )
+
+            confirmed = (
+                destination.confirm(save_path, matches_capture)
+                if destination is not None else matches_capture(save_path)
+            )
+            if not confirmed:
+                return failure("Screenshot artifact missing or invalid")
             return {"success": True, "device_ip": device_ip, "screenshot_path": save_path}
         except OSError:
             return failure("Unable to save screenshot")

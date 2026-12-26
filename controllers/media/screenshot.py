@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import re
-import unicodedata
 from collections import Counter
 from datetime import datetime
 from typing import Any, cast
@@ -15,6 +12,7 @@ from controllers._base import _ADBControllerBase
 from controllers.signals import ADBControllerSignals
 from core.log_service import LogService
 from models.adb_testing import ADBTesting
+from services.screenshot import ScreenshotBatch, ScreenshotDestination, ScreenshotNames
 from services.tasks.envelope import OperationMetadata
 from services.tasks.operations import (
     OperationArtifact,
@@ -38,38 +36,29 @@ class ADBScreenshotMixin(_ADBControllerBase):
     }
 
     def take_screenshot(self, devices: list) -> str | None:
-        """为每台去重目标分配单元身份和唯一本地路径，并启动截图批次。
+        """提交时冻结配置并为每台去重目标登记单元身份，不在界面访问输出盘。
 
         成功产物先登记 artifact 再记录单元终态；取消或晚到结果不得发布截图，只有同一
-        generation 的结果能完成该批次。返回 operation_id，目录准备失败时返回 None。
+        generation 的结果能完成该批次。无目标时返回 None；目录准备失败随单元结果交付。
         """
         valid = tuple(dict.fromkeys(device for device in devices if device))
         if not valid:
             self._emit_operation("screenshot", False, "⚠️ No devices selected")
             return None
-        try:
-            screenshot_dir = self._get_screenshot_dir()
-        except Exception:
-            self._emit_operation(
-                "screenshot",
-                False,
-                "Unable to prepare screenshot directory",
-            )
-            return None
-
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        names = getattr(self, "_screenshot_names", None)
+        if names is None or names.timestamp != timestamp:
+            names = self._screenshot_names = ScreenshotNames(timestamp)
+        batch = ScreenshotBatch(self._settings.get("save_directory", ""), names)
         operation_id = self._generate_operation_id()
         tasks = [
-            (
-                self._generate_operation_id(),
-                device,
-                self._screenshot_path(screenshot_dir, device),
-            )
-            for device in valid
+            ScreenshotDestination(batch, device, self._generate_operation_id()) for device in valid
         ]
         operation = self.operation_manager.begin(
             "screenshot",
             operation_id=operation_id,
-            unit_ids=(task_id for task_id, _device, _path in tasks),
+            generation_token=batch.generation,
+            unit_ids=(task.unit_id for task in tasks),
         )
         running = self.operation_manager.mark_running(
             operation.operation_id,
@@ -87,15 +76,9 @@ class ADBScreenshotMixin(_ADBControllerBase):
             f"Capturing screenshots for {len(tasks)} selected target(s)",
             flush_immediately=True,
         )
-        for task_id, device, save_path in tasks:
+        for destination in tasks:
             try:
-                self._start_screenshot_process(
-                    device,
-                    save_path,
-                    operation.operation_id,
-                    task_id,
-                    operation.generation_token,
-                )
+                self._start_screenshot_process(destination, operation.operation_id)
             except Exception:
                 self.log_service.log(
                     "ERROR",
@@ -104,7 +87,7 @@ class ADBScreenshotMixin(_ADBControllerBase):
                 self.operation_manager.record_unit_result(
                     operation.operation_id,
                     OperationUnitResult(
-                        task_id,
+                        destination.unit_id,
                         OperationState.FAILED,
                         "Screenshot task submission failed",
                     ),
@@ -117,37 +100,13 @@ class ADBScreenshotMixin(_ADBControllerBase):
         )
         return operation.operation_id
 
-    def _screenshot_path(self, save_dir: str, device_ip: str) -> str:
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        device_name = re.sub(r"\W+", "_", device_ip).strip("_") or "device"
-        filename_stem = f"{device_name}_{timestamp}"
-
-        # 同一秒内连续截图时追加简短序号，避免覆盖已有或尚未落盘的截图。
-        if getattr(self, "_screenshot_name_timestamp", None) != timestamp:
-            self._screenshot_name_timestamp = timestamp
-            self._allocated_screenshot_paths = set()
-        allocated_paths = self._allocated_screenshot_paths
-
-        sequence = 1
-        while True:
-            suffix = "" if sequence == 1 else f"_{sequence}"
-            path = os.path.normpath(os.path.join(save_dir, f"{filename_stem}{suffix}.png"))
-            # 同秒在途截图尚无磁盘记录；保守区分等价写法，最终冲突由工作线程独占发布兜底。
-            path_key = unicodedata.normalize("NFD", os.path.abspath(path)).casefold()
-            if path_key not in allocated_paths and not os.path.lexists(path):
-                allocated_paths.add(path_key)
-                return path
-            sequence += 1
-
     def _start_screenshot_process(
         self,
-        device_ip: str,
-        save_path: str,
+        destination: ScreenshotDestination,
         operation_id: str,
-        task_id: str,
-        generation_token: object,
-    ):
+    ) -> None:
         manager = self.operation_manager
+        generation_token = destination.batch.generation
 
         def cancelled() -> bool:
             # OperationManager 的锁保护跨线程快照；旧批次终态不能影响新截图。
@@ -157,15 +116,17 @@ class ADBScreenshotMixin(_ADBControllerBase):
             return snapshot is None or snapshot.is_terminal or snapshot.cancel_requested
 
         cast(Any, self.testing_model).take_screenshot_async(
-            device_ip,
-            save_path,
+            destination.device,
+            destination.candidate,
+            destination=destination,
             cancelled=cancelled,
             _operation_id=operation_id,
             _operation_kind="screenshot",
-            _operation_task_id=task_id,
-            _operation_unit_id=task_id,
-            _operation_target_id=device_ip,
-            _operation_expected_artifact_path=save_path,
+            _operation_task_id=destination.unit_id,
+            _operation_unit_id=destination.unit_id,
+            _operation_target_id=destination.device,
+            _operation_expected_artifact_path=destination.candidate,
+            _operation_owner_token=destination,
             _operation_generation_token=generation_token,
         )
 
@@ -183,17 +144,23 @@ class ADBScreenshotMixin(_ADBControllerBase):
         if snapshot is None:
             return None
         task_id = metadata.unit_id
-        if not task_id or task_id != metadata.task_id:
+        destination = metadata.owner_token
+        if (not isinstance(destination, ScreenshotDestination)
+                or destination.batch.generation is not snapshot.generation_token
+                or metadata.generation_token is not snapshot.generation_token
+                or not task_id or task_id != metadata.task_id or task_id != destination.unit_id
+                or destination.device != metadata.target_id
+                or destination.candidate != metadata.expected_artifact_path):
             return self._fail_screenshot_operation(
                 operation_id,
                 "Screenshot task identity mismatch",
-                expected_generation=metadata.generation_token,
+                expected_generation=snapshot.generation_token,
             )
         if any(item.unit_id == task_id for item in snapshot.unit_results):
             self.log_service.log("DEBUG", "[screenshot] Duplicate result ignored")
             return None
 
-        valid, message, path = self._classify_screenshot_result(result, metadata)
+        valid, message, path = self._classify_screenshot_result(result, destination)
         unit_state = OperationState.SUCCEEDED if valid else OperationState.FAILED
         if valid and path:
             if any(artifact.path == path for artifact in snapshot.artifacts):
@@ -244,11 +211,11 @@ class ADBScreenshotMixin(_ADBControllerBase):
     @staticmethod
     def _classify_screenshot_result(
         result,
-        metadata: OperationMetadata,
+        destination: ScreenshotDestination,
     ) -> tuple[bool, str, str]:
         if not isinstance(result, dict):
             return False, "Screenshot returned an invalid result", ""
-        if not metadata.target_id or result.get("device_ip") != metadata.target_id:
+        if result.get("device_ip") != destination.device:
             return False, "Screenshot target identity mismatch", ""
         if not result.get("success"):
             # 原始命令错误可能携带设备标识和本机路径，即使内容相似也不能直接展示。
@@ -257,15 +224,10 @@ class ADBScreenshotMixin(_ADBControllerBase):
                 return False, QCoreApplication.translate("ADBLab", source), ""
             return False, "Screenshot command failed", ""
         path = result.get("screenshot_path")
-        expected = metadata.expected_artifact_path
-        if not isinstance(path, str) or not path or not expected:
+        if not isinstance(path, str) or not path:
             return False, "Screenshot artifact path missing", ""
-        actual_path = os.path.normcase(os.path.abspath(path))
-        expected_path = os.path.normcase(os.path.abspath(expected))
-        if actual_path != expected_path:
+        if destination.verified_path != path:
             return False, "Screenshot artifact path mismatch", ""
-        if not ADBTesting._is_valid_png(path):
-            return False, "Screenshot artifact missing or invalid", ""
         return True, "Screenshot captured", path
 
     def _finish_screenshot_if_complete(

@@ -627,6 +627,26 @@ def test_invalid_saved_directory_uses_default_without_type_error(
     assert settings.get("save_directory") == ""
 
 
+def test_output_preview_never_probes_disk_and_resolution_checks_the_original_path(
+    isolated_settings, monkeypatch,
+):
+    settings = settings_manager.AppSettings.instance()
+    configured = str(isolated_settings.parent / "slow output ")
+    fallback = str(Path.home() / "ADBLab")
+    settings.set("save_directory", configured)
+    probe = Mock(side_effect=[False, True, True])
+    with monkeypatch.context() as patch:
+        patch.setattr(settings_manager.os.path, "isdir", probe)
+        assert settings_manager.save_directory_candidate(configured) == configured
+        assert settings_manager.save_directory_candidate("") == fallback
+        assert settings_manager.resolve_save_directory("") == fallback
+        probe.assert_not_called()
+        assert settings_manager.resolve_save_directory(configured) == fallback
+        assert settings_manager.resolve_save_directory(configured) == configured
+        assert settings.save_directory == configured
+        assert [call.args for call in probe.call_args_list] == [(configured,)] * 3
+
+
 def test_valid_known_settings_and_future_fields_survive_normalization_and_save(isolated_settings):
     saved_directory = isolated_settings.parent / "saved files "
     saved_directory.mkdir(parents=True)

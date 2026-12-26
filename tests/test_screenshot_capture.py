@@ -1,5 +1,6 @@
 """截图的原子发布、完整性、取消和有限兼容路径回归。"""
 
+import os
 import sys
 import threading
 from pathlib import Path
@@ -62,8 +63,6 @@ def test_screenshot_task_only_displays_local_publication_errors(
     model.long_pool = SimpleNamespace(start=tasks.append)
     controller = _controller(tmp_path)
     controller.testing_model = model
-    controller._settings = Mock()
-    controller._settings.get.return_value = 100
     controller._build_handler_map()
     controller.action_results = ActionResults(results.append)
     model.command_finished.connect(controller._handle_async_response)
@@ -308,3 +307,233 @@ def test_native_file_capture_preserves_bytes_and_reaps_client(tmp_path, monkeypa
         assert result.output == str(path)
     assert len(clients) == 1 and clients[0].poll() is not None
     assert execution.CommandRunner.active_count() == 0
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("cancel_on_probe", [False, True])
+def test_screenshot_defers_slow_directory_and_verification_without_switching_roots(
+    qt_application, isolated_app_settings, tmp_path, monkeypatch, cancel_on_probe,
+):
+    """三台设备共用一次目录判定。修改全局设置或在检查中取消都不会把图片送到另一目录。"""
+    import os
+
+    from controllers.signals import ADBControllerSignals
+    from tests.ui_geometry_helpers import wait_until
+
+    original, replacement = tmp_path / "first", tmp_path / "new"
+    original.mkdir()
+    replacement.mkdir()
+    isolated_app_settings.set("save_directory", str(original))
+    controller = _controller(tmp_path)
+    controller._settings = isolated_app_settings
+    model = ADBTesting()
+    controller.testing_model = model
+    controller.signals = ADBControllerSignals()
+    controller._build_handler_map()
+    controller.action_results = ActionResults(controller.signals.action_result_changed.emit)
+    model.command_finished.connect(controller._handle_async_response)
+    gui = threading.get_ident()
+    calls = []
+    started = threading.Event()
+    resume = threading.Event()
+    check_dir, check_name, check_image = os.path.isdir, os.path.lexists, model._is_valid_png
+
+    def isdir(path):
+        if str(path) == str(original):
+            calls.append(("dir", threading.get_ident()))
+            started.set()
+            if threading.get_ident() != gui:
+                assert resume.wait(5)
+        return check_dir(path)
+
+    def lexists(path):
+        if str(path).endswith(".png"):
+            calls.append(("name", threading.get_ident()))
+        return check_name(path)
+
+    def validate(path, *, decode=False):
+        calls.append(("decode" if decode else "check", threading.get_ident()))
+        return check_image(path, decode=decode)
+
+    def capture(cmd, staged, **kwargs):
+        write_png(staged)
+        return CommandResult(True)
+
+    targets = ("demoA", "DemoA", "demoB")
+    monkeypatch.setattr(os.path, "isdir", isdir)
+    monkeypatch.setattr(os.path, "lexists", lexists)
+    monkeypatch.setattr(ADBTesting, "_is_valid_png", staticmethod(validate))
+    run = Mock(side_effect=capture)
+    monkeypatch.setattr(module.CommandRunner, "run_to_file", run)
+    try:
+        operation = controller.action_results.run(
+            ACTION_SIGNALS["screenshot_requested"], targets,
+            lambda: controller.take_screenshot(list(targets)),
+        )
+        wait_until(qt_application, started.is_set)
+        assert not [kind for kind, thread in calls if thread == gui]
+        assert controller.action_results.recent()[0].state == "running"
+        assert controller.operation_manager.get(operation).unit_ids
+        isolated_app_settings.set("save_directory", str(replacement))
+        if cancel_on_probe:
+            assert controller.cancel_screenshot(operation)
+        resume.set()
+        wait_until(qt_application, lambda: controller.action_results.recent()[0].state != "running")
+        result = controller.action_results.recent()[0]
+        assert not [kind for kind, thread in calls if thread == gui]
+        assert [kind for kind, _ in calls].count("dir") == 1
+        assert not list(replacement.iterdir())
+        assert controller.operation_manager.active_count == 0
+        assert len(result.items) == 3
+        if cancel_on_probe:
+            assert result.state == "cancelled"
+            run.assert_not_called()
+            assert not list(original.iterdir())
+        else:
+            assert result.state == "succeeded" and run.call_count == 3
+            artifacts = {Path(path) for item in result.items for path in item.artifacts}
+            assert len(artifacts) == 3 and artifacts == set(original.iterdir())
+            assert [kind for kind, _ in calls].count("decode") == 3
+            assert [kind for kind, _ in calls].count("check") == 3
+    finally:
+        resume.set()
+        model.begin_shutdown()
+        model.wait_for_commands()
+        controller.action_results.close()
+        controller.signals.deleteLater()
+        model.deleteLater()
+
+
+def _planned_destination(root, device="demo"):
+    controller = _controller(root)
+    controller.take_screenshot([device])
+    return controller.testing_model.take_screenshot_async.call_args.kwargs["destination"]
+
+
+@pytest.mark.parametrize("replace_at", ["invalid", "another-png", "after-png-check"])
+def test_published_screenshot_replaced_before_final_check_is_not_reported(
+    tmp_path, monkeypatch, replace_at,
+):
+    """发布到复核之间文件被替换时，既不把新文件交给预览，也不清理它。"""
+    plan = _planned_destination(tmp_path)
+    publish = module.publish_new_file
+    replacement = tmp_path / "replacement"
+    if replace_at != "invalid":
+        # 字节完全相同的另一张有效图片也不属于本次任务。
+        write_png(replacement)
+    else:
+        replacement.write_bytes(b"other data")
+    expected = replacement.read_bytes()
+
+    def capture(_cmd, staged, **kwargs):
+        write_png(staged)
+        return CommandResult(True)
+
+    def replace_published(staged, path):
+        publish(staged, path)
+        current = Path(path).stat()
+        os.utime(replacement, ns=(current.st_atime_ns, current.st_mtime_ns))
+        if replace_at != "after-png-check":
+            replacement.replace(path)
+
+    def validate(path, *, decode=False):
+        valid = ADBTesting._is_valid_png(path, decode=decode)
+        if path == plan.candidate and replace_at == "after-png-check":
+            replacement.replace(path)
+        return valid
+
+    monkeypatch.setattr(module.CommandRunner, "run_to_file", capture)
+    monkeypatch.setattr(module, "publish_new_file", replace_published)
+    model = ADBTesting()
+    monkeypatch.setattr(model, "_is_valid_png", validate)
+    result = model.take_screenshot_async.__wrapped__(
+        model, plan.device, plan.candidate, destination=plan,
+    )
+    assert result["success"] is False and not plan.verified_path
+    assert not replacement.exists()
+    assert Path(plan.candidate).read_bytes() == expected
+    assert not list(tmp_path.glob(".adblab-shot-*"))
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_slow_name_probe_respects_capture_budget_before_creating_staging(
+    tmp_path, monkeypatch, exists,
+):
+    plan = _planned_destination(tmp_path)
+    now = 0
+
+    def probe(_path):
+        nonlocal now
+        now += 20 if exists else 31
+        return exists and now < 120
+
+    check = Mock(side_effect=probe)
+    model = ADBTesting()
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr("services.screenshot.os.path.lexists", check)
+    staging = Mock(wraps=module.tempfile.NamedTemporaryFile)
+    monkeypatch.setattr(module.tempfile, "NamedTemporaryFile", staging)
+    run = Mock()
+    monkeypatch.setattr(module.CommandRunner, "run_to_file", run)
+    result = model.take_screenshot_async.__wrapped__(
+        model, plan.device, plan.candidate, destination=plan,
+    )
+    assert not result["success"] and result["error"] == "Timeout(30s)"
+    assert check.call_count == (2 if exists else 1)
+    run.assert_not_called()
+    staging.assert_not_called()
+
+
+@pytest.mark.parametrize("configured", ["default", "offline", "empty"])
+def test_missing_default_screenshot_directory_is_created_before_capture(
+    tmp_path, monkeypatch, configured,
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    root = tmp_path / "ADBLab"
+    value = {"default": root, "offline": tmp_path / "unmounted", "empty": ""}[configured]
+    plan = _planned_destination(value)
+    assert not root.exists()
+    path = plan.prepare(lambda: False)
+    assert Path(path).parent == root
+    assert root.is_dir() and not (tmp_path / "unmounted").exists()
+
+
+def test_cancelled_batch_releases_waiters_while_owner_is_still_on_slow_disk(
+    tmp_path, monkeypatch,
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    controller = _controller(tmp_path)
+    controller.take_screenshot(["first", "second"])
+    first, second = [
+        call.kwargs["destination"]
+        for call in controller.testing_model.take_screenshot_async.call_args_list
+    ]
+    entered = threading.Event()
+    blocked = threading.Event()
+    stop = threading.Event()
+    release = threading.Event()
+
+    def slow(configured):
+        entered.set()
+        assert release.wait(5)
+        return configured
+
+    def stopped():
+        blocked.set()
+        return stop.is_set()
+
+    monkeypatch.setattr("services.media_directory.resolve_save_directory", slow)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            owner = pool.submit(first.prepare, stop.is_set)
+            assert entered.wait(2)
+            waiting = pool.submit(second.prepare, stopped)
+            assert blocked.wait(1)
+            stop.set()
+            assert not waiting.result(timeout=1)
+            assert not owner.done()
+        finally:
+            release.set()
+        assert not owner.result(timeout=1)

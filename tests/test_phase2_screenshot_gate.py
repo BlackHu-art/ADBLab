@@ -1,14 +1,15 @@
+from dataclasses import replace
 from pathlib import Path
 from threading import Event, Thread
 from unittest.mock import Mock, patch
 
+import pytest
 from PySide6.QtGui import QImage
 
 from controllers._media import ADBMediaMixin
+from models.adb_testing import ADBTesting
 from services.tasks.envelope import OperationMetadata
 from services.tasks.operations import OperationManager, OperationState
-
-PNG_HEADER = b"\x89PNG\r\n\x1a\n"
 
 
 def _controller(tmp_path):
@@ -17,7 +18,7 @@ def _controller(tmp_path):
     controller.testing_model = Mock()
     controller.signals = Mock()
     controller.log_service = Mock()
-    controller._get_screenshot_dir = Mock(return_value=str(tmp_path))
+    controller._settings = {"save_directory": str(tmp_path)}
     return controller
 
 
@@ -39,6 +40,7 @@ def _metadata(call):
         unit_id=call.kwargs["_operation_unit_id"],
         target_id=call.kwargs["_operation_target_id"],
         expected_artifact_path=call.kwargs["_operation_expected_artifact_path"],
+        owner_token=call.kwargs["_operation_owner_token"],
         generation_token=call.kwargs["_operation_generation_token"],
     )
 
@@ -52,10 +54,13 @@ def _success(call, *, path=None, device=None):
 
 
 def _write_png(call):
-    path = Path(call.args[1])
+    destination = call.kwargs["destination"]
+    path = Path(destination.prepare(call.kwargs["cancelled"]))
+    assert str(path) == call.args[1]
     image = QImage(2, 2, QImage.Format.Format_RGB32)
     image.fill(0xFF123456)
     assert image.save(str(path), "PNG")
+    assert destination.confirm(str(path), ADBTesting._is_valid_png)
     return path
 
 
@@ -64,8 +69,8 @@ def test_screenshot_filename_starts_with_device_and_uses_short_collision_suffix(
     with patch("controllers.media.screenshot.datetime") as datetime_mock:
         datetime_mock.now.return_value.strftime.return_value = "20260728_143205"
 
-        first = controller._screenshot_path(str(tmp_path), "192.168.1.20:5555")
-        second = controller._screenshot_path(str(tmp_path), "192.168.1.20:5555")
+        first = _tasks(controller, controller.take_screenshot(["192.168.1.20:5555"]))[0].args[1]
+        second = _tasks(controller, controller.take_screenshot(["192.168.1.20:5555"]))[0].args[1]
 
     assert Path(first).name == "192_168_1_20_5555_20260728_143205.png"
     assert Path(second).name == "192_168_1_20_5555_20260728_143205_2.png"
@@ -78,7 +83,10 @@ def test_screenshot_pending_aliases_and_existing_images_get_distinct_names(tmp_p
         old = tmp_path / "Sim1_20260728_143205.png"
         old.write_bytes(b"existing")
         operation = controller.take_screenshot(["Sim1", "sim1", "SIM1"])
-    paths = [Path(call.args[1]) for call in _tasks(controller, operation)]
+    paths = [
+        Path(call.kwargs["destination"].prepare(call.kwargs["cancelled"]))
+        for call in _tasks(controller, operation)
+    ]
     assert len(paths) == len({p.name.casefold() for p in paths}) == 3
     for index, path in enumerate(paths):
         with path.open("xb") as output:
@@ -241,9 +249,14 @@ def test_screenshot_result_must_match_target_expected_path_and_png_signature(tmp
     controller = _controller(tmp_path)
     operation_id = controller.take_screenshot(["target-a", "target-b", "target-c"])
     wrong_target, wrong_path, invalid_png = _tasks(controller, operation_id)
-    Path(invalid_png.args[1]).write_bytes(b"not-a-png")
+    _write_png(wrong_target)
+    _write_png(wrong_path)
+    destination = invalid_png.kwargs["destination"]
+    path = destination.prepare(invalid_png.kwargs["cancelled"])
+    Path(path).write_bytes(b"not-a-png")
+    assert not destination.confirm(path, ADBTesting._is_valid_png)
     other_path = tmp_path / "other.png"
-    other_path.write_bytes(PNG_HEADER)
+    other_path.write_bytes(Path(wrong_path.args[1]).read_bytes())
 
     controller._process_screenshot_operation_result(
         _success(wrong_target, device="another-target"),
@@ -586,3 +599,52 @@ def test_auto_pull_is_skipped_while_shutting_down():
 
     controller.screen_records.active.assert_not_called()
     controller.advanced_model.pull_recorded_video_async.assert_not_called()
+
+
+@pytest.mark.parametrize("mismatch", ["swap", "missing", "failed", "other_batch"])
+def test_screenshot_callback_cannot_swap_units_or_omit_worker_verification(tmp_path, mismatch):
+    controller = _controller(tmp_path)
+    op = controller.take_screenshot(["alpha", "beta"])
+    first, second = _tasks(controller, op)
+    _write_png(first)
+    metadata = _metadata(first)
+    other = _metadata(second)
+    result = _success(first)
+    if mismatch == "missing":
+        changed = replace(metadata, owner_token=None)
+    elif mismatch == "other_batch":
+        # 即便单元标识被复用、设备和实际文件都匹配，另一批次的核验也不生效。
+        controller._generate_operation_id = Mock(side_effect=("another", metadata.unit_id))
+        another = controller.take_screenshot(["alpha"])
+        third, = _tasks(controller, another)
+        _write_png(third)
+        changed = replace(
+            metadata,
+            owner_token=_metadata(third).owner_token,
+            expected_artifact_path=third.args[1],
+        )
+        result = _success(third)
+    else:
+        changed = replace(metadata, task_id=other.task_id, unit_id=other.unit_id)
+    if mismatch == "failed":
+        result.update(success=False)
+    with patch.object(ADBTesting, "_is_valid_png", return_value=True) as read:
+        terminal = controller._process_screenshot_operation_result(result, changed)
+    read.assert_not_called()
+    assert terminal is not None and terminal.state is OperationState.FAILED
+    assert terminal.artifacts == ()
+    controller.signals.screenshot_captured.emit.assert_not_called()
+    controller.signals.screenshot_batch_ready.emit.assert_not_called()
+
+
+def test_screenshot_result_cannot_report_another_verified_file(tmp_path):
+    controller = _controller(tmp_path)
+    op = controller.take_screenshot(["alpha", "beta"])
+    first, second = _tasks(controller, op)
+    _write_png(first)
+    _write_png(second)
+    first_meta = _metadata(first)
+    bad = _success(first, path=second.args[1])
+    controller._process_screenshot_operation_result(bad, first_meta)
+    assert controller.operation_manager.get(op).artifacts == ()
+    assert controller.operation_manager.get(op).unit_results[0].state is OperationState.FAILED

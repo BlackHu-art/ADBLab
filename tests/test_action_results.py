@@ -354,7 +354,6 @@ def test_native_screenshot_partial_batch_keeps_last_successful_unit_successful(
     qt_application, tmp_path
 ):
     from types import SimpleNamespace
-    from unittest.mock import Mock
 
     from controllers.action_catalog import ACTION_SIGNALS
     from models.adb_model import ADBModelCore, async_command
@@ -374,8 +373,6 @@ def test_native_screenshot_partial_batch_keeps_last_successful_unit_successful(
 
     controller.signals = ADBControllerSignals()
     controller.testing_model = model
-    controller._settings = Mock()
-    controller._settings.get.return_value = 100
     controller._build_handler_map()
     controller.action_results = ActionResults(events.append)
     controller.action_results.run(
@@ -387,7 +384,7 @@ def test_native_screenshot_partial_batch_keeps_last_successful_unit_successful(
     assert all(task.action_job is not None for task in tasks)
     for index, task in enumerate(tasks):
         if index:
-            _write_png(SimpleNamespace(args=task.args))
+            _write_png(task)
         payload = {
             "success": bool(index),
             "device_ip": task.args[0],

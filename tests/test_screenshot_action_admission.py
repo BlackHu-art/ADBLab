@@ -16,6 +16,7 @@ from gui.pages.workspace_features import WorkspaceFeatureHost
 from gui.panels.app_panel import AppPanel
 from gui.panels.side_panel_signals import SidePanelSignals
 from models.adb_model import ADBModelCore, async_command
+from models.adb_testing import ADBTesting
 from services.tasks.action_results import ActionResults
 from services.tasks.operations import OperationManager
 
@@ -32,14 +33,16 @@ class _ScreenshotModel(ADBModelCore):
         self.outcome = "success"
 
     @async_command
-    def take_screenshot_async(self, target, path, *, cancelled):
+    def take_screenshot_async(self, target, path, *, cancelled, destination):
         if self.outcome == "cancelled" or (self.outcome != "late_success" and cancelled()):
             return {"success": False, "cancelled": True, "device_ip": target}
         if self.outcome == "failure":
             return {"success": False, "device_ip": target, "error": "capture failed"}
+        assert destination.prepare(lambda: False) == path
         image = QImage(2, 2, QImage.Format.Format_RGB32)
         image.fill(0xFF123456)
         assert image.save(path, "PNG")
+        assert destination.confirm(path, ADBTesting._is_valid_png)
         return {"success": True, "device_ip": target, "screenshot_path": path}
 
 
@@ -72,8 +75,7 @@ def screenshot_actions(qt_application, tmp_path, monkeypatch):
     controller.testing_model = model
     controller.signals = ADBControllerSignals(panel)
     controller.log_service = Mock()
-    controller._settings = settings
-    controller._get_screenshot_dir = lambda: str(tmp_path)
+    controller._settings = {**DEFAULTS, "save_directory": str(tmp_path)}
     controller.action_results = ActionResults(controller.signals.action_result_changed.emit)
     controller._build_handler_map()
     controller.signals.operation_completed.connect(panel.on_operation_completed)

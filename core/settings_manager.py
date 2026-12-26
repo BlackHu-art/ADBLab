@@ -99,6 +99,18 @@ def _prune_unknown_keys(stored: dict) -> None:
     _migrations.prune_unknown_keys(stored, _log_error)
 
 
+def save_directory_candidate(configured: str) -> str:
+    """返回可直接展示的路径，不探测本地磁盘或网络共享，也不裁剪合法空白。"""
+    return configured or os.path.join(os.path.expanduser("~"), "ADBLab")
+
+
+def resolve_save_directory(configured: str) -> str:
+    """后台按提交时的设置检查目录。离线时沿用用户目录，下一批仍会重新检查。"""
+    if configured and os.path.isdir(configured):
+        return configured
+    return save_directory_candidate("")
+
+
 class AppSettings:
     """线程安全的应用设置单例。"""
 
@@ -498,10 +510,7 @@ class AppSettings:
     def save_directory(self) -> str:
         """返回已配置且有效的保存目录，否则使用用户主目录下的 ADBLab。"""
 
-        directory = self.get("save_directory", "")
-        if directory and os.path.isdir(directory):
-            return directory
-        return os.path.join(os.path.expanduser("~"), "ADBLab")
+        return resolve_save_directory(self.get("save_directory", ""))
 
     @property
     def ui_font_size(self) -> int | str:
