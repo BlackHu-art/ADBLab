@@ -244,7 +244,8 @@ class LiveLogcatForm:
             self._frame.pkg_input.rightButtons[-1].setAccessibleName(tr("选择应用"))
             choose.triggered.connect(self._frame._stream_controller._fetch_ios_apps)
             self._frame.choose_app_action = choose
-            self._frame.pkg_input.textEdited.connect(self._frame._invalidate_package_query)
+        # 编辑时只撤销旧查询，按 Enter 时才真正切换正在采集的过滤条件。
+        self._frame.pkg_input.textEdited.connect(self._frame._invalidate_package_query)
         keyword = self._frame.keyword_input = LineEdit(self._frame._controls)
         keyword.setPlaceholderText(tr("查找关键词"))
         keyword.setAccessibleName(tr("查找关键词"))

@@ -204,6 +204,8 @@ class LiveLogcatPage(QWidget):
             key = "process_name" if self.ios_udid is not None else "package_name"
             package = str(payload.get(key, "") or "").strip()
             if package:
+                # 导航带入的明确选择与手动输入同样优先于排队中的前台查询。
+                self._invalidate_package_query()
                 package_input = getattr(self, "pkg_input", None)
                 if package_input is not None:
                     package_input.setText(package)
@@ -241,11 +243,14 @@ class LiveLogcatPage(QWidget):
         )
 
     def _invalidate_package_query(self) -> None:
-        """撤销选择后旧查询不能通过晚到结果重设正在采集的包过滤。"""
+        """设备选择或包名有变化时，旧查询不能通过晚到结果重置当前过滤。"""
         self._package_filter_revision += 1
         worker = self._pkg_worker
         if worker is not None:
             worker.requestInterruption()
+            if self.ios_udid is None and self.status_bar.text() == tr("正在获取设备前台应用…"):
+                state = tr("采集中") if self.stop_action.isEnabled() else tr("待采集")
+                self.status_bar.setText(self.pkg_input.toolTip(), state)
         if self._app_picker is not None:
             self._app_picker.close()
 

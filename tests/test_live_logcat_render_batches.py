@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt, QThread, QTimer
 from PySide6.QtGui import QTextCursor
 from PySide6.QtTest import QTest
 
-from gui.dialogs.live_logcat import LiveLogcatPage, LogcatBatch, LogcatWorker
+from gui.dialogs.live_logcat import CurrentPackageWorker, LiveLogcatPage, LogcatBatch, LogcatWorker
 from tests.test_phase2_live_logcat_gate import FakeQtTaskSupervisor
 from tests.ui_geometry_helpers import wait_until
 
@@ -526,6 +526,39 @@ def test_eviction_slice_does_not_claim_pending_matching_content_is_empty(page, q
     assert page.export_action.isEnabled()
     _finish(page, qt_application)
     assert page.output.toPlainText().splitlines() == newer
+
+
+@pytest.mark.parametrize("source", ["keyboard", "activation"])
+def test_late_frontmost_query_cannot_replace_new_package(page, qt_application, monkeypatch, source):
+    """旧应用查询即使已排队，也不能改写新输入、回切过滤或丢弃待显示记录。"""
+    monkeypatch.setattr(LogcatWorker, "start", lambda _worker: None)
+    replies = iter(("com.example.old", "com.example.fresh"))
+    monkeypatch.setattr(
+        CurrentPackageWorker, "run", lambda worker: worker.package_ready.emit(next(replies)),
+    )
+    page._start()
+    page.btn_get_pkg.click()
+    query = page._pkg_worker
+    assert query.wait(2000) and not page.btn_get_pkg.isEnabled()
+    querying = page.status_bar.text()
+    package = "com.example.new"
+    if source == "keyboard":
+        QTest.keyClicks(page.pkg_input, package)
+    else:
+        page.activate({"package_name": package})
+    page._on_line("pending", "I")
+    wait_until(qt_application, lambda: page._pkg_worker is None)
+    assert page.pkg_input.text() == package
+    assert page.btn_get_pkg.isEnabled() and page.status_bar.text() != querying
+    assert page._stream_controller.visible_lines() == ("pending",)
+    if source == "keyboard":
+        assert page.worker.package == ""
+        QTest.keyClick(page.pkg_input, Qt.Key.Key_Return)
+    assert page.worker.package == package
+    page.btn_get_pkg.click()
+    wait_until(qt_application, lambda: page._pkg_worker is None)
+    assert page.worker.package == page.pkg_input.text() == "com.example.fresh"
+    assert page.btn_get_pkg.isEnabled() and page._task_supervisor.supervisor.active_count == 1
 
 
 def test_package_switch_cancels_only_unrendered_old_generation(page, qt_application, monkeypatch):
