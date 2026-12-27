@@ -7,7 +7,7 @@ from PySide6.QtCore import QRect, QSize
 from PySide6.QtTest import QTest
 
 from gui.workers.ios_mirror_preview import _PreviewWindow
-from tests.ui_geometry_helpers import wait_until
+from tests.ui_geometry_helpers import activate_test_window, wait_until
 
 
 def _assert_fills_video(window, frame):
@@ -221,6 +221,7 @@ def test_first_frame_rotation_and_hint_follow_video_without_side_bars(qt_applica
         window.close()
 
 
+@pytest.mark.usefixtures("all_controls_tab_focus")
 def test_short_landscape_keeps_every_button_reachable_by_keyboard(qt_application, monkeypatch):
     from PySide6.QtCore import QPoint, Qt
     from PySide6.QtWidgets import QToolButton
@@ -238,8 +239,7 @@ def test_short_landscape_keeps_every_button_reachable_by_keyboard(qt_application
         _assert_fills_video(window, backend.frame_size)
         assert window._control_scroll.verticalScrollBar().maximum() > 0
         buttons = window.controls.findChildren(QToolButton)
-        window.activateWindow()
-        qt_application.processEvents()
+        activate_test_window(window)
         QTest.keyClick(window, Qt.Key.Key_Tab)
         viewport = window._control_scroll.viewport()
         for button in buttons:

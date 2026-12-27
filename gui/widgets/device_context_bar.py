@@ -265,6 +265,8 @@ class _DeviceRow(QWidget):
         layout.setContentsMargins(4, 0, 4, 0)
         layout.setSpacing(8)
         self.check_box = CheckBox(self)
+        # macOS 默认只接受 Tab 焦点，点击后也应由复选框接收空格与 Esc。
+        self.check_box.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         apply_focus_indicator(self.check_box, keyboard_only=True)
         self.check_box.setFixedWidth(24)
         self.check_box.clicked.connect(self._check)
@@ -401,7 +403,9 @@ class DevicePicker(QWidget):
         self._content_layout.addWidget(self.toolbar)
         self.device_list = _DeviceCheckList(self.content)
         self.device_list.setAccessibleName(tr("操作设备多选列表"))
-        self.device_list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        # macOS 的 NoSelection 同时禁止方向键移动当前行。条目不设 ItemIsSelectable，
+        # 只允许移动键盘焦点，设备勾选仍由复选框和空格独立提交。
+        self.device_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.device_list.setItemDelegate(_DeviceRowDelegate(self.device_list))
         self.device_list.setSpacing(0)
         self.device_list.setContentsMargins(0, 0, 0, 0)
@@ -428,6 +432,8 @@ class DevicePicker(QWidget):
         close_layout.setContentsMargins(0, 0, 0, 0)
         self.close_button = TransparentPushButton(FluentIcon.CLOSE, "", self.close_section)
         for button in (self.select_all_button, self.clear_button, self.close_button):
+            # 让直接布局的按钮与嵌套关闭按钮按同一高度参与排版，避免 macOS 扣除装饰边距。
+            button.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
             apply_focus_indicator(button, keyboard_only=True)
         self.close_button.clicked.connect(self.close_session_requested)
         close_layout.addWidget(self.close_button)
