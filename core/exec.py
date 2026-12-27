@@ -765,7 +765,8 @@ class ProcessRunner:
             return False
         try:
             if self._resources_released(proc):
-                self.stop(key, timeout=0)
+                # 确认退出时同键可能已重启，不能按键重新查找并停止新进程。
+                self.release_finished(key, proc)
                 return False
         except OSError:
             return False

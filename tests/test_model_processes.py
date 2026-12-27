@@ -511,15 +511,43 @@ def test_process_runner_force_stop_unknown_key_returns_false():
     assert runner.force_stop("missing") is False
 
 
-def test_process_runner_force_stop_delegates_to_stop_when_exited():
+@pytest.mark.parametrize("replace", [False, True])
+def test_process_runner_force_stop_releases_only_exited_instance(monkeypatch, replace):
+    """退出确认期间同键可能已重启；旧停止请求不能终止新进程或关闭读取端的流。"""
     runner = ProcessRunner()
-    proc = Mock()
-    proc.poll.return_value = 0
-    runner._procs["key"] = proc
+    old = Mock(returncode=0)
+    old.poll.return_value = 0
+    new = Mock(returncode=None)
+    new.poll.return_value = None
+    monkeypatch.setattr(runner, "spawn", Mock(side_effect=[old, new]))
+    runner.start("key", ["fixture"])
+    global_key = (runner._instance_id, "key")
 
-    with patch.object(runner, "stop") as stop:
+    def poll_exited():
+        # 在旧调用取得句柄、确认退出之间插入一次重启，固定复现并发顺序。
+        old.poll.side_effect = None
+        if replace:
+            runner.start("key", ["fixture"])
+        return 0
+
+    old.poll.side_effect = poll_exited
+    try:
         assert runner.force_stop("key", timeout=0) is False
-    stop.assert_called_once_with("key", timeout=0)
+        for proc in (old, new):
+            proc.terminate.assert_not_called()
+            proc.kill.assert_not_called()
+            proc.stdout.close.assert_not_called()
+            proc.stderr.close.assert_not_called()
+        if replace:
+            assert runner.active_keys == ["key"]
+            assert runner._procs["key"] is new
+            assert runner._global_procs[global_key] is new
+        else:
+            assert "key" not in runner._procs
+            assert global_key not in runner._global_procs
+    finally:
+        new.poll.return_value = 0
+        runner.stop_all()
 
 
 def test_process_runner_force_stop_removes_tracking_when_killed():
