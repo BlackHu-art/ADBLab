@@ -319,13 +319,16 @@ class ADB:
             out, error = raw.stdout, raw.stderr
             returncode = raw.returncode
         else:
+            stderr = subprocess.STDOUT if kwds.get("merge_stderr", False) else subprocess.PIPE
+            if is_async and kwds.get("discard_stderr", False):
+                stderr = subprocess.DEVNULL
             process = popen_native(
                 cmdlet,
                 isolate=True,
                 owned_client=is_async,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT if kwds.get("merge_stderr", False) else subprocess.PIPE,
+                stderr=stderr,
                 shell=False,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
@@ -484,7 +487,10 @@ class ADB:
 
     def _open_logcat(self, params: str):
         """与实时日志页一样从缓冲区尾部订阅。清空设备日志仅允许由明确的清理操作触发。"""
-        return self.run_shell_cmd(f"logcat -T 1 -v threadtime {params}", sync=False)
+        # 只消费设备标准输出。主机诊断不得混入原始日志，也不能写满无人读取的管道。
+        return self.run_shell_cmd(
+            f"logcat -T 1 -v threadtime {params}", sync=False, discard_stderr=True,
+        )
 
     def _logcat_active(self) -> bool:
         """逐行检查只读取内存状态，不能在高频日志到达时逐行探测停止文件。"""
@@ -511,11 +517,13 @@ class ADB:
             if not raw:
                 if not self._logcat_active():
                     return
-                if self._log_pipe.poll() is None:
+                status = self._log_pipe.poll()
+                if status is None:
                     # 管道关闭可能先于进程退出，不能覆盖仍在运行的客户端。
                     time.sleep(1)
                     continue
                 self._close_logcat_streams(self._log_pipe)
+                logger.warning("日志客户端退出码 %s，将在 %s 秒后重连。", status, delay)
                 while self._logcat_active():
                     if self._logcat_stop.wait(delay) or not self._logcat_active():
                         return

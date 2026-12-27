@@ -226,6 +226,27 @@ def test_special_calls_preserve_native_process_contract(adb, monkeypatch, option
     )
 
 
+def test_logcat_client_cannot_block_on_or_consume_host_diagnostics(adb, monkeypatch):
+    """模拟客户端先写满错误管道再输出设备日志，读取方只消费标准输出。"""
+    def local_client(_cmd, *, stdin, stdout, stderr, **kwargs):
+        script = (
+            "import sys; sys.stderr.buffer.write(b'x' * 1048576); "
+            "sys.stderr.flush(); sys.stdout.buffer.write(b'device line')"
+        )
+        return subprocess.Popen(
+            [sys.executable, "-I", "-c", script], stdin=stdin, stdout=stdout, stderr=stderr,
+        )
+
+    monkeypatch.setattr(androiddevice, "popen_native", local_client)
+    with adb._open_logcat(" -b all") as client:
+        try:
+            assert client.wait(timeout=3) == 0
+            assert client.stdout.read() == b"device line"
+        finally:
+            if client.poll() is None:
+                client.kill()
+
+
 def test_file_transfer_keeps_native_boundary(adb, monkeypatch):
     adb._execution = Mock()
     process = Mock()
