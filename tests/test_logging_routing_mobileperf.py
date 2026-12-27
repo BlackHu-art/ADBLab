@@ -263,6 +263,34 @@ def test_mobileperf_formatter_redacts_runtime_values(monkeypatch):
     assert rendered == "<redacted> <redacted>"
 
 
+def test_mobileperf_redacts_individual_targets_in_worker_and_parent_logs(monkeypatch):
+    runner = MobilePerfRunner(process_runner=Mock(spec=ProcessRunner))
+    config = MobilePerfRunConfig(
+        package=" com.example.main ; com.example.main:sync ; org.example.notes:Worker ",
+    )
+    values = tuple(runner._sensitive_runtime_values(config))
+    monkeypatch.setenv("MOBILEPERF_REDACT_VALUES", json.dumps(values))
+    monkeypatch.delattr(sys, "frozen", raising=False)
+    stderr = io.StringIO()
+    monkeypatch.setattr(sys, "stderr", stderr)
+
+    message = (
+        f"targets={config.package} missing com.example.main:sync or com.example.main, "
+        "process org.example.notes:Worker, dumpsys package org.example.notes, "
+        "file pss_org.example.notes%3A%57orker.csv"
+    )
+    expected = (
+        "targets=<redacted> missing <redacted> or <redacted>, "
+        "process <redacted>, dumpsys package <redacted>, file pss_<redacted>.csv"
+    )
+    record = logging.LogRecord("mobileperf", logging.ERROR, __file__, 1, message, (), None)
+    rendered = mobileperf_log._RedactingFormatter("%(message)s").format(record)
+    runner._write_diagnostic(message, values)
+
+    assert rendered == expected
+    assert stderr.getvalue().strip() == expected
+
+
 def test_mobileperf_runner_separates_child_stderr_from_ui_stream(tmp_path):
     process_runner = Mock(spec=ProcessRunner)
     proc = Mock()
