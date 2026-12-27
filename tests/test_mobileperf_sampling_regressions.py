@@ -1,5 +1,6 @@
 """覆盖 MobilePerf 首次清理和异常采样路径的节拍与归属。"""
 
+import csv
 import queue
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -269,3 +270,49 @@ def test_invalid_system_meminfo_waits_and_dumps_heap_once(monkeypatch, runtime):
     collector._collect_memory_thread("2026_09_26_00_00_00")
     assert len(waits) == 3
     adb.dumpheap.assert_called_once_with("com.example.app", RuntimeData.package_save_path)
+
+
+@pytest.mark.parametrize("stop_at", ["process", "cleanup", "dump", "system"])
+def test_memory_stop_keeps_inflight_sample_in_its_run_without_more_device_work(
+    runtime, tmp_path, stop_at,
+):
+    packages = ["com.example.app", "com.example.app:worker"]
+    RuntimeData.config_dic = {"dumpheap_freq": 3600, "pid_change_focus_package": []}
+    next_dir = tmp_path / "next"
+    next_dir.mkdir()
+    calls = []
+
+    def observe(action):
+        calls.append(action)
+        if action == stop_at and calls.count(action) == 1:
+            collector.stop()
+            if action in ("process", "system"):
+                RuntimeData.end_run()
+                RuntimeData.begin_run()
+                RuntimeData.package_save_path = str(next_dir)
+                RuntimeData.config_dic = {"dumpheap_freq": 3600, "pid_change_focus_package": []}
+
+    def query(command):
+        if command.startswith("mkdir "):
+            return ""
+        if command == "dumpsys meminfo":
+            observe("system")
+            return "Total RAM: 4096\n Free RAM: 1024\n 2048K: com.example.app (pid 42)"
+        observe("process")
+        return "** MEMINFO in pid 42 [com.example.app] **\nTOTAL 2048\n"
+
+    adb = SimpleNamespace(
+        run_shell_cmd=query, cleanup_owned_heapdumps=lambda *_: observe("cleanup"),
+        dumpheap=lambda *_: observe("dump"),
+    )
+    collector = MemInfoPackageCollector(SimpleNamespace(adb=adb), packages, interval=1, timeout=1)
+    collector._collect_memory_thread("2026_09_26_00_00_00")
+
+    order = ["process", "process", "cleanup", "dump", "dump", "system"]
+    assert calls == order[:order.index(stop_at) + 1]
+    assert not list(next_dir.iterdir())
+    with (tmp_path / "pss_com.example.app.csv").open(encoding="utf-8") as stream:
+        assert [float(row["pss"]) for row in csv.DictReader(stream)] == [2.0]
+    if stop_at == "system":
+        with (tmp_path / "meminfo.csv").open(encoding="utf-8") as stream:
+            assert [float(row["total_ram(MB)"]) for row in csv.DictReader(stream)] == [4.0]
