@@ -316,3 +316,21 @@ def test_exception_handler_bounds_stack_query_and_honors_stop(runtime, monkeypat
     assert cancelled() is False
     monitor.device.adb._logcat_running = False
     assert cancelled() is True
+
+
+def test_delayed_logcat_callbacks_cannot_use_the_next_session(runtime, monkeypatch):
+    monitor, _ = _build_monitor(monkeypatch, [])
+    monitor.set_exception_list(["fatal"])
+    monitor.device.adb.get_process_stack_from_pid = Mock()
+    next_dir = runtime / "next"
+    next_dir.mkdir()
+    RuntimeData.end_run()
+    RuntimeData.begin_run()
+    RuntimeData.package_save_path = str(next_dir)
+    RuntimeData.old_pid = 4321
+
+    monitor.handle_exception("fatal exception")
+    monitor.launchtime.handle_launchtime("am_activity_launch_time: [0,1,com.example/.Main,10,20]")
+
+    assert not list(next_dir.iterdir())
+    monitor.device.adb.get_process_stack_from_pid.assert_not_called()

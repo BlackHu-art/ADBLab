@@ -84,6 +84,23 @@ def test_transport_failure_then_reconnect_records_uptime(adb, tmp_path):
     assert adb.before_connect and adb.after_connect
 
 
+def test_reconnect_before_output_is_ready_defers_uptime_without_losing_query(adb, tmp_path):
+    adb.before_connect, adb.after_connect = False, True
+    calls = []
+
+    def query(command, *_args):
+        calls.append(command[-1])
+        return ExecutionResult(b"100.00" if command[-1] == "/proc/uptime" else b"ready")
+
+    adb._execution = SimpleNamespace(run=query)
+    assert adb.run_shell_cmd("getprop") == "ready"
+    assert calls == ["getprop"]
+    RuntimeData.package_save_path = str(tmp_path)
+    assert adb.run_shell_cmd("top") == "ready"
+    assert calls == ["getprop", "/proc/uptime", "top"]
+    assert "100.00" in (tmp_path / "uptime.txt").read_text()
+
+
 def test_cancelled_reconnect_does_not_query_or_write_uptime(adb, tmp_path):
     RuntimeData.package_save_path = str(tmp_path)
     adb.before_connect, adb.after_connect = False, True

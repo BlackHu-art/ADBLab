@@ -106,6 +106,7 @@ class ADB:
         self.before_connect = True
         self.after_connect = True
         self._execution = RuntimeData.adb_execution
+        self._run_event = RuntimeData.exit_event
 
     @property
     def DEVICEID(self):
@@ -446,7 +447,12 @@ class ADB:
     def run_shell_cmd(self, cmd, **kwds):
         """执行 Shell 命令；同步重连补查共享预算和取消，异步调用保留真实进程契约。"""
         # 异步入口不能被同步诊断阻塞；重连记录留待下一次同步查询。
-        if kwds.get("sync", True) and not self.before_connect and self.after_connect:
+        # 预检阶段还没有结果目录，保留重连标志，等本次采集建好目录再补记。
+        if (
+            kwds.get("sync", True) and not self.before_connect and self.after_connect
+            and (directory := RuntimeData.package_save_path)
+            and self._run_event is RuntimeData.exit_event
+        ):
             cancelled = kwds.get("cancelled")
             if cancelled is not None and cancelled():
                 return ""
@@ -457,8 +463,8 @@ class ADB:
             )
             if cancelled is not None and cancelled():
                 return ""
-            if uptime:
-                cpu_uptime_file = os.path.join(RuntimeData.package_save_path, "uptime.txt")
+            if uptime and self._run_event is RuntimeData.exit_event:
+                cpu_uptime_file = os.path.join(directory, "uptime.txt")
                 with open(cpu_uptime_file, "a+", encoding="utf-8") as writer:
                     writer.write(
                         TimeUtils.getCurrentTimeUnderline() + " /proc/uptime:" + uptime + "\n"

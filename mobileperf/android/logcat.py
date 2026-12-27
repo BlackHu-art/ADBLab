@@ -25,6 +25,7 @@ class LogcatMonitor(Monitor):
         self.package = package
         self.device_id = device_id
         self.device = AndroidDevice(device_id)
+        self._run_event = RuntimeData.exit_event
         self.running = False  # 标记 logcat 是否已经启动。
         self.launchtime = LaunchTime(self.device_id, self.package)
         self.exception_log_list = []
@@ -44,7 +45,7 @@ class LogcatMonitor(Monitor):
         # https://developer.android.com/studio/command-line/logcat#alternativeBuffers
         # 默认缓冲区只有 main、system 和 crash，此处显式输出全部缓冲区。
         if not self.running:
-            self.device.adb.start_logcat(RuntimeData.package_save_path, [], " -b all")
+            self.device.adb.start_logcat(RuntimeData.require_result_dir(), [], " -b all")
             time.sleep(1)
             self.running = True
 
@@ -85,20 +86,25 @@ class LogcatMonitor(Monitor):
 
         for tag in self.exception_log_list:
             if tag in log_line:
+                # 停止期间 reader 可能仍在交付回调，不得读取下一次采集的目录或进程。
+                directory = RuntimeData.package_save_path
+                pid = RuntimeData.old_pid
+                if not directory or self._run_event is not RuntimeData.exit_event:
+                    return
                 logger.debug("exception Info: " + log_line)
-                tmp_file = os.path.join(RuntimeData.package_save_path, "exception.log")
+                tmp_file = os.path.join(directory, "exception.log")
                 with open(tmp_file, "a+", encoding="utf-8") as f:
                     f.write(log_line + "\n")
                 process_stack_log_file = os.path.join(
-                    RuntimeData.package_save_path,
+                    directory,
                     f"process_stack_{self.package}_{TimeUtils.getCurrentTimeUnderline()}.log",
                 )
                 # 进程异常退出后 PID 可能变化，只允许使用异常发生时保存的旧 PID。
-                if RuntimeData.old_pid:
+                if pid:
                     # handler 由 logcat reader 线程内联调用，采集已停止时必须放弃查询，
                     # 并把设备侧查询限制在有界超时内，避免拖住停止流程。
                     self.device.adb.get_process_stack_from_pid(
-                        RuntimeData.old_pid,
+                        pid,
                         process_stack_log_file,
                         timeout=2,
                         cancelled=lambda: not getattr(
@@ -109,6 +115,7 @@ class LogcatMonitor(Monitor):
 
 class LaunchTime:
     def __init__(self, deviceid, packagename=""):
+        self._run_event = RuntimeData.exit_event
         # 启动记录会在每次写入 CSV 后清空，避免长时间采集持续占用内存。
         self.launch_list = [
             ("datetime", "packagenme/activity", "this_time(s)", "total_time(s)", "launchtype")
@@ -149,8 +156,11 @@ class LaunchTime:
         return content
 
     def update_launch_list(self, content, timestamp):
+        directory = RuntimeData.package_save_path
+        if not directory or self._run_event is not RuntimeData.exit_event:
+            return
         self.launch_list.append(content)
-        tmp_file = os.path.join(RuntimeData.package_save_path, "launch_logcat.csv")
+        tmp_file = os.path.join(directory, "launch_logcat.csv")
         perf_data = {
             "task_id": "",
             "launch_time": [],
