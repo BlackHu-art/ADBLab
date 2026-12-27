@@ -9,7 +9,7 @@ import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QSignalSpy, QTest
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QPushButton, QWidget
 from shiboken6 import isValid
 
 from gui.pages.tasks_page import TaskCenterPage
@@ -129,7 +129,7 @@ def test_action_clock_exposes_cross_day_range_on_hover(timeline, qt_application)
     assert page.table.record_keys == ("action:late",)
 
 
-@pytest.mark.parametrize("action", ["select", "replace", "shutdown", "show"])
+@pytest.mark.parametrize("action", ["select", "replace", "shutdown", "show", "close_visible"])
 def test_hidden_archive_loading_keeps_live_state_and_respects_superseding_actions(
     qt_application, tmp_path, action,
 ):
@@ -166,11 +166,127 @@ def test_hidden_archive_loading_keeps_live_state_and_respects_superseding_action
         elif action == "show":
             page.show()
             assert len(page.table.rows) == 33
+        elif action == "close_visible":
+            page.resize(840, 480)
+            page.show()
+            table = page.table
+            last = table.rows[table.record_keys[-1]]
+            assert not last.findChildren(QPushButton)
+            page.shutdown()
+            page.resize(840, 900)
+            bar = table.view.verticalScrollBar()
+            bar.setValue(bar.maximum())
+            QTest.keyClick(table.view, Qt.Key.Key_End)
+            QTest.qWait(60)
+            assert not last.findChildren(QPushButton)
+            assert table.selected_key != last.data.key
         else:
             page.shutdown()
             before = len(page.findChildren(TaskRow))
             QTest.qWait(60)
             assert len(page.findChildren(TaskRow)) == before
+    finally:
+        page.shutdown()
+        page.close()
+        page.deleteLater()
+        assert library.shutdown(3)
+
+
+def test_cold_open_prioritises_viewport_and_keyboard_without_losing_archive(
+    qt_application, tmp_path,
+):
+    """冷开立即支持首尾导航、筛选和详情，过时的构建队列不能带回旧卡片。"""
+    library = RunLibraryController(RunLibrary(tmp_path / "runs.json"))
+    loaded = QSignalSpy(library.changed)
+    page = TaskCenterPage(run_library=library, poll_interval_ms=60000)
+    page.resize(840, 550)
+    try:
+        wait_until(qt_application, lambda: loaded.count() > 0)
+        page.enable_full_results()
+        records = tuple(
+            RunRecord(str(i), "monkey", f"com.example.app{i}", i, i + 1, "succeeded", {})
+            for i in range(80)
+        )
+        library._apply_snapshot((records, ()))
+        page.show()
+        table = page.table
+        assert table.record_keys == tuple(f"run:{i}" for i in reversed(range(80)))
+        first = table.rows["run:79"]
+        last = table.rows["run:0"]
+        assert first.title.isVisible()
+        # 控件按需创建，不给较慢的机器设置时间阈值。
+        assert not last.findChildren(QPushButton)
+        QTest.keyClick(first.title, Qt.Key.Key_End)
+        assert table.selected_key == "run:0" and last.title.isVisible()
+        QTest.keyClick(last, Qt.Key.Key_Return)
+        assert page.selected_key == "run:0" and page.detail.isVisible()
+        page.search_edit.setText("com.example.app70")
+        assert table.record_keys == ("run:70",)
+        assert table.rows["run:70"].title.isVisible()
+        assert not page.selected_key and page.detail.isHidden()
+        page.search_edit.clear()
+        assert table.rows["run:79"] is first
+        assert page.select_entry("run:50")
+        assert page.selected_key == "run:50"
+        library._apply_snapshot((records[40:], ()))
+        wait_until(qt_application, lambda: all(
+            row.findChildren(QPushButton) for row in table.rows.values()
+        ), timeout_ms=3000)
+        assert table.record_keys == tuple(f"run:{i}" for i in range(79, 39, -1))
+        assert page.selected_key == "run:50"
+        assert len(table.rows["run:50"].findChildren(type(first.title))) == 1
+        page.close_detail()
+        page.search_edit.setText("com.example.app70")
+        page.search_edit.clear()
+        activate_test_window(page)
+        tail = table.rows["run:40"].title
+        tail.setFocus(Qt.FocusReason.TabFocusReason)
+        wait_until(qt_application, tail.hasFocus)
+        QTest.keyClick(tail, Qt.Key.Key_Tab)
+        assert page.search_edit.hasFocus()
+    finally:
+        page.shutdown()
+        page.close()
+        page.deleteLater()
+        assert library.shutdown(3)
+
+
+def test_cold_mixed_height_archive_does_not_move_the_open_card(qt_application, tmp_path):
+    """大字号下两种状态的卡片高度不同，补齐上方归档时须保留当前阅读位置。"""
+    from gui.styles import BaseStyles
+    from gui.styles.typography import typography_manager
+
+    config = replace(BaseStyles.current_font_config(), ui_size=22)
+    BaseStyles._sync_legacy_values(config)
+    typography_manager.apply(config)
+    library = RunLibraryController(RunLibrary(tmp_path / "runs.json"))
+    loaded = QSignalSpy(library.changed)
+    page = TaskCenterPage(run_library=library, poll_interval_ms=60000)
+    page.resize(520, 850)
+    try:
+        wait_until(qt_application, lambda: loaded.count() > 0)
+        page.enable_full_results()
+        records = tuple(
+            RunRecord(str(i), "monkey" if i % 2 else "performance", f"com.example.app{i}",
+                      i * 8640, i * 8640 + 1, "partial" if i % 2 else "succeeded", {})
+            for i in range(80)
+        )
+        library._apply_snapshot((records, ()))
+        page.show()
+        qt_application.processEvents()
+        assert page.select_entry("run:32")
+        qt_application.processEvents()
+        table = page.table
+        header = table.rows["run:32"].header
+        viewport = table.view.viewport()
+        y = header.mapTo(viewport, QPoint()).y()
+        assert 0 <= y < viewport.height()
+        wait_until(qt_application, lambda: all(
+            row.findChildren(QPushButton) for row in table.rows.values()
+        ))
+        qt_application.processEvents()
+        assert header.mapTo(viewport, QPoint()).y() == y
+        assert page.selected_key == "run:32"
     finally:
         page.shutdown()
         page.close()

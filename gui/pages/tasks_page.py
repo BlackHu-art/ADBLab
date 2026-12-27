@@ -888,7 +888,11 @@ class TaskCenterPage(QWidget):
         if self._closed or not self._pending_archives:
             self._archive_timer.stop()
             return
-        self.table.prepare_card(self._pending_archives.popleft())
+        while self._pending_archives:
+            record = self._pending_archives.popleft()
+            if not self.table.has_card(record.key):
+                self.table.prepare_card(record)
+                break
         if not self._pending_archives:
             self._render()
 
@@ -906,27 +910,30 @@ class TaskCenterPage(QWidget):
             if self._reader_hosted and not self.external_details:
                 # 卡片详情已标明记录来源，折叠时右侧只显示状态与可用动作。
                 rows = tuple(replace(row, scope="") for row in rows)
-            # 仅隐藏页的批量新归档延迟建卡，实时任务和已展示过的卡片照常更新。
-            # 搜索、显式选中和显示均同步兑现当前快照；替换队列让已淘汰记录无法复活。
+            # 先提交完整排序与计数，只有归档控件可延迟。每次投影替换队列，避免旧记录复活。
+            count = len(rows)
             missing: deque[TaskRowData] = deque()
-            if (allow_preload and not self.external_details and not self.isVisible()
-                    and not query and not self.selected_key):
+            deferred: set[str] = set()
+            if not self.external_details:
                 missing.extend(row for row in rows if row.key.startswith("run:")
                                and not self.table.has_card(row.key))
-            if missing and (self._pending_archives
-                            or len(missing) >= self._ARCHIVE_BATCH_THRESHOLD):
-                self._pending_archives = missing
-                rows = tuple(row for row in rows if not row.key.startswith("run:")
-                             or row.key in self.table.rows)
-                if not self._archive_timer.isActive():
-                    self._archive_timer.start()
+            if missing and (self._pending_archives or
+                            len(missing) >= self._ARCHIVE_BATCH_THRESHOLD):
+                if (allow_preload and not self.isVisible() and not query and not self.selected_key):
+                    rows = tuple(row for row in rows if not row.key.startswith("run:")
+                                 or row.key in self.table.rows)
+                deferred = {row.key for row in missing}
             else:
+                missing.clear()
+            self._pending_archives = missing
+            self.table.set_rows(rows, retained_keys=self._entries.keys(), deferred_keys=deferred)
+            if missing and not self._archive_timer.isActive():
+                self._archive_timer.start()
+            elif not missing:
                 self._archive_timer.stop()
-                self._pending_archives.clear()
-            self.table.set_rows(rows, retained_keys=self._entries.keys())
             self.count_label.setText(
                 tr("{visible} / {total} 条记录 · {active} 项进行中 · {unread} 项异常待查看").format(
-                    visible=len(rows),
+                    visible=count,
                     total=len(self._entries),
                     active=sum(entry.active for entry in self._entries.values()),
                     unread=sum(entry.row.unread for entry in self._entries.values()),
@@ -1190,6 +1197,7 @@ class TaskCenterPage(QWidget):
         self._poll_timer.stop()
         self._archive_timer.stop()
         self._pending_archives.clear()
+        self.table.shutdown()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
