@@ -87,6 +87,7 @@ class _PerformanceGrid(QWidget):
         cell_width = max([
             cell_width, *(row.minimumSizeHint().width() for row in unit_rows),
             *(field.inline_minimum_width() for field in fields),
+            *(flag.sizeHint().width() for flag in self._widgets if isinstance(flag, CheckBox)),
         ])
         gap = self._grid.horizontalSpacing()
         columns = max(1, min(self._maximum_columns, (self.width() + gap) // (cell_width + gap)))
@@ -848,6 +849,8 @@ class PerformanceLauncherForm:
             tr("Ignore security exceptions"), tr("Kill Monkey after error"),
         )
         for checkbox, accessible_name in zip(flags, accessible_names):
+            # macOS 原生复选框的布局边界小于点击范围，按完整控件留出列间距。
+            checkbox.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
             checkbox.setChecked(True)
             checkbox.setAccessibleName(accessible_name)
             checkbox.setToolTip(checkbox.text())

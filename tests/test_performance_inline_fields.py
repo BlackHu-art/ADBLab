@@ -11,6 +11,7 @@ from tests.test_performance_compact_layout import _show
 from tests.test_performance_responsive import (
     _build_performance_page,
     _editor,
+    _wait_for_monkey_reveal,
 )
 from tests.test_performance_responsive import (
     isolated_performance_settings as isolated_performance_settings,
@@ -51,6 +52,7 @@ def test_performance_labels_align_right_without_wrapping_before_fields(
     try:
         _show(page, qt_application, width)
         page.monkey_check.setChecked(True)
+        _wait_for_monkey_reveal(qt_application, page)
         labels = _labels(page)
         assert labels
         wait_for_stable_geometry(qt_application, (page, page._config_group, *labels))
@@ -88,6 +90,7 @@ def test_performance_numeric_options_reserve_full_maximum_value_width(
     try:
         _show(page, qt_application, width)
         page.monkey_check.setChecked(True)
+        _wait_for_monkey_reveal(qt_application, page)
         fields = _numeric_inputs(page)
         for field in fields:
             field.setValue(field.maximum())
@@ -105,6 +108,9 @@ def test_performance_numeric_options_reserve_full_maximum_value_width(
             available = contents.width() - margins.left() - margins.right() - 2
             required = editor.fontMetrics().horizontalAdvance(editor.text())
             assert required <= available, (editor.text(), required, available)
+            # 宽窗多分配的空间不能掩盖最小宽度不足，缩到布局下限仍须读全最大值。
+            minimum_available = available - (field.width() - field.minimumWidth())
+            assert required <= minimum_available, (editor.text(), required, minimum_available)
             assert_contained(field, page._config_group)
         for label in _labels(page):
             assert not label.wordWrap()
@@ -143,6 +149,8 @@ def test_performance_inline_reflow_preserves_editors_and_monkey_state(
             assert committed.count() == 0
             assert page._config_scroll.horizontalScrollBar().maximum() == 0
         page.monkey_check.setChecked(False)
+        assert not seed.isEnabled()
+        _wait_for_monkey_reveal(qt_application, page)
         assert not page._monkey_details.isVisibleTo(page)
         page.monkey_check.setChecked(True)
         assert page._monkey_details.isVisibleTo(page) and seed.text() == "bad"
@@ -173,6 +181,7 @@ def test_embedded_performance_monkey_parents_reserve_complete_field_height(
         workspace.resize(820, 900)
         workspace.show()
         page.monkey_check.setChecked(True)
+        _wait_for_monkey_reveal(qt_application, page)
         fields = _numeric_inputs(page)
         labels = _labels(page)
         checks = (

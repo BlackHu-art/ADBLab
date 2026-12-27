@@ -8,7 +8,7 @@ import threading
 import time
 from uuid import uuid4
 
-from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QFontMetrics
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -17,6 +17,8 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QStackedWidget,
+    QStyle,
+    QStyleOptionFrame,
     QWidget,
 )
 from qfluentwidgets import (
@@ -799,9 +801,18 @@ class PerformancePage(QWidget):
         if not hasattr(self, "monkey_throttle_combo"):
             return
         for field in self._all_numeric_inputs():
-            padding = 44 if isinstance(field, StrictIntComboBox) else 28
-            width = field.fontMetrics().horizontalAdvance(str(field.maximum())) + padding
-            field.setMinimumWidth(max(96, width))
+            field.ensurePolished()
+            option = QStyleOptionFrame()
+            field.initStyleOption(option)
+            metrics = field.fontMetrics()
+            margins = field.textMargins()
+            # 下拉箭头已计入文字边距；另保留 QLineEdit 左右各 2px，边框和内距由样式度量。
+            text_width = metrics.horizontalAdvance(str(field.maximum()))
+            contents = QSize(text_width + margins.left() + margins.right() + 4, metrics.height())
+            required = field.style().sizeFromContents(
+                QStyle.ContentsType.CT_LineEdit, option, contents, field,
+            )
+            field.setMinimumWidth(max(96, required.width()))
         for field in (
             self.package_edit, self.save_path_edit, self.exception_edit, self.phone_log_edit,
         ):
