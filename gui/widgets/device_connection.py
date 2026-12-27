@@ -1449,7 +1449,9 @@ class DeviceConnectionPanel(QWidget):
             width <= 440
             or width < code_width + self.fontMetrics().horizontalAdvance("无线调试连接") + 48
         )
-        wide = width >= text_width + code_width + side_width + 32
+        column_gap = 16
+        available_text_width = width - code_width - side_width - 2 * column_gap
+        wide = available_text_width >= text_width
         details = self.current_page == "qr" and (
             bool(self.status_detail.text()) or not self.continuation_box.isHidden()
         )
@@ -1458,7 +1460,7 @@ class DeviceConnectionPanel(QWidget):
         for column in range(3):
             self.qr_columns.setColumnMinimumWidth(column, 0)
             self.qr_columns.setColumnStretch(column, 0)
-        self.qr_columns.setHorizontalSpacing(16)
+        self.qr_columns.setHorizontalSpacing(column_gap)
         self.qr_columns.setVerticalSpacing(12)
         # 三页等高的余量留在内容之后，左右操作共用二维码所在行的底线。
         self.qr_columns.setRowStretch(3, 1)
@@ -1483,10 +1485,16 @@ class DeviceConnectionPanel(QWidget):
             self.qr_columns.addWidget(self.qr_label, 0, 1, code_alignment)
             self.qr_columns.setColumnStretch(0, 1)
             if wide and not details:
-                self.qr_columns.setColumnMinimumWidth(0, text_width)
+                # 可换行标签的尺寸提示可能已折行。按原文逐行测宽，优先使用定宽操作列的余白。
+                metrics = QFontMetricsF(self.qr_steps.font(), self.qr_steps)
+                preferred = math.ceil(max(
+                    metrics.horizontalAdvance(line) for line in self.qr_steps.text().split("\n")
+                ))
+                self.qr_columns.setColumnMinimumWidth(
+                    0, min(max(text_width, preferred), available_text_width),
+                )
                 self.qr_columns.setColumnMinimumWidth(2, side_width)
                 self.qr_columns.setColumnStretch(2, 1)
-            if wide and not details:
                 self.qr_status_slot.setFixedWidth(side_width)
                 self.qr_columns.addWidget(
                     self.qr_status_slot, 0, 2,
