@@ -192,18 +192,22 @@ def test_directory_worker_reads_raw_names_and_links_without_text_normalization(
 
 @pytest.mark.ui
 @pytest.mark.parametrize("name", [b"config\xff", b"config\ntrailer"])
-def test_worker_rejects_names_that_could_become_another_existing_file(tmp_path, local_shell, name):
+def test_worker_rejects_names_that_could_become_another_existing_file(
+    tmp_path, local_shell, name, monkeypatch,
+):
     from models.file_explorer_worker import DirectoryListWorker
+    from tests.file_device_helpers import create_device_file
 
     (tmp_path / "config").write_text("untouched")
-    descriptor = os.open(os.fsencode(tmp_path) + b"/" + name, os.O_CREAT | os.O_WRONLY, 0o600)
-    os.close(descriptor)
+    target = create_device_file(monkeypatch, os.fsencode(tmp_path) + b"/" + name, b"original")
     result = []
     worker = DirectoryListWorker("synthetic-device", str(tmp_path), False)
     worker.result_ready.connect(lambda *args: result.append(args))
     worker.run()
     assert len(result) == 1 and result[0][1] is True
     assert (tmp_path / "config").read_text() == "untouched"
+    with open(target, "rb") as stream:
+        assert stream.read() == b"original"
 
 
 @pytest.mark.ui

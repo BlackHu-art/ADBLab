@@ -4,6 +4,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -13,6 +14,27 @@ from unittest.mock import patch
 import pytest
 
 from models.adb_advanced import ADBAdvanced, _recording_launch_script
+
+
+def _device_stat(pid: str, started: str) -> str:
+    # Android /proc 的第 22 列为 starttime，前面是 PID、进程名、状态和 18 个数值字段。
+    return f"{pid} (screenrecord) S " + "0 " * 18 + started
+
+
+def _child_stat_reader(child_pid: Path) -> str:
+    # 此包装脚本只启动一个后台任务，$! 独立于被测脚本的 pid 变量。
+    # macOS 没有 /proc，仅模拟此子进程的 stat；其他平台保留实际读取。
+    read_stat = 'command cat "$1"'
+    if sys.platform == "darwin":
+        stat_format = shlex.quote(_device_stat("%s", "777") + r"\n")
+        read_stat = f'printf {stat_format} "$!"'
+    return f"""
+read_child_stat() {{
+    [ "$!" -gt 1 ] && [ "$1" = "/proc/$!/stat" ] || return 1
+    printf '%s' "$!" > {shlex.quote(child_pid.as_posix())}
+    {read_stat}
+}}
+"""
 
 
 @pytest.fixture
@@ -40,7 +62,7 @@ def _start(model):
 
 def _run_with_device_table(shell, command, *, remote, registry, started, executable="screenrecord"):
     # 只替换设备 /proc 与信号边界；实际生成的条件、字段解析和信号选择由 shell 执行。
-    stat = "42 (screenrecord) S " + " ".join(["0"] * 18 + [started])
+    stat = _device_stat("42", started)
     functions = f"""
 cat() {{
     case "$1" in
@@ -121,8 +143,10 @@ def test_recording_wrapper_registers_pid_waits_and_cleans_own_file(
 ):
     owner = tmp_path / "adblab-record-owned"
     arguments = tmp_path / "arguments.txt"
+    child_pid = tmp_path / "child.pid"
     gate = tmp_path / "finish"
-    script = f"""
+    script = _child_stat_reader(child_pid) + f"""
+cat() {{ read_child_stat "$1"; }}
 screenrecord() {{
     printf '%s\\n' "$@" > {shlex.quote(arguments.as_posix())}
     while [ ! -e {shlex.quote(gate.as_posix())} ]; do sleep 0.05; done
@@ -136,11 +160,20 @@ screenrecord() {{
     )
     try:
         deadline = time.monotonic() + 3
-        while not owner.exists() or not owner.read_text().strip():
+        while (
+            not owner.exists() or not owner.read_text().strip()
+            or not arguments.exists() or not arguments.read_text()
+        ):
             assert time.monotonic() < deadline, "recording ownership was not registered"
             threading.Event().wait(0.01)
         pid, start = owner.read_text().strip().split()
         assert int(pid) > 1 and start.isdecimal()
+        assert pid == child_pid.read_text()
+        if sys.platform == "darwin":
+            assert start == "777"
+        elif sys.platform.startswith("linux"):
+            stat = Path(f"/proc/{pid}/stat").read_text()
+            assert start == stat.rsplit(") ", 1)[1].split()[19]
         assert process.poll() is None
         assert arguments.read_text().splitlines() == [
             "--time-limit", "30", "/sdcard/owned.mp4",
@@ -176,6 +209,7 @@ def test_recording_wrapper_hangup_during_identity_registration_stops_child(
 ):
     owner = tmp_path / "adblab-record-owned"
     wrapper_pid = tmp_path / "wrapper.pid"
+    child_pid = tmp_path / "child.pid"
     reading = tmp_path / "reading"
     read_gate = tmp_path / "read-gate"
     child_gate = tmp_path / "child-gate"
@@ -185,22 +219,22 @@ def test_recording_wrapper_hangup_during_identity_registration_stops_child(
     def quote(path):
         return shlex.quote(path.as_posix())
 
-    prefix = f"""
+    prefix = _child_stat_reader(child_pid) + f"""
 printf '%s' "$$" > {quote(wrapper_pid)}
 cat() {{
     case "$1" in
       */stat)
         touch {quote(reading)}
         while [ ! -e {quote(read_gate)} ]; do sleep 0.05; done
-        command cat "$@" ;;
-      */cmdline)
+        read_child_stat "$1" ;;
+      "/proc/$!/cmdline")
         if [ {shlex.quote(str(delayed_exec))} = True ] && [ ! -e {quote(cmdline_seen)} ]; then
             touch {quote(cmdline_seen)}
             printf '%s\\000' sh /sdcard/owned.mp4
         else
             printf '%s\\000' screenrecord /sdcard/owned.mp4
         fi ;;
-      *) command cat "$@" ;;
+      *) return 1 ;;
     esac
 }}
 screenrecord() {{
@@ -209,6 +243,7 @@ screenrecord() {{
     while [ ! -e {quote(child_gate)} ]; do sleep 0.05; done
 }}
 kill() {{
+    [ "$!" -gt 1 ] && [ "$2" = "$!" ] || return 1
     printf '%s' "$*" > {quote(signalled)}
     builtin kill -TERM "$2"
 }}
@@ -235,17 +270,21 @@ fi
             threading.Event().wait(0.01)
         if interrupt_phase == "registration":
             target = str(int(wrapper_pid.read_text()))
+            if os.name != "nt":
+                assert int(target) == process.pid
             subprocess.run(
                 [posix_shell, "--noprofile", "--norc", "-c", 'kill -HUP "$1"', "signal", target],
                 check=True, capture_output=True, timeout=3,
             )
         read_gate.touch()
         deadline = time.monotonic() + 2
-        while not signalled.exists() and process.poll() is None:
+        while (not signalled.exists() or not signalled.read_text()) and process.poll() is None:
             assert time.monotonic() < deadline, "wrapper did not stop its recording"
             threading.Event().wait(0.01)
         assert signalled.exists(), "hangup discarded ownership without stopping the child"
-        assert signalled.read_text().startswith("-2 ")
+        assert int(child_pid.read_text()) > 1
+        assert signalled.read_text() == f"-2 {child_pid.read_text()}"
+        assert cmdline_seen.exists() is delayed_exec
     finally:
         read_gate.touch()
         child_gate.touch()

@@ -636,15 +636,14 @@ def text_save_device(tmp_path, monkeypatch, request):
 @pytest.mark.parametrize("use_root", [False, True])
 @pytest.mark.parametrize("suffix", [b"\n", b"\n\n", b"\r\n", b"\xff"])
 def test_text_save_rejects_unrepresentable_target_without_touching_similar_file(
-    tmp_path, text_save_device, use_root, suffix,
+    tmp_path, text_save_device, use_root, suffix, monkeypatch,
 ):
     from models.file_explorer_worker import TextSaveWorker
+    from tests.file_device_helpers import create_device_file
 
     neighbor = tmp_path / "report"
     neighbor.write_bytes(b"neighbor original")
-    target = os.fsencode(neighbor) + suffix
-    with open(target, "wb") as stream:
-        stream.write(b"target original")
+    target = create_device_file(monkeypatch, os.fsencode(neighbor) + suffix, b"target original")
     alias = tmp_path / "alias.txt"
     os.symlink(target, alias)
     calls, captures = text_save_device
@@ -659,6 +658,7 @@ def test_text_save_rejects_unrepresentable_target_without_touching_similar_file(
     with open(target, "rb") as stream:
         assert stream.read() == b"target original"
     assert alias.is_symlink()
+    assert len(captures) == 1
     assert not any(argv[3] == "push" for argv in calls)
     assert not list(tmp_path.rglob("*adblab-save-*"))
     assert all(not path.exists() for path in captures)
