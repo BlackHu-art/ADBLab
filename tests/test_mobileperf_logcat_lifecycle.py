@@ -616,3 +616,27 @@ def test_launch_history_restart_keeps_one_header_and_only_finite_samples(runtime
         rows = list(csv.reader(source))
     assert rows[0][0] == "datetime"
     assert [row[3] for row in rows[1:]] == ["0.02", "0.03"]
+
+
+def test_launch_history_handles_one_or_two_timings_and_ignores_unrelated_logs(runtime):
+    launch = logcat_module.LaunchTime("synthetic")
+    prefix = "12-01 10:10:10.345   225   622 I "
+    for line in (
+        "wm_activity_launch_time: [10,42,org.example/.Main,450]",
+        "am_activity_launch_time: [0, 5, org.example/.Next, 0]",
+        "am_activity_fully_drawn_time: [0,5,org.example/.Next,250,600]",
+        "other_am_activity_launch_time: [0,1,org.example/.Other,20,40]",
+        "Other: message I wm_activity_launch_time: [0,1,org.example/.Other,200]",
+        "wm_activity_launch_time: [0,1,org.example/.Other,20,40]",
+        "am_activity_launch_time: [0,1,org.example/.Invalid,-1,200]",
+        "wm_activity_launch_time: [0,1,org.example/.Invalid,inf]",
+        "wm_activity_launch_time: [0,1,org.example/.Invalid]",
+    ):
+        launch.handle_launchtime(prefix + line)
+    with (runtime / "launch_logcat.csv").open(encoding="utf-8") as source:
+        rows = list(csv.reader(source))
+    assert [row[1:] for row in rows[1:]] == [
+        ["org.example/.Main", "0.45", "", "normal launch"],
+        ["org.example/.Next", "0.0", "", "normal launch"],
+        ["org.example/.Next", "0.25", "0.6", "fullydrawn launch"],
+    ]
