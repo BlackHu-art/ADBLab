@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import io
 import subprocess
 import threading
@@ -272,16 +271,30 @@ def test_logcat_monitor_stop_terminates_client_and_clears_handlers(runtime, monk
     _read_log_content(runtime, ["monitor line"])
 
 
+def test_logcat_cancel_during_warmup_removes_only_registered_callbacks(runtime, monkeypatch):
+    monitor, process = _build_monitor(monkeypatch, [])
+    observer = Mock()
+    monitor.add_log_handle(observer)
+    monitor.set_exception_list(["fatal"])
+    monitor.add_log_handle(monitor.handle_exception)
+
+    monitor.stop()
+    monitor.stop()
+
+    assert not monitor.running
+    assert process.terminated == 0
+    assert monitor.device.adb._logcat_handle == [observer]
+
+
 def test_logcat_monitor_stop_still_terminates_when_handler_removal_fails(runtime, monkeypatch):
     """handler 移除失败（重复 stop 的既有语义）不得让 adb logcat 客户端漏停。"""
     _install_fast_clock(monkeypatch)
     monitor, process = _build_monitor(monkeypatch, [])
     monitor.start("2026_09_19_00_00_00")
-    # 模拟二次 stop：目标 handler 已被移除，remove_log_handle 会抛 ValueError。
+    # 目标回调已被移除时仍应停止客户端，且不重复移除。
     monitor.device.adb._logcat_handle.remove(monitor.launchtime.handle_launchtime)
 
-    with contextlib.suppress(ValueError):
-        monitor.stop()
+    monitor.stop()
 
     assert process.terminated == 1
 

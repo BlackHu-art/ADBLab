@@ -51,14 +51,18 @@ class LogcatMonitor(Monitor):
     def stop(self):
         """移除回调并停止设备 logcat 进程。
 
-        先停止采集再摘除回调：handler 移除失败（例如重复 stop）时不得让
-        adb logcat 客户端失去唯一终止入口。
+        先停止采集再摘除回调。预热期间可能只有异常处理器已经注册，
+        取消和重复停止均只移除本监控器实际持有的回调。
         """
         logger.debug("logcat monitor: stop...")
-        self.device.adb.stop_logcat()
-        self.remove_log_handle(self.launchtime.handle_launchtime)
+        adb = self.device.adb
+        if adb is None:
+            return
+        adb.stop_logcat()
+        if self.launchtime.handle_launchtime in adb._logcat_handle:
+            self.remove_log_handle(self.launchtime.handle_launchtime)
         logger.debug("logcat monitor: stopped")
-        if self.exception_log_list:
+        if self.exception_log_list and self.handle_exception in adb._logcat_handle:
             self.remove_log_handle(self.handle_exception)
         self.running = False
 

@@ -34,6 +34,7 @@ class DeviceMonitor:
         self.main_activity = main_activity
         self.activity_list = activity_list
         self.stop_event = threading.Event()
+        self.activity_monitor_thread: threading.Thread | None = None
         self.activity_queue = activity_queue
         self.current_activity = None
 
@@ -45,10 +46,13 @@ class DeviceMonitor:
         logger.debug("DeviceMonitor activitymonitor has started...")
 
     def stop(self):
-        if self.activity_monitor_thread.is_alive():
-            self.stop_event.set()
-            self.activity_monitor_thread.join(timeout=1)
-            self.activity_monitor_thread = None
+        self.stop_event.set()
+        worker = self.activity_monitor_thread
+        if worker is not None:
+            if worker.is_alive():
+                worker.join(timeout=1)
+            if not worker.is_alive():
+                self.activity_monitor_thread = None
         logger.debug("DeviceMonitor stopped!")
 
     def _activity_monitor_thread(self):

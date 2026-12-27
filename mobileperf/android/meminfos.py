@@ -156,6 +156,7 @@ class MemInfoPackageCollector:
         self._interval = interval
         self._timeout = timeout
         self._stop_event = threading.Event()
+        self.collect_mem_thread: threading.Thread | None = None
         self.mem_queue = mem_queue
         self.start_time = 0
         self.num = 0
@@ -170,10 +171,13 @@ class MemInfoPackageCollector:
 
     def stop(self):
         logger.debug("INFO: MemInfoPackageCollector stop... ")
-        if self.collect_mem_thread.is_alive():
-            self._stop_event.set()
-            self.collect_mem_thread.join(timeout=1)
-            self.collect_mem_thread = None
+        self._stop_event.set()
+        worker = self.collect_mem_thread
+        if worker is not None:
+            if worker.is_alive():
+                worker.join(timeout=1)
+            if not worker.is_alive():
+                self.collect_mem_thread = None
 
     def _dumpsys_meminfo(self):
         """通过 dumpsys meminfo 获取整机和各进程内存，命令本身可能耗时数秒。"""

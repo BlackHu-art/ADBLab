@@ -170,6 +170,7 @@ class TrafficCollecor:
         self._interval = interval
         self._timeout = timeout
         self._stop_event = threading.Event()
+        self.collect_traffic_thread: threading.Thread | None = None
         self.traffic_queue = traffic_queue
         self.sdk_version = self.device.adb.get_sdk_version()
 
@@ -481,10 +482,13 @@ class TrafficCollecor:
 
     def stop(self):
         logger.debug("INFO: TrafficCollecor  stop...")
-        if self.collect_traffic_thread.is_alive():
-            self._stop_event.set()
-            self.collect_traffic_thread.join(timeout=1)
-            self.collect_traffic_thread = None
+        self._stop_event.set()
+        worker = self.collect_traffic_thread
+        if worker is not None:
+            if worker.is_alive():
+                worker.join(timeout=1)
+            if not worker.is_alive():
+                self.collect_traffic_thread = None
 
 
 class TrafficMonitor:

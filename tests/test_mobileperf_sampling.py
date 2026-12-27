@@ -22,6 +22,51 @@ def runtime(tmp_path):
     RuntimeData.end_run()
 
 
+@pytest.mark.parametrize("pending", [False, True], ids=["before-start", "join-timeout"])
+@pytest.mark.parametrize(
+    ("kind", "slot", "timeout"),
+    [
+        ("cpu", "collect_package_cpu_thread", 2),
+        ("memory", "collect_mem_thread", 1),
+        ("traffic", "collect_traffic_thread", 1),
+        ("activity", "activity_monitor_thread", 1),
+    ],
+)
+def test_collector_stop_is_safe_before_start_and_keeps_pending_worker(
+    monkeypatch, kind, slot, timeout, pending,
+):
+    from mobileperf.android import devicemonitor
+    from mobileperf.android.cpu_top import CpuCollector
+    from mobileperf.android.meminfos import MemInfoPackageCollector
+    from mobileperf.android.trafficstats import TrafficCollecor
+
+    device = SimpleNamespace(adb=SimpleNamespace(
+        get_sdk_version=lambda: 34, run_shell_cmd=lambda _: "",
+    ))
+    if kind == "activity":
+        monkeypatch.setattr(devicemonitor, "AndroidDevice", lambda _: device)
+        collector = devicemonitor.DeviceMonitor("test-device", "com.example.app")
+        stop_event = collector.stop_event
+    else:
+        factories = {
+            "cpu": CpuCollector, "memory": MemInfoPackageCollector, "traffic": TrafficCollecor,
+        }
+        collector = factories[kind](device, ["com.example.app"])
+        stop_event = collector._stop_event
+
+    if pending:
+        worker = Mock()
+        worker.is_alive.return_value = True
+        setattr(collector, slot, worker)
+    collector.stop()
+    assert stop_event.is_set()
+    if pending:
+        worker.join.assert_called_once_with(timeout=timeout)
+        assert getattr(collector, slot) is worker
+        worker.is_alive.return_value = False
+    collector.stop()
+
+
 @pytest.mark.parametrize("signal", ["event", "file"])
 def test_collection_stop_interrupts_the_sampling_interval(monkeypatch, tmp_path, runtime, signal):
     startup = StartUp.__new__(StartUp)

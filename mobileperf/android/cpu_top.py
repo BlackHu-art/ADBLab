@@ -201,6 +201,7 @@ class CpuCollector:
         self._interval = interval
         self._timeout = timeout
         self._stop_event = threading.Event()
+        self.collect_package_cpu_thread: threading.Thread | None = None
         self.sdkversion = self.get_sdkversion()
         # 使用批处理模式，避免 top 交互界面截断进程名。
         self.top_cmd = f"top -b -n 1 -d {self._interval:d}"
@@ -228,8 +229,9 @@ class CpuCollector:
         """取消有限时长的 top 查询，再等待采集线程结束。"""
         logger.debug("INFO: CpuCollector stop...")
         self._stop_event.set()
-        if self.collect_package_cpu_thread.is_alive():
-            self.collect_package_cpu_thread.join(timeout=2)
+        worker = self.collect_package_cpu_thread
+        if worker is not None and worker.is_alive():
+            worker.join(timeout=2)
 
     def _top_cpuinfo(self):
         # top -n 1 每次产生一个完整样本，不需要持续进程；预算包含设备采样间隔。
