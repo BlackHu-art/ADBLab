@@ -76,14 +76,29 @@ def _controller(kind):
     return controller
 
 
+@pytest.fixture
+def bind_results():
+    """在测试控制器仍存活时断开模型信号，防止跨用例回收 Python 槽与新连接交错。"""
+    bindings = []
+
+    def bind(model, controller):
+        connection = model.command_finished.connect(controller._handle_async_response)
+        bindings.append((model, controller, connection))
+
+    yield bind
+    for model, controller, connection in bindings:
+        model.command_finished.disconnect(connection)
+        controller._handler_map.clear()
+
+
 @pytest.mark.parametrize("order", [(1, 0), (0, 1)])
 @pytest.mark.ui
-def test_only_latest_manual_discovery_publishes_in_any_completion_order(order):
+def test_only_latest_manual_discovery_publishes_in_any_completion_order(order, bind_results):
     controller = _controller(ADBDeviceMixin)
     model = controller.device_model = ADBDevice()
     tasks = []
     model.thread_pool = SimpleNamespace(start=tasks.append)
-    model.command_finished.connect(controller._handle_async_response)
+    bind_results(model, controller)
     model._run_readonly = Mock()
     controller.refresh_devices()
     controller.refresh_devices()
@@ -109,11 +124,11 @@ BATCHES = [
 @pytest.mark.parametrize("entry,kind,method,args", BATCHES)
 @pytest.mark.ui
 def test_device_batch_submission_failure_finishes_all_units_and_allows_retry(
-    entry, kind, method, args,
+    entry, kind, method, args, bind_results,
 ):
     controller = _controller(ADBAppInstallMixin)
     model = controller.app_model = ADBApp()
-    model.command_finished.connect(controller._handle_async_response)
+    bind_results(model, controller)
     model.thread_pool = SimpleNamespace(start=Mock(side_effect=RuntimeError("pool closed")))
     getattr(controller, entry)(["synthetic-a", "synthetic-b"], *args)
     assert controller.operation_manager.active_count == 0
@@ -127,21 +142,21 @@ def test_device_batch_submission_failure_finishes_all_units_and_allows_retry(
 @pytest.mark.parametrize("entry,kind,method,args", BATCHES)
 @pytest.mark.ui
 def test_queued_batch_cancelled_before_execution_finishes_and_late_result_cannot_finish_retry(
-    entry, kind, method, args,
+    entry, kind, method, args, bind_results,
 ):
     controller = _controller(ADBAppInstallMixin)
     model = controller.app_model = ADBApp()
     tasks, responses = [], []
     model.thread_pool = SimpleNamespace(start=tasks.append)
     model.command_finished.connect(lambda name, result: responses.append((name, result)))
-    model.command_finished.connect(controller._handle_async_response)
+    bind_results(model, controller)
     getattr(controller, entry)(["synthetic-a"], *args)
     model.begin_shutdown()
     tasks[0].run()
     assert controller.operation_manager.active_count == 0
     model = controller.app_model = ADBApp()
     model.thread_pool = SimpleNamespace(start=tasks.append)
-    model.command_finished.connect(controller._handle_async_response)
+    bind_results(model, controller)
     getattr(controller, entry)(["synthetic-a"], *args)
     assert controller.operation_manager.active_count == 1
     controller._handle_async_response(*responses[0])
@@ -152,12 +167,14 @@ def test_queued_batch_cancelled_before_execution_finishes_and_late_result_cannot
 
 
 @pytest.mark.ui
-def test_latest_discovery_submission_failure_settles_once_without_releasing_older_request():
+def test_latest_discovery_submission_failure_settles_once_without_releasing_older_request(
+    bind_results,
+):
     controller = _controller(ADBDeviceMixin)
     model = controller.device_model = ADBDevice()
     tasks = []
     model.thread_pool = SimpleNamespace(start=tasks.append)
-    model.command_finished.connect(controller._handle_async_response)
+    bind_results(model, controller)
     model._run_readonly = Mock(return_value={"success": True, "output": ""})
     controller.refresh_devices()
     model.thread_pool.start = Mock(side_effect=RuntimeError("closed pool"))
@@ -175,13 +192,15 @@ def test_latest_discovery_submission_failure_settles_once_without_releasing_olde
 
 @pytest.mark.ui
 @pytest.mark.parametrize("entry,kind,method,args", BATCHES)
-def test_batch_mixed_outcomes_reverse_order_and_duplicate_finish_once(entry, kind, method, args):
+def test_batch_mixed_outcomes_reverse_order_and_duplicate_finish_once(
+    entry, kind, method, args, bind_results,
+):
     controller = _controller(ADBAppInstallMixin)
     model = controller.app_model = ADBApp()
     tasks, responses = [], []
     model.thread_pool = SimpleNamespace(start=tasks.append)
     model.command_finished.connect(lambda name, result: responses.append((name, result)))
-    model.command_finished.connect(controller._handle_async_response)
+    bind_results(model, controller)
 
     def execute(command, **_kwargs):
         if command[2] == "synthetic-a":
@@ -210,7 +229,7 @@ def test_batch_mixed_outcomes_reverse_order_and_duplicate_finish_once(entry, kin
 @pytest.mark.parametrize("entry,kind,method,args", BATCHES)
 @pytest.mark.parametrize("failure", ["submission", "execution"])
 def test_action_batch_summary_does_not_fail_last_successful_device(
-    entry, kind, method, args, failure,
+    entry, kind, method, args, failure, bind_results,
 ):
     from services.tasks.action_results import ActionResults, ActionSpec
 
@@ -219,7 +238,7 @@ def test_action_batch_summary_does_not_fail_last_successful_device(
     snapshots, tasks = [], []
     controller.action_results = ActionResults(snapshots.append)
     model = controller.app_model = ADBApp()
-    model.command_finished.connect(controller._handle_async_response)
+    bind_results(model, controller)
 
     def submit(task):
         if failure == "submission" and task.args[0] == "synthetic-a":
@@ -251,7 +270,7 @@ def test_action_batch_summary_does_not_fail_last_successful_device(
 @pytest.mark.ui
 @pytest.mark.parametrize("entry,kind,method,args", BATCHES)
 def test_action_cancelled_batch_and_successful_retry_keep_independent_states(
-    entry, kind, method, args,
+    entry, kind, method, args, bind_results,
 ):
     from services.tasks.action_results import ActionResults, ActionSpec
 
@@ -262,7 +281,7 @@ def test_action_cancelled_batch_and_successful_retry_keep_independent_states(
     model = controller.app_model = ADBApp()
     model.thread_pool = SimpleNamespace(start=tasks.append)
     model.command_finished.connect(lambda name, result: responses.append((name, result)))
-    model.command_finished.connect(controller._handle_async_response)
+    bind_results(model, controller)
 
     def submit():
         controller.action_results.run(
@@ -281,7 +300,7 @@ def test_action_cancelled_batch_and_successful_retry_keep_independent_states(
 
     model = controller.app_model = ADBApp()
     model.thread_pool = SimpleNamespace(start=tasks.append)
-    model.command_finished.connect(controller._handle_async_response)
+    bind_results(model, controller)
     model._run = Mock(return_value={"success": True, "output": "Success"})
     submit()
     assert controller.operation_manager.active_count == 1
@@ -296,14 +315,14 @@ def test_action_cancelled_batch_and_successful_retry_keep_independent_states(
 
 
 @pytest.mark.ui
-def test_obsolete_discovery_action_is_cancelled_without_republishing_devices():
+def test_obsolete_discovery_action_is_cancelled_without_republishing_devices(bind_results):
     from services.tasks.action_results import ActionResults, ActionSpec
 
     controller = _controller(ADBDeviceMixin)
     model = controller.device_model = ADBDevice()
     tasks, snapshots = [], []
     model.thread_pool = SimpleNamespace(start=tasks.append)
-    model.command_finished.connect(controller._handle_async_response)
+    bind_results(model, controller)
     model._run_readonly = Mock(return_value={"success": True, "output": ""})
     controller.action_results = ActionResults(snapshots.append)
     controller.action_results.run(
@@ -318,7 +337,9 @@ def test_obsolete_discovery_action_is_cancelled_without_republishing_devices():
 
 @pytest.mark.ui
 @pytest.mark.parametrize("order", [(1, 0), (0, 1)])
-def test_reordered_discovery_restores_panel_state_and_refresh_button(monkeypatch, order):
+def test_reordered_discovery_restores_panel_state_and_refresh_button(
+    monkeypatch, order, bind_results,
+):
     from controllers.signals import ADBControllerSignals
     from gui.panels.side_panel import SidePanel
     from models.device_store import DeviceStore
@@ -335,7 +356,7 @@ def test_reordered_discovery_restores_panel_state_and_refresh_button(monkeypatch
     model = controller.device_model = ADBDevice()
     tasks = []
     model.thread_pool = SimpleNamespace(start=tasks.append)
-    model.command_finished.connect(controller._handle_async_response)
+    bind_results(model, controller)
     model._run_readonly = Mock(return_value={"success": True, "output": ""})
     try:
         assert panel.request_device_refresh()

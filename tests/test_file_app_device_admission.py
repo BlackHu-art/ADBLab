@@ -126,7 +126,16 @@ def test_cached_file_rows_remain_scrollable_without_operation_access(
         host.set_device_context(selected, connected)
         submitted_workers.clear()
         table.setFocus()
-        QTest.keyClick(table, Qt.Key.Key_End, Qt.KeyboardModifier.ControlModifier)
+        if qt_application.platformName() == "cocoa":
+            # macOS 表格按页移动；每次按键必须确实推进当前行，直至缓存末尾。
+            for _ in range(table.rowCount()):
+                before = table.currentRow()
+                if before == table.rowCount() - 1:
+                    break
+                QTest.keyClick(table, Qt.Key.Key_PageDown)
+                assert table.currentRow() > before
+        else:
+            QTest.keyClick(table, Qt.Key.Key_End, Qt.KeyboardModifier.ControlModifier)
         qt_application.processEvents()
         assert table.currentRow() == table.rowCount() - 1
         assert table.verticalScrollBar().value() > 0
@@ -481,7 +490,10 @@ def test_app_manager_large_font_selection_keeps_rows_at_fit_boundary(
     for control in page._top_controls:
         control.setFont(font)
     required_width = sum(
-        max(control.minimumWidth(), control.minimumSizeHint().width())
+        max(
+            control.minimumWidth(), control.minimumSizeHint().width(),
+            control.sizeHint().width() if control is page.search_input else 0,
+        )
         for control in page._top_controls
     )
     required_width += page._top_layout.spacing() * (len(page._top_controls) - 1)
