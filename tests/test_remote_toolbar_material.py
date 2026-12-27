@@ -37,6 +37,13 @@ def test_toolbar_surfaces_keep_nonzero_alpha_for_blank_hit_targets(
             (toolbar, toolbar._common_buttons[0]),
             (toolbar.popup_window, toolbar._commands["rotate_portrait"][1]),
         ):
+            # 便携模式下弹层是子控件，事件需要映射到真正的顶层窗口。
+            window = surface.window()
+            assert QTest.qWaitForWindowExposed(window)
+            handle = window.windowHandle()
+            assert handle is not None
+            blank = surface.mapTo(window, QPoint(20, 4))
+            QTest.mouseMove(handle, blank)
             image = surface.grab().toImage()
             ratio = image.devicePixelRatio()
             points = (
@@ -52,7 +59,9 @@ def test_toolbar_surfaces_keep_nonzero_alpha_for_blank_hit_targets(
                     assert alpha == 255
             # 让实际样式系统绘制各输入状态；不能让最低 alpha 覆盖原有反馈。
             sample = button.mapTo(surface, QPoint(4, button.height() // 2))
-            QTest.mouseMove(button, QPoint(4, button.height() // 2))
+            target = surface.mapTo(window, sample)
+            assert window.childAt(target) is button
+            QTest.mouseMove(handle, target)
             qt_application.processEvents()
             assert button.underMouse()
             for pressed in (False, True):
@@ -64,7 +73,7 @@ def test_toolbar_surfaces_keep_nonzero_alpha_for_blank_hit_targets(
                 expected = BaseStyles.color("BUTTON_PRESSED" if pressed else "BUTTON_HOVER")
                 assert feedback == QColor(expected)
             QTest.mouseRelease(button, Qt.MouseButton.LeftButton)
-            QTest.mouseMove(surface, QPoint(20, 4))
+            QTest.mouseMove(handle, blank)
             assert toolbar.popup_window.isVisible()
         more = toolbar._more_button
         assert more.isChecked()
@@ -92,6 +101,7 @@ def test_toolbar_mica_follows_host_and_theme_without_recreating_controls(
         def isMicaEffectEnabled(self):
             return self.enabled
 
+    BaseStyles.switch_theme("Light")
     monkeypatch.setattr(material, "_native_mica_available", lambda: True)
     calls = []
     monkeypatch.setattr(material, "_apply_native_mica", lambda hwnd, enabled, dark: (

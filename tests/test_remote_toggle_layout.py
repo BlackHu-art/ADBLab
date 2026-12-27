@@ -2,7 +2,7 @@
 
 import pytest
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt
-from PySide6.QtGui import QColor, QGuiApplication, QImage, QRegion
+from PySide6.QtGui import QColor, QImage, QRegion
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QWidget
 from qfluentwidgets import TransparentPushButton, TransparentToolButton, themeColor
@@ -59,9 +59,8 @@ def _assert_no_rectangular_border(button):
 
 
 def _move_pointer(window, point):
-    # QWidget 在原生后端移动桌面指针；离屏窗口通过 QWindow 路由到命中的子控件。
-    target = window.windowHandle() if QGuiApplication.platformName() == "offscreen" else window
-    QTest.mouseMove(target, point)
+    # 通过窗口命中测试分发，避免依赖桌面系统是否实际移动了指针。
+    QTest.mouseMove(window.windowHandle(), point)
 
 
 @pytest.mark.parametrize("theme", ("Light", "Dark"))
@@ -199,6 +198,8 @@ def test_custom_accent_collision_keeps_option_and_focus_visible(
             remote._set_session_state(remote._SESSION_IDLE)
         scroll.ensureWidgetVisible(button)
         wait_for_stable_geometry(qt_application, (scroll, button))
+        _move_pointer(window, QPoint(2, 2))
+        wait_until(qt_application, lambda: not button.underMouse() and not button.isHover)
         target = button.mapTo(window, button.rect().center())
         assert window.childAt(target) is button
         _move_pointer(window, target)
@@ -394,6 +395,7 @@ def test_remote_actions_show_native_hover_and_focus_without_changing_geometry(
         scroll.ensureWidgetVisible(button)
         outside = window.rect().center()
         assert window.childAt(outside) is not button
+        _move_pointer(window, QPoint(1, 1))
         _move_pointer(window, outside)
         wait_until(qt_application, lambda: not button.underMouse())
         wait_for_stable_geometry(qt_application, button)

@@ -43,9 +43,16 @@ def test_routes_keep_final_geometry_through_shared_content_transition(
             assert page.geometry() == geometry
             assert frame._global_device_bar.geometry() == bar_geometry
             image = frame.grab().toImage()
-            # 无设备卡片贴顶，顶部中点属于应淡入的正文；左侧 32px 阅读留白
-            # 才透出共享材质，16px 取样也避开内容壳左上圆角。
-            point = frame.stackedWidget.mapTo(frame, QPoint(16, 2))
+            # 从阅读留白取样。设置页的顶部背景图会随正文淡入，须在默认图案下方
+            # 核对共享底色，同时避开内容壳的圆角。
+            if page is frame._settings_page:
+                sample = QPoint(16, page.viewport().height() - 16)
+                assert page.banner.custom_image.isNull()
+                assert sample.y() > page.banner._builtin_height()
+                assert sample.x() < page.expand_layout.contentsMargins().left()
+                point = page.viewport().mapTo(frame, sample)
+            else:
+                point = frame.stackedWidget.mapTo(frame, QPoint(16, 2))
             ratio = image.devicePixelRatio()
             samples.append(image.pixelColor(round(point.x() * ratio), round(point.y() * ratio)))
         assert samples == [samples[-1]] * len(samples), (key, samples)

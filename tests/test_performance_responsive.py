@@ -42,6 +42,7 @@ from gui.widgets.collapsible_tools import CollapsibleTools
 from gui.widgets.frame_animation import FrameAnimation
 from services.mobileperf_runner import MobilePerfMonkeyConfig
 from tests.ui_geometry_helpers import (
+    activate_test_window,
     assert_contained,
     assert_non_overlapping,
     assert_scroll_target_reachable,
@@ -698,6 +699,7 @@ def test_single_layout_preserves_focus_identity_and_signal_count(qt_application)
         dialog.close()
 
 
+@pytest.mark.usefixtures("all_controls_tab_focus")
 def test_original_dropdown_remains_keyboard_reachable_without_extra_button(qt_application):
     """数字预设使用 EditableComboBox 自带下拉按钮，且不出现额外 presetMenuButton。"""
 
@@ -705,7 +707,7 @@ def test_original_dropdown_remains_keyboard_reachable_without_extra_button(qt_ap
     try:
         dialog.show()
         field = dialog.frequency_input
-        qt_application.processEvents()
+        activate_test_window(dialog)
 
         field.focus_editor()
         QTest.keyClick(field, Qt.Key.Key_Tab)
@@ -1382,6 +1384,7 @@ def test_performance_large_font_running_summary_and_actions_remain_readable(
 
 
 @pytest.mark.parametrize("width", (420, 1200))
+@pytest.mark.usefixtures("all_controls_tab_focus")
 def test_performance_result_buttons_sync_click_keyboard_and_programmatic_selection(
     qt_application, width,
 ):
@@ -1391,6 +1394,7 @@ def test_performance_result_buttons_sync_click_keyboard_and_programmatic_selecti
     try:
         dialog.resize(width, 900)
         dialog.show()
+        activate_test_window(dialog)
         toggle = dialog._chart_toggle
         log_button, chart_button = (toggle.items[key] for key in ("log", "chart"))
         for button in (log_button, chart_button):
