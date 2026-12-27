@@ -1051,6 +1051,7 @@ class RemotePanel(BasePanel):
             self._mirror_diagnostic_reveal.set_expanded(False, animated=False)
             self.btn_mirror_diagnostics.setChecked(False)
             self.btn_mirror_diagnostics.setText(tr("查看原因"))
+            self.btn_mirror_diagnostics.setAccessibleName(self.btn_mirror_diagnostics.text())
         self.btn_mirror_diagnostics.setVisible(bool(error))
         self._mirror_diagnostic_label.setText(diagnostic)
         tooltip = "\n".join(filter(None, (description, error or hint, diagnostic)))

@@ -201,6 +201,7 @@ class RemotePanelForm(QObject):
         expanded = not frame._mirror_diagnostic_reveal.expanded
         frame._mirror_diagnostic_reveal.set_expanded(expanded)
         frame.btn_mirror_diagnostics.setText(tr("收起原因") if expanded else tr("查看原因"))
+        frame.btn_mirror_diagnostics.setAccessibleName(frame.btn_mirror_diagnostics.text())
         frame.apply_responsive_width(0)
 
     @Slot()
@@ -243,8 +244,8 @@ class RemotePanelForm(QObject):
             get_fluent_icon("info.svg"), tr("查看原因"),
         )
         frame.btn_mirror_diagnostics.setProperty("iconName", "info.svg")
-        frame.btn_mirror_diagnostics.setToolTip(tr("查看原因"))
-        frame.btn_mirror_diagnostics.setAccessibleName(tr("查看原因"))
+        frame.btn_mirror_diagnostics.setToolTip(tr("展开或收起镜像诊断详情"))
+        frame.btn_mirror_diagnostics.setAccessibleName(frame.btn_mirror_diagnostics.text())
         frame.btn_mirror_diagnostics.clicked.connect(self._toggle_mirror_diagnostics)
         frame.btn_mirror_diagnostics.setSizePolicy(
             QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed,
