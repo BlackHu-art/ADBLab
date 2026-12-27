@@ -15,7 +15,7 @@ from mobileperf.android import cpu_top, startup
 from mobileperf.android.globaldata import RuntimeData
 from mobileperf.android.report import Report
 from mobileperf.extlib.xlsxwriter import workbook
-from services.mobileperf_runner import MobilePerfRunConfig
+from services.mobileperf_runner import MobilePerfRunConfig, PerformanceResultQuery
 
 
 @pytest.fixture(autouse=True)
@@ -73,6 +73,24 @@ def test_report_success_publishes_complete_workbook(tmp_path):
         assert archive.testzip() is None
         assert {"[Content_Types].xml", "xl/workbook.xml"} <= set(archive.namelist())
     assert len(list(tmp_path.iterdir())) == 2
+
+
+def test_header_only_report_is_not_published_but_one_sample_keeps_all_sheets(tmp_path):
+    directory = tmp_path / "run"
+    directory.mkdir()
+    cpu, threads = directory / "cpuinfo.csv", directory / "thread_num.csv"
+    cpu.write_text("datetime,package,pid_cpu%\n\n", encoding="utf-8")
+    threads.write_text("datatime,packagename,pid,thread_num\n", encoding="utf-8")
+    Report(str(directory), ["com.example.app"])
+    assert not PerformanceResultQuery(str(tmp_path), (), ()).discover().report_file
+    assert set(directory.iterdir()) == {cpu, threads}
+
+    with threads.open("a", encoding="utf-8") as stream:
+        stream.write("2026-09-29 10:00:00,com.example.app,42,1\n")
+    Report(str(directory), ["com.example.app"])
+    report = PerformanceResultQuery(str(tmp_path), (), ()).discover().report_file
+    with zipfile.ZipFile(report) as archive:
+        assert archive.read("xl/workbook.xml").count(b"<sheet ") == 2
 
 
 def _worker_environment(monkeypatch, tmp_path, package="com.example.app"):

@@ -21,6 +21,7 @@ class Excel:
         self.workbook = xlsxwriter.Workbook(excel_file, {"tmpdir": temp_directory})
         self.color_list = ["blue", "green", "red", "yellow", "purple"]
         self._worksheet_names = set()
+        self.has_samples = False
 
     def _safe_sheet_name(self, sheet_name):
         """返回符合 Excel 限制且在当前工作簿内唯一的工作表名称。"""
@@ -77,6 +78,9 @@ class Excel:
                     r = r + 1
                 if row == 0:
                     headings = line
+                elif not self.has_samples and line != headings and any(s.strip() for s in line[1:]):
+                    # 各采集器先写表头再查设备。首轮即停止时，空行或重复表头不能算采样。
+                    self.has_samples = True
                 row = row + 1
             columns = len(headings)
         # 根据表头定位需要绘制的字段及系列名称。
