@@ -752,8 +752,9 @@ def test_main_frame_syncs_device_context_to_every_task_page():
         tuple(expected[0]), tuple(expected[1]), expected[2],
     )
     frame._device_hub.set_device_context.assert_called_once_with(*expected)
+    frame._global_device_bar.set_device_labels.assert_called_once_with(labels)
     frame._device_hub.set_device_metadata.assert_called_once_with([
-        {"ip": "device-1", "Brand": "Demo", "Model": "Current model", "name": labels["device-1"]},
+        {"ip": "device-1", "Brand": "Demo", "Model": "Current model"},
         {"ip": "device-2", "name": labels["device-2"]},
     ])
     frame.adb_controller.action_results.set_target_labels.assert_called_once_with(labels)

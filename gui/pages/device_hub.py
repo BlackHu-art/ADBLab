@@ -810,10 +810,30 @@ class _DeviceCard(QWidget):
 
     def _reflow(self) -> None:
         available = max(1, self.width())
+        detail_width = self._detail_actions.sizeHint().width()
+        if not self._ios:
+            # 安卓启停和重试共用同一按钮，按最长译文保留点击位置及状态空间。
+            button = self.remote_button
+            metrics = button.fontMetrics()
+            chrome = button.sizeHint().width() - metrics.size(0, button.text()).width()
+            button.setMinimumWidth(chrome + max(
+                metrics.size(0, text).width()
+                for text in (tr("启动投屏"), tr("停止投屏"), tr("重试"))
+            ))
+            status_metrics = QFontMetricsF(self.mirror_status.font())
+            status_width = ceil(max(status_metrics.horizontalAdvance(text) for text in (
+                tr("准备中"), tr("连接中"), tr("镜像中"), tr("录制中"),
+                tr("正在停止…"), tr("已停止"), tr("失败"), tr("停止失败"),
+            )))
+            detail_width = max(
+                detail_width,
+                self.details_button.width() + self._detail_actions.spacing() + status_width,
+            )
         visible_actions = [button for button in self._buttons if not button.isHidden()]
-        action_width = (sum(button.sizeHint().width() for button in visible_actions)
-                        + (len(visible_actions) - 1) * self._action_layout.horizontalSpacing() + 2)
-        compact = available < self._detail_actions.sizeHint().width() + action_width + 14
+        action_width = sum(
+            max(button.sizeHint().width(), button.minimumWidth()) for button in visible_actions
+        ) + (len(visible_actions) - 1) * self._action_layout.horizontalSpacing() + 2
+        compact = available < detail_width + action_width + self._footer_layout.spacing()
         self._footer_layout.setDirection(
             QBoxLayout.Direction.TopToBottom if compact else QBoxLayout.Direction.LeftToRight
         )
