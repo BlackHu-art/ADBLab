@@ -5,6 +5,7 @@ import os
 import queue
 import re
 import sys
+import tempfile
 import time
 from configparser import ConfigParser
 from uuid import uuid4
@@ -30,6 +31,16 @@ from services.performance_metadata import capture_metadata, write_metadata
 from utils.app_metadata import APP_VERSION
 
 _CONFIG_BOM_PREFIXES = ("\ufeff", "\xfe\xff", "\xff\xfe", "\xef\xbb\xbf")
+
+
+def _create_result_directory(target: str) -> str:
+    """独占本次采集目录。同秒重试只给目录追加随机后缀，保留原始采样时间。"""
+    try:
+        os.makedirs(target)
+    except FileExistsError:
+        parent, stamp = os.path.split(target)
+        return tempfile.mkdtemp(prefix=f"{stamp}_", dir=parent)
+    return target
 
 
 def _remove_config_bom_prefix(content: str) -> str:
@@ -393,15 +404,11 @@ class StartUp:
                 timeout = time_out if time_out is not None else self.config_dic["timeout"]
                 self._metadata_timeout_seconds = timeout
                 endtime = time.monotonic() + timeout
-                if self.config_dic["save_path"]:
-                    RuntimeData.package_save_path = os.path.join(
-                        self.config_dic["save_path"], self.packages[0], start_time
-                    )
-                else:
-                    RuntimeData.package_save_path = os.path.join(
-                        RuntimeData.top_dir, "results", self.packages[0], start_time
-                    )
-                FileUtils.makedir(RuntimeData.package_save_path)
+                root = self.config_dic["save_path"] or os.path.join(RuntimeData.top_dir, "results")
+                self._heap_cleanup_directory = os.path.join(root, self.packages[0], start_time)
+                RuntimeData.package_save_path = _create_result_directory(
+                    self._heap_cleanup_directory,
+                )
                 self.clear_heapdump()
                 self.save_device_info()
                 for monitor in self.monitors:
@@ -482,8 +489,12 @@ class StartUp:
 
     def clear_heapdump(self):
         """仅清理当前受管清单中已归档的历史文件；无归属记录的旧文件保留。"""
+        # 同秒重试另建采集目录，但历史清单仍属于原时间目录，不迁移也不扫描相邻目录。
+        directory = getattr(self, "_heap_cleanup_directory", RuntimeData.package_save_path)
+        if os.path.islink(directory) or not os.path.isdir(directory):
+            return
         self.device.adb.cleanup_owned_heapdumps(
-            RuntimeData.package_save_path, self.packages, older_than_days=3,
+            directory, self.packages, older_than_days=3,
         )
 
     def stop(self):

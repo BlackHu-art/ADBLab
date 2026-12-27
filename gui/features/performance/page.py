@@ -525,7 +525,8 @@ class PerformancePage(QWidget):
     def _with_device_suffix(self, path: str) -> str:
         path = self._normalize_local_path(path)
         if not path:
-            return ""
+            # 留空时同样保留设备子目录，避免多台设备采集同一应用时共用输出。
+            return self._default_save_path()
         tag = self._device_tag()
         if os.path.basename(os.path.normpath(path)) == tag:
             return path

@@ -161,6 +161,14 @@ def test_metadata_unavailable_does_not_turn_successful_collection_into_failure(p
     assert "元数据" in record.message and "未知" in record.message
 
 
+def test_blank_output_path_keeps_the_current_device_directory(page):
+    page.save_path_edit.setText("   ")
+    config = page.build_config()
+    assert config.save_path == page._default_save_path()
+    assert Path(config.save_path).name == page._device_tag()
+    assert page.capture_run_parameters()["save_path"] == str(Path(config.save_path).parent)
+
+
 def test_performance_parameters_round_trip_without_device_binding_or_start(page):
     page.monkey_check.setChecked(True)
     page.frequency_input.setValue(7)

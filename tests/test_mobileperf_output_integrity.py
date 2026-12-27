@@ -104,6 +104,24 @@ def _worker_environment(monkeypatch, tmp_path, package="com.example.app"):
     return config, config_path, events, checked_packages
 
 
+def test_same_second_run_never_overwrites_existing_samples(monkeypatch, tmp_path):
+    config, config_path, _events, _packages = _worker_environment(monkeypatch, tmp_path)
+    monkeypatch.setattr(startup, "DeviceMonitor", lambda *args: SimpleNamespace(stop=lambda: None))
+    stamp = "2026_12_27_18_00_01"
+    monkeypatch.setattr(startup.TimeUtils, "getCurrentTimeUnderline", lambda: stamp)
+    startup.StartUp(config_path=config_path).run(time_out=0)
+    first = tmp_path / config.package / stamp
+    previous = first / "cpuinfo.csv"
+    previous.write_bytes(b"previous samples")
+
+    startup.StartUp(config_path=config_path).run(time_out=0)
+
+    assert previous.read_bytes() == b"previous samples"
+    folders = {csv.parent for csv in tmp_path.rglob("cpuinfo.csv")}
+    assert len(folders) == 2 and first in folders
+    assert all(list(folder.glob("summary_*.xlsx")) for folder in folders)
+
+
 def test_worker_report_failure_reaches_exit_boundary_after_all_cleanup(monkeypatch, tmp_path):
     _config, config_path, events, _packages = _worker_environment(monkeypatch, tmp_path)
     _fail_second_zip_member(monkeypatch)
