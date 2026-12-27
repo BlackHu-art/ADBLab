@@ -114,6 +114,7 @@ class LiveLogcatPage(QWidget):
         self._dispose_emitted = False
         self._package_filter_revision = 0
         self._reflowing_filters = False
+        self._awaiting_first_paint = False
         self._line_flush_timer = QTimer(self)
         self._line_flush_timer.setSingleShot(True)
         self._line_flush_timer.timeout.connect(self._flush_pending_lines)
@@ -348,15 +349,25 @@ class LiveLogcatPage(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        # 宿主在 show 之后才可能把最终宽度交给新页。首帧前不能等到零延迟定时器，
+        # 首帧后的连续拖动仍交给表单合并重排。
+        if self._awaiting_first_paint and not self._reflowing_filters:
+            self._filter_reflow_timer.stop()
+            self._reflow_filters()
+            return
         return (
             getattr(self, "_form_controller", None) or LiveLogcatForm(self)
         ).resizeEvent(event)
 
     def showEvent(self, event):
         super().showEvent(event)
-        # 首次可见时同步落实筛选栏宽度，避免 0ms 定时器晚于首帧断言/绘制。
+        self._awaiting_first_paint = True
         self._filter_reflow_timer.stop()
-        (getattr(self, "_form_controller", None) or LiveLogcatForm(self))._reflow_filters()
+        self._reflow_filters()
+
+    def paintEvent(self, event):
+        self._awaiting_first_paint = False
+        super().paintEvent(event)
 
     def _set_running_actions(self, running: bool, *, stopping: bool = False) -> None:
         if self._supervisor_task_id and self._supervisor_task_id != self._session_task_revision:

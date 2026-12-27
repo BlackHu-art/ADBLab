@@ -416,7 +416,8 @@ class LiveLogcatForm:
         keyword = self._frame.keyword_input
         full_package_width = package_button.sizeHint().width()
         labels = (self._frame._level_label, self._frame._package_label)
-        required = (preferred_level + full_package_width + 120 + spacing * 4
+        preferred_package = 120
+        required = (preferred_level + full_package_width + preferred_package + spacing * 4
                     + sum(label.sizeHint().width() for label in labels))
         compact = available_width < required
         for label in labels:
@@ -441,10 +442,14 @@ class LiveLogcatForm:
         for column, control in enumerate(self._frame._filter_controls):
             layout.addWidget(control, 0, column)
         layout.setColumnStretch(3, 1)
-        # 预留计数和三个行内按钮，匹配次数变化时不挤动应用输入框。
-        search_width = 124 + keyword.fontMetrics().horizontalAdvance("88888/88888 关键词")
-        inline = available_width >= required + search_width + spacing
-        keyword.setMinimumWidth(search_width if inline else 0)
+        # 先让两个输入框收缩，再换行。预留计数、三个行内按钮和至少一个完整汉字，
+        # 匹配次数变化不能挤动应用输入框或令两行来回切换。
+        room = (available_width - required - spacing
+                + preferred_package - self._frame.pkg_input.minimumWidth())
+        metrics = keyword.fontMetrics()
+        preferred_search = 124 + metrics.horizontalAdvance("88888/88888 关键词")
+        inline = room >= 124 + metrics.horizontalAdvance("88888/88888 关")
+        keyword.setMinimumWidth(min(room, preferred_search) if inline else 0)
         if inline:
             layout.addWidget(keyword, 0, 5)
             layout.setColumnStretch(5, 1)
