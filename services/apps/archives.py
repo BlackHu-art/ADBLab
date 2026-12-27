@@ -92,6 +92,12 @@ def backup_app(
                 staged_path = shutil.make_archive(archive_base, "zip", tmp)
                 with zipfile.ZipFile(staged_path, "r") as zf:
                     validate_zip_archive(zf, tmp)
+                    # 拉取成功且数量匹配仍可能包含空文件；以待发布的 ZIP 成员为准。
+                    if any(
+                        member.file_size == 0 and member.filename.lower().endswith(".apk")
+                        for member in zf.infolist()
+                    ):
+                        raise ValueError("backup contains an empty APK file")
                 # 压缩与校验可能耗时较长；发布前再次核对取消，不能覆盖用户保留的旧备份。
                 if cancelled():
                     log(f"Backup aborted for {package}")
@@ -155,9 +161,10 @@ def restore_apps(
                 )
                 if report_cancelled():
                     return
+                # 用户复核可能阻塞；返回有效身份后还须确认期间没有撤销这次恢复。
                 if is_split:
                     user_id = confirm_user()
-                    if user_id is None:
+                    if user_id is None or report_cancelled():
                         return
                     install_result = execute(
                         "install-multiple", "--user", str(user_id), "-r", *apks, timeout=120
@@ -170,7 +177,7 @@ def restore_apps(
                         if report_cancelled():
                             return
                         user_id = confirm_user()
-                        if user_id is None:
+                        if user_id is None or report_cancelled():
                             return
                         install_result = execute(
                             "install", "--user", str(user_id), "-r", a, timeout=120

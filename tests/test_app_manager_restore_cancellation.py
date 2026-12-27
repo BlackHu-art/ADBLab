@@ -1,4 +1,5 @@
 import zipfile
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -159,3 +160,61 @@ def test_backup_cancel_during_compression_preserves_old_zip(tmp_path):
     assert list(tmp_path.iterdir()) == [previous]
     assert done == []
     assert feedback and all(level != "success" for level, _ in feedback)
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("action", ["restore", "backup"])
+@pytest.mark.parametrize("change", ["set_device_selected", "set_device_connected"])
+def test_lost_target_stops_archive_continuations_even_after_reselection(
+    qt_application, monkeypatch, tmp_path, action, change,
+):
+    from gui.dialogs.app_manager import AppManagerPage
+
+    package = "org.example.app"
+    archive = tmp_path / f"backup_{package}.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("one.apk", b"apk")
+        zf.writestr("two.apk", b"apk")
+    original = archive.read_bytes()
+    started, calls, done, feedback = [], [], [], []
+    monkeypatch.setattr(AppManagerWorker, "start", lambda worker: started.append(worker))
+    page = AppManagerPage(device_ip="mock-device")
+    page._accept_android_user(0)
+    change_target = getattr(page, change)
+
+    def adb(*args, **kwargs):
+        if args[0] == "shell":
+            return CommandResult(success=True, output="package:/app/a.apk\npackage:/app/b.apk")
+        calls.append(args[0])
+        if args[0] == "pull":
+            (Path(args[2]) / Path(args[1]).name).write_bytes(b"new")
+        if len(calls) == 1:
+            change_target(False)
+            change_target(True)
+        return CommandResult(success=True)
+
+    try:
+        monkeypatch.setattr(page, "_global_save_dir", lambda: str(tmp_path))
+        with (
+            patch("gui.dialogs.app_manager_batch.QFileDialog.getExistingDirectory",
+                  return_value=str(tmp_path)),
+            patch("gui.dialogs.app_manager_batch.QFileDialog.getOpenFileNames",
+                  return_value=([str(archive)], "")),
+        ):
+            if action == "restore":
+                page._restore_apps()
+            else:
+                page._backup_one(package)
+        worker, = started
+        worker.operation_done.connect(done.append)
+        worker.operation_feedback.connect(lambda *args: feedback.append(args))
+        monkeypatch.setattr(worker, "_adb", adb)
+        worker.run()
+        assert calls == ["install" if action == "restore" else "pull"]
+        assert not done
+        assert archive.read_bytes() == original
+        if action == "restore":
+            assert feedback[-1][0] == "warning" and "1 APK" in feedback[-1][1]
+    finally:
+        page.request_dispose()
+        page.close()

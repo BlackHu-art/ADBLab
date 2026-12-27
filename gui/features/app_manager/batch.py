@@ -31,6 +31,7 @@ class AppManagerBatch:
 
     def __init__(self, frame):
         self._frame = frame
+        self._archive_stop_requested = False
 
     @staticmethod
     def _action_label(action: str) -> str:
@@ -184,6 +185,7 @@ class AppManagerBatch:
     def _submit_batch(self, workers, action: str, *, refresh: bool) -> None:
         """一个固定设备会话只运行一个业务 worker；待启动项不占线程或进程。"""
         frame = self._frame
+        self._archive_stop_requested = False
         frame._batch_pending = list(workers)
         frame._batch_user_id = frame._android_user_id
         frame._batch_workers.update(workers)
@@ -210,7 +212,7 @@ class AppManagerBatch:
             self._finish_batch()
 
     def cancel_pending(self) -> None:
-        """撤销未启动的任务；在途写操作仍归原设备，关闭方另行请求停止。"""
+        """撤销排队任务和归档内未发出的命令；在途写操作仍由原设备的线程收尾。"""
         frame = self._frame
         pending = getattr(frame, "_batch_pending", [])
         frame._batch_pending = []
@@ -218,6 +220,15 @@ class AppManagerBatch:
             worker.abort()
             frame._batch_workers.discard(worker)
             frame._prune_worker(worker)
+        # 一个归档线程可串行执行多次安装或拉取。失选后即使立即重选，也不续发旧请求。
+        if (frame._batch_workers and frame._batch_action in {"backup", "restore"}
+                and not self._archive_stop_requested):
+            self._archive_stop_requested = True
+            for worker in frame._batch_workers:
+                worker.abort()
+            if not frame._closing:
+                label = tr("备份") if frame._batch_action == "backup" else tr("恢复")
+                frame.log(f"{label}：{tr('正在取消')}")
 
     def _start_next_worker(self) -> None:
         """仅在上一 worker 完成且原设备仍可操作时消耗下一项。"""
