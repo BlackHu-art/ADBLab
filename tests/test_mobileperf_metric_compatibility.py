@@ -70,6 +70,33 @@ def test_gfxinfo_matches_whole_window_and_never_combines_other_windows():
     assert _frames(output)[1] == [[1.0, 1.001, 1.015]]
 
 
+def test_gfxinfo_initial_inner_activity_keeps_literal_window_name(monkeypatch, tmp_path):
+    component = "com.example/.Main$Inner"
+    commands = []
+
+    def query(command):
+        commands.append(command)
+        if "--latency-clear" in command:
+            return ""
+        if "--latency" in command:
+            return "16666666\n"
+        return _window(NEW_HEADER, NEW_ROW, component)
+
+    adb = SimpleNamespace(
+        run_shell_cmd=query, get_sdk_version=lambda: 34, get_focus_activity=lambda: component,
+    )
+    collector = SurfaceStatsCollector(SimpleNamespace(adb=adb), 1, "com.example", None, 166)
+    monkeypatch.setattr(RuntimeData, "require_result_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(collector, "_collector_thread", lambda: None)
+    monkeypatch.setattr(collector, "_calculator_thread", lambda *_: None)
+    try:
+        collector.start("test-start")
+        assert collector._get_surfaceflinger_frame_data()[1] == [[1.0, 1.001, 1.015]]
+        assert f"dumpsys SurfaceFlinger --latency '{component}'" in commands
+    finally:
+        collector.stop()
+
+
 @pytest.mark.parametrize("output", [
     _window(OLD_HEADER, OLD_ROW, "com.example/.MainPopup"),
     _window("", OLD_ROW),

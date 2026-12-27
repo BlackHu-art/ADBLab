@@ -59,10 +59,8 @@ class SurfaceStatsCollector:
         directory = RuntimeData.require_result_dir()
         if not self.use_legacy_method and self._clear_surfaceflinger_latency_data():
             try:
+                # 保留内部类名中的 $ 供 gfxinfo 精确匹配，只有发送命令时才由 _shq 引用。
                 self.focus_window = self.get_focus_activity()
-                # Shell 会解释窗口名中的美元符号，因此发送命令前需要转义。
-                if self.focus_window.find("$") != -1:
-                    self.focus_window = self.focus_window.replace("$", r"\$")
             except Exception:
                 logger.warn("无法动态获取当前Activity名称，使用page_flip统计全屏帧率！")
                 self.use_legacy_method = True
