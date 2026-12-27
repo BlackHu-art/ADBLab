@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ntpath
 import os
 import posixpath
 import re
+import sys
 import tempfile
+import unicodedata
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -34,6 +37,19 @@ def local_child_path(
     if check_existing and (child.is_symlink() or child.resolve() != child):
         raise ValueError("下载目标包含本地链接，请选择其他目录。")
     return str(child)
+
+
+def download_path_key(path: str) -> str:
+    """仅用于同批目标判重，不探测磁盘，也不改变实际保存路径。
+
+    macOS 默认卷忽略大小写和 Unicode 等价写法。对区分大小写的卷也保守拒绝同批别名，
+    用户仍可分别另存。其他平台沿用各自的路径大小写规则。
+    """
+    if sys.platform == "darwin":
+        return unicodedata.normalize("NFD", path.casefold())
+    if sys.platform == "win32":
+        return ntpath.normcase(path)
+    return path
 
 
 def default_save_path(directory: str, name: str) -> str:
@@ -131,7 +147,7 @@ class SafeFileDownload:
                     raise ValueError("设备目录列表包含越界路径。")
                 name = child[len(prefix):]
                 local = Path(local_child_path(str(target), name, check_existing=True))
-                key = os.path.normcase(str(local))
+                key = download_path_key(str(local))
                 if key in seen:
                     raise ValueError("设备目录包含本机无法区分的重名条目。")
                 seen.add(key)

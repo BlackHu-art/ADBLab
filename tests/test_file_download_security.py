@@ -1,4 +1,3 @@
-import ntpath
 import os
 import re
 import subprocess
@@ -198,6 +197,31 @@ def test_untrusted_recursive_child_is_checked_before_any_file_write(tmp_path, mo
     assert not destination.exists()
 
 
+@pytest.mark.parametrize("names", [("A.txt", "a.txt"), ("café.txt", "cafe\u0301.txt")])
+def test_macos_recursive_download_rejects_aliases_before_replacing_files(
+    tmp_path, monkeypatch, names,
+):
+    def capture(self, command, path, **_kwargs):
+        if command.startswith("find "):
+            path.write_bytes(b"".join(f"/device/{name}\0".encode() for name in names))
+        elif command.startswith("if "):
+            path.write_bytes(b"FILE" if ".txt" in command else b"/device\n")
+        else:
+            path.write_bytes(b"new")
+
+    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setattr(SafeFileDownload, "_capture", capture)
+    original = tmp_path / names[0]
+    original.write_bytes(b"original")
+    progress = []
+    with pytest.raises(ValueError, match="重名"):
+        SafeFileDownload("synthetic-device", lambda: False, progress.append).download(
+            "/device", str(tmp_path),
+        )
+    assert original.read_bytes() == b"original"
+    assert progress == []
+
+
 @pytest.mark.parametrize("failure", ["cancel", "missing-marker", "command-error"])
 def test_partial_content_never_replaces_original_file(tmp_path, monkeypatch, failure):
     original = tmp_path / "saved"
@@ -253,7 +277,9 @@ def test_pull_worker_cancel_unblocks_raw_download_without_publishing(monkeypatch
 
 
 @pytest.mark.ui
-@pytest.mark.parametrize("operation", ["pull", "save-as", "batch", "batch-collision"])
+@pytest.mark.parametrize(
+    "operation", ["pull", "save-as", "batch", "batch-collision", "batch-macos"]
+)
 def test_gui_download_entries_never_submit_untrusted_default_paths(
     monkeypatch, tmp_path, qt_application, operation,
 ):
@@ -262,9 +288,10 @@ def test_gui_download_entries_never_submit_untrusted_default_paths(
     from gui.dialogs.file_explorer_ops import FileExplorerOps
 
     root = str(tmp_path)
-    names = ["A.txt", "a.txt"] if operation == "batch-collision" else ["normal.txt", "../outside"]
-    if operation == "batch-collision":
-        monkeypatch.setattr("gui.dialogs.file_explorer_ops.os", SimpleNamespace(path=ntpath))
+    names = ["normal.txt", "../outside"]
+    if operation in ("batch-collision", "batch-macos"):
+        names = ["A.txt", "a.txt"]
+        monkeypatch.setattr("sys.platform", "darwin" if operation == "batch-macos" else "win32")
     frame = SimpleNamespace(
         _closing=False, _can_operate=lambda: True, device_ip="synthetic-device",
         current_path="/device", _dpath=lambda *parts: "/".join(parts),
