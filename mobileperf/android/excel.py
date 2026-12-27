@@ -1,6 +1,7 @@
 """将性能采集 CSV 数据写入 Excel 工作簿并生成趋势图。"""
 
 import csv
+import math
 import os
 import re
 import traceback
@@ -64,23 +65,23 @@ class Excel:
         logger.debug("filename:" + filename)
         worksheet_name = self._safe_sheet_name(filename)
         worksheet = self.workbook.add_worksheet(worksheet_name)
-        with open(csv_file) as f:
+        with open(csv_file, encoding="utf-8-sig", newline="") as f:
             read = csv.reader(f)
             row = 0
             headings = []
             for line in read:
-                r = 0
-                for i in line:
-                    if self.is_number(i):
-                        worksheet.write(row, r, float(i))
-                    else:
-                        worksheet.write(row, r, i)
-                    r = r + 1
                 if row == 0:
                     headings = line
-                elif not self.has_samples and line != headings and any(s.strip() for s in line[1:]):
-                    # 各采集器先写表头再查设备。首轮即停止时，空行或重复表头不能算采样。
-                    self.has_samples = True
+                for column, value in enumerate(line):
+                    if not self.is_number(value):
+                        worksheet.write(row, column, value)
+                        continue
+                    worksheet.write(row, column, float(value))
+                    if row and 0 < column < len(headings):
+                        # 只有实际指标才证明采样成功。进程号仅在 PID 变更表中本身就是指标。
+                        heading = headings[column]
+                        if heading not in ("package", "packagename", "pid") or heading in y_fields:
+                            self.has_samples = True
                 row = row + 1
             columns = len(headings)
         # 根据表头定位需要绘制的字段及系列名称。
@@ -91,8 +92,10 @@ class Excel:
         series_index.extend([i for i, v in enumerate(headings) if v == "package"])
         logger.debug("series_index")
         logger.debug(series_index)
-        if columns > 1 and row > 2:
+        if columns > 1 and row > 2 and indexs:
             chart = self.workbook.add_chart({"type": "line"})
+            if chart is None:
+                raise RuntimeError("性能报告图表创建失败。")
             i = 0
             for index in indexs:
                 if "pid_cpu%" == headings[index] or "pid_pss(MB)" == headings[index]:
@@ -121,19 +124,8 @@ class Excel:
             worksheet.insert_chart("L3", chart, {"x_scale": 2, "y_scale": 2})
 
     def is_number(self, s):
-        """判断字符串是否可作为数值写入工作表。"""
+        """只允许写入器支持的有限数值，保留原始缺样标记。"""
         try:
-            float(s)
-            return True
+            return math.isfinite(float(s))
         except ValueError:
-            pass
-
-        try:
-            import unicodedata
-
-            unicodedata.numeric(s)
-            return True
-        except (TypeError, ValueError):
-            pass
-
-        return False
+            return False

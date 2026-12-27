@@ -93,6 +93,31 @@ def test_header_only_report_is_not_published_but_one_sample_keeps_all_sheets(tmp
         assert archive.read("xl/workbook.xml").count(b"<sheet ") == 2
 
 
+@pytest.mark.parametrize("metric", ["", "NaN", "inf", "unknown"])
+def test_unavailable_measurement_does_not_publish_report(tmp_path, metric):
+    source = tmp_path / "cpuinfo.csv"
+    source.write_text(
+        "datetime,package,pid,pid_cpu%\n"
+        f"2026-09-29 10:00:00,com.example.app,42,{metric}\n", encoding="utf-8",
+    )
+    Report(str(tmp_path), ["com.example.app"])
+    assert list(tmp_path.iterdir()) == [source]
+    with source.open("a", encoding="utf-8") as output:
+        output.write("2026-09-29 10:00:01,com.example.app,42,0\n")
+    Report(str(tmp_path), ["com.example.app"])
+    with zipfile.ZipFile(next(tmp_path.glob("*.xlsx"))) as archive:
+        assert archive.testzip() is None
+        assert "xl/charts/chart1.xml" in archive.namelist()
+
+
+def test_missing_chart_cannot_publish_an_incomplete_summary(tmp_path, monkeypatch):
+    _write_cpu_csv(tmp_path)
+    monkeypatch.setattr(workbook.Workbook, "add_chart", lambda *args: None)
+    with pytest.raises(RuntimeError, match="图表"):
+        Report(str(tmp_path), ["com.example.app"])
+    assert [path.name for path in tmp_path.iterdir()] == ["cpuinfo.csv"]
+
+
 def _worker_environment(monkeypatch, tmp_path, package="com.example.app"):
     config = MobilePerfRunConfig(package=package, save_path=str(tmp_path))
     config_path = config.write_config(tmp_path)
