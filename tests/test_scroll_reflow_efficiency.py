@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import pytest
+from PySide6.QtCore import QSize
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
+from qfluentwidgets import PrimaryPushButton
 
 from gui.dialogs.performance_launcher_form import (
     _PerformanceActionCard,
@@ -12,6 +14,8 @@ from gui.dialogs.performance_launcher_form import (
     _PerformanceGrid,
     _PerformanceRow,
 )
+from gui.styles.fluent import configure_button
+from gui.styles.icon_loader import get_fluent_icon
 from gui.widgets.performance_progress import PerformanceProgress
 from tests.ui_geometry_helpers import wait_for_stable_geometry
 
@@ -36,7 +40,16 @@ def _show_component(qt_application, kind):
     else:
         progress = PerformanceProgress()
         progress.set_animation_enabled(False)
-        component = _PerformanceActionCard(progress, QPushButton("停止"), QPushButton("开始"))
+        # 两字原生按钮在 Cocoa 太窄，420 像素时仍可同行。沿用采集页的实际文案和图标尺寸。
+        stop, start = PrimaryPushButton(), PrimaryPushButton()
+        for button, text, icon, tip in (
+            (stop, "停止采集", "stop-circle.svg", "Stop the active performance collection"),
+            (start, "开始采集", "play.svg", "Start performance collection with this configuration"),
+        ):
+            configure_button(button, text=text, tooltip=tip, danger=button is stop)
+            button.setIcon(get_fluent_icon(icon))
+            button.setIconSize(QSize(14, 14))
+        component = _PerformanceActionCard(progress, stop, start)
     layout.addWidget(component)
     host.resize(1100, 260)
     host.show()
@@ -153,6 +166,7 @@ def test_performance_action_width_and_font_changes_still_measure_natural_height(
 ):
     host, component, _editor = _show_component(qt_application, "actions")
     try:
+        assert component._mode == 0
         calls = _observe_reflow(monkeypatch, component)
         host.resize(420, host.height())
         wait_for_stable_geometry(qt_application, (host, component))
