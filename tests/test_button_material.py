@@ -54,7 +54,7 @@ def samples(app, host, button):
 @pytest.mark.parametrize("control", [PushButton, LineEdit, SearchLineEdit])
 def test_light_neutral_control_fill_survives_theme_round_trip(qt_application, control):
     """只取控件留白，验证明暗切换后普通按钮和输入框的实际底色。"""
-    host = QWidget()
+    host = MaterialHost()
     widget = control(host)
     if control is PushButton:
         configure_button(widget, text="查看", tooltip="查看内容")
@@ -63,17 +63,21 @@ def test_light_neutral_control_fill_survives_theme_round_trip(qt_application, co
         configure_fluent_control(widget)
         token = "INPUT_BG"
     widget.setFixedSize(240, 44)
+    host.resize(widget.size())
     try:
         for theme in ("Light", "Dark", "Light"):
             BaseStyles.switch_theme(theme)
             refresh_fluent_widget_style(widget)
-            rendered = widget.grab().toImage()
+            # 深色控件用半透明白色叠加在面板上，直接抓取子控件会丢失底色。
+            host.backdrop = QColor(BaseStyles.color_for(theme, "PANEL_BG"))
+            rendered = host.grab().toImage()
             x = round(18 * rendered.devicePixelRatio())
             pixel = rendered.pixelColor(x, rendered.height() // 2)
             expected = QColor(BaseStyles.color_for("Light", token))
             if theme == "Light":
                 assert pixel == expected
             else:
+                assert pixel != host.backdrop
                 assert pixel.lightness() < expected.lightness()
     finally:
         host.close()

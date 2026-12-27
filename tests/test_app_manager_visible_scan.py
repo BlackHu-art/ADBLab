@@ -1,6 +1,7 @@
 """可见应用补全只检查视口附近的行，排序和隐藏不改变包名身份。"""
 
 from collections import Counter
+from contextlib import contextmanager
 from time import monotonic
 
 import pytest
@@ -94,7 +95,8 @@ def _visible_packages(page, view):
     return [package for _top, package in sorted(rows)]
 
 
-def _count_view_queries(view, monkeypatch):
+@contextmanager
+def _count_view_queries(view):
     counts = Counter()
 
     def instrument(target, name):
@@ -106,19 +108,21 @@ def _count_view_queries(view, monkeypatch):
 
         monkeypatch.setattr(target, name, measured)
 
-    for name in ("visualRect", "indexAt", "indexBelow"):
-        instrument(view, name)
-    for name in ("visualItemRect", "topLevelItem"):
-        if hasattr(view, name):
+    # 全局 UI 夹具先于共享 monkeypatch 销毁视图，须在扫描结束时恢复原生方法。
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        for name in ("visualRect", "indexAt", "indexBelow"):
             instrument(view, name)
-    instrument(view.model(), "index")
-    return counts
+        for name in ("visualItemRect", "topLevelItem"):
+            if hasattr(view, name):
+                instrument(view, name)
+        instrument(view.model(), "index")
+        yield counts
 
 
 @pytest.mark.parametrize("icon_mode", [False, True], ids=["table", "icons"])
 @pytest.mark.parametrize("filtered", [False, True], ids=["sorted-hidden", "filtered"])
 def test_visible_detail_scan_is_bounded_by_viewport(
-    manager, qt_application, monkeypatch, icon_mode, filtered,
+    manager, qt_application, icon_mode, filtered,
 ):
     page, _workers = manager
     view = _position_view(page, qt_application, icon_mode=icon_mode, filtered=filtered)
@@ -126,23 +130,23 @@ def test_visible_detail_scan_is_bounded_by_viewport(
     assert 2 < len(visible) < 30
     page._loaded_detail_packages.add(visible[0])
     page._failed_detail_packages.add(visible[-1])
-    counts = _count_view_queries(view, monkeypatch)
-    packages = page._visible_detail_packages()
+    with _count_view_queries(view) as counts:
+        packages = page._visible_detail_packages()
     assert packages == visible[1:-1]
     assert sum(counts.values()) <= 7 * len(visible) + 8, counts
     assert page.selected_packages == {"example.app533"}
 
 
 def test_icon_scan_only_requests_visible_packages_without_scanning_all_rows(
-    manager, qt_application, monkeypatch,
+    manager, qt_application,
 ):
     page, workers = manager
     view = _position_view(page, qt_application, icon_mode=True, filtered=False)
     visible = _visible_packages(page, view)
     page._loaded_detail_packages.update(visible)
-    counts = _count_view_queries(view, monkeypatch)
-    page._active = True
-    page._icons_controller._load_visible()
+    with _count_view_queries(view) as counts:
+        page._active = True
+        page._icons_controller._load_visible()
     assert len(workers) == 1
     assert workers[0].operation == "load_icon_batch"
     assert workers[0].packages == visible[:page._icons_controller.BATCH_SIZE]

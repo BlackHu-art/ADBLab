@@ -14,7 +14,8 @@ from gui.panels.side_panel import SidePanel
 from gui.styles import BaseStyles
 from gui.styles.fluent import apply_focus_indicator
 from gui.styles.theme import THEMES
-from tests.ui_geometry_helpers import wait_until
+from tests.screenshot_helpers import close_screenshot_page, make_screenshot_page
+from tests.ui_geometry_helpers import activate_test_window, wait_until
 
 
 def _relative_luminance(color: str) -> float:
@@ -157,11 +158,11 @@ def test_screenshot_controls_render_focus_indicators_in_dark_theme(qt_applicatio
 
     previous_theme = BaseStyles.current_theme()
     BaseStyles.switch_theme("Dark")
-    viewer = ScreenshotPage(image_paths)
+    viewer = make_screenshot_page(image_paths)
     try:
         viewer.resize(1100, 700)
         viewer.show()
-        qt_application.processEvents()
+        activate_test_window(viewer)
 
         focus_color = BaseStyles.color("BORDER_FOCUS")
         button = next(
@@ -173,18 +174,18 @@ def test_screenshot_controls_render_focus_indicators_in_dark_theme(qt_applicatio
         for control in (button, pager):
             assert control.isVisibleTo(viewer)
             viewer._view.setFocus(Qt.OtherFocusReason)
-            qt_application.processEvents()
+            wait_until(qt_application, viewer._view.hasFocus)
             before = control.grab().toImage()
 
-            control.setFocus(Qt.OtherFocusReason)
-            qt_application.processEvents()
+            control.setFocus(Qt.TabFocusReason)
+            wait_until(qt_application, control.hasFocus)
             after = control.grab().toImage()
 
             assert control.hasFocus()
             assert after != before
-            assert after.pixelColor(0, control.height() // 2).name() == focus_color
+            assert after.pixelColor(0, after.height() // 2).name() == focus_color
     finally:
-        viewer.close()
+        close_screenshot_page(viewer)
         BaseStyles.switch_theme(previous_theme)
 
 

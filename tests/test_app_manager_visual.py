@@ -848,7 +848,8 @@ def test_workspace_filters_use_natural_widths_on_one_row_at_748(qt_application, 
     page = AppManagerPage(device_ip="visual-demo")
     try:
         page.prepare_for_workspace()
-        page.resize(812, 700)
+        # 工作区与面板当前合计留白 40px，仍验证原先的 748px 有效宽度。
+        page.resize(748 + 40, 700)
         page.show()
         qt_application.processEvents()
         assert page._action_layout_available_width() == 748
@@ -889,7 +890,7 @@ def test_standalone_manager_ready_badge_keeps_natural_width(qt_application):
 def test_narrow_workspace_keeps_tools_visible_with_long_status(
     qt_application, monkeypatch, theme
 ):
-    """500px 整窗对应的 404px 内容宽内，长状态句不能把工具栏推到视口之外。"""
+    """404px 内容宽内，长状态句不能把工具栏推到视口之外。"""
     previous_theme = BaseStyles.current_theme()
     monkeypatch.setattr(
         FontMixin, "font_for_role",
@@ -908,7 +909,7 @@ def test_narrow_workspace_keeps_tools_visible_with_long_status(
             (f"示例应用 {row}", f"com.example.app{row}", "Enabled", "User")
             for row in range(24)
         ])
-        host.setFixedSize(452, 640)
+        host.setFixedSize(404 + 40, 640)
         host.show()
         QTest.mouseClick(page.view_toggle, Qt.MouseButton.LeftButton)
         assert page.tree.isVisible()

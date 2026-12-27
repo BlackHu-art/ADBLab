@@ -34,9 +34,14 @@ def test_section_header_follows_wrapped_title_and_action_height(qt_application, 
             section, section.headerView, section.headerLabel, action,
         ))
         label = section.headerLabel
-        required = max(
-            label.heightForWidth(label.width()), action.sizeHint().height(), action.minimumHeight(),
-        )
+        assert section.headerLayout.getContentsMargins() == (0, 0, 0, 0)
+        action_item = section.headerLayout.itemAt(section.headerLayout.indexOf(action))
+        action_height = max(action.sizeHint().height(), action.minimumHeight())
+        # macOS 样式下，按钮布局项比控件本身矮，Qt 会在整行上下预留差额。
+        # 标题换行时也要计入这部分留白，按钮自身的高度则已包含它。
+        vertical_insets = action_height - action_item.sizeHint().height()
+        required = max(label.heightForWidth(label.width()) + vertical_insets, action_height)
+        assert action.height() >= action_height
         assert required <= section.headerView.height() <= required + 2
         for widget in (label, action):
             bounds = QRect(widget.mapTo(section.headerView, QPoint()), widget.size())
