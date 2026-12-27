@@ -11,6 +11,7 @@ from mobileperf.extlib import xlsxwriter
 
 _INVALID_WORKSHEET_CHARS = re.compile(r"[\[\]:*?/\\]")
 _WORKSHEET_NAME_LIMIT = 31
+_MAX_COLUMN_WIDTH = 60
 
 
 class Excel:
@@ -69,9 +70,30 @@ class Excel:
             read = csv.reader(f)
             row = 0
             headings = []
+            columns = 0
+            package_rows: dict[int, int] = {}
+            missing_names: set[int] = set()
             for line in read:
+                columns = max(columns, len(line))
                 if row == 0:
                     headings = line
+                    for column, heading in enumerate(headings):
+                        if heading in ("package", "packagename"):
+                            missing_names.add(column)
+                        # 时间戳固定为 19 个字符，避免被后面的指标列截断。
+                        width = max(21 if column == 0 else 10, len(heading) + 2)
+                        worksheet.set_column(column, column, min(width, _MAX_COLUMN_WIDTH))
+                elif missing_names:
+                    # 各进程首次出现的行可能不同。只查找尚未取得名称的列，无需再读 CSV。
+                    for column in tuple(missing_names):
+                        if column >= len(line):
+                            continue
+                        if not line[column].strip() or line[column] == headings[column]:
+                            continue
+                        package_rows[column] = row
+                        missing_names.remove(column)
+                        width = min(max(14, len(line[column]) + 2), _MAX_COLUMN_WIDTH)
+                        worksheet.set_column(column, column, width)
                 for column, value in enumerate(line):
                     if not self.is_number(value):
                         worksheet.write(row, column, value)
@@ -83,45 +105,38 @@ class Excel:
                         if heading not in ("package", "packagename", "pid") or heading in y_fields:
                             self.has_samples = True
                 row = row + 1
-            columns = len(headings)
         # 根据表头定位需要绘制的字段及系列名称。
-        indexs = []
-        series_index = []
-        for columu_name in y_fields:
-            indexs.extend([i for i, v in enumerate(headings) if v == columu_name])
-        series_index.extend([i for i, v in enumerate(headings) if v == "package"])
-        logger.debug("series_index")
-        logger.debug(series_index)
-        if columns > 1 and row > 2 and indexs:
+        indices = [
+            i for field in y_fields for i, heading in enumerate(headings) if heading == field
+        ]
+        if columns > 1 and row > 2 and indices:
             chart = self.workbook.add_chart({"type": "line"})
             if chart is None:
                 raise RuntimeError("性能报告图表创建失败。")
-            i = 0
-            for index in indexs:
-                if "pid_cpu%" == headings[index] or "pid_pss(MB)" == headings[index]:
-                    chart.add_series(
-                        {
-                            # 进程指标以包名列作为系列名称。
-                            "name": [worksheet_name, 1, series_index[i]],
-                            "categories": [worksheet_name, 1, 0, row - 1, 0],
-                            "values": [worksheet_name, 1, index, row - 1, index],
-                            "line": {"color": self.color_list[index % len(self.color_list)]},
-                        }
-                    )
-                    i = i + 1
-                else:
-                    chart.add_series(
-                        {
-                            "name": [worksheet_name, 0, index],
-                            "categories": [worksheet_name, 1, 0, row - 1, 0],
-                            "values": [worksheet_name, 1, index, row - 1, index],
-                            "line": {"color": self.color_list[index % len(self.color_list)]},
-                        }
-                    )
+            for ordinal, index in enumerate(indices, start=1):
+                name = [worksheet_name, 0, index]
+                if headings[index] in ("pid", "pid_cpu%", "pid_pss(MB)"):
+                    # 相邻的 package、可选 pid 与指标为一组，缺列时不能借用下一个进程的名称。
+                    package = index - 1
+                    if package > 0 and headings[package] == "pid":
+                        package -= 1
+                    if package in package_rows:
+                        name = [worksheet_name, package_rows[package], package]
+                    else:
+                        name = f"{headings[index]} #{ordinal}"
+                chart.add_series(
+                    {
+                        "name": name,
+                        "categories": [worksheet_name, 1, 0, row - 1, 0],
+                        "values": [worksheet_name, 1, index, row - 1, index],
+                        "line": {"color": self.color_list[index % len(self.color_list)]},
+                    }
+                )
             chart.set_title({"name": sheet_name})
             chart.set_x_axis({"name": x_axis})
             chart.set_y_axis({"name": y_axis})
-            worksheet.insert_chart("L3", chart, {"x_scale": 2, "y_scale": 2})
+            # 窄表沿用 L3，宽表在最后一列之外留一格空隙。
+            worksheet.insert_chart(2, max(11, columns + 1), chart, {"x_scale": 2, "y_scale": 2})
 
     def is_number(self, s):
         """只允许写入器支持的有限数值，保留原始缺样标记。"""

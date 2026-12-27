@@ -3,6 +3,7 @@
 import builtins
 import csv
 import errno
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -73,6 +74,62 @@ def test_report_success_publishes_complete_workbook(tmp_path):
         assert archive.testzip() is None
         assert {"[Content_Types].xml", "xl/workbook.xml"} <= set(archive.namelist())
     assert len(list(tmp_path.iterdir())) == 2
+
+
+@pytest.mark.parametrize(("source", "prefix", "metric", "total"), [
+    ("cpuinfo", ["datetime", "device_cpu_rate%", "user%", "system%", "idle%"],
+     ["package", "pid", "pid_cpu%"], "total_pid_cpu%"),
+    ("meminfo", ["datatime", "total_ram(MB)", "free_ram(MB)"],
+     ["package", "pid", "pid_pss(MB)"], "total_pss(MB)"),
+    ("pid_change", ["datatime"], ["package", "pid"], ""),
+])
+def test_report_chart_clears_samples_and_identifies_each_process(
+    tmp_path, source, prefix, metric, total,
+):
+    packages = ["com.example.app", "com.example.app:sync", "com.example.app:remote"]
+    headings = prefix + metric * len(packages) + ([total] if total else [])
+    with (tmp_path / f"{source}.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(headings)
+        for second in range(2):
+            row = [f"2026-09-29 10-00-0{second}"] + [10] * (len(prefix) - 1)
+            for i, package in enumerate(packages):
+                name = "" if second == 0 and i == 1 else package
+                row.extend([name, 42 + i + second, 10 + i][:len(metric)])
+            writer.writerow(row + ([33] if total else []))
+
+    Report(str(tmp_path), packages)
+
+    with zipfile.ZipFile(next(tmp_path.glob("*.xlsx"))) as archive:
+        drawing = ET.fromstring(archive.read("xl/drawings/drawing1.xml"))
+        chart = ET.fromstring(archive.read("xl/charts/chart1.xml"))
+        sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    assert int(drawing.findtext(".//{*}from/{*}col")) >= len(headings)
+    series = chart.findall(".//{*}ser")
+    assert [s.findtext("{*}tx//{*}v") for s in series] == packages + ([total] if total else [])
+    widths = {int(col.attrib["min"]): float(col.attrib["width"]) for col in sheet.iterfind(
+        ".//{*}col"
+    )}
+    assert widths[1] >= 19
+    assert widths[len(prefix) + 1] >= len(packages[0])
+
+
+def test_report_missing_package_columns_do_not_reassign_other_curves(tmp_path):
+    (tmp_path / "cpuinfo.csv").write_text(
+        "datetime,pid_cpu%,package,pid,pid_cpu%,package,pid,pid_cpu%\n"
+        "2026-09-29 10-00-00,1,com.example.app,42,2,,43,3\n"
+        "2026-09-29 10-00-01,2,com.example.app,42,3,,43,4\n", encoding="utf-8",
+    )
+    Report(str(tmp_path))
+    with zipfile.ZipFile(next(tmp_path.glob("*.xlsx"))) as archive:
+        chart = ET.fromstring(archive.read("xl/charts/chart1.xml"))
+    series = chart.findall(".//{*}ser")
+    assert [s.findtext("{*}tx//{*}v") for s in series] == [
+        "pid_cpu% #1", "com.example.app", "pid_cpu% #3",
+    ]
+    assert [s.findtext("{*}val//{*}f") for s in series] == [
+        f"cpuinfo!${col}$2:${col}$3" for col in "BEH"
+    ]
 
 
 def test_header_only_report_is_not_published_but_one_sample_keeps_all_sheets(tmp_path):
