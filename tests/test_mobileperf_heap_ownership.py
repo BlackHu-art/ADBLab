@@ -28,6 +28,15 @@ def test_startup_never_selects_public_files_by_package_substring(monkeypatch, tm
     adb.pull_owned_heapdumps.assert_called_once()
 
 
+def test_missing_run_directory_does_not_start_heap_cleanup(monkeypatch):
+    monkeypatch.setattr(RuntimeData, "package_save_path", None)
+    cleanup = Mock()
+    adb = SimpleNamespace(cleanup_owned_heapdumps=cleanup)
+    startup = SimpleNamespace(device=SimpleNamespace(adb=adb), packages=["com.example.app"])
+    StartUp.clear_heapdump(startup)
+    cleanup.assert_not_called()
+
+
 def test_manifest_rejects_unknown_paths_packages_and_other_devices(tmp_path):
     owned = HeapOwnership(str(tmp_path), "device-one")
     path = owned.reserve("com.example.app")

@@ -491,7 +491,7 @@ class StartUp:
         """仅清理当前受管清单中已归档的历史文件；无归属记录的旧文件保留。"""
         # 同秒重试另建采集目录，但历史清单仍属于原时间目录，不迁移也不扫描相邻目录。
         directory = getattr(self, "_heap_cleanup_directory", RuntimeData.package_save_path)
-        if os.path.islink(directory) or not os.path.isdir(directory):
+        if not directory or os.path.islink(directory) or not os.path.isdir(directory):
             return
         self.device.adb.cleanup_owned_heapdumps(
             directory, self.packages, older_than_days=3,
