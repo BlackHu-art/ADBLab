@@ -34,13 +34,18 @@ def test_apk_choosers_translate_titles_and_filters_without_submitting_on_cancel(
     from controllers._app import ADBAppMixin
     from controllers._app_install import ADBAppInstallMixin
     from gui.adapters.apk_file_picker import QtApkFilePicker
+    from services.tasks.action_results import ActionResults
 
     dialog_language(language)
     owner = QWidget()
     controller = SimpleNamespace(
         window_owner=owner, _require_devices=Mock(return_value=True),
         apk_picker=QtApkFilePicker(lambda: owner),
+        _shutting_down=False, action_results=ActionResults(Mock()),
         _emit_operation=Mock(), _start_install_batch=Mock(), app_model=Mock(),
+    )
+    controller._accepts_apk_selection = (
+        ADBAppInstallMixin._accepts_apk_selection.__get__(controller)
     )
     multiple = operation == "batch_install_apk"
     chooser = Mock(return_value=([] if multiple else "", ""))
@@ -63,6 +68,7 @@ def test_apk_choosers_translate_titles_and_filters_without_submitting_on_cancel(
         controller._start_install_batch.assert_not_called()
         controller.app_model.parse_apk_info_async.assert_not_called()
     finally:
+        controller.action_results.close()
         owner.deleteLater()
 
 

@@ -9,8 +9,9 @@ from PySide6.QtWidgets import QScrollArea, QVBoxLayout, QWidget
 
 from controllers.signals import ADBControllerSignals
 from gui.action_feedback import ActionFeedbackPresenter
+from gui.pages.tasks_page import TaskCenterPage
 from gui.widgets.action_result_view import ActionResultView
-from services.tasks.action_results import ActionItem, ActionResult, ActionSpec
+from services.tasks.action_results import ActionItem, ActionResult, ActionResults, ActionSpec
 from tests.ui_geometry_helpers import wait_for_stable_geometry, wait_until
 
 pytestmark = pytest.mark.ui
@@ -30,15 +31,16 @@ def reveal_host(qt_application, monkeypatch):
     scroll.setWidget(content)
     view = ActionResultView(content, diagnostic=True)
     view.setGeometry(16, 1100, 950, 360)
-    task_view = ActionResultView(frame)
     frame._closing = False
     frame.left_panel = SimpleNamespace(
         _apps_tab=SimpleNamespace(diagnostic_results=view, report_artifacts=Mock()),
     )
-    frame._task_page = SimpleNamespace(
-        action_results=task_view, present_action_result=Mock(),
+    frame._task_page = TaskCenterPage(parent=frame, poll_interval_ms=0)
+    frame._task_page.hide()
+    signals = ADBControllerSignals()
+    frame.adb_controller = SimpleNamespace(
+        signals=signals, action_results=ActionResults(signals.action_result_changed.emit),
     )
-    frame.adb_controller = SimpleNamespace(signals=ADBControllerSignals())
     frame.run_library = Mock()
     frame.log_service = Mock(diagnostics=SimpleNamespace(entries=[]))
     frame._settings_page = Mock()
@@ -48,6 +50,8 @@ def reveal_host(qt_application, monkeypatch):
     wait_for_stable_geometry(qt_application, (frame, scroll, content))
     yield SimpleNamespace(frame=frame, scroll=scroll, content=content, view=view,
                           presenter=presenter)
+    frame.adb_controller.action_results.close()
+    frame._task_page.shutdown()
     frame.close()
 
 
