@@ -2530,12 +2530,14 @@ class MainFrame(FluentWindow):
         self._schedule_window_size_save(event.size())
 
     def showEvent(self, event):
+        glass_before_show = self._mac_glass_active
         super().showEvent(event)
         self._bind_window_screen()
         self._sync_mac_material()
-        # FluentWidget.showEvent 会在 Win11 再次应用 Mica；必须在它之后覆盖
-        # 标题栏和导航壳层，否则“浅色 + 系统深色”首次启动会出现黑色侧栏。
-        self._refresh_window_chrome_theme()
+        # Mac 磨砂切换会同步发出 enabledChanged，槽内已刷新外壳。其他情况仍须在
+        # FluentWidget.showEvent 应用 Mica 后同步，避免浅色主题首帧出现黑色侧栏。
+        if self._mac_glass_active == glass_before_show:
+            self._refresh_window_chrome_theme()
         QTimer.singleShot(0, self, self._refresh_window_chrome_theme)
         if getattr(self, "_layout_ready", False):
             # show 返回后原生窗口可能立即绘制，零延时回调不能保证早于首帧。

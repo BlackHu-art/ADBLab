@@ -216,6 +216,9 @@ def test_reference_components_construct_without_project_wrappers(qt_application)
 
 
 def test_accent_color_updates_qfluentwidgets_and_emits_project_signal(qt_application):
+    # 深色主题会提亮强调色，只有浅色主题的实际渲染值与原色相同。
+    original_theme = BaseStyles.current_theme()
+    BaseStyles.switch_theme("Light")
     original = BaseStyles.accent_color()
     target = "#C239B3" if original != "#C239B3" else "#0F6CBD"
     spy = QSignalSpy(BaseStyles.accent_color_changed)
@@ -228,3 +231,4 @@ def test_accent_color_updates_qfluentwidgets_and_emits_project_signal(qt_applica
         assert spy.at(0) == [target]
     finally:
         BaseStyles.set_accent_color(original)
+        BaseStyles.switch_theme(original_theme)

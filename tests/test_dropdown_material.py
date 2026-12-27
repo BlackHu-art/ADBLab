@@ -79,9 +79,13 @@ def _show_state(app, owner, field, state):
 
     field.setEnabled(True)
     owner.setFocus(Qt.FocusReason.OtherFocusReason)
-    QTest.mouseMove(owner, QPoint(owner.width() - 2, owner.height() - 2))
+    # 经窗口命中测试分发移动，Cocoa 上直接向子控件移动可能不触发 Enter。
+    handle = owner.windowHandle()
+    QTest.mouseMove(handle, QPoint(owner.width() - 2, owner.height() - 2))
     if state == "hover":
-        QTest.mouseMove(field, QPoint(field.width() // 2, field.height() // 2))
+        point = field.mapTo(owner, field.rect().center())
+        assert owner.childAt(point) is field
+        QTest.mouseMove(handle, point)
         wait_for_state(field.underMouse)
     elif state == "focus":
         field.setFocus(Qt.FocusReason.TabFocusReason)
@@ -113,6 +117,9 @@ def test_project_dropdown_preserves_reference_background_in_each_state(
     index_changed = QSignalSpy(configured.currentIndexChanged)
     text_changed = QSignalSpy(configured.currentTextChanged)
     try:
+        assert QTest.qWaitForWindowExposed(owner)
+        # 相邻用例的窗口可能同位，先移到另一处留白，避免首个同坐标移动被合并。
+        QTest.mouseMove(owner.windowHandle(), QPoint(owner.width() - 2, 2))
         for state in ("normal", "hover", "focus", "disabled"):
             colors = []
             for field in (reference, configured):
@@ -246,10 +253,10 @@ def test_dropdown_popup_releases_focus_before_menu_or_owner_destruction(
 
 
 @pytest.mark.parametrize("theme", ["Light", "Dark"])
-def test_settings_dropdown_inherits_shell_material_without_selection_changes(
+def test_settings_dropdown_stays_on_content_surface_without_selection_changes(
     qt_application, monkeypatch, theme_probe_frame, without_cocoa_glass, theme,
 ):
-    """真实设置页的父层透色，切换 Mica 不重建下拉或提交配置值。"""
+    """导航透出窗口材质，设置页下拉沿用正文底色，切换 Mica 不得提交配置值。"""
     monkeypatch.setattr(
         "gui.widgets.adb_client_card.AdbClientSettingCard.start_detection", lambda _self: None,
     )
@@ -277,13 +284,16 @@ def test_settings_dropdown_inherits_shell_material_without_selection_changes(
     opaque = _pixel(frame, field, QPoint(field.width() // 2, 5))
 
     colors = []
+    shell_colors = []
     for backdrop in _BACKDROPS:
         frame.setMicaEffectEnabled(True)
         frame.backgroundColorAni.stop()
         frame.setBackgroundColor(backdrop)
+        shell_colors.append(_pixel(frame, frame.navigationInterface.panel, QPoint(1, 5)))
         colors.append(_pixel(frame, field, QPoint(field.width() // 2, 5)))
-    assert _distance(*colors) >= 4, (theme, colors)
-    assert colors[0] != opaque
+    assert _distance(*shell_colors) >= 4, (theme, shell_colors)
+    assert shell_colors == list(_BACKDROPS)
+    assert colors == [opaque, opaque], (theme, colors)
     frame.setMicaEffectEnabled(False)
     frame.backgroundColorAni.stop()
     assert _distance(_pixel(frame, field, QPoint(field.width() // 2, 5)), opaque) <= 2

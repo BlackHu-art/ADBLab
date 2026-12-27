@@ -1694,6 +1694,8 @@ def test_page_scrollbars_stay_close_to_content(frame, qt_application, monkeypatc
     qt_application.processEvents()
     wait_until(qt_application, lambda: (
         frame.navigationInterface.panel.expandAni.state() == QAbstractAnimation.State.Stopped
+        and not frame._navigation_layout_timer.isActive()
+        and not frame._navigation_reflow_timer.isActive()
     ))
     page = frame.stackedWidget.currentWidget()
     assert frame.navigationInterface.panel.currentItem() is frame.navigationInterface.widget(route)

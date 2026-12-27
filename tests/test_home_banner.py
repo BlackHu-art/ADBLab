@@ -671,6 +671,9 @@ def test_main_window_settings_default_pattern_follows_home_banner_after_resize(
         assert settings.save_card.titleLabel.font().pointSizeF() == font_size
         wait_until(qt_application, lambda: (
             frame.navigationInterface.panel.expandAni.state() == QAbstractAnimation.State.Stopped
+            and not frame._navigation_layout_timer.isActive()
+            and not frame._navigation_reflow_timer.isActive()
+            and not settings._settings_reflow_timer.isActive()
         ))
         wait_for_stable_geometry(qt_application, (frame, settings, settings.viewport()))
         viewport = settings.viewport()
