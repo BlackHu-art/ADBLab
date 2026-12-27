@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import csv
 import io
 import subprocess
 import threading
@@ -430,3 +431,45 @@ def test_delayed_logcat_callbacks_cannot_use_the_next_session(runtime, monkeypat
 
     assert not list(next_dir.iterdir())
     monitor.device.adb.get_process_stack_from_pid.assert_not_called()
+
+
+def test_overlapping_exception_keywords_capture_only_one_stack_per_line(runtime, monkeypatch):
+    monitor, _ = _build_monitor(monkeypatch, [])
+    monitor.set_exception_list(["fatal", "fatal exception", "exception"])
+    capture = Mock()
+    monitor.device.adb.get_process_stack_from_pid = capture
+    RuntimeData.old_pid = 1234
+    line = "E Example: fatal exception in worker"
+    monitor.handle_exception(line)
+    assert (runtime / "exception.log").read_text(encoding="utf-8").splitlines() == [line]
+    capture.assert_called_once()
+    monitor.device.adb._logcat_running = True
+    RuntimeData.begin_run()
+    assert capture.call_args.kwargs["cancelled"]()
+
+
+def test_device_log_text_stays_in_selected_files_not_diagnostics(runtime, monkeypatch):
+    monitor, _ = _build_monitor(monkeypatch, [])
+    logger = Mock()
+    monkeypatch.setattr(logcat_module, "logger", logger)
+    marker = "sample.private.marker"
+    monitor.set_exception_list(["fatal"])
+    monitor.handle_exception(f"fatal {marker}")
+    for duration in ("20", marker):
+        monitor.launchtime.handle_launchtime(
+            f"am_activity_launch_time: [0,1,{marker}/.Example,10,{duration}]"
+        )
+    assert marker in (runtime / "exception.log").read_text(encoding="utf-8")
+    assert marker in (runtime / "launch_logcat.csv").read_text(encoding="utf-8")
+    assert marker not in str(logger.mock_calls)
+
+
+def test_launch_history_restart_keeps_one_header_and_only_finite_samples(runtime, monkeypatch):
+    line = "am_activity_launch_time: [0,1,example/.Example,10,{}]"
+    for duration in ("20", "NaN", "30"):
+        monitor, _ = _build_monitor(monkeypatch, [])
+        monitor.launchtime.handle_launchtime(line.format(duration))
+    with (runtime / "launch_logcat.csv").open(encoding="utf-8") as source:
+        rows = list(csv.reader(source))
+    assert rows[0][0] == "datetime"
+    assert [row[3] for row in rows[1:]] == ["0.02", "0.03"]

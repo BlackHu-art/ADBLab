@@ -1,6 +1,7 @@
 """采集设备 logcat，并提取异常日志和应用启动耗时。"""
 
 import csv
+import math
 import os
 import time
 
@@ -87,42 +88,36 @@ class LogcatMonitor(Monitor):
     def handle_exception(self, log_line):
         """匹配最新日志中的异常关键字，并保存异常文本和旧进程堆栈。"""
 
-        for tag in self.exception_log_list:
-            if tag in log_line:
-                # 停止期间 reader 可能仍在交付回调，不得读取下一次采集的目录或进程。
-                directory = RuntimeData.package_save_path
-                pid = RuntimeData.old_pid
-                if not directory or self._run_event is not RuntimeData.exit_event:
-                    return
-                logger.debug("exception Info: " + log_line)
-                tmp_file = os.path.join(directory, "exception.log")
-                with open(tmp_file, "a+", encoding="utf-8") as f:
-                    f.write(log_line + "\n")
-                process_stack_log_file = os.path.join(
-                    directory,
-                    f"process_stack_{self.package}_{TimeUtils.getCurrentTimeUnderline()}.log",
-                )
-                # 进程异常退出后 PID 可能变化，只允许使用异常发生时保存的旧 PID。
-                if pid:
-                    # handler 由 logcat reader 线程内联调用，采集已停止时必须放弃查询，
-                    # 并把设备侧查询限制在有界超时内，避免拖住停止流程。
-                    self._adb.get_process_stack_from_pid(
-                        pid,
-                        process_stack_log_file,
-                        timeout=2,
-                        cancelled=lambda: not getattr(
-                            self._adb, "_logcat_running", False
-                        ),
-                    )
+        # 同一行可命中多个重叠关键词，只保存一次，避免阻塞 reader 的堆栈查询重复执行。
+        if not any(tag and tag in log_line for tag in self.exception_log_list):
+            return
+        directory = RuntimeData.package_save_path
+        pid = RuntimeData.old_pid
+        if not directory or self._run_event is not RuntimeData.exit_event:
+            return
+        with open(os.path.join(directory, "exception.log"), "a", encoding="utf-8") as output:
+            output.write(log_line + "\n")
+        if pid:
+            # 前一次 PID 可能已退出。查询期间也要检查停止和会话切换，不能追到新进程。
+            process_stack_log_file = os.path.join(
+                directory,
+                f"process_stack_{self.package}_{TimeUtils.getCurrentTimeUnderline()}.log",
+            )
+            self._adb.get_process_stack_from_pid(
+                pid,
+                process_stack_log_file,
+                timeout=2,
+                cancelled=lambda: (
+                    not getattr(self._adb, "_logcat_running", False)
+                    or self._run_event.is_set()
+                    or self._run_event is not RuntimeData.exit_event
+                ),
+            )
 
 
 class LaunchTime:
     def __init__(self, deviceid, packagename=""):
         self._run_event = RuntimeData.exit_event
-        # 启动记录会在每次写入 CSV 后清空，避免长时间采集持续占用内存。
-        self.launch_list = [
-            ("datetime", "packagenme/activity", "this_time(s)", "total_time(s)", "launchtype")
-        ]
         self.packagename = packagename
 
     def handle_launchtime(self, log_line):
@@ -134,7 +129,6 @@ class LaunchTime:
                 ltag = "normal launch"
             elif "am_activity_fully_drawn_time" in log_line:
                 ltag = "fullydrawn launch"
-            logger.debug("launchtime log:" + log_line)
         if ltag:
             content = []
             timestamp = time.time()
@@ -143,49 +137,36 @@ class LaunchTime:
             for i in range(len(temp_list)):
                 content.append(temp_list[i])
             content.append(ltag)
-            logger.debug("Launch Info: " + str(content))
             if len(content) == 5:
                 content = self.trim_value(content)
                 if content:
                     self.update_launch_list(content, timestamp)
 
     def trim_value(self, content):
+        """拒绝缺失和非有限的时间，不将设备原文或转换异常写入开发日志。"""
         try:
-            content[2] = ms2s(float(content[2]))  # 将本次启动耗时转换为秒。
-            content[3] = ms2s(float(content[3]))  # 将总启动耗时转换为秒。
-        except Exception as e:
-            logger.error(e)
+            current, total = float(content[2]), float(content[3])
+        except (ValueError, TypeError):
             return []
+        if not math.isfinite(current) or not math.isfinite(total):
+            return []
+        content[2], content[3] = ms2s(current), ms2s(total)
         return content
 
     def update_launch_list(self, content, timestamp):
+        """按实际文件状态补写一次表头，重启后继续追加，不在内存中积压失败行。"""
         directory = RuntimeData.package_save_path
         if not directory or self._run_event is not RuntimeData.exit_event:
             return
-        self.launch_list.append(content)
-        tmp_file = os.path.join(directory, "launch_logcat.csv")
-        perf_data = {
-            "task_id": "",
-            "launch_time": [],
-            "cpu": [],
-            "mem": [],
-            "traffic": [],
-            "fluency": [],
-            "power": [],
-        }
-        dic = {
-            "time": timestamp,
-            "act_name": content[1],
-            "this_time": content[2],
-            "total_time": content[3],
-            "launch_type": content[4],
-        }
-        perf_data["launch_time"].append(dic)
-        with open(tmp_file, "a+", encoding="utf-8") as f:
-            csvwriter = csv.writer(f, lineterminator="\n")  # 显式换行符可避免 CSV 空行。
-            logger.debug("save launchtime data to csv: " + str(self.launch_list))
-            csvwriter.writerows(self.launch_list)
-            del self.launch_list[:]
+        path = os.path.join(directory, "launch_logcat.csv")
+        with open(path, "a", encoding="utf-8", newline="") as output:
+            writer = csv.writer(output, lineterminator="\n")
+            if output.tell() == 0:
+                writer.writerow((
+                    "datetime", "packagenme/activity", "this_time(s)",
+                    "total_time(s)", "launchtype",
+                ))
+            writer.writerow(content)
 
 
 if __name__ == "__main__":
