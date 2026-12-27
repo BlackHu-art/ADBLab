@@ -7,7 +7,7 @@ from collections.abc import Iterable
 
 from PySide6.QtCore import QEvent, QObject
 from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QAbstractItemView, QTreeView, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QProxyStyle, QStyle, QTreeView, QWidget
 from qfluentwidgets import setCustomStyleSheet
 from shiboken6 import isValid
 
@@ -15,6 +15,15 @@ from gui.dialogs.lifecycle import safe_disconnect
 from gui.styles import BaseStyles
 from gui.styles.material import is_mica_active
 from gui.styles.tokens import WORKSPACE_INSET
+
+
+class _AppListStyle(QProxyStyle):
+    """只给实际应用行交替着色，末行以下保留宿主底板。"""
+
+    def styleHint(self, hint, option=None, widget=None, returnData=None):
+        if hint == QStyle.StyleHint.SH_ItemView_PaintAlternatingRowColorsForEmptyArea:
+            return 0
+        return super().styleHint(hint, option, widget, returnData)
 
 
 class AppManagerMaterial(QObject):
@@ -29,6 +38,14 @@ class AppManagerMaterial(QObject):
         super().__init__(owner)
         self._owner_ref = weakref.ref(owner)
         self._views = tuple(views)
+        for view in self._views:
+            if view.style().styleHint(
+                QStyle.StyleHint.SH_ItemView_PaintAlternatingRowColorsForEmptyArea, None, view,
+            ):
+                # 代理拥有独立的原生样式，不能接管应用共享的 QApplication.style()。
+                style = _AppListStyle()
+                style.setParent(view)
+                view.setStyle(style)
         self._window_ref: weakref.ReferenceType[QWidget] | None = None
         self._signature: tuple[int, bool, bool, str, tuple[str, ...]] | None = None
         self._applying = False
