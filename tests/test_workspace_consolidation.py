@@ -121,11 +121,6 @@ def test_category_alias_rejects_ambiguous_or_missing_targets(qt_application, ali
             },
             {"settings": "commands", "device": "commands", "connectivity": "commands"},
         ),
-        (
-            RemotePanel,
-            {"mirroring": ("屏幕镜像", "远程按键与手势")},
-            {"control": "mirroring"},
-        ),
     ),
 )
 def test_merged_panels_keep_every_card_and_responsive_control(
@@ -147,10 +142,8 @@ def test_merged_panels_keep_every_card_and_responsive_control(
         assert page is not None
         page_layout = page.layout()
         assert page_layout is not None
-        page_cards = (
-            tuple(page.findChildren(HeaderCardWidget))
-            if isinstance(panel, RemotePanel)
-            else tuple(page_layout.itemAt(index).widget() for index in range(page_layout.count()))
+        page_cards = tuple(
+            page_layout.itemAt(index).widget() for index in range(page_layout.count())
         )
         assert tuple(card.headerLabel.text() for card in page_cards) == titles
         assert all(page.isAncestorOf(card) for card in page_cards)
@@ -175,8 +168,54 @@ def test_merged_panels_keep_every_card_and_responsive_control(
         assert panel.text_screen_tools.isHidden()
         visual_roots.append(panel.text_screen_tools)
     assert all(sum(root.isAncestorOf(widget) for root in visual_roots) == 1 for widget in controls)
-    if isinstance(panel, RemotePanel):
-        assert panel._form_controller.parent() is root
+
+
+def test_merged_mirror_controls_keep_routes_and_ownership_on_device_hub(
+    qt_application, panel_factory,
+):
+    """旧远控链接落到设备列表，开合与缩放不重建投屏参数和控制器。"""
+    from gui.pages.device_hub import DeviceHubPage
+    from gui.workspace_router import on_nav_requested, register_aliases
+
+    host = Mock(section_key="devices")
+    register_aliases(host)
+    for key in ("remote", "remote-control"):
+        host.register_alias.assert_any_call(key, "overview")
+    frame = SimpleNamespace(_open_workspace_feature=Mock())
+    on_nav_requested(frame, "remote")
+    frame._open_workspace_feature.assert_called_once_with("devices", "overview")
+
+    _owner, panel, controls = panel_factory(RemotePanel)
+    bindings = tuple(panel._responsive_rows)
+    widgets = tuple(widget for binding in bindings for widget in binding.widgets())
+    parents = tuple(widget.parentWidget() for widget in widgets)
+    hub = DeviceHubPage()
+    try:
+        hub.set_mirror_controls(controls, panel.settings_toggle)
+        hub.resize(1000, 900)
+        hub.show()
+        assert hub.isAncestorOf(panel.settings_toggle)
+        assert not controls.isAncestorOf(panel.settings_toggle)
+        assert panel.settings_toggle.text() == "Android 投屏设置"
+        assert len(panel._remote_section_groups) == 1
+        assert len(panel.parameter_dials) == 5
+        assert len(panel._form_controller._option_buttons) == 8
+        for width, expanded in ((1000, True), (640, False), (640, True)):
+            hub.resize(width, 900)
+            panel.settings_toggle.click()
+            animation = panel.settings_reveal.animation
+            animation.setCurrentTime(animation.duration())
+            qt_application.processEvents()
+            assert panel.settings_toggle.isChecked() is expanded
+            assert panel.mirror_settings.isVisibleTo(hub) is expanded
+            assert panel._form_controller.parent() is controls
+            assert tuple(panel._responsive_rows) == bindings
+            assert tuple(w for binding in bindings for w in binding.widgets()) == widgets
+            assert tuple(w.parentWidget() for w in widgets) == parents
+            assert all(controls.isAncestorOf(widget) for widget in widgets)
+    finally:
+        hub.close()
+        hub.deleteLater()
 
 
 def test_merged_apps_batch_install_uses_selected_devices_without_package(

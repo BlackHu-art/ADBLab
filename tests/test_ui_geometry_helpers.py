@@ -232,8 +232,16 @@ def test_isolated_ui_state_releases_already_closed_windows(isolated_ui_state_pro
     isolated_ui_state_probe["assertions"].append(assert_after_isolation)
 
 
-def test_isolated_ui_state_reports_shutdown_failure_and_still_releases_windows(qt_application):
-    isolation = isolated_ui_state.__wrapped__(qt_application, {"cleanup": {}}, None)
+@pytest.fixture
+def nested_isolation(qt_application, isolated_app_settings, tmp_path, monkeypatch):
+    """单独驱动一次真实清理过程，让用例能在外层夹具释放前检查结果。"""
+    return isolated_ui_state.__wrapped__(
+        qt_application, {"cleanup": {}}, isolated_app_settings, tmp_path, monkeypatch,
+    )
+
+
+def test_isolated_ui_state_reports_shutdown_failure_and_still_releases_windows(nested_isolation):
+    isolation = nested_isolation
     next(isolation)
     failure = RuntimeError("shutdown failed while the Qt window is still alive")
 
@@ -255,8 +263,8 @@ def test_isolated_ui_state_reports_shutdown_failure_and_still_releases_windows(q
                 delete(window)
 
 
-def test_isolated_ui_state_accepts_window_deleted_by_its_shutdown(qt_application):
-    isolation = isolated_ui_state.__wrapped__(qt_application, {"cleanup": {}}, None)
+def test_isolated_ui_state_accepts_window_deleted_by_its_shutdown(nested_isolation):
+    isolation = nested_isolation
     next(isolation)
 
     class SelfDeletingWindow(QWidget):
@@ -282,10 +290,10 @@ class _ControlledCleanupThread(QThread):
         self.release.wait(10)
 
 
-def test_isolated_ui_state_prepares_owner_and_joins_active_child_before_deletion(qt_application):
+def test_isolated_ui_state_prepares_owner_and_joins_active_child_before_deletion(nested_isolation):
     from tests.ui_lifecycle_helpers import cleanup_ui_windows
 
-    isolation = isolated_ui_state.__wrapped__(qt_application, {"cleanup": {}}, None)
+    isolation = nested_isolation
     next(isolation)
     entered, release = threading.Event(), threading.Event()
     prepared = []
