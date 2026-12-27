@@ -1,5 +1,6 @@
 """APK 工具选择不依赖宿主 SDK，冻结运行保留独立缓存与平台边界。"""
 
+import os
 import sys
 from pathlib import Path
 
@@ -24,12 +25,59 @@ def test_bundled_apk_analysis_works_without_path_tools(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("available", [{"aapt": "/tools/aapt"}, {"aapt2": "/tools/aapt2"}, {}])
-def test_existing_environment_tools_remain_available(monkeypatch, available):
+def test_existing_environment_tools_remain_available(monkeypatch, available, tmp_path):
     from utils import apk_tools
 
     monkeypatch.setattr(apk_tools, "get_aapt2_bundle", lambda: None)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("ANDROID_HOME", raising=False)
+    monkeypatch.delenv("ANDROID_SDK_ROOT", raising=False)
     monkeypatch.setattr(apk_tools.shutil, "which", available.get)
     assert apk_tools.resolve_apk_tool() == next(iter(available.values()), None)
+
+
+@pytest.mark.parametrize("sdk_root", ["ANDROID_HOME", "ANDROID_SDK_ROOT", "default"])
+def test_macos_gui_finds_latest_installed_stable_sdk_tool_without_path(
+    tmp_path, monkeypatch, sdk_root,
+):
+    from utils import apk_tools
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("ANDROID_HOME", raising=False)
+    monkeypatch.delenv("ANDROID_SDK_ROOT", raising=False)
+    monkeypatch.setattr(apk_tools.shutil, "which", lambda _: None)
+    root = tmp_path / "Library/Android/sdk"
+    if sdk_root != "default":
+        root = tmp_path / "SDK with spaces"
+        monkeypatch.setenv(sdk_root, str(root))
+    assert apk_tools.resolve_apk_tool() is None
+    for version in ("34.9.0", "34.10.0", "35.0.0-rc1", "36.0.0", "37.0.0", "backup"):
+        tool = root / "build-tools" / version / "aapt2"
+        tool.parent.mkdir(parents=True)
+        tool.write_bytes(b"fixture")
+        tool.chmod(0o644 if version == "36.0.0" else 0o755)
+    if os.name == "nt":
+        # Windows 文件系统不按 POSIX 执行位授权，模拟同一份 Mac SDK 的权限。
+        original_access = os.access
+        monkeypatch.setattr(
+            os, "access",
+            lambda path, mode: (
+                Path(path).parent.name != "36.0.0"
+                if mode == os.X_OK else original_access(path, mode)
+            ),
+        )
+    stat = Path.stat
+
+    def inaccessible_version(path, **kwargs):
+        if path.parent.name == "37.0.0":
+            raise PermissionError("fixture")
+        return stat(path, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", inaccessible_version)
+    assert apk_tools.resolve_apk_tool() == str(root / "build-tools/34.10.0/aapt2")
+    monkeypatch.setattr(apk_tools.shutil, "which", lambda _: "/custom/aapt")
+    assert apk_tools.resolve_apk_tool() == "/custom/aapt"
 
 
 def test_incomplete_bundle_does_not_shadow_existing_aapt(tmp_path, monkeypatch):
