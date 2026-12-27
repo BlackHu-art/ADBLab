@@ -81,7 +81,9 @@ class LiveLogcatStream(QObject):
         return LEVEL_ORDER.get(code, -1) if code else None
 
     def _passes(self, level: str, text: str = "") -> bool:
-        minimum = self._min_level()
+        return self._matches(level, text, self._min_level())
+
+    def _matches(self, level: str, text: str, minimum: int | None) -> bool:
         if minimum is not None and LEVEL_ORDER.get(level, -1) < minimum:
             return False
         if self._ios_process:
@@ -94,9 +96,18 @@ class LiveLogcatStream(QObject):
         reading = self._rebuild_reading or self._capture_rebuild_reading()
         self._cancel_render()
         self._frame._pending_evicted_visible = 0
+        minimum = self._min_level()
         visible_entries = [
-            entry for entry in self._frame.entries if self._passes(entry[1], entry[0])
+            entry for entry in self._frame.entries if self._matches(entry[1], entry[0], minimum)
         ]
+        # 仅保存阅读点和选区两端的位置，避免每绘制一片就重新扫描此前的全部记录。
+        targets = {
+            id(reading[key][0]) for key in ("top", "cursor", "anchor") if reading[key] is not None
+        }
+        reading["rows"] = {
+            id(entry): row for row, entry in enumerate(visible_entries) if id(entry) in targets
+        }
+        reading["evicted"] = 0
         self._frame._rendered_visible_entries.clear()
         self._frame._pending_visible_entries.extend(visible_entries)
         self._frame._pending_visible_lines.extend(entry[0] for entry in visible_entries)
@@ -170,14 +181,14 @@ class LiveLogcatStream(QObject):
         if reading is None:
             return
         output = self._frame.output
-        indexes = {
-            id(entry): index for index, entry in enumerate(self._frame._rendered_visible_entries)
-        }
 
         def position(endpoint):
-            if endpoint is None or id(endpoint[0]) not in indexes:
+            if endpoint is None:
                 return None
-            block = output.document().findBlockByNumber(indexes[id(endpoint[0])])
+            row = reading["rows"].get(id(endpoint[0]), -1) - reading["evicted"]
+            if not 0 <= row < len(self._frame._rendered_visible_entries):
+                return None
+            block = output.document().findBlockByNumber(row + self._frame._pending_evicted_visible)
             return block.position() + min(endpoint[1], block.length() - 1)
 
         cursor_position = position(reading["cursor"])
@@ -865,6 +876,9 @@ class LiveLogcatStream(QObject):
             self._rebuild_remaining = max(0, self._rebuild_remaining - 1)
         else:
             return
+        if self._rebuild_reading is not None:
+            # 已绘制和待绘制的记录共用同一份筛选快照，只有可见记录淘汰才改变行号。
+            self._rebuild_reading["evicted"] += 1
         frame.search.evict()
 
     def resize_buffer(self, lines: int) -> None:

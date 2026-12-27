@@ -454,6 +454,35 @@ def test_backlog_eviction_keeps_retained_anchor_and_selection(
     assert not page.follow_btn.isChecked()
 
 
+def test_level_rebuild_scans_history_linearly_and_tracks_concurrent_evictions(page, qt_application):
+    """分批绘制不能反复遍历已绘制前缀；重建期间淘汰旧行后仍选中原记录。"""
+    class CountedHistory(deque):
+        visited = 0
+
+        def __iter__(self):
+            for entry in super().__iter__():
+                self.visited += 1
+                yield entry
+
+    history = CountedHistory()
+    page._rendered_visible_entries = history
+    _feed(page, page.MAX_BUFFER, level="E", width=10)
+    _finish(page, qt_application)
+    cursor = QTextCursor(page.output.document().findBlockByNumber(6001))
+    cursor.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor, 12)
+    page.output.setTextCursor(cursor)
+    page.output.verticalScrollBar().setValue(5995)
+    selected = cursor.selectedText()
+    top = page.output.firstVisibleBlock().text()
+    history.visited = 0
+    page.level_combo.setCurrentIndex(page.level_combo.findData("E"))
+    _feed(page, 400, prefix="new", level="E", width=10)
+    _finish(page, qt_application)
+    assert page.output.textCursor().selectedText() == selected
+    assert page.output.firstVisibleBlock().text() == top
+    assert history.visited <= 2 * page.MAX_BUFFER
+
+
 def test_level_rebuild_preserves_matching_reading_anchor_and_selection(page, qt_application):
     for index in range(1800):
         page._on_line(f"record {index:05d} " + "x" * 260, "E" if index % 2 else "I")
