@@ -572,6 +572,31 @@ class TaskTable(QWidget):
         """返回本表当前选择，和外部阅读器独立保留的任务身份无关。"""
         return self._selected_key
 
+    def has_card(self, key: str) -> bool:
+        """已筛除的卡片也可直接复用，预建时不再重复创建。"""
+        return key in self.rows or key in self._filtered_rows
+
+    def prepare_card(self, record: TaskRowData) -> None:
+        """只准备控件，保留隐藏状态，待最新快照统一提交顺序、样式与焦点链。"""
+        if not self.has_card(record.key):
+            row = self._create_row(record)
+            row.hide()
+            self._filtered_rows[record.key] = row
+
+    def _create_row(self, record: TaskRowData) -> TaskRow:
+        row = TaskRow(record, self.content)
+        row.title.setCheckable(not self._external_details)
+        row.title.setAccessibleDescription(
+            tr("查看任务详情") if self._external_details else tr("展开任务详情")
+        )
+        row.activated.connect(self._toggle)
+        row.selected.connect(self.select_row)
+        row.navigate_requested.connect(self._navigate)
+        row.cancel_requested.connect(self.cancel_requested)
+        row.stop_requested.connect(self.stop_requested)
+        row.reveal.geometry_changed.connect(self._reflow)
+        return row
+
     def set_rows(
         self, records: tuple[TaskRowData, ...], *, retained_keys: Collection[str] = (),
     ) -> None:
@@ -604,18 +629,7 @@ class TaskTable(QWidget):
             if row is None and record.key in self._filtered_rows:
                 row = self.rows[record.key] = self._filtered_rows.pop(record.key)
             if row is None:
-                row = TaskRow(record, self.content)
-                row.title.setCheckable(not self._external_details)
-                row.title.setAccessibleDescription(
-                    tr("查看任务详情") if self._external_details else tr("展开任务详情")
-                )
-                row.activated.connect(self._toggle)
-                row.selected.connect(self.select_row)
-                row.navigate_requested.connect(self._navigate)
-                row.cancel_requested.connect(self.cancel_requested)
-                row.stop_requested.connect(self.stop_requested)
-                row.reveal.geometry_changed.connect(self._reflow)
-                self.rows[record.key] = row
+                self.rows[record.key] = row = self._create_row(record)
             elif row.data != record:
                 row.update_data(record)
             if self._rows_layout.indexOf(row) != index:

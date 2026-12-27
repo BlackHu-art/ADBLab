@@ -189,6 +189,7 @@ class _Entry:
 class TaskCenterPage(QWidget):
     """按事件时间展示卡片，主窗口在选中卡片内复用详情阅读器。"""
 
+    _ARCHIVE_BATCH_THRESHOLD = 8
     session_stop_requested = Signal(str, str)
     session_source_requested = Signal(str)
     detail_requested = Signal(str)
@@ -397,6 +398,10 @@ class TaskCenterPage(QWidget):
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(max(0, int(poll_interval_ms)))
         self._poll_timer.timeout.connect(self.refresh)
+        self._pending_archives: deque[TaskRowData] = deque()
+        self._archive_timer = QTimer(self)
+        self._archive_timer.setInterval(5)
+        self._archive_timer.timeout.connect(self._prepare_archive)
         self.search_edit.textChanged.connect(self._render)
         self.table.expanded_changed.connect(self._expanded)
         self.table.detail_requested.connect(self.select_entry)
@@ -516,6 +521,8 @@ class TaskCenterPage(QWidget):
             return False
         if clear_filters:
             self._reset_filters()
+        elif self._pending_archives and key not in self.table.rows:
+            self._render()
         if not self.external_details and key not in self.table.rows:
             return False
         if self.external_details:
@@ -837,7 +844,7 @@ class TaskCenterPage(QWidget):
             self._ordered_keys = tuple(k for group in groups.values() for k in group)
         else:
             self._ordered_keys = natural
-        self._render()
+        self._render(allow_preload=True)
         if self.selected_key:
             if self.selected_key not in self._entries:
                 self.close_detail()
@@ -876,8 +883,17 @@ class TaskCenterPage(QWidget):
             self._navigation = snapshot
             self.navigation_snapshot_changed.emit(snapshot)
 
-    def _render(self, *_args) -> None:
-        if self._rendering:
+    def _prepare_archive(self) -> None:
+        """每次只创建一张隐藏卡片，避免首批归档占住整个 GUI 事件循环。"""
+        if self._closed or not self._pending_archives:
+            self._archive_timer.stop()
+            return
+        self.table.prepare_card(self._pending_archives.popleft())
+        if not self._pending_archives:
+            self._render()
+
+    def _render(self, *_args, allow_preload: bool = False) -> None:
+        if self._rendering or self._closed:
             return
         self._rendering = True
         try:
@@ -890,6 +906,23 @@ class TaskCenterPage(QWidget):
             if self._reader_hosted and not self.external_details:
                 # 卡片详情已标明记录来源，折叠时右侧只显示状态与可用动作。
                 rows = tuple(replace(row, scope="") for row in rows)
+            # 仅隐藏页的批量新归档延迟建卡，实时任务和已展示过的卡片照常更新。
+            # 搜索、显式选中和显示均同步兑现当前快照；替换队列让已淘汰记录无法复活。
+            missing: deque[TaskRowData] = deque()
+            if (allow_preload and not self.external_details and not self.isVisible()
+                    and not query and not self.selected_key):
+                missing.extend(row for row in rows if row.key.startswith("run:")
+                               and not self.table.has_card(row.key))
+            if missing and (self._pending_archives
+                            or len(missing) >= self._ARCHIVE_BATCH_THRESHOLD):
+                self._pending_archives = missing
+                rows = tuple(row for row in rows if not row.key.startswith("run:")
+                             or row.key in self.table.rows)
+                if not self._archive_timer.isActive():
+                    self._archive_timer.start()
+            else:
+                self._archive_timer.stop()
+                self._pending_archives.clear()
             self.table.set_rows(rows, retained_keys=self._entries.keys())
             self.count_label.setText(
                 tr("{visible} / {total} 条记录 · {active} 项进行中 · {unread} 项异常待查看").format(
@@ -1155,6 +1188,8 @@ class TaskCenterPage(QWidget):
         if self.action_results.screenshot is not None:
             self.action_results.screenshot.present("")
         self._poll_timer.stop()
+        self._archive_timer.stop()
+        self._pending_archives.clear()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)

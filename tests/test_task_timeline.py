@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QImage
-from PySide6.QtTest import QTest
+from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QWidget
 from shiboken6 import isValid
 
@@ -17,6 +17,7 @@ from gui.run_library import RunLibraryController
 from gui.session_tasks import SessionTaskSnapshot
 from gui.task_feedback import TaskFeedbackCoordinator
 from gui.widgets.task_detail_drawer import TaskDetailDrawer
+from gui.widgets.task_table import TaskRow
 from services.run_library import RunLibrary, RunRecord
 from services.tasks.action_results import ActionItem, ActionResult, ActionSpec
 from tests.ui_geometry_helpers import (
@@ -126,6 +127,55 @@ def test_action_clock_exposes_cross_day_range_on_hover(timeline, qt_application)
     assert not page.selected_key
     page.search_edit.setText("23:59:58")
     assert page.table.record_keys == ("action:late",)
+
+
+@pytest.mark.parametrize("action", ["select", "replace", "shutdown", "show"])
+def test_hidden_archive_loading_keeps_live_state_and_respects_superseding_actions(
+    qt_application, tmp_path, action,
+):
+    """大批归档不独占首个事件循环，实时任务、显式打开和后续快照仍立即生效。"""
+    library = RunLibraryController(RunLibrary(tmp_path / "runs.json"))
+    loaded = QSignalSpy(library.changed)
+    page = TaskCenterPage(run_library=library)
+    try:
+        wait_until(qt_application, lambda: loaded.count() > 0)
+        page.enable_full_results()
+        page.set_session_snapshots((
+            SessionTaskSnapshot("live", "first", "logcat", "running", True, True, ("示例",)),
+        ))
+        rows = tuple(
+            RunRecord(str(i), "monkey", "com.example", i, i + 1, "succeeded", {})
+            for i in range(32)
+        )
+        library._apply_snapshot((rows, ()))
+        assert len(page.recent_rows()) == 33
+        assert page.navigation_snapshot().active_count == 1
+        assert page.table.rows["session:live"].cancel.isEnabled()
+        assert len(page.findChildren(TaskRow)) < len(rows)
+        wait_until(qt_application, lambda: len(page.findChildren(TaskRow)) > 1)
+        if action == "select":
+            assert page.select_entry("run:0")
+            assert page.selected_key == "run:0"
+            assert len(page.table.rows) == 33
+        elif action == "replace":
+            library._apply_snapshot((rows[:16], ()))
+            wait_until(qt_application, lambda: len(page.table.rows) == 17)
+            assert set(page.table.rows) == {"session:live", *(f"run:{i}" for i in range(16))}
+            page.search_edit.setText("Monkey")
+            assert len(page.table.rows) == 16
+        elif action == "show":
+            page.show()
+            assert len(page.table.rows) == 33
+        else:
+            page.shutdown()
+            before = len(page.findChildren(TaskRow))
+            QTest.qWait(60)
+            assert len(page.findChildren(TaskRow)) == before
+    finally:
+        page.shutdown()
+        page.close()
+        page.deleteLater()
+        assert library.shutdown(3)
 
 
 @pytest.mark.parametrize("external", [False, True])
