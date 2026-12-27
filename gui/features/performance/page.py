@@ -269,6 +269,8 @@ class PerformancePage(QWidget):
             else:
                 package = str(payload.get("package_name", "") or "").strip()
                 if package and not self._configuration_locked:
+                    # 导航选定的目标与手动编辑同样优先于排队中的前台查询。
+                    self._on_package_edited()
                     self.package_edit.setText(package)
         self._sync_theme_state(force=True)
         self._theme_sync_timer.start()

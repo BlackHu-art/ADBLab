@@ -300,15 +300,6 @@ class PerformanceLauncherRun(QObject):
         if not self._frame._runner.has_active_resources():
             self._mark_runner_finished()
             return
-        self._frame._stopping = True
-        self._frame._run_cancel_requested = True
-        self._frame._library_controller.request_cancel()
-        self._frame.log_received.emit("INFO", tr("Stopping mobileperf and generating report..."))
-        self._frame._poll_timer.stop()
-        self._update_progress()
-        self._frame.start_btn.setEnabled(False)
-        self._frame.stop_btn.setEnabled(False)
-        self._set_status(tr("Stopping"), "stopping")
         token = object()
         thread = threading.Thread(
             target=self._stop_runner_worker,
@@ -320,10 +311,36 @@ class PerformanceLauncherRun(QObject):
             name="adblab-mobileperf-stop",
             daemon=True,
         )
+        # 完成信号排队交付；只有创建成功才标记取消，否则原运行仍可自然结束。
+        try:
+            thread.start()
+        except (RuntimeError, OSError) as exc:
+            self._frame.log_received.emit(
+                "ERROR", tr("Stop failed: {value0}").format(value0=type(exc).__name__),
+            )
+            if self._frame._closing:
+                # 关闭后没有人工重试入口。限频重试，不在 GUI 线程等待采集进程。
+                QTimer.singleShot(500, self, self._retry_dispose_stop)
+            else:
+                self._set_status(tr("Stop failed"), "warning")
+            return
         self._pending_stop = (self._generation, token, thread)
         self._stop_outcome = None
         self._frame._stop_thread = thread
-        thread.start()
+        self._frame._stopping = True
+        self._frame._run_cancel_requested = True
+        self._frame._library_controller.request_cancel()
+        self._frame.log_received.emit("INFO", tr("Stopping mobileperf and generating report..."))
+        self._frame._poll_timer.stop()
+        self._update_progress()
+        self._frame.start_btn.setEnabled(False)
+        self._frame.stop_btn.setEnabled(False)
+        self._set_status(tr("Stopping"), "stopping")
+
+    def _retry_dispose_stop(self):
+        frame = self._frame
+        if frame._closing and not frame._dispose_ready_state and not frame._shutdown_registered:
+            self.stop_mobileperf()
 
     @staticmethod
     def _stop_runner_worker(runner, error_callback, finished_callback):
