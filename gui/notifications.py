@@ -206,7 +206,7 @@ class ToastNotification(InfoBar):
         self.titleLabel.setText(title_metrics.elidedText(
             title, Qt.TextElideMode.ElideRight, title_width,
         ))
-        title_height, _ = _text_line_metrics(self.titleLabel, self.titleLabel.text())
+        title_height, title_ascent = _text_line_metrics(self.titleLabel, self.titleLabel.text())
         self.content_edit.setFixedWidth(max(1, available - title_width))
         body_metrics = self.content_edit.fontMetrics()
         body_text = self.content_edit.displayText()
@@ -222,19 +222,15 @@ class ToastNotification(InfoBar):
         self.setFixedSize(width, height + margins.top() + margins.bottom())
         self.hBoxLayout.invalidate()
         self.hBoxLayout.activate()
-        self._align_text_baselines(native_height, line_height, line_ascent)
+        # 样式文字矩形会把半像素边界向两侧扩张，回退字形的行高因此可能多出一像素。
+        # 用实际排版行高居中，只在最终基线位置取整。
+        title_baseline = self.titleLabel.y() + (height - title_height + 1) // 2 + title_ascent
+        self._align_text_baselines(title_baseline, native_height, line_height, line_ascent)
 
     def _align_text_baselines(
-        self, native_height: int, line_height: int, line_ascent: int,
+        self, title_baseline: int, native_height: int, line_height: int, line_ascent: int,
     ) -> None:
         """共享实际文字基线；保留原生输入框的选择、复制、命中与横向滚动。"""
-        self.titleLabel.setContentsMargins(0, 0, 0, 0)
-        _, title_ascent = _text_line_metrics(self.titleLabel, self.titleLabel.text())
-        title_rect = self.titleLabel.style().itemTextRect(
-            self.titleLabel.fontMetrics(), self.titleLabel.rect(),
-            int(self.titleLabel.alignment()), True, self.titleLabel.text(),
-        )
-        title_baseline = self.titleLabel.y() + title_rect.y() + title_ascent
         if self.action_button is not None:
             button = self.action_button
             option = QStyleOptionButton()
