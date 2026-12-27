@@ -92,6 +92,7 @@ def test_gfxinfo_missing_target_or_required_header_is_unavailable(output):
         "non-numeric", "short-row", "flagged"])
 def test_gfxinfo_skips_incomplete_and_malformed_frames_without_losing_valid_rows(invalid_row):
     assert _frames(_window(OLD_HEADER, invalid_row + "\n" + OLD_ROW))[1] == [[1.0, 1.001, 1.015]]
+    assert _frames(_window(OLD_HEADER, invalid_row)) == (None, None)
 
 
 def test_gfxinfo_empty_valid_profile_remains_an_empty_sample():
@@ -106,6 +107,56 @@ def test_gfxinfo_only_malformed_rows_are_unavailable_instead_of_zero_fps(row):
     assert _frames(_window(OLD_HEADER, row)) == (None, None)
 
 
+def test_fps_delayed_writer_keeps_window_and_does_not_bridge_activity_switch(tmp_path):
+    collector = SurfaceStatsCollector(None, 1, "com.example", None, 166)
+    collector.focus_window = "com.example/.First"
+    collector.get_focus_activity = lambda: "com.example/.Second"
+    # 暂存所有样本，模拟计算线程在切换后才排空；第二个窗口也返回了一个已见时间戳。
+    collector.data_queue = queue.Queue()
+    samples = [
+        (0.02, [[1, 1, 1], [1.02, 1.02, 1.02]]),
+        (None, None),
+        (0.02, [[1.02, 1.02, 1.02], [10, 10, 10], [10.02, 10.02, 10.02]]),
+        (0.02, []),
+    ]
+    collector._get_surfaceflinger_frame_data = lambda: samples.pop(0)
+    collector.stop_event.wait = lambda _: None if samples else collector.stop_event.set()
+    collector._collector_thread()
+    collector._calculator_thread("test-start", str(tmp_path))
+
+    with (tmp_path / "fps.csv").open(encoding="utf-8") as stream:
+        rows = [(row["activity window"], row["fps"], row["jank"]) for row in csv.DictReader(stream)]
+    assert rows == [
+        ("com.example/.First", "50", "0"),
+        ("com.example/.Second", "50", "0"),
+        ("com.example/.Second", "0", "0"),
+    ]
+
+
+@pytest.mark.parametrize("stop_at", ["sdk", "latency", "gfxinfo"])
+def test_fps_stop_does_not_submit_followup_queries(stop_at):
+    calls = []
+
+    def query(stage, value):
+        calls.append(stage)
+        if stage == stop_at:
+            collector.stop_event.set()
+        return value
+
+    adb = SimpleNamespace(
+        get_sdk_version=lambda: query("sdk", 34),
+        run_shell_cmd=lambda cmd: (
+            query("gfxinfo", "") if "gfxinfo" in cmd else query("latency", "16666666\n")
+        ),
+        get_focus_activity=lambda: query("focus", "com.example/.Main"),
+    )
+    collector = SurfaceStatsCollector(SimpleNamespace(adb=adb), 0, "com.example", None, 166)
+    collector.focus_window = "com.example/.Main"
+    collector._collector_thread()
+    stages = ["sdk", "latency", "gfxinfo"]
+    assert calls == stages[:stages.index(stop_at) + 1]
+
+
 @pytest.mark.parametrize("first,second", [
     ("2026-09-29 12:00:59", "2026-09-29 12:01:00"),
     ("2026-09-29 23:59:59", "2026-09-30 00:00:00"),
@@ -115,7 +166,8 @@ def test_legacy_fps_writer_dates_share_real_seconds_with_other_metrics(
     monkeypatch, tmp_path, first, second,
 ):
     moments = [datetime.datetime.fromisoformat(value) for value in (first, second)]
-    written_times = iter(moment.timestamp() for moment in moments)
+    # 两条样本延迟到同一秒才写入，时间轴仍应使用各自的采样时刻。
+    written_times = iter([moments[-1].timestamp() + 2] * 2)
     monkeypatch.setattr(utils, "time", SimpleNamespace(
         time=lambda: next(written_times), localtime=time.localtime, strftime=time.strftime,
     ))

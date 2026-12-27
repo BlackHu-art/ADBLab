@@ -28,7 +28,8 @@ class _SurfaceSample(TypedDict):
     timestamp: datetime.datetime
 
 
-_FrameSample = tuple[float, Sequence[Sequence[float]], float]
+_FrameTimes = Sequence[Sequence[float]]
+_FrameSample = tuple[float, _FrameTimes, float] | tuple[float, _FrameTimes, float, str | None]
 _QueueItem = _SurfaceSample | _FrameSample | Literal["Stop"]
 
 
@@ -225,7 +226,7 @@ class SurfaceStatsCollector:
                     if fps is None:
                         continue
                     logger.debug(f"FPS:{fps:2}")
-                    tmp_list = [TimeUtils.getCurrentTimeUnderline(), fps]
+                    tmp_list = [data["timestamp"].strftime(TimeUtils.UnderLineFormatter), fps]
                     try:
                         with open(fps_file, "a+", encoding="utf-8") as f:
                             csv.writer(f, lineterminator="\n").writerow(tmp_list)
@@ -237,7 +238,9 @@ class SurfaceStatsCollector:
                     collect_time = data[2]
                     fps, jank = self._calculate_results_new(refresh_period, timestamps)
                     logger.debug(f"FPS:{fps:2} Jank:{jank}")
-                    fps_list = [collect_time, self.focus_window, fps, jank]
+                    # 兼容原三元组；新样本以采集时的窗口为准，避免排队期间焦点切换。
+                    window = data[3] if len(data) == 4 else self.focus_window
+                    fps_list = [collect_time, window, fps, jank]
                     if self.fps_queue:
                         self.fps_queue.put(fps_list)
                     if not self.fps_queue:  # 未提供上报队列时直接保存本地结果。
@@ -297,8 +300,13 @@ class SurfaceStatsCollector:
                     timestamps = []
                     refresh_period, new_timestamps = self._get_surfaceflinger_frame_data()
                     if refresh_period is None or new_timestamps is None:
-                        # Activity 切换且旧窗口消失时，刷新焦点窗口后重新采集。
-                        self.focus_window = self.get_focus_activity()
+                        if self.stop_event.is_set():
+                            break
+                        # 跨窗口保留去重水位，但不把切换间隔当成新窗口的一帧。
+                        cur_focus_window = self.get_focus_activity()
+                        if self.focus_window != cur_focus_window:
+                            self.focus_window = cur_focus_window
+                            is_first = True
                         logger.debug("refresh_period is None or timestamps is None")
                         self._pause_interval()
                         continue
@@ -317,13 +325,15 @@ class SurfaceStatsCollector:
                     else:
                         # 无新帧可能是窗口切换后仍返回旧数据，也可能是界面没有刷新。
                         is_first = True
+                        if self.stop_event.is_set():
+                            break
                         cur_focus_window = self.get_focus_activity()
                         if self.focus_window != cur_focus_window:
                             self.focus_window = cur_focus_window
                             self._pause_interval()
                             continue
                     logger.debug(timestamps)
-                    self._put_latest((refresh_period, timestamps, time.time()))
+                    self._put_latest((refresh_period, timestamps, time.time(), self.focus_window))
                     time_consume = time.time() - before
                     delta_inter = self.frequency - time_consume
                     if delta_inter > 0:
@@ -369,12 +379,15 @@ class SurfaceStatsCollector:
         timestamps = []
         nanoseconds_per_second = 1e9
         pending_fence_timestamp = (1 << 63) - 1
-        if self.device.adb.get_sdk_version() >= 26:
+        sdk = self.device.adb.get_sdk_version()
+        if self.stop_event.is_set():
+            return (None, None)
+        if sdk >= 26:
             results = self.device.adb.run_shell_cmd(
                 f"dumpsys SurfaceFlinger --latency {_shq(self.focus_window)}"
             )
             results = results.replace("\r\n", "\n").splitlines()
-            if not results or not results[0].isdigit():
+            if self.stop_event.is_set() or not results or not results[0].isdigit():
                 return (None, None)
             refresh_period = int(results[0]) / nanoseconds_per_second
             results = self.device.adb.run_shell_cmd(
@@ -418,7 +431,7 @@ class SurfaceStatsCollector:
         in_profile = False
         indices = None
         timestamps = []
-        malformed_rows = False
+        has_rows = False
         required = ("Flags", "IntendedVsync", "Vsync", "FrameCompleted")
         pending_timestamp = (1 << 63) - 1
         for line in output.splitlines():
@@ -443,17 +456,17 @@ class SurfaceStatsCollector:
                 if all(fields.count(name) == 1 for name in required):
                     indices = [fields.index(name) for name in required]
                 continue
+            has_rows = True
             try:
                 flags, intended, vsync, completed = [int(fields[index]) for index in indices]
             except (IndexError, ValueError):
-                malformed_rows = True
                 continue
             # 零值、未完成 fence 和逆序时间均不代表可参与 FPS 计算的完成帧。
             if flags != 0 or not 0 < intended <= vsync <= completed < pending_timestamp:
                 continue
             timestamps.append([stamp / 1e9 for stamp in (intended, vsync, completed)])
-        # 真正空的帧表可表示没有刷新；只有损坏行时不能伪装成零 FPS。
-        if indices is None or (malformed_rows and not timestamps):
+        # 仅空表表示没有刷新；非空表中没有有效完成帧时，帧率仍未知。
+        if indices is None or (has_rows and not timestamps):
             return None
         return timestamps
 
