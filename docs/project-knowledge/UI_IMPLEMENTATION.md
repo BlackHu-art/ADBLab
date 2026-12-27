@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-21
+last_verified: 2026-12-27
 related: [ARCHITECTURE.md, MODULE_MAP.md, BUSINESS_FLOW.md, RISKS_AND_DEBT.md, ../guides/OPERATION_RESULTS.md, ../guides/TESTING_GUIDE.md]
 ---
 
@@ -343,7 +343,11 @@ QAction 保存状态，开启时图标使用应用强调色，文字和底色沿
 扫码、配对码和 IP 的成功/失败/取消状态与高度策略见
 [连接设备流程](BUSINESS_FLOW.md#2-连接设备与读取信息)。
 
-[性能采集表单](../../gui/features/performance/form.py)的 Monkey 参数使用同一局部动画时钟平滑改变
+[性能采集表单](../../gui/features/performance/form.py)优先按自然宽度将文字与选项同行摆放。
+空间不足时标签独占一行，仍超宽时按原字号换行。操作和复选框按完整点击区域重新分配空间，
+不重建控件，保留键盘焦点与勾选状态。
+
+Monkey 参数使用同一局部动画时钟平滑改变
 外层裁切高度，开关下方的留白也归裁切内容所有，首尾显隐不额外增删布局间距。
 内部字段保持自然布局；快速反向从当前高度继续。收起立即禁用字段并移出编辑焦点，
 保留输入及校验状态；页面隐藏、停用或关闭时停止动画并提交开关对应的终态。
