@@ -270,30 +270,31 @@ class _DeviceField(QWidget):
         return super().eventFilter(watched, event)
 
 
-_ActionImages = dict[tuple, tuple[QPoint, QPixmap]]
+_SharedImages = dict[tuple, tuple[QPoint, QPixmap]]
 
 
-class _InactiveActions(QGraphicsEffect):
-    """同一页只留一份禁用按钮行。设备专属内容和可操作按钮始终由原控件绘制。"""
+class _SharedDeviceImage(QGraphicsEffect):
+    """同类图形只保留最近一种尺寸，页面释放时一并归还。"""
 
-    def __init__(self, card: "_DeviceCard", shared: _ActionImages) -> None:
-        super().__init__(card.action_container)
-        self._buttons = (card.files_button, card.apps_button, card.remote_button)
+    def __init__(self, widget: QWidget, shared: _SharedImages) -> None:
+        super().__init__(widget)
         self._shared = shared
-        self.setEnabled(False)
 
-    def draw(self, painter: QPainter) -> None:
-        if any(b.isEnabled() or b.isHidden() for b in self._buttons):
-            self.drawSource(painter)
-            return
-        # 按钮字体和图标由设备页统一提供，宽度变化可能让同样的文案换行。
-        key = (
-            BaseStyles.resolved_theme(), painter.device().devicePixelRatioF(),
-            self.sourceBoundingRect().getRect(),
-            self._buttons[0].layoutDirection(), self._buttons[0].font().key(),
-            tuple((b.text(), b.geometry().getRect()) for b in self._buttons),
-        )
-        cached = self._shared.get(key)
+    def _draw_live(self, painter: QPainter) -> None:
+        # 父层淡入时，嵌套 drawSource 会重复偏移。此时按控件自身坐标取当帧
+        # 图像，其他时刻仍由原控件直接绘制，保留交互时的亚像素抗锯齿。
+        if isinstance(painter.device(), QPixmap):
+            parent = self.parent()
+            while isinstance(parent, QWidget):
+                parent = parent.parentWidget()
+                effect = parent.graphicsEffect() if parent is not None else None
+                if effect is not None and effect.isEnabled():
+                    self._draw_cached(painter, None)
+                    return
+        self.drawSource(painter)
+
+    def _draw_cached(self, painter: QPainter, key: tuple | None) -> None:
+        cached = self._shared.get(key) if key is not None else None
         if cached is None:
             offset = QPoint()
             image = self.sourcePixmap(
@@ -302,9 +303,59 @@ class _InactiveActions(QGraphicsEffect):
             if image.isNull():
                 self.drawSource(painter)
                 return
-            self._shared.clear()
-            cached = self._shared[key] = (offset, image)
+            cached = (offset, image)
+            if key is not None:
+                self._shared.clear()
+                self._shared[key] = cached
         painter.drawPixmap(*cached)
+
+
+class _HeaderGlyph(_SharedDeviceImage):
+    """每种固定图形在设备页仅保留当前尺寸的一份。交互态始终交给原复选框。"""
+
+    def __init__(self, widget: QWidget, name: str, images: dict[str, _SharedImages]) -> None:
+        super().__init__(widget, images.setdefault(name, {}))
+        self._widget = widget
+        widget.setGraphicsEffect(self)
+
+    def draw(self, painter: QPainter) -> None:
+        widget = self._widget
+        if isinstance(widget, CheckBox) and (
+            widget.isChecked() or not widget.isEnabled() or widget.hasFocus()
+            or widget.isDown() or widget.isPressed or widget.isHover or widget.text()
+        ):
+            self._draw_live(painter)
+            return
+        # 非整像素起点的矢量抗锯齿与整像素贴图不同，切换悬停状态时边缘会跳动。
+        transform = painter.deviceTransform()
+        if not transform.dx().is_integer() or not transform.dy().is_integer():
+            self._draw_live(painter)
+            return
+        self._draw_cached(painter, (
+            BaseStyles.resolved_theme(), painter.device().devicePixelRatioF(),
+            widget.size(), widget.layoutDirection(), widget.font().key(),
+        ))
+
+
+class _InactiveActions(_SharedDeviceImage):
+    """同一页只留一份禁用按钮行。设备专属内容和可操作按钮始终由原控件绘制。"""
+
+    def __init__(self, card: "_DeviceCard", shared: _SharedImages) -> None:
+        super().__init__(card.action_container, shared)
+        self._buttons = (card.files_button, card.apps_button, card.remote_button)
+        self.setEnabled(False)
+
+    def draw(self, painter: QPainter) -> None:
+        if any(b.isEnabled() or b.isHidden() for b in self._buttons):
+            self._draw_live(painter)
+            return
+        # 按钮字体和图标由设备页统一提供，宽度变化可能让同样的文案换行。
+        self._draw_cached(painter, (
+            BaseStyles.resolved_theme(), painter.device().devicePixelRatioF(),
+            self.sourceBoundingRect().getRect(),
+            self._buttons[0].layoutDirection(), self._buttons[0].font().key(),
+            tuple((b.text(), b.geometry().getRect()) for b in self._buttons),
+        ))
 
 
 class _DeviceCard(QWidget):
@@ -316,7 +367,10 @@ class _DeviceCard(QWidget):
     details_transition_changed = Signal(bool)
     details_geometry_changed = Signal()
 
-    def __init__(self, device_id: str, parent: QWidget, *, ios: bool = False) -> None:
+    def __init__(
+        self, device_id: str, parent: QWidget, *, ios: bool = False,
+        glyphs: dict[str, _SharedImages],
+    ) -> None:
         super().__init__(parent)
         self.device_id = device_id
         self._ios = ios
@@ -349,6 +403,9 @@ class _DeviceCard(QWidget):
             tr("无线"): "wifi-high.svg", tr("模拟器"): "desktop.svg",
         }.get(_connection_kind(device_id), "usb.svg")
         self.connection_icon = IconWidget(ResourceIcon(connection), self)
+        _HeaderGlyph(self.icon, "device", glyphs)
+        _HeaderGlyph(self.connection_icon, connection, glyphs)
+        _HeaderGlyph(self.selection, "selection", glyphs)
         self.battery_icon = IconWidget(self)
         for icon in (self.connection_icon, self.battery_icon):
             icon.setFixedSize(18, 18)
@@ -1089,7 +1146,8 @@ class DeviceHubPage(QWidget):
         self._mirror_toggle: QAbstractButton | None = None
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self._cards: dict[str, _DeviceCard] = {}
-        self._inactive_actions: _ActionImages = {}
+        self._inactive_actions: _SharedImages = {}
+        self._header_glyphs: dict[str, _SharedImages] = {}
         self._card_signatures: dict[str, tuple] = {}
         self._active_detail_cards: set[_DeviceCard] = set()
         self._shutdown_prepared = False
@@ -1362,8 +1420,8 @@ class DeviceHubPage(QWidget):
         for index, device_id in enumerate(connected):
             if device_id not in self._cards:
                 card = _DeviceCard(
-                    device_id, self.cards_container, ios=device_id in self._ios_metadata
-                    or device_id.startswith("ios:"),
+                    device_id, self.cards_container, glyphs=self._header_glyphs,
+                    ios=device_id in self._ios_metadata or device_id.startswith("ios:"),
                 )
                 if not card._ios:
                     card.action_container.setGraphicsEffect(
@@ -1502,6 +1560,8 @@ class DeviceHubPage(QWidget):
     @Slot()
     def _apply_theme(self) -> None:
         self._inactive_actions.clear()
+        for images in self._header_glyphs.values():
+            images.clear()
         # 仅连接入口的选中态强调文字，保留 Fluent 透明底色和悬停、按下反馈。
         selected = "TransparentPushButton:checked:enabled { color: --ThemeColorPrimary; }"
         focus = (

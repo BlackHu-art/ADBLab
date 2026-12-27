@@ -11,7 +11,7 @@ from qfluentwidgets import setCustomStyleSheet
 from shiboken6 import isValid
 
 from gui.dialogs.lifecycle import safe_disconnect
-from gui.styles.material import is_mica_active
+from gui.styles.material import is_mica_active, needs_material_polling
 from gui.styles.theme import ThemeMixin
 
 _Reader = QPlainTextEdit | QTextEdit
@@ -22,7 +22,7 @@ class ReadingSurfaceMaterial(QObject):
     """按实际宿主同步阅读表面，不改动文档、字体、选区与滚动位置。
 
     控制器独占阅读框的局部 QSS；主题和焦点刷新统一转交此处。
-    宿主没有材质信号，因此在重绘前检查状态，重挂与重新显示时补齐绑定。
+    仅对材质可变的宿主在重绘前检查状态，重挂与重新显示时补齐绑定。
     """
 
     def __init__(self, owner: QWidget, output: _Reader):
@@ -66,7 +66,7 @@ class ReadingSurfaceMaterial(QObject):
             if previous is not None and isValid(previous) and previous not in (owner, output):
                 previous.removeEventFilter(self)
             self._window_ref = weakref.ref(window)
-            if window not in (owner, output):
+            if window not in (owner, output) and needs_material_polling(window):
                 window.installEventFilter(self)
         mica = is_mica_active(window)
         readonly = output.isReadOnly()

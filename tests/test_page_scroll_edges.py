@@ -19,21 +19,26 @@ pytestmark = pytest.mark.ui
 
 def _assert_visible_track_at_window_edge(frame, scroll, qt_application):
     """检查用户看到的 Fluent 轨道，保留组件自身的 1px 边缘间隔。"""
-    delegate = next(
-        getattr(scroll, name) for name in ("scrollDelagate", "scrollDelegate", "delegate")
-        if getattr(scroll, name, None) is not None
-    )
-    track = delegate.vScrollBar
+    track = _track_for(scroll)
     wait_until(qt_application, lambda: scroll.verticalScrollBar().maximum() > 0)
     wait_until(qt_application, lambda: track.isVisibleTo(frame))
     wait_for_stable_geometry(qt_application, (frame, scroll, track))
     assert mapped_rect(scroll, frame).right() == frame.rect().right()
     assert 0 <= frame.rect().right() - mapped_rect(track, frame).right() <= 2
+    return track
 
 
 def _animation_finished(frame):
     animation = frame._page_transition.animation
     return animation is None or animation.state() == QAbstractAnimation.State.Stopped
+
+
+def _track_for(scroll):
+    return next(
+        getattr(scroll, name).vScrollBar
+        for name in ("scrollDelagate", "scrollDelegate", "delegate")
+        if getattr(scroll, name, None) is not None
+    )
 
 
 @pytest.fixture
@@ -196,6 +201,69 @@ def test_reading_content_keeps_inset_while_scrollbar_reaches_edge(
     assert mapped_rect(content, scroll.viewport()).right() == scroll.viewport().width() - 21
 
 
+@pytest.mark.parametrize("cancel", [False, True], ids=["complete", "interrupted"])
+@pytest.mark.parametrize("route", ["devices", "performance"])
+def test_workspace_fade_includes_scroll_content_until_fully_visible(
+    edge_frame, qt_application, route, cancel,
+):
+    """淡入期间不允许正文遮挡父层重绘，否则页面会停在第一帧直到首次滚动。"""
+    frame = edge_frame
+    frame._on_devices_updated(["demo"])
+    if route == "devices":
+        scroll = frame._device_scroll_area
+        frame._on_nav_requested("devices")
+    else:
+        host = frame._workspace_feature_hosts["system"]
+        host.set_device_context(["demo"], ["demo"])
+        scroll = host.content_scroll
+        assert frame._open_workspace_feature("system", "performance", device_id="demo")
+
+    transition = frame._page_transition
+    layers = (scroll.widget(), _track_for(scroll))
+    opaque = Qt.WidgetAttribute.WA_OpaquePaintEvent
+    assert transition.effect.isEnabled()
+    assert not any(layer.testAttribute(opaque) for layer in layers)
+    if route == "performance":
+        page = host.stack.currentWidget()
+        page.package_edit.setFocus()
+        # 淡入时焦点进入输入框也不能引入嵌套合成，否则整个表单会偏离标题。
+        form_layer = page._configuration_group.graphicsEffect()
+        assert not form_layer.isEnabled()
+    if cancel:
+        transition.cancel()
+    wait_until(qt_application, lambda: _animation_finished(frame))
+    assert scroll.isVisibleTo(frame) and not transition.effect.isEnabled()
+    assert all(layer.testAttribute(opaque) for layer in layers)
+    if route == "performance":
+        assert form_layer.isEnabled() == (not page.devicePixelRatioF().is_integer())
+
+
+def test_checked_device_fades_in_at_its_final_position(edge_frame, qt_application):
+    """半透明合成时选中标记仍在设备标题旁，不能掉到下一行或跑出视口。"""
+    frame = edge_frame
+    frame._on_devices_updated(["demo-1", "demo-2"])
+    frame._on_nav_requested("devices")
+    frame._device_hub.set_device_context(["demo-1"], ["demo-1", "demo-2"], "ready")
+    transition = frame._page_transition
+    transition.animation.pause()
+    transition.animation.setCurrentTime(250)
+    qt_application.processEvents()
+    box = frame._device_hub.device_cards[0].selection
+    assert transition.effect.isEnabled() and box.isChecked()
+    area = mapped_rect(box, frame)
+    earlier = frame.grab().toImage()
+    transition.cancel()
+    qt_application.processEvents()
+    final = frame.grab().toImage()
+    assert area == mapped_rect(box, frame)
+    ratio = final.devicePixelRatioF()
+    # 勾选块覆盖大半宽度，避开边缘抗锯齿及居中的对勾。
+    for point in (area.center() + QPoint(-6, 0), area.center() + QPoint(6, 0)):
+        start = earlier.pixelColor(point * ratio)
+        end = final.pixelColor(point * ratio)
+        assert max(abs(a - b) for a, b in zip(start.getRgb(), end.getRgb())) < 24
+
+
 @pytest.mark.parametrize("route", ["devices", "performance"])
 def test_workspace_scroll_reuses_visible_pixels(edge_frame, qt_application, route):
     """小幅滚动需补绘新露出的内容，稳定的屏内控件不应每一步都被重画。"""
@@ -219,7 +287,7 @@ def test_workspace_scroll_reuses_visible_pixels(edge_frame, qt_application, rout
         content.isVisibleTo(frame) and _animation_finished(frame)
         and frame.left_panel._responsive_coordinator.diagnostics.stable
     ))
-    _assert_visible_track_at_window_edge(frame, scroll, qt_application)
+    track = _assert_visible_track_at_window_edge(frame, scroll, qt_application)
     body = scroll.widget()
     bar = scroll.verticalScrollBar()
     bar.setValue(0)
@@ -231,6 +299,12 @@ def test_workspace_scroll_reuses_visible_pixels(edge_frame, qt_application, rout
         assert rect.left() == scroll.width() - rect.right() - 1 == 20
         assert scroll.horizontalScrollBar().maximum() == 0
     assert bar.maximum() >= 64
+    # 停顿后滑块首次亮起，应只刷新轨道，不能穿透到窗口及透明的滚动视口。
+    ancestors = _PaintCount([frame, scroll.viewport()])
+    handle = _PaintCount([track.handle])
+    track.handle.repaint()
+    assert handle.count > 0
+    assert ancestors.count == 0
     # 各档缩放下都保留原始像素位移。分数缩放时非整像素移动由 Qt 回退为完整绘制。
     _wheel(qt_application, scroll.viewport(), 0, pixel=QPoint(0, -15),
            phase=Qt.ScrollPhase.ScrollUpdate)
@@ -295,6 +369,9 @@ def test_device_jumps_reuse_identical_inactive_actions(edge_frame, qt_applicatio
     cards = hub.device_cards
     names = _PaintCount(card.name_label for card in cards)
     actions = _PaintCount(card.apps_button for card in cards)
+    phones = _PaintCount(card.icon for card in cards)
+    connections = _PaintCount(card.connection_icon for card in cards)
+    boxes = _PaintCount(card.selection for card in cards)
     for ratio in (0.35, 0.82, 0.45, 1):
         value = round(bar.maximum() * ratio)
         assert abs(value - bar.value()) > scroll.viewport().height()
@@ -303,13 +380,18 @@ def test_device_jumps_reuse_identical_inactive_actions(edge_frame, qt_applicatio
         assert bar.value() == value
     assert names.count >= 4
     assert actions.count < names.count // 2
+    # 分数缩放可能把控件移到半个物理像素处，需要原生抗锯齿，不能复用整数起点。
+    if frame.devicePixelRatioF().is_integer():
+        assert max(phones.count, connections.count, boxes.count) < names.count // 2
 
     # 末行被选中时，即使滚动位置没变，也应立即恢复自己的按钮状态与绘制。
     button = cards[-1].apps_button
     assert button.isVisible() and not button.isEnabled()
     enabled = _PaintCount([button])
+    last_box = _PaintCount([cards[-1].selection])
     hub.set_device_context([devices[-1]], devices, "ready")
     wait_until(qt_application, lambda: button.isEnabled() and enabled.count > 0)
+    assert cards[-1].selection.isChecked() and last_box.count > 0
 
 
 def test_performance_scroll_reuses_unchanged_settings(edge_frame, qt_application):
@@ -339,6 +421,14 @@ def test_performance_scroll_reuses_unchanged_settings(edge_frame, qt_application
         qt_application.processEvents()
         assert bar.value() == position and mapped_rect(field, scroll).top() == top - position
     assert paints.count < 4
+    if not frame.devicePixelRatioF().is_integer():
+        # 复用整块像素时，表单边角也必须有底色，否则会抹掉工作区背景。
+        image = page._configuration_group.graphicsEffect()._image.toImage()
+        assert not image.isNull()
+        assert all(
+            image.pixelColor(x, y).alpha() == 255
+            for x in (0, image.width() - 1) for y in (0, image.height() - 1)
+        )
     previous = paints.count
     field.setText("com.example.updated")
     bar.setValue(15)
@@ -378,6 +468,8 @@ def test_performance_scroll_restores_shared_page_geometry(edge_frame, qt_applica
     stack = host.stack
     initial_maximum = stack.maximumWidth()
     initial_margins = scroll.viewportMargins()
+    track = _track_for(scroll)
+    initial_opaque = track.testAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
     for device in ("first", "second", "first"):
         assert frame._open_workspace_feature("system", "performance", device_id=device)
         page = stack.currentWidget()
@@ -395,6 +487,7 @@ def test_performance_scroll_restores_shared_page_geometry(edge_frame, qt_applica
         assert scroll.viewportMargins() == initial_margins
         assert stack.width() == scroll.viewport().width()
         assert not stack.testAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        assert track.testAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent) == initial_opaque
         assert scroll.verticalScrollBar().value() == 0
 
 

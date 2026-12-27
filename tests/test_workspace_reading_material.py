@@ -1,8 +1,8 @@
 """真实工作区验证主窗口配色同步不会覆盖阅读框材质；设备调用使用替身。"""
 
 import pytest
-from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, QSize, Qt
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtCore import QAbstractAnimation, QEvent, QPoint, QPointF, QSize, Qt
+from PySide6.QtGui import QColor, QEnterEvent, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QFrame, QVBoxLayout, QWidget
 from qfluentwidgets import FluentWindow, TableWidget
@@ -104,8 +104,11 @@ def test_workspace_palette_accent_and_mica_round_trip_preserve_transparent_log(
             page.pkg_input.setFocus()
             window = frame.windowHandle()
             QTest.mouseMove(window, frame.titleBar.mapTo(frame, QPoint(8, 8)))
+            # Cocoa 上窗口级模拟移动不会同步系统指针。像素测试显式交付进出事件，
+            # 保留窗口命中检查，避免前一次操作的位置决定本次材质。
             for control in (page.output, page.output.viewport()):
-                wait_until(qt_application, lambda widget=control: not widget.underMouse())
+                qt_application.sendEvent(control, QEvent(QEvent.Type.Leave))
+                assert not control.underMouse()
             try:
                 wait_until(qt_application, lambda: _pixel(frame, page.output) == expected)
             except AssertionError as error:
@@ -121,7 +124,13 @@ def test_workspace_palette_accent_and_mica_round_trip_preserve_transparent_log(
                         point = viewport.mapTo(frame, QPoint(30, 30))
                         assert frame.childAt(point) is viewport
                         QTest.mouseMove(window, point)
-                        wait_until(qt_application, viewport.underMouse)
+                        for control in (page.output, viewport):
+                            qt_application.sendEvent(control, QEnterEvent(
+                                QPointF(control.mapFrom(frame, point)), QPointF(point),
+                                QPointF(frame.mapToGlobal(point)),
+                            ))
+                            assert control.underMouse()
+                    assert page.output.viewport().underMouse() == hovered
                     background = _pixel(frame, page.output)
                     for index, level in enumerate(levels):
                         block = page.output.document().findBlockByNumber(index)

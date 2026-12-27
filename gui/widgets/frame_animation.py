@@ -61,7 +61,6 @@ class FrameAnimation(QObject):
         if owner is not None:
             owner.installEventFilter(self)
             owner.destroyed.connect(self._owner_destroyed)
-        self._sync_host()
 
     def state(self) -> QAbstractAnimation.State:
         return self._state
@@ -116,13 +115,11 @@ class FrameAnimation(QObject):
         self.stop()
         if self._disposed:
             return
-        self._sync_host()
-        window = self._host_window()
         if self._owner is not None and (
-            not self._owner.isVisible()
-            or window is not None and window.isMinimized()
+            not self._owner.isVisible() or self._owner.window().isMinimized()
         ):
             return
+        self._sync_host()
         generation = self._generation
         self._anchor_time = 0
         self._clock.start()
@@ -160,6 +157,9 @@ class FrameAnimation(QObject):
         previous = self._state
         if previous != state:
             self._state = state
+            # 只有运行和暂停中的动画需要监听外层窗口。先解绑定再通知，允许回调立即重启。
+            if state == QAbstractAnimation.State.Stopped:
+                self._detach_host()
             self.stateChanged.emit(state, previous)
 
     def _tick(self) -> None:
@@ -215,7 +215,6 @@ class FrameAnimation(QObject):
     def _handle_destroyed(self) -> None:
         self._handle = None
         self.stop()
-        self._bind_screen(None)
 
     def _bind_screen(self, screen: QScreen | None) -> None:
         if screen is not self._screen:
@@ -247,7 +246,8 @@ class FrameAnimation(QObject):
             window = self._host_window()
             if window is not None and window.isMinimized():
                 self.stop()
-        elif kind in (QEvent.Type.ParentChange, QEvent.Type.Show):
+        elif (self._state != QAbstractAnimation.State.Stopped
+              and kind in (QEvent.Type.ParentChange, QEvent.Type.Show)):
             # 原生表面销毁期间的 WinIdChange 不能安全查询 QWidget；窗口重新显示
             # 或控件重挂时再解析宿主，其余跨屏变化由 QWindow.screenChanged 通知。
             self._sync_host()
@@ -261,6 +261,11 @@ class FrameAnimation(QObject):
         self._generation += 1
         self._timer.stop()
         self._state = QAbstractAnimation.State.Stopped
+        self._detach_host()
+        self._owner = None
+
+    def _detach_host(self) -> None:
+        """撤下外层窗口和屏幕监听，下一次启动按当时的宿主和刷新率重新绑定。"""
         self._unbind_handle()
         self._bind_screen(None)
         # 显式 owner 可以是仍存活窗口中的子控件，只撤下外部窗口的观察器，
@@ -268,5 +273,4 @@ class FrameAnimation(QObject):
         window = self._host_window()
         if window is not None and window is not self._owner:
             window.removeEventFilter(self)
-        self._owner = None
         self._window_ref = None

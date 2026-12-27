@@ -42,7 +42,7 @@ from gui.dialogs.lifecycle import (
 from gui.i18n import tr
 from gui.session_tasks import SessionTaskSnapshot
 from gui.styles import BaseStyles
-from gui.styles.icon_loader import get_fluent_icon, get_themed_icon
+from gui.styles.icon_loader import cached_fluent_icon, get_fluent_icon, get_themed_icon
 from gui.styles.reading_surface import stop_reading_surface
 from gui.styles.typography import FontRole
 from gui.widgets.collapsible_tools import ContentReveal
@@ -867,7 +867,7 @@ class PerformancePage(QWidget):
             if icon_name:
                 icon = get_fluent_icon(icon_name)
                 if isinstance(button, PushButton):
-                    button.setIcon(icon)
+                    button.setIcon(cached_fluent_icon(icon))
                 else:
                     button.setIcon(icon.qicon())
         self.perfetto_action.setIcon(get_themed_icon("speedometer.svg"))

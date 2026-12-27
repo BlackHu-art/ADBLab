@@ -116,6 +116,47 @@ def test_scroll_handle_stays_visible_and_fades_back_after_scrolling(make_area, q
     assert handle.opacity == idle
 
 
+@pytest.mark.parametrize("action", ["continue", "hide", "reopen"])
+def test_resume_scroll_during_handle_fade_moves_before_brightening(
+    make_area, qt_application, action,
+):
+    """空闲淡回中重新滚动，位移立即生效，旧动画不能同帧再改亮度或在隐藏后重启。"""
+    area = make_area("smooth")
+    assert QTest.qWaitForWindowExposed(area)
+    QTest.mouseMove(area.windowHandle(), area.rect().center())
+    handle = area.delegate.vScrollBar.handle
+    idle = handle.opacity
+    bar = area.verticalScrollBar()
+    bar.setValue(40)
+    wait_until(qt_application, lambda: handle.opacity == 1)
+    wait_until(qt_application, lambda: idle < handle.opacity < 1)
+    previous = handle.opacity
+    bar.setValue(60)
+    bar.setValue(80)
+    assert bar.value() == 80 and handle.opacity == previous
+    assert handle.opacityAni.state() == QAbstractAnimation.State.Stopped
+    if action == "continue":
+        wait_until(qt_application, lambda: handle.opacity == 1)
+        assert bar.value() == 80
+        return
+    area.hide()
+    assert handle.opacity == idle
+    if action == "reopen":
+        area.show()
+        bar.setValue(120)
+        assert handle.opacityAni.state() == QAbstractAnimation.State.Running
+    # 隐藏前排队的回调既不能点亮已隐藏的滑块，也不能重启新页面的动画。
+    states = []
+    handle.opacityAni.stateChanged.connect(lambda state, _old: states.append(state))
+    qt_application.processEvents()
+    assert QAbstractAnimation.State.Running not in states
+    if action == "hide":
+        assert handle.opacity == idle
+    else:
+        wait_until(qt_application, lambda: handle.opacity == 1)
+        assert bar.value() == 120
+
+
 def test_scroll_handle_drag_keeps_subpixel_distance_between_events(make_area):
     area = make_area("smooth")
     bar = area.delegate.vScrollBar

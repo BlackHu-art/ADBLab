@@ -434,6 +434,44 @@ def test_connection_kind_survives_discovery_state_changes(
         assert card.name_label.text() == f"Android {connection_kind}设备"
 
 
+def test_header_icons_distinguish_devices_and_follow_theme(qt_application):
+    """同一页里，USB、无线和模拟器的图形不能混用，主题变化后应与重新绘制相同。"""
+    window, page = _show_page(qt_application)
+    previous = BaseStyles.current_theme()
+
+    def rendered(icons, enabled):
+        # 单抓图标会遗漏真实底色和半像素起点，统一从合成后的窗口取同一区域。
+        for icon in icons:
+            icon.graphicsEffect().setEnabled(enabled)
+        image = window.grab().toImage()
+        scale = image.devicePixelRatioF()
+        return [
+            image.copy(QRect(icon.mapTo(window, QPoint()) * scale, icon.size() * scale))
+            for icon in icons
+        ]
+
+    try:
+        page.set_device_context([], ["demo-usb-a", "192.0.2.15:5555", "emulator-5554"], "ready")
+        page.set_ios_devices({"ios:demo": {"name": "示例", "trust": "trusted"}}, "ready")
+        for theme in ("Light", "Dark"):
+            BaseStyles.switch_theme(theme)
+            _settle_cards(qt_application, page)
+            icons = [card.connection_icon for card in page.device_cards]
+            assert len(icons) == 4
+            images = rendered(icons, True)
+            assert all(images[i] != images[j] for i, j in ((0, 1), (1, 2), (0, 2)))
+            originals = rendered(icons, False)
+            assert rendered(icons, True) == images
+            for shown, original in zip(images, originals):
+                # 透明图层合成会多一次 8 位取整。像素错位和错误图形均超出一个色阶。
+                assert shown.size() == original.size() and not shown.isNull()
+                assert all(abs(x - y) <= 1 for x, y in zip(shown.constBits(), original.constBits()))
+    finally:
+        window.close()
+        window.deleteLater()
+        BaseStyles.switch_theme(previous)
+
+
 def test_selection_round_trip_preserves_cards_and_emits_once(qt_application):
     _window, page = _show_page(qt_application)
     cards = page.device_cards

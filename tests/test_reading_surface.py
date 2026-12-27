@@ -10,7 +10,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
 from qfluentwidgets import PlainTextEdit, TextEdit
 
-from gui.dialogs.performance_launcher import PerformancePage
+from gui.features.performance import PerformancePage
 from gui.styles import BaseStyles
 from gui.widgets.action_result_view import ActionResultView
 from gui.widgets.run_results import RunResultsWidget
@@ -125,6 +125,54 @@ def test_reading_surface_survives_theme_round_trip_focus_rebuild_and_accent_chan
     finally:
         BaseStyles.set_accent_color(original_accent)
         refresh_fluent_widget_style(reader)
+
+
+def test_reader_follows_reparent_without_polling_solid_workspace(qt_application):
+    """固定底色的主窗不用轮询，移到可变宿主后仍响应其材质开关。"""
+    from gui.styles.reading_surface import ReadingSurfaceMaterial
+    from tests.test_live_logcat_material import MaterialHost
+
+    class Workspace(MaterialHost):
+        mica_chrome_only = True
+
+    refreshes = []
+
+    class Observer(ReadingSurfaceMaterial):
+        def refresh(self, *args, **kwargs):
+            refreshes.append(True)
+            super().refresh(*args, **kwargs)
+
+    workspace = Workspace(True)
+    external = MaterialHost(True)
+    reader = PlainTextEdit(workspace)
+    reader.setReadOnly(True)
+    reader.setPlainText("test log")
+    observer = Observer(reader, reader)
+    try:
+        for host in (workspace, external, workspace):
+            reader.setParent(host)
+            host.show()
+            reader.show()
+            qt_application.processEvents()
+            if host is external:
+                assert "transparent" in str(reader.property("lightCustomQss"))
+                host.setMicaEffectEnabled(False)
+                qt_application.sendEvent(host, QEvent(QEvent.Type.UpdateRequest))
+                assert "transparent" not in str(reader.property("lightCustomQss"))
+                host.setMicaEffectEnabled(True)
+                qt_application.sendEvent(host, QEvent(QEvent.Type.UpdateRequest))
+                assert "transparent" in str(reader.property("lightCustomQss"))
+            else:
+                refreshes.clear()
+                qt_application.sendEvent(host, QEvent(QEvent.Type.UpdateRequest))
+                assert not refreshes
+                assert "transparent" not in str(reader.property("lightCustomQss"))
+            assert reader.toPlainText() == "test log"
+    finally:
+        observer.stop()
+        for host in (workspace, external):
+            host.close()
+            host.deleteLater()
 
 
 @pytest.mark.parametrize("control_type", (PlainTextEdit, TextEdit))

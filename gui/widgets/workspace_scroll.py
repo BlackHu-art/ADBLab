@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from gui.styles import BaseStyles
+from gui.styles.fluent import _fluent_scroll_delegate
 
 
 class ScrollFormLayer(QGraphicsEffect):
@@ -26,10 +27,15 @@ class ScrollFormLayer(QGraphicsEffect):
     输入、交互和布局变化立即作废旧图。退出页面时归还像素存储。
     """
 
-    def __init__(self, area: QScrollArea, form: QWidget) -> None:
+    def __init__(
+        self, area: QScrollArea, form: QWidget, *, fade: QGraphicsEffect | None = None,
+    ) -> None:
         super().__init__(form)
         self._bar = area.verticalScrollBar()
         self._form = form
+        self._fading = fade is not None and fade.isEnabled()
+        if fade is not None:
+            fade.enabledChanged.connect(self._on_fade)
         self._position = self._bar.value()
         self._offset = QPoint()
         self._image = QPixmap()
@@ -51,11 +57,27 @@ class ScrollFormLayer(QGraphicsEffect):
         self._image = QPixmap()
         self._values = ()
 
+    @Slot(bool)
+    def _on_fade(self, fading: bool) -> None:
+        # 父层合成期间由表单原位绘制，避免焦点输入框绕过缓存时被重复平移。
+        self._fading = fading
+        if self._form.isVisible():
+            self._sync_layer()
+
+    def _sync_layer(self) -> None:
+        self._clear()
+        self.setEnabled(not self._fading and not self._form.devicePixelRatioF().is_integer())
+
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
         kind = event.type()
-        if watched is self._form and kind in (QEvent.Type.Show, QEvent.Type.DevicePixelRatioChange):
-            self._clear()
-            self.setEnabled(not self._form.devicePixelRatioF().is_integer())
+        if watched is self._form and isinstance(event, QPaintEvent) and self.isEnabled():
+            # 内嵌表单紧贴工作区实色底板，取图时一并画入。只复用这一份原尺寸图像。
+            with QPainter(self._form) as painter:
+                painter.fillRect(event.rect(), BaseStyles.get_color("CONTENT_BG"))
+        elif watched is self._form and kind in (
+            QEvent.Type.Show, QEvent.Type.DevicePixelRatioChange,
+        ):
+            self._sync_layer()
         elif watched is self._form and kind == QEvent.Type.Hide:
             self._clear()
         elif self.isEnabled() and kind in (
@@ -88,8 +110,14 @@ class ScrollFormLayer(QGraphicsEffect):
             self._values = values
         if self._image.isNull():
             self.drawSource(painter)
-        else:
-            painter.drawPixmap(self._offset, self._image)
+            return
+        # 直接复制带底色的像素。首绘和复用时必须走同一合成路径，否则半像素位置
+        # 在两种绘制模式下会向不同方向取整，滚动停稳后文字会偏移一个物理像素。
+        painter.save()
+        if painter.opacity() == 1.0:
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        painter.drawPixmap(self._offset, self._image)
+        painter.restore()
 
 
 class WorkspaceScrollSurface(QObject):
@@ -100,18 +128,26 @@ class WorkspaceScrollSurface(QObject):
     """
 
     def __init__(
-        self, area: QScrollArea, *, top: int = 0,
+        self, area: QScrollArea, *, fade: QGraphicsEffect | None = None, top: int = 0,
         page_layout: Callable[[QWidget], QLayout | None] | None = None,
     ) -> None:
         super().__init__(area)
         self._area = area
         self._body = area.widget()
         assert self._body is not None
+        delegate = _fluent_scroll_delegate(area)
+        self._track: QWidget | None = delegate.vScrollBar if delegate else None
+        self._track_was_opaque = bool(
+            self._track and self._track.testAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        )
         self._initial_alignment = area.alignment()
         self._maximum_width = self._body.maximumWidth()
         # 左右各避开 14px 缩放角和 Fluent 轨道，底部避开 8px 缩放热区。
         self._inset = QMargins(16, top, 16, 8)
         self._active = False
+        self._fading = fade is not None and fade.isEnabled()
+        if fade is not None:
+            fade.enabledChanged.connect(self._on_fade)
         self._page_layout = page_layout
         self._settle = QTimer(self)
         self._settle.setSingleShot(True)
@@ -147,37 +183,62 @@ class WorkspaceScrollSurface(QObject):
             layout.setProperty("scrollInsetsApplied", True)
         self._set_active(layout is not None)
 
+    @Slot(bool)
+    def _on_fade(self, fading: bool) -> None:
+        self._fading = fading
+        if self._active:
+            self._sync_opacity()
+
+    def _sync_opacity(self) -> None:
+        # 淡入合成时，实色子层会让 Qt 跳过该区域的后续帧，直到用户滚动才恢复。
+        # 只在页面完整显示后复用像素，结束和中断都由同一特效的启停信号收尾。
+        opaque = self._active and not self._fading
+        self._body.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, opaque)
+        self._body.update()
+        if self._track is not None:
+            self._track.setAttribute(
+                Qt.WidgetAttribute.WA_OpaquePaintEvent,
+                opaque if self._active else self._track_was_opaque,
+            )
+            self._track.update()
+
     def _set_active(self, active: bool) -> None:
         """同一滚动区切换到其他页面时归还全部空间和透明背景。"""
         if self._active == active:
             return
         self._active = active
         area, body = self._area, self._body
+        # 轨道完全落在实色留白上。把底色画在轨道内，滑块移动和淡入淡出就不必
+        # 穿过透明视口重画窗口。轨道子控件继续使用 Fluent 的原始绘制与命中区域。
+        if self._track is not None:
+            if active:
+                self._track.installEventFilter(self)
+            else:
+                self._track.removeEventFilter(self)
         if active:
             body.installEventFilter(self)
             area.viewport().installEventFilter(self)
-            body.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
             area.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
             area.setViewportMargins(0, self._inset.top(), 0, self._inset.bottom())
             self._fit_width()
         else:
             area.viewport().removeEventFilter(self)
             body.removeEventFilter(self)
-            body.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, False)
             area.setAlignment(self._initial_alignment)
             area.setViewportMargins(0, 0, 0, 0)
             body.setMaximumWidth(self._maximum_width)
-        body.update()
+        self._sync_opacity()
 
     def _fit_width(self) -> None:
         width = self._area.viewport().width() - self._inset.left() - self._inset.right()
         self._body.setMaximumWidth(max(self._body.minimumWidth(), width))
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
-        if watched is self._body and isinstance(event, QPaintEvent):
+        if (isinstance(event, QPaintEvent) and isinstance(watched, QWidget)
+                and (watched is self._body or watched is self._track)):
             # 与静止内容面使用同一实色，不向输入框、日志或图表传播自定义调色板。
-            with QPainter(self._body) as painter:
+            with QPainter(watched) as painter:
                 painter.fillRect(event.rect(), BaseStyles.get_color("CONTENT_BG"))
-        elif watched is not self._body and event.type() == QEvent.Type.Resize:
+        elif event.type() == QEvent.Type.Resize and watched is self._area.viewport():
             self._fit_width()
         return False

@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QFileDialog, QWidget
 from qfluentwidgets import FluentWindow, SettingCard
 
 from gui.styles import BaseStyles
+from gui.styles.material import MaterialObserver
 from gui.widgets.adb_client_card import AdbEnvironmentSettingCard
 from gui.widgets.material_card import MaterialCard
 from tests.test_navigation_rendering import (
@@ -20,6 +21,32 @@ from tests.ui_geometry_helpers import wait_until
 from utils.banner_image import import_banner_image
 
 pytestmark = [pytest.mark.ui, pytest.mark.usefixtures("isolated_settings_client_detection")]
+
+
+def test_workspace_repaints_do_not_poll_every_material(qt_application, theme_probe_frame):
+    """主窗正文固定使用实色，滚动触发的更新不应逐项重查材质。"""
+    frame = theme_probe_frame("Dark", False)
+    refreshes = []
+    applied = []
+
+    class Observer(MaterialObserver):
+        def refresh(self, *args, **kwargs):
+            refreshes.append(True)
+            super().refresh(*args, **kwargs)
+
+    card = QWidget(frame)
+    observer = Observer(card, lambda _, mica: applied.append((BaseStyles.accent_color(), mica)))
+    refreshes.clear()
+    qt_application.sendEvent(frame, QEvent(QEvent.Type.UpdateRequest))
+    assert not refreshes
+    original = BaseStyles.accent_color()
+    try:
+        accent = "#2877C9" if original.upper() != "#2877C9" else "#AA3875"
+        BaseStyles.set_accent_color(accent)
+        assert applied[-1] == (BaseStyles.accent_color(), False)
+        assert observer.parent() is card
+    finally:
+        BaseStyles.set_accent_color(original)
 
 
 def _over(background, alpha):

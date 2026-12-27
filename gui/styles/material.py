@@ -28,6 +28,11 @@ def is_mica_active(widget: QWidget) -> bool:
     return not getattr(window, "mica_chrome_only", False) and _has_native_mica(window)
 
 
+def needs_material_polling(window: QWidget) -> bool:
+    """主窗在类上约定正文恒为实色。独立宿主仍可在运行时切换材质范围。"""
+    return not getattr(type(window), "mica_chrome_only", False)
+
+
 class MaterialObserver(QObject):
     """由控件拥有的材质观察器，挂载和宿主变化时幂等同步局部表面。"""
 
@@ -40,6 +45,7 @@ class MaterialObserver(QObject):
         self._applying = False
         widget.installEventFilter(self)
         ThemeMixin.theme_changed.connect(self.refresh)
+        ThemeMixin.accent_color_changed.connect(self.refresh)
         self.refresh()
 
     def refresh(self, _value=None, *, force: bool = False) -> None:
@@ -53,7 +59,7 @@ class MaterialObserver(QObject):
             if previous is not None and isValid(previous) and previous is not widget:
                 previous.removeEventFilter(self)
             self._window = weakref.ref(window)
-            if window is not widget:
+            if window is not widget and needs_material_polling(window):
                 window.installEventFilter(self)
         mica = is_mica_active(widget)
         signature = (id(window), mica, ThemeMixin.resolved_theme(), ThemeMixin.accent_color())

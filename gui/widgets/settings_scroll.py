@@ -54,6 +54,13 @@ class ScrollHandleFeedback(QObject):
             return
         self._set_active(False)
 
+    def _resume_highlight(self) -> None:
+        # 同一轮中可能已切走又返回，不能重新启动新一轮输入的渐亮动画。
+        bar = self._bar
+        if (self._active and isinstance(bar, SmoothScrollBar) and bar.isVisible()
+                and bar.handle.opacityAni.state() == QAbstractAnimation.State.Stopped):
+            self._set_active(True)
+
     def _set_active(self, active: bool) -> None:
         self._active = active
         bar = self._bar
@@ -66,6 +73,13 @@ class ScrollHandleFeedback(QObject):
             return
         handle = bar.handle
         animation = handle.opacityAni
+        if (active and animation.state() == QAbstractAnimation.State.Running
+                and animation.endValue() == self._IDLE_OPACITY):
+            # 淡回中途反向时，Qt 的当前动画帧可能在正文移动后单独重绘滑块。
+            # 保留当前亮度，下一轮再续接；连续输入由 _active 合并，隐藏则放弃续接。
+            animation.stop()
+            QTimer.singleShot(0, self, self._resume_highlight)
+            return
         animation.stop()
         if not bar.isVisible():
             handle.setOpacity(self._IDLE_OPACITY)

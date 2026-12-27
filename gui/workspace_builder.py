@@ -132,7 +132,7 @@ def _build_hosts(frame: MainFrame) -> Iterator[int]:
     devices_overview = WorkspaceSectionPage(
         "devicesOverviewPage", frame._device_hub, scroll_area=device_scroll, parent=frame,
     )
-    WorkspaceScrollSurface(device_scroll, top=1)
+    WorkspaceScrollSurface(device_scroll, fade=frame._page_transition.effect, top=1)
     yield WindowStartupStage.REMOTE_OVERVIEW
 
     apps_panel = frame.left_panel.app_panel
@@ -273,7 +273,10 @@ def _build_hosts(frame: MainFrame) -> Iterator[int]:
         # 系统工具的其他页面仍由原滚动容器决定大小和底色。
         return page._config_group.layout() if isinstance(page, PerformancePage) else None
 
-    WorkspaceScrollSurface(system_host.content_scroll, page_layout=performance_layout)
+    WorkspaceScrollSurface(
+        system_host.content_scroll, fade=frame._page_transition.effect,
+        page_layout=performance_layout,
+    )
 
     def create_performance_page(key):
         try:
@@ -290,7 +293,7 @@ def _build_hosts(frame: MainFrame) -> Iterator[int]:
         page.set_run_library(frame.run_library)
         # 只覆盖静态计划与结果工具栏。运行进度、日志和曲线仍通过原控件实时绘制。
         for section in (page._configuration_group, page._results_group.headerView):
-            ScrollFormLayer(system_host.content_scroll, section)
+            ScrollFormLayer(system_host.content_scroll, section, fade=frame._page_transition.effect)
         return page
 
     system_host.register_feature(

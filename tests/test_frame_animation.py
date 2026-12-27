@@ -282,6 +282,71 @@ def test_child_owner_destruction_detaches_from_surviving_window(qt_application):
     delete(window)
 
 
+def test_stopped_animation_skips_window_events_until_restarted(qt_application):
+    """窗口重绘不应唤醒静止动画，暂停和重新启动后还要跟随新宿主关闭。"""
+    events = []
+
+    class ObservedAnimation(FrameAnimation):
+        def eventFilter(self, watched, event):
+            if event.type() == QEvent.Type.User:
+                events.append(watched)
+            return super().eventFilter(watched, event)
+
+    first, second = QWidget(), QWidget()
+    owner = QWidget(first)
+    item = ObservedAnimation(owner)
+    item.setStartValue(0.0)
+    item.setEndValue(1.0)
+    first.show()
+    second.show()
+    try:
+        qt_application.sendEvent(first, QEvent(QEvent.Type.User))
+        assert not events
+        item.start()
+        item.pause()
+        first.close()
+        assert item.state() == QAbstractAnimation.State.Stopped
+        owner.setParent(second)
+        owner.show()
+        item.start()
+        for window in (first, second):
+            qt_application.sendEvent(window, QEvent(QEvent.Type.User))
+        assert events == [second]
+        item.setCurrentTime(item.duration())
+        events.clear()
+        qt_application.sendEvent(second, QEvent(QEvent.Type.User))
+        assert not events
+    finally:
+        delete(first)
+        delete(second)
+
+
+def test_restart_from_stopped_signal_still_follows_window(qt_application):
+    """停止通知内重启后，上一轮清理不得撤销新一轮的关闭监听。"""
+    window = QWidget()
+    owner = QWidget(window)
+    item = FrameAnimation(owner)
+    item.setStartValue(0.0)
+    item.setEndValue(1.0)
+    window.show()
+
+    def restart(state, _previous):
+        if state == QAbstractAnimation.State.Stopped:
+            item.stateChanged.disconnect(restart)
+            item.start()
+
+    try:
+        item.stateChanged.connect(restart)
+        item.start()
+        item.setCurrentTime(item.duration())
+        assert item.state() == QAbstractAnimation.State.Running
+        window.close()
+        assert item.state() == QAbstractAnimation.State.Stopped
+        assert not item._timer.isActive()
+    finally:
+        delete(window)
+
+
 def test_reparented_child_animation_does_not_keep_outer_window_alive(qt_application):
     from PySide6.QtWidgets import QScrollArea
 
