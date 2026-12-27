@@ -75,6 +75,65 @@ def test_first_startup_cleans_only_owned_heap_after_result_directory_exists(monk
         RuntimeData.end_run()
 
 
+def test_late_top_never_rotates_the_next_runs_raw_file(runtime, tmp_path):
+    from mobileperf.android.cpu_top import CpuCollector
+
+    adb = Mock()
+    adb.get_sdk_version.return_value = 34
+    adb.run_shell_cmd.return_value = ""
+    collector = CpuCollector(SimpleNamespace(adb=adb), ["com.example.app"])
+    next_dir = tmp_path / "next"
+    next_dir.mkdir()
+
+    def late_output(*_args, **_options):
+        RuntimeData.end_run()
+        RuntimeData.begin_run()
+        RuntimeData.package_save_path = str(next_dir)
+        return "400%cpu 10%user 0%nice 20%sys 370%idle\nPID USER CPU% NAME\n123 shell 1 app\n"
+
+    adb.run_shell_cmd.side_effect = late_output
+    collector._top_cpuinfo()
+    assert "400%cpu" in (tmp_path / "top.txt").read_text()
+    assert not (next_dir / "top.txt").exists()
+
+
+def test_activity_during_stop_stays_in_csv_without_relaunch(monkeypatch, runtime, tmp_path):
+    from mobileperf.android import devicemonitor
+
+    adb = Mock()
+    monkeypatch.setattr(devicemonitor, "AndroidDevice", lambda _: SimpleNamespace(adb=adb))
+    monitor = devicemonitor.DeviceMonitor(
+        "test-device", "com.example.app", main_activity=[".Main"], activity_list=["allowed"],
+    )
+
+    def query():
+        monitor.stop_event.set()
+        return "com.example.other/.Main"
+
+    adb.get_current_activity.side_effect = query
+    monitor._activity_monitor_thread()
+    adb.start_activity.assert_not_called()
+    assert "com.example.other/.Main" in (tmp_path / "current_activity.csv").read_text()
+
+
+def test_stopped_traffic_keeps_measured_bytes_but_skips_remaining_pids(runtime):
+    adb = Mock()
+    adb.get_sdk_version.return_value = 34
+    adb.run_shell_cmd.return_value = "wlan0: 50 0 0 0 0 0 0 0 50 0 0 0 0 0 0 0\n"
+    packages = ["com.example.app", "com.example.other"]
+    collector = TrafficCollecor(SimpleNamespace(adb=adb), packages, traffic_queue=queue.Queue())
+
+    def first_pid(_package):
+        collector.stop()
+        return 42
+
+    adb.get_pid_from_pck.side_effect = first_pid
+    collector.get_traffic_with_dev()
+    adb.get_pid_from_pck.assert_called_once_with(packages[0])
+    row, = collector.traffic_queue.queue
+    assert row[4:] == [packages[0], 42, "", "", "", packages[1], "", "", "", "", ""]
+
+
 def test_legacy_fps_waits_each_cycle_and_limits_backlog():
     collector = SurfaceStatsCollector(SimpleNamespace(adb=Mock()), 1, "com.example.app", None, 166,
                                       use_legacy=True)

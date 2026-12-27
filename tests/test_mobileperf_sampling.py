@@ -103,6 +103,69 @@ def test_collector_stop_is_safe_before_start_and_keeps_pending_worker(
     collector.stop()
 
 
+@pytest.mark.parametrize("kind", ["cpu", "activity", "fd", "threads", "uid", "traffic"])
+def test_delayed_start_cannot_write_headers_or_query_in_a_later_run(
+    monkeypatch, runtime, tmp_path, kind,
+):
+    from mobileperf.android import devicemonitor
+    from mobileperf.android.cpu_top import CpuCollector
+    from mobileperf.android.trafficstats import TrafficCollecor
+
+    adb = Mock()
+    adb.get_sdk_version.return_value = 28 if kind == "uid" else 34
+    adb.run_shell_cmd.return_value = ""
+    device = SimpleNamespace(adb=adb)
+    package = "com.example.app"
+    monkeypatch.setattr(devicemonitor, "AndroidDevice", lambda _: device)
+    factories = {
+        "cpu": lambda: CpuCollector(device, [package]),
+        "activity": lambda: devicemonitor.DeviceMonitor("test-device", package),
+        "fd": lambda: FdInfoPackageCollector(device, package),
+        "threads": lambda: ThreadNumPackageCollector(device, package),
+    }
+    collector = factories.get(kind, lambda: TrafficCollecor(device, [package]))()
+    adb.reset_mock()
+    thread = Mock()
+    with monkeypatch.context() as patch:
+        patch.setattr(threading, "Thread", thread)
+        collector.start("test-start")
+    collector.stop()
+    RuntimeData.end_run()
+    RuntimeData.begin_run()
+    next_dir = tmp_path / "next"
+    next_dir.mkdir()
+    RuntimeData.package_save_path = str(next_dir)
+    scheduled = thread.call_args.kwargs
+    scheduled["target"](*scheduled.get("args", ()))
+    assert not list(next_dir.iterdir())
+    assert not adb.method_calls
+
+
+@pytest.mark.parametrize("factory", [FdInfoPackageCollector, ThreadNumPackageCollector])
+def test_failed_sampler_start_does_not_join_unstarted_thread(monkeypatch, runtime, factory):
+    collector = factory(SimpleNamespace(adb=Mock()), "com.example.app")
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", Mock(side_effect=RuntimeError("start failed")))
+        with pytest.raises(RuntimeError, match="start failed"):
+            collector.start("test-start")
+    collector.stop()
+    collector.stop()
+    assert collector._stop_event.is_set()
+
+
+def test_fd_status_returning_after_run_change_cannot_publish_stale_pid(runtime):
+    def late_status(*_args, **_options):
+        RuntimeData.end_run()
+        RuntimeData.begin_run()
+        RuntimeData.old_pid = 77
+        return "FDSize:\t64\n"
+
+    adb = SimpleNamespace(get_pid_from_pck=lambda *_args, **_opts: 42, run_shell_cmd=late_status)
+    collector = FdInfoPackageCollector(SimpleNamespace(adb=adb), "com.example.app")
+    collector.get_process_fd()
+    assert RuntimeData.old_pid == 77
+
+
 @pytest.mark.parametrize("signal", ["event", "file"])
 def test_collection_stop_interrupts_the_sampling_interval(monkeypatch, tmp_path, runtime, signal):
     startup = StartUp.__new__(StartUp)
