@@ -67,6 +67,7 @@ def _events(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict]]:
 def _prepare_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     _isolate_environment(monkeypatch)
     monkeypatch.setattr(adb_resolver.sys, "platform", "win32")
+    monkeypatch.setattr(tool_manifest.host_platform, "machine", lambda: "AMD64")
     monkeypatch.setattr(
         adb_resolver, "bundled_tool_path", lambda bundle, name: "C:/bundle/adb.exe"
     )

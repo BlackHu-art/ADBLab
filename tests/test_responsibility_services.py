@@ -27,7 +27,7 @@ DEFINITIONS = {
     "services.tasks.action_results": (
         "ActionSpec", "ActionItem", "ActionResult", "expired_action_results", "ActionJob",
         "ActionEnvelope", "_Request", "capture_action_job", "report_action_message",
-        "ActionResults", "artifact_name",
+        "ActionResults", "artifact_name", "task_artifact_name",
     ),
     "services.devices.device_context": ("DeviceContextSnapshot", "DeviceContext"),
     "services.devices.device_batch": (

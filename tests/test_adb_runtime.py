@@ -1,6 +1,7 @@
 """应用 ADB 自动选择、代次隔离、故障不重放和关闭契约。"""
 
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -523,6 +524,8 @@ def test_failed_host_retries_early_transport_failure_within_recovery_budget(back
 
 
 def test_shutdown_cancels_slow_initial_service_bootstrap(host_transport, monkeypatch):
+    # 此场景同时验证 Windows 启动服务时使用客户端副本。
+    monkeypatch.setattr(sys, "platform", "win32")
     runtime, clock, _, server = host_transport
     server.listening = False
     entered, release = threading.Event(), threading.Event()

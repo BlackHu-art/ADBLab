@@ -528,6 +528,7 @@ def test_homebrew_rescan_probes_each_installed_source_and_removes_missing_rows(
     for name in ("ADB_PATH", "ANDROID_HOME", "ANDROID_SDK_ROOT"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(adb_resolver.sys, "platform", "darwin")
+    monkeypatch.setattr(adb_resolver, "_bundled_candidate", lambda: None)
     monkeypatch.setattr(adb_resolver.shutil, "which", lambda _name: None)
     locations = [
         ("homebrew_arm64", str(tmp_path / "arm/adb")),
@@ -759,6 +760,10 @@ def test_settings_destroyed_before_deferred_detection_never_starts_probe(
 ):
     import shiboken6
 
+    from gui.widgets.banner_image_setting import BannerImageSettingCard
+
+    # 背景图也使用全局线程池，且在构造时立即加载，需隔离这项无关的磁盘任务。
+    monkeypatch.setattr(BannerImageSettingCard, "load_saved_image", lambda self: None)
     values = dict(DEFAULTS)
     settings = SimpleNamespace(get=values.get, set=lambda key, value: values.update({key: value}))
     monkeypatch.setattr(AppSettings, "instance", classmethod(lambda cls: settings))

@@ -261,7 +261,14 @@ def fake_handoff_attempt(tmp_path, monkeypatch, *, answer=b"INVALID"):
     process = Process()
     monkeypatch.setattr(module, "ParentProcess", Parent)
     monkeypatch.setattr(module, "locked_file", lambda path: path.open("rb"))
-    monkeypatch.setattr(module.subprocess, "Popen", lambda *args, **kwargs: process)
+    # 非 Windows 主机没有该常量，模拟进程时仍要求交接助手无控制台启动。
+    monkeypatch.setattr(module.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+
+    def launch(*args, **kwargs):
+        assert kwargs["creationflags"] == 0x08000000
+        return process
+
+    monkeypatch.setattr(module.subprocess, "Popen", launch)
     monkeypatch.setattr(module, "read_pipe_line", lambda *args, **kwargs: (
         f"READY {owner._nonce}".encode("ascii") if answer == b"READY" else answer
     ))
