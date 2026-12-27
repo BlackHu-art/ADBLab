@@ -32,8 +32,17 @@ class FileExplorerOps:
         self._frame = frame
         self._last_batch_results = ()
         self._mutation_batch_active = False
+        self._directory_generation = 0
         self._save_worker: TextSaveWorker | None = None
         self._local_save_worker: LocalTextSaveWorker | None = None
+
+    def directory_snapshot(self) -> tuple[str, int]:
+        """固定会话的菜单和输入框只能使用打开时的目录与操作资格。"""
+        return self._frame.current_path, self._directory_generation
+
+    def invalidate_directory_actions(self) -> None:
+        """重连或重新勾选也不能恢复旧操作；已入队的任务仍由传输协调器管理。"""
+        self._directory_generation += 1
 
     @property
     def saving(self) -> bool:
@@ -436,8 +445,11 @@ class FileExplorerOps:
     def _rename_item(self, name: str):
         if not self._frame._can_operate():
             return
+        snapshot = self.directory_snapshot()
         new, ok = FluentInputDialog.getText(self._frame, tr("Rename"), tr("New name:"), text=name)
         if not ok or not new or new == name:
+            return
+        if not self._frame._can_operate() or self.directory_snapshot() != snapshot:
             return
         if not self._frame._safe_name(new):
             FluentMessageBox.warning(
@@ -446,8 +458,8 @@ class FileExplorerOps:
                 tr("New name contains invalid characters"),
             )
             return
-        old = self._frame._dpath(self._frame.current_path, name)
-        new_p = self._frame._dpath(self._frame.current_path, new)
+        old = self._frame._dpath(snapshot[0], name)
+        new_p = self._frame._dpath(snapshot[0], new)
         w = self._frame._run_adb(
             "shell", self._frame._root(explorer_service.rename_command(old, new_p))
         )

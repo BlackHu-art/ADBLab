@@ -302,6 +302,83 @@ def test_open_context_menu_rechecks_before_action_trigger(
     assert submitted_workers == []
 
 
+def _change_file_context(page, change):
+    if change in ("navigate", "refresh"):
+        path = "/another" if change == "navigate" else page.current_path
+        page._refresh(requested_path=path, navigation_action="push")
+        page._on_ls_result(
+            "-rw-r--r-- 1 shell shell 42 Sep 05 note.txt", False,
+            request_id=page._refresh_request_id, requested_path=path,
+        )
+        assert page.current_path == path
+    elif change == "reconnect":
+        page.set_device_connected(False)
+        page.set_device_connected(True)
+    elif change == "reselect":
+        page.set_device_selected(False)
+        page.set_device_selected(True)
+    elif change == "root":
+        page.root_cb.setChecked(True)
+    elif change == "leave":
+        page.deactivate()
+        page.activate()
+    else:
+        page.set_device_connected(True)
+        page.set_device_selected(True)
+    assert page._can_use_directory_snapshot()
+
+
+@pytest.mark.parametrize("change", [
+    "unchanged", "navigate", "refresh", "reconnect", "reselect", "root", "leave",
+])
+def test_file_menu_delete_keeps_original_directory_and_access(
+    change, submitted_workers, monkeypatch,
+):
+    """即使新目录有同名文件或原设备恢复在线，旧菜单也不能重新取得删除资格。"""
+    _host, page = _host_page(FileExplorerPage)
+    page._on_ls_result("-rw-r--r-- 1 shell shell 1 Sep 05 note.txt", False)
+    row = next(i for i in range(page.table.rowCount()) if page._file_name_at(i) == "note.txt")
+    menu = page._create_context_menu()
+    monkeypatch.setattr(page, "_create_context_menu", lambda: menu)
+    monkeypatch.setattr(page.table, "indexAt", lambda _pos: page.table.model().index(row, 0))
+    monkeypatch.setattr(menu, "exec", lambda _pos: None)
+    page._context_menu(QPoint())
+    delete = next(action for action in menu.actions() if action.text() == "Delete")
+    _change_file_context(page, change)
+    assert page._file_name_at(row) == "note.txt"
+    submitted_workers.clear()
+    delete.trigger()
+    if change == "unchanged":
+        worker, = submitted_workers
+        assert worker.device_ip == "device-a"
+        assert worker.args[1] == "rm -rf '/storage/emulated/0/note.txt'"
+    else:
+        assert submitted_workers == []
+
+
+@pytest.mark.parametrize("change", ["unchanged", "navigate", "reconnect"])
+def test_file_rename_rechecks_directory_after_input(change, submitted_workers, monkeypatch):
+    """输入框中的嵌套事件循环不能将重命名重定向到另一份目录快照。"""
+    _host, page = _host_page(FileExplorerPage)
+
+    def choose(*_args, **_kwargs):
+        _change_file_context(page, change)
+        submitted_workers.clear()
+        return "renamed.txt", True
+
+    monkeypatch.setattr("gui.dialogs.file_explorer_ops.FluentInputDialog.getText", choose)
+    page._rename_item("note.txt")
+    if change == "unchanged":
+        worker, = submitted_workers
+        assert worker.device_ip == "device-a"
+        assert (
+            "mv -nT -- '/storage/emulated/0/note.txt' '/storage/emulated/0/renamed.txt'"
+            in worker.args[1]
+        )
+    else:
+        assert submitted_workers == []
+
+
 @pytest.mark.parametrize("page_class", [FileExplorerPage, AppManagerPage])
 def test_double_click_does_not_start_unselected_session_and_reselection_restores_actions(
     page_class, submitted_workers

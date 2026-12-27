@@ -343,8 +343,7 @@ class FileExplorerPage(QWidget):
         self.root_cb.setText(tr("Root"))
         self.root_cb.setToolTip(tr("Use root access (su)"))
         self.root_cb.setAccessibleName(tr("Use root access"))
-        self.root_cb.toggled.connect(self._list_controller.cancel_link_requests)
-        self.root_cb.toggled.connect(self._view_controller.invalidate_cache)
+        self.root_cb.toggled.connect(self._invalidate_device_context)
         self._command_layout = QHBoxLayout()
         self._command_layout.setContentsMargins(0, 0, 0, 0)
         self._command_layout.setSpacing(8)
@@ -668,6 +667,8 @@ class FileExplorerPage(QWidget):
                 self.content_splitter.setSizes([620, 380])
 
     def _set_directory_loading(self, loading: bool) -> None:
+        if loading and not self._directory_loading:
+            self._ops_controller.invalidate_directory_actions()
         self._directory_loading = bool(loading)
         self._sync_directory_controls()
 
@@ -1118,7 +1119,7 @@ class FileExplorerPage(QWidget):
     # ── 右键菜单 ────────────────────────────────────────────────────────
 
     def _context_menu(self, pos):
-        if not self._can_use_directory_snapshot():
+        if self._directory_loading or not self._can_use_directory_snapshot():
             return
         idx = self.table.indexAt(pos)
         if not idx.isValid():
@@ -1129,30 +1130,44 @@ class FileExplorerPage(QWidget):
             return
         is_dir = self._file_type_at(row) == "Folder"
         menu = self._create_context_menu()
+        snapshot = self._ops_controller.directory_snapshot()
+
+        def add(text, action, *args):
+            # 菜单非阻塞，异步导航可能已提交新目录，行号和同名文件都不能证明归属。
+            def invoke():
+                if (
+                    self._can_use_directory_snapshot()
+                    and self._ops_controller.directory_snapshot() == snapshot
+                    and self._file_name_at(row) == name
+                ):
+                    action(*args)
+
+            add_menu_action(menu, text, callback=invoke)
+
         if is_dir or self._file_type_at(row) == "Link":
-            add_menu_action(menu, tr("Open"), callback=lambda: self._on_double_click(row, 0))
+            add(tr("Open"), self._on_double_click, row, 0)
         else:
             is_image = self._ext(name).lower() in self.IMAGE_EXTS
-            add_menu_action(menu, tr("View"), callback=lambda: self._view_file(name, is_image))
+            add(tr("View"), self._view_file, name, is_image)
         menu.addSeparator()
-        add_menu_action(menu, tr("Pull"), callback=lambda: self._pull_file(name))
+        add(tr("Pull"), self._pull_file, name)
         if not is_dir:
-            add_menu_action(menu, tr("Push Here"), callback=self._push_file)
+            add(tr("Push Here"), self._push_file)
         if not is_dir and name.endswith(".apk"):
-            add_menu_action(menu, tr("Install APK"), callback=lambda: self._install_apk(name))
+            add(tr("Install APK"), self._install_apk, name)
         if not is_dir and name.endswith(".sh"):
-            add_menu_action(menu, tr("Execute Script"), callback=lambda: self._exec_script(name))
-        add_menu_action(menu, tr("Permissions"), callback=lambda: self._show_chmod(name, is_dir))
+            add(tr("Execute Script"), self._exec_script, name)
+        add(tr("Permissions"), self._show_chmod, name, is_dir)
         menu.addSeparator()
-        add_menu_action(menu, tr("Rename"), callback=lambda: self._rename_item(name))
-        add_menu_action(menu, tr("Delete"), callback=lambda: self._request_delete(name))
+        add(tr("Rename"), self._rename_item, name)
+        add(tr("Delete"), self._request_delete, name)
         menu.addSeparator()
-        add_menu_action(menu, tr("Copy"), callback=lambda: self._copy_items(True))
-        add_menu_action(menu, tr("Cut"), callback=lambda: self._copy_items(False))
+        add(tr("Copy"), self._copy_items, True)
+        add(tr("Cut"), self._copy_items, False)
         if self.clipboard:
-            add_menu_action(menu, tr("Paste"), callback=self._paste_items)
+            add(tr("Paste"), self._paste_items)
         menu.addSeparator()
-        add_menu_action(menu, tr("Properties"), callback=lambda: self._show_props(name, is_dir))
+        add(tr("Properties"), self._show_props, name, is_dir)
         menu.exec(self.table.mapToGlobal(pos))
 
     def _install_apk(self, name: str):
@@ -1307,7 +1322,14 @@ class FileExplorerPage(QWidget):
         """离开页面时保留路径、预览和后台任务，供返回后继续使用。"""
 
         self._active = False
+        self._ops_controller.invalidate_directory_actions()
         self._list_controller.pause_population()
+
+    def _invalidate_device_context(self) -> None:
+        """设备资格或 Root 变化后，待执行动作、链接探测和预览都不得复用旧上下文。"""
+        self._ops_controller.invalidate_directory_actions()
+        self._list_controller.cancel_link_requests()
+        self._view_controller.invalidate_cache()
 
     def _can_operate(self) -> bool:
         """固定会话只允许对当前已选且在线的原设备发起新操作。"""
@@ -1337,8 +1359,7 @@ class FileExplorerPage(QWidget):
         """同步操作资格，保留浏览缓存和原会话资源，不自动换设备。"""
         selected = bool(selected and self.device_ip)
         if selected != self._device_selected:
-            self._list_controller.cancel_link_requests()
-            self._view_controller.invalidate_cache()
+            self._invalidate_device_context()
         self._device_selected = selected
         if not selected:
             self._list_controller.cancel_refresh()
@@ -1362,8 +1383,7 @@ class FileExplorerPage(QWidget):
         connected = bool(connected and self.device_ip)
         became_available = connected and not self._device_connected
         if connected != self._device_connected:
-            self._list_controller.cancel_link_requests()
-            self._view_controller.invalidate_cache()
+            self._invalidate_device_context()
         self._device_connected = connected
         self.setProperty("deviceConnected", connected)
         self._refresh_status_badge()
