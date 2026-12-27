@@ -8,6 +8,7 @@ from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QStackedLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (
     BodyLabel,
+    ComboBox,
     EditableComboBox,
     HeaderCardWidget,
     InfoBadge,
@@ -272,6 +273,8 @@ class AppPanel(BasePanel):
         self._monkey_prepare_stack = QStackedLayout(prepare_slot)
         self._monkey_prepare_stack.setContentsMargins(0, 0, 0, 0)
         for button in (self.monkey_get_package_btn, self.monkey_cancel_prepare_btn):
+            # macOS 默认点击按钮可能仍把焦点留在滚动区，堆叠布局便无法交给替换按钮。
+            button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             self._monkey_prepare_stack.addWidget(button)
         self.monkey_target_header_binding = self._add_responsive_row(
             package_info_layout,
@@ -682,7 +685,11 @@ class AppPanel(BasePanel):
 
     @staticmethod
     def _refresh_responsive_widget_minimum(widget: QWidget) -> None:
-        """Monkey 数值框按合法上限留足文本区，避免原生通用输入框的默认宽度挤压标签。"""
+        """Monkey 种子模式和数值框共享宽度下限，并容纳翻译文本或合法上限。"""
+        if isinstance(widget, ComboBox) and widget.property(RESPONSIVE_SIZE_HINT_MINIMUM_PROPERTY):
+            texts = [widget.itemText(index) for index in range(widget.count())]
+            widget.setMinimumWidth(max(96, BasePanel._combo_closed_minimum_width(widget, texts)))
+            return
         maximum_text = widget.property(RESPONSIVE_MINIMUM_TEXT_PROPERTY)
         if isinstance(widget, EditableComboBox) and maximum_text:
             # 44 像素与基类的可编辑下拉框留白一致；字体改变时重新计算，不随输入值跳变。
