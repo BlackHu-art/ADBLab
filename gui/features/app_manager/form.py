@@ -3,7 +3,14 @@
 from typing import cast
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QAction, QFontMetrics, QPainter, QStandardItemModel
+from PySide6.QtGui import (
+    QAction,
+    QFontMetrics,
+    QGuiApplication,
+    QInputMethodEvent,
+    QPainter,
+    QStandardItemModel,
+)
 from PySide6.QtWidgets import (
     QAbstractScrollArea,
     QFrame,
@@ -73,6 +80,31 @@ def _apply_adaptive_text_heights(widget: QWidget) -> None:
                 metrics_height,
             )
         )
+
+
+class _AppSearchEdit(SearchLineEdit):
+    """点击搜索只使用已经确认的文字，不把未选词的草稿留到下一次回车。"""
+
+    _composing = False
+    _resetting = False
+
+    def inputMethodEvent(self, event: QInputMethodEvent) -> None:
+        if self._resetting:
+            # Cocoa 的 reset 会同步回送一次草稿提交。仅丢弃这次回送，保留正常选词和撤销历史。
+            event.accept()
+            return
+        self._composing = bool(event.preeditString())
+        super().inputMethodEvent(event)
+
+    def search(self) -> None:
+        if self._composing and self.hasFocus() and self.sender() is self.searchButton:
+            self._resetting = True
+            try:
+                QGuiApplication.inputMethod().reset()
+            finally:
+                self._resetting = False
+            self.inputMethodEvent(QInputMethodEvent())
+        super().search()
 
 
 class AppManagerTableHeader(QHeaderView):
@@ -195,7 +227,7 @@ class AppManagerForm:
         self._frame._top_layout = QGridLayout()
         self._frame._top_layout.setSpacing(6)
         self._frame._search_label = apply_label_role(BodyLabel(tr("搜索")), FontRole.UI)
-        self._frame.search_input = SearchLineEdit()
+        self._frame.search_input = _AppSearchEdit()
         self._frame.search_input.setMinimumWidth(160)
         self._frame.search_input.setPlaceholderText(tr("搜索应用名称或包名"))
         self._frame._search_label.setBuddy(self._frame.search_input)

@@ -1,5 +1,6 @@
 """应用管理列表的主题绘制与中文筛选契约。"""
 
+import sys
 from math import ceil
 
 import pytest
@@ -155,6 +156,89 @@ def test_search_buttons_filter_both_views_and_clear_only_text_condition(
             False, False, True,
         ]
         assert loads == []
+    finally:
+        page.close()
+
+
+@pytest.mark.ui
+@pytest.mark.skipif(sys.platform != "darwin", reason="需要 macOS 原生输入法")
+def test_search_button_discards_unconfirmed_marked_text_before_return(qt_application):
+    """搜索已确认的词后，回车不能再把本轮未选定的输入法草稿追加到词尾。"""
+    if qt_application.platformName() != "cocoa":
+        pytest.skip("需要 Cocoa 原生输入视图")
+    import AppKit
+    import objc
+
+    page = AppManagerPage()
+    try:
+        page.resize(1000, 700)
+        page.show()
+        activate_test_window(page)
+        editor = page.search_input
+        editor.setFocus()
+        assert editor.hasFocus()
+        view = objc.objc_object(c_void_p=int(page.winId())).window().firstResponder()
+        submitted = []
+        editor.searchSignal.connect(submitted.append)
+        QTest.keyClicks(editor, "beta")
+        view.setMarkedText_selectedRange_replacementRange_(
+            "g", (1, 0), (AppKit.NSNotFound, 0),
+        )
+        assert view.hasMarkedText() and editor.text() == "beta"
+        QTest.mouseClick(editor.searchButton, Qt.MouseButton.LeftButton)
+        QTest.keyClick(editor, Qt.Key.Key_Return)
+        assert submitted == ["beta", "beta"]
+        assert editor.text() == "beta" and not view.hasMarkedText()
+        # 后续用户真正键入的同一个字母和确认的中文都要保留。
+        QTest.keyClicks(editor, "g")
+        view.setMarkedText_selectedRange_replacementRange_(
+            "ce", (2, 0), (AppKit.NSNotFound, 0),
+        )
+        view.insertText_replacementRange_("测试", (AppKit.NSNotFound, 0))
+        QTest.mouseClick(editor.searchButton, Qt.MouseButton.LeftButton)
+        assert submitted == ["beta", "beta", "betag测试"]
+        assert editor.text() == "betag测试"
+    finally:
+        page.close()
+
+
+@pytest.mark.ui
+def test_explicit_app_search_does_not_filter_again_after_idle(qt_application, monkeypatch):
+    """连续打字后立即搜索，不应在用户已看见结果后再次扫描应用列表。"""
+    page = AppManagerPage()
+    try:
+        page._populate([
+            ("Beta", "com.example.beta", "Enabled", "User"),
+            ("Bravo", "com.example.bravo", "Enabled", "User"),
+        ])
+        editor = page.search_input
+        views = page._views_controller
+        calls = []
+        original = views._filter
+
+        def record(**kwargs):
+            calls.append(editor.text())
+            return original(**kwargs)
+
+        monkeypatch.setattr(views, "_filter", record)
+        editor.setText("b")
+        editor.setText("beta")
+        calls.clear()
+        editor.searchButton.click()
+        assert page.proxy.rowCount() == 1
+        assert calls == ["beta"]
+        QTest.qWait(views._filter_timer.interval() + 40)
+        assert calls == ["beta"]
+        editor.clearButton.click()
+        assert page.proxy.rowCount() == 2
+        QTest.qWait(views._filter_timer.interval() + 40)
+        assert calls == ["beta", ""]
+        editor.setText("b")
+        editor.setText("bravo")
+        calls.clear()
+        assert page.request_dispose()
+        QTest.qWait(views._filter_timer.interval() + 40)
+        assert calls == []
     finally:
         page.close()
 

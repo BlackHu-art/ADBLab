@@ -650,9 +650,14 @@ class AppManagerViews:
             self._frame._show_details_for(pkg)
 
     def _flush_filter(self):
-        self._filter()
+        # 首个字符或异步回填可能已经应用了最新条件，空闲时无需再扫一遍。
+        if self._frame.search_input.text() != self._last_filter_text:
+            self._filter()
 
     def _filter(self, *, details_only: bool = False):
+        # 明确提交搜索已经应用完整条件，取消连续打字留下的末次扫描。
+        if not details_only:
+            self._filter_timer.stop()
         self._frame._detail_filter_timer.stop()
         query = self._frame.search_input.text()
         text = query.strip().lower()

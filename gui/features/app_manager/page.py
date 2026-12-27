@@ -646,17 +646,18 @@ class AppManagerPage(QWidget):
     def _schedule_filter(self):
         # 立即路径必须经过页面 _filter，保留搜索按钮/清空等页面级契约；
         # 连续追加输入由视图控制器的单发计时器合并到尾沿。
+        if self._closing:
+            return
         views = getattr(self, "_views_controller", None) or AppManagerViews(self)
         search_input = getattr(self, "search_input", None)
         if search_input is None:
             return
         text = search_input.text()
-        if not views._filter_timer.isActive() or not text.startswith(views._last_filter_text):
-            views._filter_timer.stop()
+        if (not text or not views._filter_timer.isActive()
+                or not text.startswith(views._last_filter_text)):
             self._filter()
+        if text:
             views._filter_timer.start()
-            return
-        views._filter_timer.start()
 
     def _flush_detail_filter(self) -> None:
         """同一轮详情结果合并筛选；定时器归页面所有，释放后不再投递。"""
@@ -821,6 +822,7 @@ class AppManagerPage(QWidget):
             return True
         self._dispose_requested = True
         self._closing = True
+        self._views_controller._filter_timer.stop()
         self._views_controller.cancel_population()
         self._batch_controller.cancel_pending()
         self._icons_controller.reset()
