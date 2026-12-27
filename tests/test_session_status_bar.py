@@ -153,15 +153,20 @@ def test_device_selection_preserves_bar_rows(
     bar._apply_fonts()
     window.resize(width, 680)
     initial = None
+    right_edge = None
     switched = QSignalSpy(bar.session_requested)
     for selected, status in ((True, "在线"), (False, "未选为操作目标"), (True, "在线")):
         bar.set_context(["demo-device-01"] if selected else [], ["demo-device-01"], "ready")
         badge.setText(status)
         bar.set_session_context(combo, close if close_text is not None else None, badge)
-        wait_for_stable_geometry(qt_application, (window, bar, bar.targets_button))
+        if right_edge is not None:
+            # 增减「未勾选」不能让入口先越过右边界，再等后续事件把它移回来。
+            assert mapped_rect(bar.targets_button, bar).right() == right_edge
+        wait_for_stable_geometry(qt_application, (window, bar, bar.target_row, bar.targets_button))
         rows = (bar.height(), mapped_rect(bar.targets_button, bar).top())
         if initial is None:
             initial = rows
+            right_edge = mapped_rect(bar.targets_button, bar).right()
         assert rows == initial
         assert bar.session_combo.currentData() == "demo-device-01"
         assert bar.session_hint.isHidden()
