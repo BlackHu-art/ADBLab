@@ -215,6 +215,23 @@ def test_stop_logcat_is_safe_before_start(logcat_device):
     assert adb._logcat_running is False
 
 
+def test_performance_logcat_never_clears_device_history(logcat_device, runtime):
+    adb, shell = logcat_device(["new entry"])
+    probe = _LineProbe(1)
+    adb._logcat_handle.append(probe)
+    adb.start_logcat(str(runtime), [], " -b all")
+    try:
+        assert probe.done.wait(2)
+    finally:
+        adb.stop_logcat()
+    assert shell.calls == shell.spawns
+    assert len(shell.spawns) == 1
+    command = shell.spawns[0][0].split()
+    assert "-c" not in command
+    assert command[command.index("-T") + 1] == "1"
+    assert command[command.index("-b") + 1] == "all"
+
+
 def test_timed_out_reader_keeps_its_pipe_until_reaped(logcat_device, runtime):
     adb, shell = logcat_device([])
     process = shell.process
@@ -325,7 +342,7 @@ def test_logcat_failed_start_releases_resources_and_allows_retry(runtime, monkey
     monitor.add_log_handle(probe)
     with monkeypatch.context() as patch:
         if failure == "spawn":
-            patch.setattr(adb, "run_shell_cmd", Mock(side_effect=["", OSError("spawn")]))
+            patch.setattr(adb, "run_shell_cmd", Mock(side_effect=OSError("spawn")))
         else:
             patch.setattr(threading.Thread, "start", Mock(side_effect=RuntimeError("reader")))
         with pytest.raises((OSError, RuntimeError), match=failure):

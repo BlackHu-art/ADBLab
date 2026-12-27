@@ -482,6 +482,10 @@ class ADB:
             logger.error("adb shell command failed")
         return ret
 
+    def _open_logcat(self, params: str):
+        """与实时日志页一样从缓冲区尾部订阅。清空设备日志仅允许由明确的清理操作触发。"""
+        return self.run_shell_cmd(f"logcat -T 1 -v threadtime {params}", sync=False)
+
     def _logcat_thread_func(self, save_dir, process_list, params=""):
         """获取logcat线程"""
         self.append_log_line_num = 0
@@ -552,9 +556,7 @@ class ADB:
                             # 否则会拉起一个无人终止的 adb logcat 客户端。
                             if self._logcat_running and self._log_pipe.poll() is not None:
                                 self._close_logcat_streams(self._log_pipe)
-                                self._log_pipe = self.run_shell_cmd(
-                                    "logcat -v threadtime " + params, sync=False
-                                )
+                                self._log_pipe = self._open_logcat(params)
                 except Exception:
                     exc = sys.exc_info()[1]
                     logger.error(
@@ -607,17 +609,8 @@ class ADB:
         previous = getattr(self, "_logcat_thread", None)
         if previous is not None and previous.is_alive():
             raise RuntimeError("上一次日志读取尚未结束。")
-        # sdk 26一下可以执行logcat -c的操作， 8.0以上的系统不能执行，
-        # 会报"failed to clear the 'main' log"的错 图兰朵没问题
-        try:  # 有些机型上会报permmison denied，但是logcat -c的代码仍会部分执行，所以加try 保护
-            self.run_shell_cmd("logcat -c " + params)  # 清除缓冲区
-        except RuntimeError as e:
-            logger.warning(
-                "logcat clear failed: exception_type=%s",
-                type(e).__name__,
-            )
         self._logcat_running = False
-        self._log_pipe = self.run_shell_cmd("logcat -v threadtime " + params, sync=False)
+        self._log_pipe = self._open_logcat(params)
         try:
             self._logcat_thread = threading.Thread(
                 target=self._logcat_thread_func, args=[save_dir, process_list, params], daemon=True
