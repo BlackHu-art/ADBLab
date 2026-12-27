@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import sys
 import weakref
 from ctypes import wintypes
 
@@ -26,6 +27,8 @@ def _native_mica_available() -> bool:
 
 def _extend_frame(hwnd: int, enabled: bool) -> bool:
     """仅扩展本工具窗客户区；显式 HWND 签名避免截断 64 位窗口句柄。"""
+    if sys.platform != "win32":
+        return False
     try:
         extend = ctypes.WinDLL("dwmapi").DwmExtendFrameIntoClientArea
     except (AttributeError, OSError):

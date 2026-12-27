@@ -11,10 +11,14 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import BinaryIO
 
+_UNSUPPORTED = "Windows installer cache operations are unavailable"
 
-def _api():
+
+def _api() -> ctypes.CDLL:
     """延迟加载 API，使非 Windows 仍可导入纯校验服务。"""
 
+    if sys.platform != "win32":
+        raise OSError(errno.ENOTSUP, _UNSUPPORTED)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     declarations = {
         "CreateFileW": ([wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
@@ -71,7 +75,7 @@ class LockedCacheFile:
 
     def __init__(self, path: Path, identity: tuple[int, int]) -> None:
         if sys.platform != "win32":
-            raise OSError(errno.ENOTSUP, "Windows installer cache operations are unavailable")
+            raise OSError(errno.ENOTSUP, _UNSUPPORTED)
         import msvcrt
 
         self.path = Path(os.path.abspath(path))
@@ -122,6 +126,8 @@ class LockedCacheFile:
         return self._stream
 
     def _set_information(self, kind: int, buffer, size: int) -> None:
+        if sys.platform != "win32":
+            raise OSError(errno.ENOTSUP, _UNSUPPORTED)
         import msvcrt
 
         handle = msvcrt.get_osfhandle(self.stream.fileno())

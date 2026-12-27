@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import configparser
 import ctypes
+import errno
 import hashlib
 import re
 import stat
@@ -38,8 +39,16 @@ class InstallationUnavailable(RuntimeError):
         super().__init__(_MESSAGES[reason])
 
 
-def _windows_api():
+def _lock_error() -> OSError:
+    if sys.platform != "win32":
+        return OSError(errno.ENOTSUP, "Windows installation locks are unavailable")
+    return ctypes.WinError(ctypes.get_last_error())
+
+
+def _windows_api() -> ctypes.CDLL:
     """延迟加载指针宽度正确的 Win32 接口，其他平台不触及动态链接库。"""
+    if sys.platform != "win32":
+        raise _lock_error()
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateFileW.argtypes = [
         wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
@@ -55,7 +64,7 @@ def _open_running_lock(path: Path) -> int:
     """只打开既有稳定锁；读者共享读、拒绝写和删除，句柄不可继承。"""
     handle = _windows_api().CreateFileW(str(path), 0x80000000, 1, None, 3, 0x80, None)
     if handle == ctypes.c_void_p(-1).value:
-        raise ctypes.WinError(ctypes.get_last_error())
+        raise _lock_error()
     return handle
 
 
@@ -70,7 +79,7 @@ class InstallationGuard:
         if self._handle is not None:
             handle, self._handle = self._handle, None
             if not _windows_api().CloseHandle(handle):
-                raise ctypes.WinError(ctypes.get_last_error())
+                raise _lock_error()
 
 
 def _control_exists(path: Path) -> bool:

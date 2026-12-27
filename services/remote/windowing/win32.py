@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ctypes
+import errno
 import os
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from ctypes import wintypes
@@ -39,16 +41,32 @@ class _MonitorInfo(ctypes.Structure):
     ]
 
 
+def _window_error() -> OSError:
+    if sys.platform != "win32":
+        return OSError(errno.ENOTSUP, "Win32 window tracking is unavailable")
+    return ctypes.WinError(ctypes.get_last_error())
+
+
+def _window_libraries() -> tuple[ctypes.CDLL, ctypes.CDLL]:
+    """仅在 Windows 加载系统库，保留 Win32 线程错误码。"""
+    if sys.platform != "win32":
+        raise _window_error()
+    return (
+        ctypes.WinDLL("user32", use_last_error=True),
+        ctypes.WinDLL("kernel32", use_last_error=True),
+    )
+
+
 class _Win32WindowApi:
     """显式声明指针宽度；所有 HWND 操作都在调用方 GUI 线程短时完成。"""
 
     def __init__(self):
-        self._user32 = ctypes.WinDLL("user32", use_last_error=True)
-        self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        self._enum_callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        self._user32, self._kernel32 = _window_libraries()
         user = self._user32
-        user.EnumWindows.argtypes = [self._enum_callback, wintypes.LPARAM]
-        user.EnumWindows.restype = wintypes.BOOL
+        if sys.platform == "win32":
+            self._enum_callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+            user.EnumWindows.argtypes = [self._enum_callback, wintypes.LPARAM]
+            user.EnumWindows.restype = wintypes.BOOL
         user.IsWindow.argtypes = [wintypes.HWND]
         user.IsWindow.restype = wintypes.BOOL
         user.IsWindowVisible.argtypes = [wintypes.HWND]
@@ -116,7 +134,7 @@ class _Win32WindowApi:
         """一次 Toolhelp32 快照只读取父 PID，句柄始终在本调用内释放。"""
         handle = self._kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
         if handle in (None, ctypes.c_void_p(-1).value):
-            raise ctypes.WinError(ctypes.get_last_error())
+            raise _window_error()
         try:
             entry = _ProcessEntry()
             entry.dwSize = ctypes.sizeof(entry)
@@ -130,6 +148,8 @@ class _Win32WindowApi:
             self._kernel32.CloseHandle(handle)
 
     def window_handles(self) -> list[int]:
+        if sys.platform != "win32":
+            raise _window_error()
         handles: list[int] = []
 
         def collect(hwnd: int, _lparam: int) -> bool:
@@ -137,7 +157,7 @@ class _Win32WindowApi:
             return True
 
         if not self._user32.EnumWindows(self._enum_callback(collect), 0):
-            raise ctypes.WinError(ctypes.get_last_error())
+            raise _window_error()
         return handles
 
     def identity(self, hwnd: int) -> tuple[int, str] | None:
@@ -192,6 +212,8 @@ class _Win32WindowApi:
         self, tool_hwnd: int, owner: NativeWindowSnapshot, rect: PhysicalRect
     ) -> bool:
         """只修改本进程侧栏，以原生 owner 保持相对层级，普通移动不改变 Z 序。"""
+        if sys.platform != "win32":
+            return False
         tool_identity = self.identity(tool_hwnd)
         owner_identity = self.identity(owner.hwnd)
         if tool_identity is None or tool_identity[0] != os.getpid():

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ctypes
+import errno
 import logging
+import sys
 import threading
 from collections.abc import Callable
 from ctypes import wintypes
@@ -23,7 +25,7 @@ class WinEventSubscription:
     """
 
     def __init__(
-        self, user32: ctypes.WinDLL, hwnd: int, pid: int, callback: Callable[[], None],
+        self, user32: ctypes.CDLL, hwnd: int, pid: int, callback: Callable[[], None],
     ):
         self._user32 = user32
         self._hwnd = hwnd
@@ -31,6 +33,8 @@ class WinEventSubscription:
         self._owner_thread = threading.get_ident()
         self._hooks: list[int] = []
         self._active = False
+        if sys.platform != "win32":
+            raise OSError(errno.ENOTSUP, "Windows event hooks are unavailable")
         callback_type = ctypes.WINFUNCTYPE(
             None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND,
             wintypes.LONG, wintypes.LONG, wintypes.DWORD, wintypes.DWORD,

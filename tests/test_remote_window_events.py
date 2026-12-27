@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import ctypes
+import errno
 import threading
 from ctypes import wintypes
+from types import SimpleNamespace
 
 import pytest
 
@@ -47,7 +49,26 @@ class FakeUser32:
                 callback(handle, event, hwnd, object_id, child_id, 99, 1234)
 
 
+def test_non_windows_rejects_native_tracking_before_hook_registration(monkeypatch):
+    from services.remote.windowing import events, win32
+
+    user = FakeUser32()
+    for module in (events, win32):
+        monkeypatch.setattr(module, "sys", SimpleNamespace(platform="darwin"))
+        monkeypatch.setattr(module, "ctypes", SimpleNamespace())
+    with pytest.raises(OSError) as error:
+        win32._Win32WindowApi()
+    assert error.value.errno == errno.ENOTSUP
+    with pytest.raises(OSError) as error:
+        events.WinEventSubscription(user, 21, 200, lambda: None)
+    assert error.value.errno == errno.ENOTSUP
+    assert not user.registered
+
+
 def _subscribe(monkeypatch, user, callback):
+    from services.remote.windowing import events
+
+    monkeypatch.setattr(events, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE, raising=False)
     api = object.__new__(window_tracking._Win32WindowApi)
     api._user32 = user
