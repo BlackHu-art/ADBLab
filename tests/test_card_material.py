@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QFileDialog, QWidget
 from qfluentwidgets import FluentWindow, SettingCard
 
 from gui.styles import BaseStyles
+from gui.styles.material import ensure_material_observer
 from gui.widgets.adb_client_card import AdbEnvironmentSettingCard
 from gui.widgets.material_card import MaterialCard
 from tests.test_navigation_rendering import (
@@ -222,6 +223,28 @@ def test_expand_setting_body_matches_header_and_restores_native_background(
             assert group._mode == "auto"
     finally:
         host.close()
+        host.deleteLater()
+
+
+def test_material_observer_ignores_late_events_during_wrapper_teardown(qt_application):
+    """Qt 的宿主过滤器可能比 Python 实例属性活得更久。"""
+    host = QWidget()
+    child = QWidget(host)
+    applied = []
+    observer = ensure_material_observer(child, lambda _widget, mica: applied.append(mica))
+    try:
+        assert applied == [False]
+        host.isMicaEffectEnabled = lambda: True
+        assert not observer.eventFilter(host, QEvent(QEvent.Type.UpdateRequest))
+        assert applied == [False, True]
+
+        # 确定性重现 GC 清空包装层、原生事件过滤器还在的间隙，避免依赖回收顺序。
+        observer.__dict__.clear()
+        assert not observer.eventFilter(host, QEvent(QEvent.Type.StyleChange))
+        assert not observer.eventFilter(child, QEvent(QEvent.Type.ParentChange))
+        observer.refresh(force=True)
+        assert applied == [False, True]
+    finally:
         host.deleteLater()
 
 
