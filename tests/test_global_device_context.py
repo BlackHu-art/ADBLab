@@ -729,7 +729,10 @@ def test_brand_or_model_refresh_updates_only_its_device_without_selecting(
     second_row = picker.device_list.itemWidget(second_item)
     target_events = QSignalSpy(bar.selection_requested)
     picker_events = QSignalSpy(picker.selection_requested)
-    assert first.name_label.text() == second.name_label.text() == "Phone"
+    # 同名卡片沿用会话编号区分，品牌独立显示。更新后不再重名时两边都应撤下编号。
+    assert first.name_label.text() == "设备 1 · Phone"
+    assert second.name_label.text() == "设备 2 · Phone"
+    assert first.brand_label.text() == second.brand_label.text() == "Example"
     assert bar.device_label("demo-a") == "设备 1 · Example Phone"
     assert bar.device_label("demo-b") == "设备 2 · Example Phone"
 

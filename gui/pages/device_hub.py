@@ -1308,8 +1308,13 @@ class DeviceHubPage(QWidget):
 
     def _refresh_cards(self) -> None:
         """同设备只在投影变化时刷新；拔线后保留原有显示名称、序号和已取得的参数。"""
-        names = {key: _overview_device_name(key, self._card_metadata(key)).casefold()
-                 for key in self._cards} if self._device_labels else {}
+        names = {}
+        if self._device_labels:
+            for key in self._cards:
+                metadata = self._card_metadata(key)
+                # Android 的品牌和型号分栏显示，判断重名时要合看，避免不同品牌误加编号。
+                name = _overview_device_name if metadata.get("platform") == "ios" else _device_name
+                names[key] = name(key, metadata).casefold()
         counts = Counter(names.values())
         for device, card in self._cards.items():
             meta = self._card_metadata(device)
