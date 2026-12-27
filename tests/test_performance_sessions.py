@@ -33,6 +33,9 @@ def host(monkeypatch, tmp_path):
         page = PerformancePage(key.device_id, "com.example.demo")
         runner = Mock()
         runner.is_running.return_value = False
+        # 此替身没有独立的管道和读取线程，资源归属随模拟采集同时开始、同时结束。
+        runner.has_active_resources.side_effect = runner.is_running
+        runner.is_current_run_complete.side_effect = lambda: not runner.is_running()
         runner.latest_result_dir.return_value = ""
         runner.latest_report_file.return_value = ""
         runner.last_config = None
@@ -260,6 +263,8 @@ def test_session_disposal_and_feature_navigation_release_or_hide_list(host, qt_a
     first._set_status("Failed", "failed")
     assert not host.performance_sessions.isVisible()
     assert host.registry.request_dispose(key)
+    first._runner.stop.assert_not_called()
+    assert host.registry.get(key) is None
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     assert not isValid(first)
     host.open_feature("performance")

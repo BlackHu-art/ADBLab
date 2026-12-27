@@ -438,22 +438,23 @@ def test_live_logcat_fluent_action_icons_follow_theme():
         dialog.close()
 
 
-def _bounded_logcat_page(monkeypatch, *, maximum=100):
-    """用真实文档的小缓存复现淘汰，不启动设备 worker。"""
+def _bounded_logcat_page(qt_application, *, maximum=100):
+    """设置最低为 8000 行；直接用流控制器缩容，同步调整原始队列、待绘制队列和文档。"""
 
-    monkeypatch.setattr(LiveLogcatPage, "MAX_BUFFER", maximum)
     page = LiveLogcatPage(device_ip="demo-buffer-device")
+    page._stream_controller.resize_buffer(maximum)
+    assert page.entries.maxlen == page.output.document().maximumBlockCount() == maximum
     page.resize(700, 430)
     page.show()
-    QApplication.processEvents()
+    qt_application.processEvents()
     return page
 
 
 def test_live_logcat_cache_ring_tracks_raw_capacity_across_filter_eviction_and_clear(
-    qt_application, monkeypatch,
+    qt_application,
 ):
     """容量来自原始缓存；筛选出的少量正文不能令进度环错误回退。"""
-    page = _bounded_logcat_page(monkeypatch, maximum=6)
+    page = _bounded_logcat_page(qt_application, maximum=6)
     ring = page.cache_ring
     try:
         assert (ring.minimum(), ring.maximum(), ring.value()) == (0, 6, 0)
@@ -494,12 +495,10 @@ def test_live_logcat_cache_ring_tracks_raw_capacity_across_filter_eviction_and_c
         page.close()
 
 
-def test_live_logcat_evicted_error_disappears_when_only_info_arrives(
-    qt_application, monkeypatch
-):
+def test_live_logcat_evicted_error_disappears_when_only_info_arrives(qt_application):
     """稀疏等级视图必须淘汰已离开原始缓存的错误，不能永久保留旧正文。"""
 
-    page = _bounded_logcat_page(monkeypatch)
+    page = _bounded_logcat_page(qt_application)
     error = "09-06 18:00:00.000 1 1 E Demo: oldest error"
     try:
         page.level_combo.setCurrentIndex(page.level_combo.findData("E"))
@@ -515,10 +514,10 @@ def test_live_logcat_evicted_error_disappears_when_only_info_arrives(
         page.close()
 
 
-def test_live_logcat_evicted_pending_error_never_reaches_output(qt_application, monkeypatch):
+def test_live_logcat_evicted_pending_error_never_reaches_output(qt_application):
     """尚未落屏的错误被原始缓存淘汰后，后续刷新不得重新显示它。"""
 
-    page = _bounded_logcat_page(monkeypatch)
+    page = _bounded_logcat_page(qt_application)
     try:
         page.level_combo.setCurrentIndex(page.level_combo.findData("E"))
         page._on_line("09-06 18:00:00.000 1 1 E Demo: pending error", "E", 1)
@@ -532,12 +531,10 @@ def test_live_logcat_evicted_pending_error_never_reaches_output(qt_application, 
         page.close()
 
 
-def test_live_logcat_duplicate_messages_are_evicted_one_record_at_a_time(
-    qt_application, monkeypatch
-):
+def test_live_logcat_duplicate_messages_are_evicted_one_record_at_a_time(qt_application):
     """相同文本代表不同日志条目，淘汰一条不得保留或删除全部同文记录。"""
 
-    page = _bounded_logcat_page(monkeypatch)
+    page = _bounded_logcat_page(qt_application)
     error = "09-06 18:00:00.000 1 1 E Demo: repeated error"
     try:
         page.level_combo.setCurrentIndex(page.level_combo.findData("E"))
@@ -557,12 +554,10 @@ def test_live_logcat_duplicate_messages_are_evicted_one_record_at_a_time(
         page.close()
 
 
-def test_live_logcat_full_buffer_preserves_retained_history_anchor(
-    qt_application, monkeypatch
-):
+def test_live_logcat_full_buffer_preserves_retained_history_anchor(qt_application):
     """缓冲区已满时，上翻阅读仍留在未被淘汰的首条可见日志。"""
 
-    page = _bounded_logcat_page(monkeypatch, maximum=200)
+    page = _bounded_logcat_page(qt_application, maximum=200)
     try:
         for index in range(200):
             page._on_line(f"09-06 18:00:00.000 1 1 I Demo: history {index}", "I", 1)
@@ -582,12 +577,10 @@ def test_live_logcat_full_buffer_preserves_retained_history_anchor(
         page.close()
 
 
-def test_live_logcat_explicit_pause_survives_short_filter_wrap_and_resize(
-    qt_application, monkeypatch
-):
+def test_live_logcat_explicit_pause_survives_short_filter_wrap_and_resize(qt_application):
     """明确暂停跟随后，程序引起的滚动范围缩短不能自行恢复跟随。"""
 
-    page = _bounded_logcat_page(monkeypatch, maximum=200)
+    page = _bounded_logcat_page(qt_application, maximum=200)
     try:
         page._on_line("09-06 18:00:00.000 1 1 E Demo: only matching error", "E", 1)
         for index in range(100):
@@ -614,12 +607,10 @@ def test_live_logcat_explicit_pause_survives_short_filter_wrap_and_resize(
         page.close()
 
 
-def test_live_logcat_wrapped_full_buffer_preserves_visible_line_within_record(
-    qt_application, monkeypatch
-):
+def test_live_logcat_wrapped_full_buffer_preserves_visible_line_within_record(qt_application):
     """长日志换成多行后，淘汰旧记录仍保持当前记录及其中正在阅读的视觉行。"""
 
-    page = _bounded_logcat_page(monkeypatch, maximum=200)
+    page = _bounded_logcat_page(qt_application, maximum=200)
     try:
         if not page.wrap_btn.isChecked():
             page.wrap_btn.click()
@@ -654,10 +645,8 @@ def test_live_logcat_wrapped_full_buffer_preserves_visible_line_within_record(
         page.close()
 
 
-def test_live_logcat_reactivation_applies_eviction_without_matching_new_lines(
-    qt_application, monkeypatch
-):
-    page = _bounded_logcat_page(monkeypatch, maximum=100)
+def test_live_logcat_reactivation_applies_eviction_without_matching_new_lines(qt_application):
+    page = _bounded_logcat_page(qt_application, maximum=100)
     try:
         page.level_combo.setCurrentIndex(page.level_combo.findData("E"))
         page._on_line("old error", "E")
@@ -679,9 +668,9 @@ def test_live_logcat_reactivation_applies_eviction_without_matching_new_lines(
 
 
 def test_live_logcat_package_switch_discarded_pending_does_not_delete_new_output(
-    monkeypatch,
+    qt_application,
 ):
-    page = _bounded_logcat_page(monkeypatch, maximum=100)
+    page = _bounded_logcat_page(qt_application, maximum=100)
     worker = Mock()
     worker.is_active.return_value = True
     worker.update_package.return_value = True
