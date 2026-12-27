@@ -25,9 +25,12 @@ class LogcatMonitor(Monitor):
         self.package = package
         self.device_id = device_id
         self.device = AndroidDevice(device_id)
+        if self.device.adb is None:
+            raise ValueError("MobilePerf requires a locally accessible ADB device")
+        self._adb = self.device.adb
         self._run_event = RuntimeData.exit_event
         self.running = False  # 标记 logcat 是否已经启动。
-        self.launchtime = LaunchTime(self.device_id, self.package)
+        self.launchtime = LaunchTime(self.device_id, self.package or "")
         self.exception_log_list = []
         self.start_time = None
 
@@ -36,18 +39,22 @@ class LogcatMonitor(Monitor):
         self.log_file_create_time = None
 
     def start(self, start_time):
-        """启动 logcat 并注册启动耗时回调。"""
-        self.start_time = start_time
-        # 注册启动耗时回调。
+        """一次启动只注册一个回调，失败时允许调用方重试。"""
+        if self.running:
+            return
+        if self._run_event is not RuntimeData.exit_event or self._run_event.is_set():
+            return
+        directory = RuntimeData.require_result_dir()
         self.add_log_handle(self.launchtime.handle_launchtime)
         logger.debug("logcatmonitor start...")
-        # 捕获全部缓冲区和进程日志，缓冲区含义参考 Android 官方文档。
-        # https://developer.android.com/studio/command-line/logcat#alternativeBuffers
-        # 默认缓冲区只有 main、system 和 crash，此处显式输出全部缓冲区。
-        if not self.running:
-            self.device.adb.start_logcat(RuntimeData.require_result_dir(), [], " -b all")
-            time.sleep(1)
+        try:
+            # 客户端和 reader 启动后即可交还控制权，首行日志由 reader 异步接收。
+            self._adb.start_logcat(directory, [], " -b all")
+            self.start_time = start_time
             self.running = True
+        finally:
+            if not self.running:
+                self.remove_log_handle(self.launchtime.handle_launchtime)
 
     def stop(self):
         """移除回调并停止设备 logcat 进程。
@@ -56,9 +63,7 @@ class LogcatMonitor(Monitor):
         取消和重复停止均只移除本监控器实际持有的回调。
         """
         logger.debug("logcat monitor: stop...")
-        adb = self.device.adb
-        if adb is None:
-            return
+        adb = self._adb
         adb.stop_logcat()
         if self.launchtime.handle_launchtime in adb._logcat_handle:
             self.remove_log_handle(self.launchtime.handle_launchtime)
@@ -75,11 +80,11 @@ class LogcatMonitor(Monitor):
 
     def add_log_handle(self, handle):
         """添加实时日志处理器，每产生一条日志就调用一次。"""
-        self.device.adb._logcat_handle.append(handle)
+        self._adb._logcat_handle.append(handle)
 
     def remove_log_handle(self, handle):
         """删除已经注册的实时日志处理器。"""
-        self.device.adb._logcat_handle.remove(handle)
+        self._adb._logcat_handle.remove(handle)
 
     def handle_exception(self, log_line):
         """匹配最新日志中的异常关键字，并保存异常文本和旧进程堆栈。"""
@@ -103,12 +108,12 @@ class LogcatMonitor(Monitor):
                 if pid:
                     # handler 由 logcat reader 线程内联调用，采集已停止时必须放弃查询，
                     # 并把设备侧查询限制在有界超时内，避免拖住停止流程。
-                    self.device.adb.get_process_stack_from_pid(
+                    self._adb.get_process_stack_from_pid(
                         pid,
                         process_stack_log_file,
                         timeout=2,
                         cancelled=lambda: not getattr(
-                            self.device.adb, "_logcat_running", False
+                            self._adb, "_logcat_running", False
                         ),
                     )
 

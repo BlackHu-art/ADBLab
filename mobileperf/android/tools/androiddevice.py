@@ -493,7 +493,11 @@ class ADB:
         try:
             while self._logcat_running:
                 try:
-                    log = self._log_pipe.stdout.readline().strip()
+                    stdout = self._log_pipe.stdout
+                    if stdout is None:
+                        logger.error("logcat 客户端缺少标准输出管道。")
+                        break
+                    log = stdout.readline().strip()
                     if not isinstance(log, str):
                         try:
                             log = str(log, "utf8")
@@ -537,13 +541,17 @@ class ADB:
                             self.save(logcat_file, logs)
                             logs = []
                     else:
+                        # 终止客户端会唤醒阻塞读取。此时直接补写尾部，不再等待重连。
+                        if not self._logcat_running:
+                            break
                         time.sleep(1)  # readline() 到 EOF 时避免忙等空转。
                         log_is_none = log_is_none + 1
                         if log_is_none % 1000 == 0:
                             logger.info("log is none")
                             # 停止流程可能正好落在这一秒空转窗口内，重建客户端前必须复查运行标志，
                             # 否则会拉起一个无人终止的 adb logcat 客户端。
-                            if self._logcat_running:
+                            if self._logcat_running and self._log_pipe.poll() is not None:
+                                self._close_logcat_streams(self._log_pipe)
                                 self._log_pipe = self.run_shell_cmd(
                                     "logcat -v threadtime " + params, sync=False
                                 )
@@ -556,14 +564,25 @@ class ADB:
         finally:
             # 停止时内存中可能残留不足 100 行阈值的日志，丢弃会丢掉采集尾部；
             # 此时必须补齐文件名，否则会落成 logcat_None.log。
-            if logs:
-                self.log_file_create_time = (
-                    self.log_file_create_time or TimeUtils.getCurrentTimeUnderline()
-                )
-                logcat_file = os.path.join(
-                    save_dir, f"logcat_{self.log_file_create_time}.log"
-                )
-                self.save(logcat_file, logs)
+            try:
+                if logs:
+                    self.log_file_create_time = (
+                        self.log_file_create_time or TimeUtils.getCurrentTimeUnderline()
+                    )
+                    logcat_file = os.path.join(
+                        save_dir, f"logcat_{self.log_file_create_time}.log"
+                    )
+                    self.save(logcat_file, logs)
+            finally:
+                # 回调阻塞时 stop 可能已超时返回。最后一次读取完成后由 reader 释放管道。
+                self._close_logcat_streams(self._log_pipe)
+
+    @staticmethod
+    def _close_logcat_streams(process):
+        """仅在 reader 结束读取或尚未启动时关闭管道。"""
+        for stream in (process.stdin, process.stdout, process.stderr):
+            if stream is not None and not stream.closed:
+                stream.close()
 
     def save(self, save_file_path, loglist):
         logcat_file = os.path.join(save_file_path)
@@ -585,6 +604,9 @@ class ADB:
         if hasattr(self, "_logcat_running") and self._logcat_running:
             logger.warning("logcat process have started,not need start")
             return
+        previous = getattr(self, "_logcat_thread", None)
+        if previous is not None and previous.is_alive():
+            raise RuntimeError("上一次日志读取尚未结束。")
         # sdk 26一下可以执行logcat -c的操作， 8.0以上的系统不能执行，
         # 会报"failed to clear the 'main' log"的错 图兰朵没问题
         try:  # 有些机型上会报permmison denied，但是logcat -c的代码仍会部分执行，所以加try 保护
@@ -594,19 +616,24 @@ class ADB:
                 "logcat clear failed: exception_type=%s",
                 type(e).__name__,
             )
-        self._logcat_running = True  # logcat进程是否启动
+        self._logcat_running = False
         self._log_pipe = self.run_shell_cmd("logcat -v threadtime " + params, sync=False)
-        self._logcat_thread = threading.Thread(
-            target=self._logcat_thread_func, args=[save_dir, process_list, params]
-        )
-        self._logcat_thread.setDaemon(True)
-        self._logcat_thread.start()
+        try:
+            self._logcat_thread = threading.Thread(
+                target=self._logcat_thread_func, args=[save_dir, process_list, params], daemon=True
+            )
+            self._logcat_running = True
+            self._logcat_thread.start()
+        except (OSError, RuntimeError):
+            # 创建线程失败时仍持有已启动的客户端，不能留给下一轮覆盖。
+            self.stop_logcat()
+            raise
 
     def stop_logcat(self):
         """停止logcat进程
 
-        顺序契约：先停 reader 循环并终止 adb 客户端，有界等待 reader 退出后才允许关闭
-        stdout/stderr；提前关流会让阻塞中的 readline 抛错，丢掉已读入内存的日志。
+        先停止循环并终止 adb 客户端，reader 补写尾部后自行关闭流。
+        有界等待结束且 reader 已退出时才补做清理，避免跨线程关闭正在读取的流。
         未启动或重复停止都必须安全返回，非法状态不得抛出异常。
         """
         self._logcat_running = False
@@ -639,10 +666,12 @@ class ADB:
                     process.wait(timeout=2)
                 except subprocess.TimeoutExpired:
                     logger.warning("logcat client did not exit after kill")
+        if thread is not None and thread.is_alive():
+            # 阻塞读取持有缓冲锁，跨线程 close 可能突破上面的等待上限。
+            logger.warning("日志读取线程仍在退出，管道由读取线程清理。")
+            return
         if process is not None:
-            for stream in (process.stdout, process.stderr):
-                if stream is not None and not stream.closed:
-                    stream.close()
+            self._close_logcat_streams(process)
 
     def push_file(self, src_path, dst_path):
         """拷贝文件到手机中

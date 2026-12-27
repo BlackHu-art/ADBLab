@@ -214,6 +214,51 @@ def test_stop_logcat_is_safe_before_start(logcat_device):
     assert adb._logcat_running is False
 
 
+def test_timed_out_reader_keeps_its_pipe_until_reaped(logcat_device, runtime):
+    adb, shell = logcat_device([])
+    process = shell.process
+    reader = Mock()
+    reader.is_alive.return_value = True
+    adb._log_pipe, adb._logcat_thread = process, reader
+    adb.stop_logcat()
+    assert process.terminated == 1 and not process.stdout.closed
+    with pytest.raises(RuntimeError, match="上一次日志读取"):
+        adb.start_logcat(str(runtime))
+    assert not shell.calls
+    reader.is_alive.return_value = False
+    adb.stop_logcat()
+    assert process.stdin.closed and process.stdout.closed and process.stderr.closed
+
+
+def test_delayed_logcat_handler_releases_pipes_without_a_second_stop(
+    logcat_device, runtime, monkeypatch,
+):
+    adb, shell = logcat_device(["tail"])
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_handler(_line):
+        entered.set()
+        release.wait(3)
+
+    adb._logcat_handle.append(slow_handler)
+    adb.start_logcat(str(runtime))
+    reader = adb._logcat_thread
+    try:
+        assert entered.wait(2)
+        # 暂停在回调中并模拟两次 join 均超时，停止线程不得越过 reader 关闭管道。
+        with monkeypatch.context() as patch:
+            patch.setattr(reader, "join", lambda timeout: None)
+            adb.stop_logcat()
+        assert not shell.process.stdout.closed
+    finally:
+        release.set()
+        reader.join(2)
+    assert not reader.is_alive()
+    process = shell.process
+    assert process.stdout.closed and process.stdin.closed and process.stderr.closed
+    _read_log_content(runtime, ["tail"])
+
+
 def test_idle_restart_does_not_rebuild_client_after_stop(logcat_device, runtime, monkeypatch):
     """停止落在 1 秒空转窗口内时，空闲重启分支不得再 spawn 无人终止的客户端。"""
     adb, shell = logcat_device([], block=False)
@@ -248,6 +293,57 @@ def _build_monitor(monkeypatch, lines):
     process = _LogcatProcess(lines)
     monitor.device.adb.run_shell_cmd = _ShellStub(process)
     return monitor, process
+
+
+def test_logcat_start_is_idempotent_and_shutdown_skips_idle_wait(runtime, monkeypatch):
+    waits = []
+    _install_fast_clock(monkeypatch, lambda: waits.append(True))
+    monitor, process = _build_monitor(monkeypatch, ["first"])
+    adb = monitor.device.adb
+    probe = _LineProbe(1)
+    monitor.add_log_handle(probe)
+    monitor.start("first")
+    try:
+        assert probe.done.wait(2)
+        monitor.start("second")
+    finally:
+        monitor.stop()
+
+    assert len(adb.run_shell_cmd.spawns) == 1
+    assert adb._logcat_handle == [probe]
+    assert not waits
+    assert process.stdin.closed and process.stdout.closed and process.stderr.closed
+
+
+@pytest.mark.parametrize("failure", ["spawn", "reader"])
+def test_logcat_failed_start_releases_resources_and_allows_retry(runtime, monkeypatch, failure):
+    _install_fast_clock(monkeypatch)
+    monitor, process = _build_monitor(monkeypatch, [])
+    adb = monitor.device.adb
+    probe = _LineProbe(1)
+    monitor.add_log_handle(probe)
+    with monkeypatch.context() as patch:
+        if failure == "spawn":
+            patch.setattr(adb, "run_shell_cmd", Mock(side_effect=["", OSError("spawn")]))
+        else:
+            patch.setattr(threading.Thread, "start", Mock(side_effect=RuntimeError("reader")))
+        with pytest.raises((OSError, RuntimeError), match=failure):
+            monitor.start("failed")
+
+    assert not monitor.running and not adb._logcat_running
+    assert adb._logcat_handle == [probe]
+    if failure == "reader":
+        assert process.terminated == 1
+        assert process.stdin.closed and process.stdout.closed and process.stderr.closed
+    retry = _LogcatProcess(["retry"])
+    adb.run_shell_cmd = _ShellStub(retry)
+    monitor.start("retry")
+    try:
+        assert probe.done.wait(2)
+    finally:
+        monitor.stop()
+    assert probe.lines == ["retry"]
+    assert retry.terminated == 1 and adb._logcat_handle == [probe]
 
 
 def test_logcat_monitor_stop_terminates_client_and_clears_handlers(runtime, monkeypatch):
