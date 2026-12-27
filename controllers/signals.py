@@ -3,7 +3,13 @@
 位于 controllers 包内，避免 controllers → gui 的包级循环依赖（ADR 分层）。
 """
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QMetaObject, QObject, Signal
+
+
+def disconnect_model_signal(connection: object) -> None:
+    """只解绑本次接线的 Qt 句柄；注入的非 Qt 信号可能不返回句柄。"""
+    if isinstance(connection, QMetaObject.Connection) and connection:
+        QObject.disconnect(connection)
 
 
 class ADBControllerSignals(QObject):

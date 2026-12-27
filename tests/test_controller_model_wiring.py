@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import SIGNAL, QObject, Signal
 
 from controllers import ADBController
 from controllers.model_dependencies import ControllerModels
@@ -207,6 +207,30 @@ def test_shutdown_uses_current_model_attributes(wiring):
     assert not any(event.startswith("device_model.") for event in wiring.events)
 
 
+def test_shutdown_releases_only_owned_model_connections_even_after_failure(wiring):
+    controller = wiring.controller
+    job = start_action(controller, "before-shutdown")
+    observed = []
+    for model in wiring.models:
+        model.command_finished.connect(lambda *_: observed.append("result"))
+        model.action_progress.connect(lambda *_: observed.append("progress"))
+    # 当前属性决定等待对象，接线归属仍是初始化时的四个模型。
+    controller.device_model = FakeModel("replacement", wiring.events, wiring.failures)
+    wiring.failures["testing_model.shutdown"] = RuntimeError("synthetic failure")
+    with pytest.raises(RuntimeError, match="synthetic failure"):
+        shutdown_in_background(controller)
+
+    for model in wiring.models:
+        assert model.receivers(SIGNAL("command_finished(QString,PyObject)")) == 1
+        assert model.receivers(SIGNAL("action_progress(PyObject,QString)")) == 1
+    wiring.failures.clear()
+    shutdown_in_background(controller)
+    for model in wiring.models:
+        model.command_finished.emit("input_tap_async", tap_payload())
+        model.action_progress.emit(job, "late progress")
+    assert observed == ["result", "progress"] * len(wiring.models)
+
+
 def test_late_model_signals_are_ignored_after_shutdown(wiring, qt_application):
     controller = wiring.controller
     jobs = [start_action(controller, attribute) for attribute in MODEL_ATTRIBUTES]
@@ -215,14 +239,21 @@ def test_late_model_signals_are_ignored_after_shutdown(wiring, qt_application):
     controller.signals.action_result_changed.connect(results.append)
     controller.signals.operation_completed.connect(lambda *args: operations.append(args))
 
+    def emit_results():
+        for model, job in zip(wiring.models, jobs, strict=True):
+            model.action_progress.emit(job, "late progress")
+            model.command_finished.emit("input_tap_async", ActionEnvelope(tap_payload(), job))
+            # 无信封的兼容返回也必须被 Controller 的关闭屏障拒收。
+            model.command_finished.emit("input_tap_async", tap_payload())
+
+    # 先从后台发出，主线程在断连后才处理队列，同时覆盖断连后直接发出的信号。
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        worker.submit(emit_results).result(timeout=5)
+    assert results == operations == []
     shutdown_in_background(controller)
     results.clear()
     operations.clear()
-    for model, job in zip(wiring.models, jobs, strict=True):
-        model.action_progress.emit(job, "late progress")
-        model.command_finished.emit("input_tap_async", ActionEnvelope(tap_payload(), job))
-        # 无信封的兼容返回也必须被 Controller 的关闭屏障拒收。
-        model.command_finished.emit("input_tap_async", tap_payload())
+    emit_results()
     qt_application.processEvents()
 
     assert results == []
