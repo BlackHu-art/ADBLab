@@ -613,14 +613,13 @@ class LiveLogcatForm:
 
         self._frame._logcat_stopping = stopping
         has_device = self._frame._can_operate_device()
-        self._frame.start_action.setEnabled(has_device and not running and not stopping)
+        self._frame.start_action.setEnabled(
+            has_device and not running and not stopping and self._frame.worker is None
+        )
         self._frame.stop_action.setEnabled(running and not stopping)
         self._sync_capture_button()
         self._frame.reports.refresh()
-        package_lookup_active = bool(
-            self._frame._pkg_worker is not None and self._frame._pkg_worker.isRunning()
-        )
-        can_query = has_device and not stopping and not package_lookup_active
+        can_query = has_device and not stopping and self._frame._pkg_worker is None
         self._frame.btn_get_pkg.setEnabled(can_query)
         if self._frame.choose_app_action is not None:
             self._frame.choose_app_action.setEnabled(can_query)

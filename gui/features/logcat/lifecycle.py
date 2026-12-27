@@ -19,6 +19,9 @@ class LiveLogcatLifecycle:
     def __init__(self, frame):
         # 控制器由页面持有，反向使用弱引用，避免 Qt 包装对象进入 Python 引用环。
         self._frame_ref = weakref.ref(frame)
+        # 两类线程共用单次计时器，只有收到各自的 finished 才能进入回收轮询。
+        self._package_join_pending = False
+        self._capture_join_pending = False
 
     @property
     def _frame(self):
@@ -56,11 +59,8 @@ class LiveLogcatLifecycle:
         if worker is None:
             self._frame._set_running_actions(False)
             self._frame._stream_controller._capture_released()
-        elif self._release_logcat_worker(worker):
+        elif self._capture_join_pending and self._release_logcat_worker(worker):
             self._frame._set_running_actions(False)
-        elif not self._frame._worker_release_timer.isActive():
-            # 监督结果和 QThread.finished 可能乱序；继续观察晚退出的受跟踪进程。
-            self._frame._worker_release_timer.start(self._frame.CLEANUP_RECHECK_MS)
 
     def _on_current_pkg(self, package: str):
         if not self._frame._can_operate_device():
@@ -94,6 +94,7 @@ class LiveLogcatLifecycle:
             self._frame._task_supervisor.supervisor.unregister(task_id)
         was_current = self._frame._pkg_worker is worker
         if was_current:
+            self._package_join_pending = False
             self._frame._pkg_worker = None
         if is_qobject_alive(worker):
             worker.deleteLater()
@@ -109,8 +110,8 @@ class LiveLogcatLifecycle:
             return
         was_current = self._release_pkg_worker(worker)
         if self._frame._pkg_worker is worker:
-            if not self._frame._closing and not self._frame._worker_release_timer.isActive():
-                self._frame._worker_release_timer.start(self._frame.CLEANUP_RECHECK_MS)
+            self._package_join_pending = True
+            self._schedule_worker_release()
             if self._frame._closing:
                 self._try_finalize_close("package_worker_join_pending")
             return
@@ -131,12 +132,10 @@ class LiveLogcatLifecycle:
             self._frame._task_supervisor.supervisor.unregister(task_id)
         was_current = self._frame.worker is worker
         if was_current:
+            self._capture_join_pending = False
             self._frame.worker = None
             self._frame._supervisor_task_id = None
             self._frame._stream_controller._capture_released()
-            release_timer = getattr(self._frame, "_worker_release_timer", None)
-            if release_timer is not None:
-                release_timer.stop()
         if is_qobject_alive(worker):
             worker.deleteLater()
         return was_current
@@ -155,8 +154,10 @@ class LiveLogcatLifecycle:
         was_current = self._release_logcat_worker(worker)
         if self._frame.worker is worker:
             self._frame._debug_lifecycle("worker_retained", reason="process_still_active")
-            if not self._frame._closing and not self._frame._worker_release_timer.isActive():
-                self._frame._worker_release_timer.start(self._frame.CLEANUP_RECHECK_MS)
+            self._capture_join_pending = True
+            self._schedule_worker_release()
+            if not self._frame._closing and not worker.is_active():
+                self._frame._set_running_actions(False, stopping=self._frame._logcat_stopping)
             return
         if self._frame._closing:
             self._try_finalize_close("logcat_worker_finished")
@@ -164,27 +165,22 @@ class LiveLogcatLifecycle:
         if was_current:
             self._frame._set_running_actions(False)
 
-    def _poll_worker_release(self) -> None:
-        """在窗口保持打开时等待工作线程完成原生收尾并释放对象。"""
+    def _schedule_worker_release(self) -> None:
+        frame = self._frame
+        if not frame._closing and not frame._worker_release_timer.isActive():
+            frame._worker_release_timer.start(frame.CLEANUP_RECHECK_MS)
 
-        if self._frame._closing:
+    def _poll_worker_release(self) -> None:
+        """仅复核已收到完成通知的线程，避免查询收尾时轮询长期运行的采集。"""
+        frame = self._frame
+        if frame._closing:
             return
-        release_pending = False
-        package_worker = self._frame._pkg_worker
-        if package_worker is not None:
-            if self._release_pkg_worker(package_worker):
-                self._frame._sync_device_actions()
-            else:
-                release_pending = True
-        worker = self._frame.worker
-        if worker is None:
-            self._frame._set_running_actions(False)
-        elif self._release_logcat_worker(worker):
-            self._frame._set_running_actions(False)
-        else:
-            release_pending = True
-        if release_pending:
-            self._frame._worker_release_timer.start(self._frame.CLEANUP_RECHECK_MS)
+        if self._package_join_pending and self._release_pkg_worker(frame._pkg_worker):
+            frame._sync_device_actions()
+        if self._capture_join_pending and self._release_logcat_worker(frame.worker):
+            frame._set_running_actions(False)
+        if self._package_join_pending or self._capture_join_pending:
+            self._schedule_worker_release()
 
     def _owner_residual_tasks(self):
         """返回仍由当前日志窗口负责的受监督资源。"""

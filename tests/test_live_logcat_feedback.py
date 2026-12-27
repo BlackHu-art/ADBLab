@@ -1,6 +1,7 @@
 """Logcat 交互反馈与正文边界回归，不启动设备命令。"""
 
 from collections import deque
+from unittest.mock import Mock
 
 import pytest
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt
@@ -102,6 +103,125 @@ def test_late_termination_keeps_explicit_stop_result(qt_application, monkeypatch
             page.worker._finished_event.set()
             page._on_worker_finished(page.worker)
         page.close()
+
+
+@pytest.fixture
+def release_page(qt_application, monkeypatch):
+    """只替换设备线程的启动，保留真实排队信号和页面回收屏障。"""
+    from gui.features.logcat.worker import CurrentPackageWorker
+
+    monkeypatch.setattr(CurrentPackageWorker, "start", lambda _worker: None)
+    monkeypatch.setattr(LogcatWorker, "start", lambda _worker: None)
+    page = LiveLogcatPage(
+        device_ip="demo", ios_udid="a" * 40, task_supervisor=FakeQtTaskSupervisor(),
+    )
+    joined = Mock(return_value=False)
+    yield page, joined
+    joined.return_value = True
+    if page._pkg_worker is not None:
+        page._on_pkg_worker_finished(page._pkg_worker)
+    if page.worker is not None:
+        page.worker._finished_event.set()
+        page._on_worker_finished(page.worker)
+    page.close()
+
+
+@pytest.mark.parametrize("transition", ["start", "finish", "steady"])
+def test_query_join_survives_capture_transition(
+    release_page, qt_application, monkeypatch, transition,
+):
+    """查询与采集同页独立收尾，不能互相撤销或维持对方的轮询。"""
+    page, joined = release_page
+    if transition != "start":
+        page._start()
+    page.btn_get_pkg.click()
+    probe = page._pkg_worker
+    monkeypatch.setattr(probe, "wait", joined)
+    probe.finished.emit()
+    wait_until(qt_application, page._worker_release_timer.isActive)
+    if transition == "finish":
+        page.worker._finished_event.set()
+        page.worker.finished.emit()
+        wait_until(qt_application, lambda: page.worker is None)
+    elif transition == "start":
+        page._start()
+    page._sync_device_actions()
+    assert page._worker_release_timer.isActive()
+    assert not page.btn_get_pkg.isEnabled() and not page.choose_app_action.isEnabled()
+    joined.return_value = True
+    wait_until(qt_application, lambda: page._pkg_worker is None)
+    assert not page._worker_release_timer.isActive()
+    assert page.btn_get_pkg.isEnabled() and page.choose_app_action.isEnabled()
+    page.btn_get_pkg.click()
+    assert page._pkg_worker is not None and page._pkg_worker is not probe
+
+
+def test_capture_join_cannot_replace_worker_or_release_unfinished_query(
+    release_page, qt_application, monkeypatch,
+):
+    page, joined = release_page
+    page._start()
+    capture = page.worker
+    page.btn_get_pkg.click()
+    query = page._pkg_worker
+    monkeypatch.setattr(capture, "wait", joined)
+    capture._finished_event.set()
+    capture.finished.emit()
+    wait_until(qt_application, page._worker_release_timer.isActive)
+    page._sync_device_actions()
+    assert not page.start_action.isEnabled()
+    page._start()
+    assert page.worker is capture
+    joined.return_value = True
+    wait_until(qt_application, lambda: page.worker is None)
+    assert page.start_action.isEnabled()
+    assert page._pkg_worker is query
+    query.finished.emit()
+    wait_until(qt_application, lambda: page._pkg_worker is None)
+
+
+def test_late_finished_from_deleted_sender_cannot_consume_new_session(release_page, qt_application):
+    page, _ = release_page
+    page._start()
+    page.btn_get_pkg.click()
+    old_capture, old_query = page.worker, page._pkg_worker
+    old_capture._finished_event.set()
+    old_capture.finished.emit()
+    old_query.finished.emit()
+    # 延迟删除先于已排队的 finished 时，Qt 将把旧信号的 sender 置空。
+    assert page._release_logcat_worker(old_capture)
+    assert page._release_pkg_worker(old_query)
+    for worker in (old_capture, old_query):
+        qt_application.sendPostedEvents(worker, QEvent.Type.DeferredDelete)
+
+    page._start()
+    page.btn_get_pkg.click()
+    capture, query = page.worker, page._pkg_worker
+    assert capture is not None and query is not None
+    qt_application.processEvents()
+    assert page.worker is capture and page._pkg_worker is query
+    assert not page._worker_release_timer.isActive()
+
+
+@pytest.mark.parametrize("kind,state", [
+    (LogcatTerminationKind.START_FAILED, "failed"),
+    (LogcatTerminationKind.UNEXPECTED_EXIT, "failed"),
+    (LogcatTerminationKind.CANCELLED, "cancelled"),
+])
+def test_queued_terminal_state_survives_worker_release(release_page, qt_application, kind, state):
+    page, _ = release_page
+    page._start()
+    previous = page.task_snapshot()
+    page.worker.terminated.emit(LogcatTermination(kind))
+    page.worker._finished_event.set()
+    page.worker.finished.emit()
+    wait_until(qt_application, lambda: page.worker is None)
+    snapshot = page.task_snapshot()
+    assert snapshot.state == state and not snapshot.resource_owned
+    assert snapshot.revision == previous.revision
+    page._start()
+    assert page.task_snapshot().revision != previous.revision
+    assert page.task_snapshot().state == "starting"
 
 
 def test_small_cache_increment_schedules_ring_repaint(qt_application):
