@@ -11,12 +11,25 @@ import re
 import threading
 import time
 import traceback
+from collections.abc import Sequence
+from typing import Literal, TypedDict
 
 from mobileperf.android.globaldata import RuntimeData
 from mobileperf.android.tools.androiddevice import AndroidDevice, _shq
 from mobileperf.common.basemonitor import Monitor
 from mobileperf.common.log import logger
 from mobileperf.common.utils import TimeUtils
+
+
+class _SurfaceSample(TypedDict):
+    """兼容模式下一次成功读取的全屏帧计数和本地采样时间。"""
+
+    page_flip_count: int
+    timestamp: datetime.datetime
+
+
+_FrameSample = tuple[float, Sequence[Sequence[float]], float]
+_QueueItem = _SurfaceSample | _FrameSample | Literal["Stop"]
 
 
 class SurfaceStatsCollector:
@@ -30,16 +43,19 @@ class SurfaceStatsCollector:
         self.package_name = package_name
         self.jank_threshold = jank_threshold / 1000.0  # 内部时间戳以秒为单位。
         self.use_legacy_method = use_legacy
-        self.surface_before = 0
+        self.surface_before: _SurfaceSample | None = None
         self.last_timestamp = 0
-        self.data_queue = queue.Queue(maxsize=1)
+        self.data_queue: queue.Queue[_QueueItem] = queue.Queue(maxsize=1)
         self.stop_event = threading.Event()
+        self.collector_thread: threading.Thread | None = None
+        self.calculator_thread: threading.Thread | None = None
         self.focus_window = None
         # 该队列用于向上层采集线程报告结果。
         self.fps_queue = fps_queue
 
     def start(self, start_time):
         """启动 Surface 统计数据采集和计算线程。"""
+        directory = RuntimeData.require_result_dir()
         if not self.use_legacy_method and self._clear_surfaceflinger_latency_data():
             try:
                 self.focus_window = self.get_focus_activity()
@@ -57,22 +73,27 @@ class SurfaceStatsCollector:
         self.collector_thread = threading.Thread(target=self._collector_thread, daemon=True)
         self.collector_thread.start()
         self.calculator_thread = threading.Thread(
-            target=self._calculator_thread, args=(start_time,), daemon=True
+            target=self._calculator_thread, args=(start_time, directory), daemon=True
         )
         self.calculator_thread.start()
 
     def stop(self):
         """停止 Surface 统计数据采集线程。"""
         self.stop_event.set()
-        if hasattr(self, "collector_thread") and self.collector_thread:
-            self.collector_thread.join(timeout=2)
-            self.collector_thread = None
-        # 计算线程依赖采集线程写入的 "Stop" 哨兵退出；采集线程异常或未启动时补发，
-        # 避免计算线程在 data_queue.get() 上无限阻塞。
+        producer = self.collector_thread
+        if producer is not None:
+            if producer.is_alive():
+                producer.join(timeout=2)
+            if not producer.is_alive():
+                self.collector_thread = None
+        # 补发停止哨兵唤醒等待中的计算线程，已有样本时让它落盘后再退出。
         self._put_latest("Stop")
-        if hasattr(self, "calculator_thread") and self.calculator_thread:
-            self.calculator_thread.join(timeout=2)
-            self.calculator_thread = None
+        calculator = self.calculator_thread
+        if calculator is not None:
+            if calculator.is_alive():
+                calculator.join(timeout=2)
+            if not calculator.is_alive():
+                self.calculator_thread = None
 
     def get_focus_activity(self):
         """通过 dumpsys window windows 获取当前焦点 Activity 的窗口名。"""
@@ -165,9 +186,21 @@ class SurfaceStatsCollector:
             tempstamp = timestamp[1]
         return jank
 
-    def _calculator_thread(self, start_time):
+    def _legacy_fps(self, sample: _SurfaceSample) -> int | None:
+        """首个有效样本、时钟回拨和计数器重置只建立基准，不生成虚假帧率。"""
+        previous = self.surface_before
+        self.surface_before = sample
+        if previous is None:
+            return None
+        seconds = (sample["timestamp"] - previous["timestamp"]).total_seconds()
+        frames = sample["page_flip_count"] - previous["page_flip_count"]
+        if seconds <= 0 or frames < 0:
+            return None
+        return min(60, round(frames / seconds))
+
+    def _calculator_thread(self, start_time, directory: str | None = None):
         """消费 SurfaceFlinger 数据并将 FPS 结果写入文件或上报队列。"""
-        fps_file = os.path.join(RuntimeData.package_save_path, "fps.csv")
+        fps_file = os.path.join(directory or RuntimeData.require_result_dir(), "fps.csv")
         if self.use_legacy_method:
             fps_title = ["datetime", "fps"]
         else:
@@ -181,20 +214,16 @@ class SurfaceStatsCollector:
         except RuntimeError as e:
             logger.exception(e)
 
-        while True:
+        while not self.stop_event.is_set() or not self.data_queue.empty():
             try:
                 data = self.data_queue.get()
-                if isinstance(data, str) and data == "Stop":
+                if data == "Stop":
                     break
                 before = time.time()
-                if self.use_legacy_method:
-                    td = data["timestamp"] - self.surface_before["timestamp"]
-                    seconds = td.seconds + td.microseconds / 1e6
-                    frame_count = data["page_flip_count"] - self.surface_before["page_flip_count"]
-                    fps = int(round(frame_count / seconds))
-                    if fps > 60:
-                        fps = 60
-                    self.surface_before = data
+                if isinstance(data, dict):
+                    fps = self._legacy_fps(data)
+                    if fps is None:
+                        continue
                     logger.debug(f"FPS:{fps:2}")
                     tmp_list = [TimeUtils.getCurrentTimeUnderline(), fps]
                     try:
@@ -233,13 +262,16 @@ class SurfaceStatsCollector:
 
         self.stop_event.wait(self.frequency)
 
-    def _put_latest(self, data) -> None:
+    def _put_latest(self, data: _QueueItem) -> None:
         """只保留最新采样或停止信号，避免计算线程落后时无限积压。"""
         while True:
             try:
                 self.data_queue.put_nowait(data)
                 return
             except queue.Full:
+                # 计算线程可能还未取得运行时间，短采集只有这一帧。它排空后会检查停止事件。
+                if data == "Stop" and self.calculator_thread is not None:
+                    return
                 try:
                     self.data_queue.get_nowait()
                 except queue.Empty:
@@ -425,18 +457,17 @@ class SurfaceStatsCollector:
             return None
         return timestamps
 
-    def _get_surface_stats_legacy(self):
+    def _get_surface_stats_legacy(self) -> _SurfaceSample | None:
         """返回 JellyBean 之前兼容路径的 Surface 索引和时间戳。
 
         该路径通过一段时间内 SurfaceFlinger 返回的索引差计算 FPS。
         """
-        cur_surface = None
         timestamp = datetime.datetime.now()
         # 该命令可能需要 root 权限。
         ret = self.device.adb.run_shell_cmd("service call SurfaceFlinger 1013")
         if not ret:
             return None
-        match = re.search(r"^Result: Parcel\((\w+)", ret)
+        match = re.search(r"^Result: Parcel\(([0-9a-fA-F]+)\b", ret)
         if match:
             cur_surface = int(match.group(1), 16)
             return {"page_flip_count": cur_surface, "timestamp": timestamp}

@@ -1,5 +1,6 @@
 """验证采集停止时的等待边界，以及进程状态在单周期内的共享。"""
 
+import csv
 import threading
 import time
 from types import SimpleNamespace
@@ -20,6 +21,41 @@ def runtime(tmp_path):
     RuntimeData.package_save_path = str(tmp_path)
     yield
     RuntimeData.end_run()
+
+
+def test_fps_pending_sample_survives_stop_before_calculator_is_scheduled(runtime, tmp_path):
+    from mobileperf.android.fps import SurfaceStatsCollector
+
+    collector = SurfaceStatsCollector(None, 1, "com.example", None, 166)
+    collector._put_latest((1 / 60, [[0, 1, 0], [0, 1.02, 0]], time.time()))
+    calculator = threading.Thread(target=collector._calculator_thread, args=("start",), daemon=True)
+
+    def delayed_join(timeout):
+        # 模拟该线程已创建但尚未取得运行时间，第一条样本仍停留在单槽队列中。
+        calculator.start()
+        calculator.join(timeout)
+
+    collector.calculator_thread = SimpleNamespace(join=delayed_join, is_alive=lambda: True)
+    collector.stop()
+
+    assert not calculator.is_alive()
+    with (tmp_path / "fps.csv").open(encoding="utf-8") as stream:
+        assert [row["fps"] for row in csv.DictReader(stream)] == ["50"]
+
+
+def test_fps_pending_threads_remain_owned_after_timeout():
+    from mobileperf.android.fps import SurfaceStatsCollector
+
+    collector = SurfaceStatsCollector(None, 1, "com.example", None, 166)
+    producer, calculator = Mock(), Mock()
+    producer.is_alive.return_value = calculator.is_alive.return_value = True
+    collector.collector_thread = producer
+    collector.calculator_thread = calculator
+    collector.stop()
+    assert collector.collector_thread is producer
+    assert collector.calculator_thread is calculator
+    producer.join.assert_called_once_with(timeout=2)
+    calculator.join.assert_called_once_with(timeout=2)
 
 
 @pytest.mark.parametrize("pending", [False, True], ids=["before-start", "join-timeout"])

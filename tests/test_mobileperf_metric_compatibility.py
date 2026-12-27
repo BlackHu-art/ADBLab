@@ -151,6 +151,30 @@ def test_invalid_underscore_date_is_not_reinterpreted_as_numeric_timestamp(tmp_p
     assert parse_fps_series(str(tmp_path))["fps"].values == [(0.0, 60.0)]
 
 
+@pytest.mark.parametrize("unavailable", ["", "Result: Parcel(NULL)"])
+def test_legacy_fps_recovers_from_missing_baseline_and_counter_reset(tmp_path, unavailable):
+    device = SimpleNamespace(adb=SimpleNamespace(run_shell_cmd=lambda _: unavailable))
+    collector = SurfaceStatsCollector(device, 0, "com.example", None, 166, use_legacy=True)
+    collector.surface_before = collector._get_surface_stats_legacy()
+    assert collector.surface_before is None
+    collector.data_queue = queue.Queue()
+    start = datetime.datetime(2026, 9, 29, 12)
+    for offset, count in [(0, 100), (1, 143), (2, 3), (2, 7), (3, 37)]:
+        collector.data_queue.put({
+            "timestamp": start + datetime.timedelta(seconds=offset), "page_flip_count": count,
+        })
+    collector.data_queue.put("Stop")
+    RuntimeData.begin_run()
+    RuntimeData.package_save_path = str(tmp_path)
+    try:
+        collector._calculator_thread("test-start")
+    finally:
+        RuntimeData.end_run()
+
+    with (tmp_path / "fps.csv").open(encoding="utf-8") as stream:
+        assert [row["fps"] for row in csv.DictReader(stream)] == ["43", "30"]
+
+
 def _interface(name, rx, tx):
     return f"{name}:{rx} 0 0 0 0 0 0 0 {tx} 0 0 0 0 0 0 0\n"
 
