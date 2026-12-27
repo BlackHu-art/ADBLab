@@ -128,6 +128,15 @@ def _debug_log(owner, event: str, **fields) -> None:
     log_service.log("DEBUG", message)
 
 
+def _discard_pending_scan(frame: "MainFrame") -> None:
+    """撤销尚未发布的旧扫描，避免已排队的定时器回调覆盖新状态。"""
+    frame._pending_scanned_devices = None
+    frame._pending_scan_token = None
+    timer = getattr(frame, "_scan_refresh_timer", None)
+    if timer is not None:
+        timer.stop()
+
+
 class MainFrame(FluentWindow):
     # 由工作区生成器分阶段挂载。启动中止路径仍须允许成员尚未创建。
     if TYPE_CHECKING:
@@ -309,6 +318,7 @@ class MainFrame(FluentWindow):
         self._scan_refresh_timer.timeout.connect(self._publish_scanned_devices)
         self._pending_scanned_devices: list[str] | None = None
         self._pending_scan_token: tuple[int, int] | None = None
+        self._refresh_failure_token: object | None = None
         self._initial_refresh_timer = QTimer(self)
         self._initial_refresh_timer.setSingleShot(True)
         self._pending_window_size = None
@@ -582,9 +592,7 @@ class MainFrame(FluentWindow):
         initial_timer = getattr(self, "_initial_refresh_timer", None)
         if initial_timer and initial_timer.isActive():
             initial_timer.stop()
-        timer = getattr(self, "_scan_refresh_timer", None)
-        if timer and timer.isActive():
-            timer.stop()
+        _discard_pending_scan(self)
         thread = self._scan_thread
         if thread and thread.isRunning():
             thread.stop()
@@ -605,6 +613,8 @@ class MainFrame(FluentWindow):
             current = self.adb_controller.device_discovery_token()
             if token != current or current[1]:
                 return
+        if state == "unavailable":
+            _discard_pending_scan(self)
         self.left_panel.set_device_discovery_state(str(state))
 
     def _schedule_scan_refresh(self, devices: list[str]):
@@ -2097,27 +2107,30 @@ class MainFrame(FluentWindow):
 
         if getattr(self, "_closing", False):
             return
+        failure_token = None
         if operation == "refresh":
-            self._pending_scanned_devices = None
-            timer = getattr(self, "_scan_refresh_timer", None)
-            if timer is not None:
-                timer.stop()
+            _discard_pending_scan(self)
+            failure_token = None if success else object()
+            self._refresh_failure_token = failure_token
         if operation == "get_package" and not success:
             self._finish_package_query()
         self.left_panel.on_operation_completed(operation, success, message)
         task_page = getattr(self, "_task_page", None)
         if task_page is not None and task_page.isVisible():
             task_page.refresh()
-        if operation == "refresh" and not success:
+        if failure_token is not None:
             scan_thread = getattr(self, "_scan_thread", None)
             invalidate_snapshot = getattr(scan_thread, "invalidate_snapshot", None)
             if callable(invalidate_snapshot):
                 invalidate_snapshot()
-            QTimer.singleShot(
-                0,
-                self,
-                lambda: self.left_panel.set_device_discovery_state("unavailable"),
-            )
+
+            def publish_failure() -> None:
+                # 同一轮事件中可能已经接纳了新结果，旧失败不能撤销恢复后的在线状态。
+                if not self._closing and self._refresh_failure_token is failure_token:
+                    self._refresh_failure_token = None
+                    self.left_panel.set_device_discovery_state("unavailable")
+
+            QTimer.singleShot(0, self, publish_failure)
 
     def _device_signal_map(self, LP, AC):
         return [

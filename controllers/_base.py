@@ -326,11 +326,9 @@ class _ADBControllerBase:
                     if result.get("success", False):
                         getattr(self, "_process_device_list")(result["devices"])
                     else:
-                        self._emit_operation(
-                            "refresh",
-                            False,
-                            result.get("error", "Failed to list devices"),
-                        )
+                        # 客户端可能以非零状态静默退出，空消息会被通用反馈层丢弃。
+                        message = str(result.get("error") or "").strip()
+                        self._emit_operation("refresh", False, message or "Failed to list devices")
                 else:
                     self._emit_operation("refresh", False, "Invalid device list format")
                 return
