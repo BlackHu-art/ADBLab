@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-26
+last_verified: 2026-12-27
 owner: 待确认
 related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 ---
@@ -18,11 +18,11 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 | Medium | 内置 AAPT2 尚缺 Ubuntu 实际解析验收 | Linux x86_64 官方归档、ELF 依赖与执行权限链已静态核对；仍需目标 Ubuntu 的版本命令、APK 解析及实际冻结产物验证，不能把 AAPT2 的 glibc 符号要求当作整个应用的最低系统版本。兼容范围见 [Linux 本地开发](../guides/BUILD_AND_RUN.md#linux-本地开发) | 待确认 |
 | High | Qt 依赖安全升级的验收尚未闭环 | 当前版本以 [运行依赖](../../requirements.txt) 为准；外部图片入口已固定为栅格解码器，内置 SVG 仍用于可信资源。依赖升级仍需核对公告修复范围、最低系统范围并完成 GUI/打包兼容验证，不能仅由版本调整认定风险闭环 | Partial |
 | Medium | 无线配对的手机与局域网兼容矩阵尚未实测 | 服务、Qt 交互及本地客户端生命周期使用离线替身验证；仍需 Android 11+ 实机覆盖扫码入口、六位码、mDNS/防火墙/网络隔离、配对与连接端口变化及取消后的信任记录。实现不能保证所有厂商提供二维码扫描入口 | 待确认 |
-| High | 打包发布会自动删除保留范围外的 tag/Release，且没有独立的历史版本登记 | [Build](../../.github/workflows/Build-exe.yaml) 拒绝覆盖现存同版本，并仅保留最新 5 个版本 tag 及对应 Release；被删除版本的不可复用登记与发布审批仍需项目决策 | Partial |
+| High | 推送 main 可能触发发布并清理旧版本 | [Build](../../.github/workflows/Build-exe.yaml) 在 main 推送构建成功后自动发布，只保留最高 5 个版本的 tag 和对应 Release。[协作约定](../../AGENTS.md#必须先确认)与[版本规则](../guides/BUILD_AND_RUN.md#提交版本规则)应在推送前明确这两项后果。建议分开授权发布、清理，并登记已发布版本以防删除后复用 | Partial |
 | High | PySide6-Fluent-Widgets 的分发许可尚未形成正式项目决策 | 已记录 GPL-3.0/商业许可边界并把第三方说明纳入产物；任何分发前仍需完成法务、开源或商业授权决策 | Open |
 | High | 随包 chkbugreport JAR 的分发许可尚未确认，仓库缺少对应官方许可文本 | MANIFEST 标识 `com.sonyericsson.chkbugreport.Main`；对外分发前核对准确上游版本及许可，并补齐官方许可文本和第三方声明 | Open |
 | Medium | 少数公共 model 入口依赖 Controller 的业务参数校验 | 主 UI 的 forward/reverse TCP 端口与 geo 经纬度已有校验；直接调用 `ADBNetworkMixin.forward_port_async/reverse_port_async` 或 `ADBSystemMixin.emu_geo_fix_async` 时未重复完整约束。是否收紧直接调用契约需确认；已 quote 的 URI、组件、设置值和文本不再笼统列为注入缺口 | Partial |
-| Medium | AppSettings 只在进程内串行保存，多实例并发写入没有文件锁或冲突检测 | [AppSettings](../../core/settings_manager.py) 已有可重入锁、写锁和原子替换；确认是否支持多实例，再补进程间协调或显式单实例约束及测试 | Open |
+| Medium | 多实例并发保存设置可能覆盖另一窗口已保存的字段 | [AppSettings](../../core/settings_manager.py) 在进程内串行写入并原子替换文件。若支持多实例，可参考[结果库](../../services/run_library.py)在跨进程锁内重新读取并合并本次改动。用两个实例分别调整主题、输出路径，交换退出顺序核对两项设置 | Partial |
 | Medium | App Manager 备份/恢复缺少 manifest、hash 与新版 Android 实机闭环 | [AppManagerWorker](../../models/app_manager_worker.py) 校验关键 CommandResult 和拉取 APK 数量，先暂存再原子发布 ZIP；恢复使用安全解压，取消后不启动后续安装或发布完整成功；页面业务批次串行，仍需完整性元数据和授权恢复测试 | Partial |
 | Medium | 文件重命名与设备侧外部程序并发改写目标之间没有原子无覆盖保证 | [重命名命令](../../services/file_explorer.py) 拒绝检查时已有文件、目录和链接，并用 `mv -nT` 及后置检查防止常规覆盖、移入目录和跳过误报；Toybox 的检查与 rename 之间仍有竞争窗口。本地 GNU mv 测试不能替代 Android 工具版本及并发场景实测；不支持选项时明确失败，不回退到可覆盖命令 | Partial |
 | Low | App Manager 批量元数据与图标补全缺少 Android 版本、厂商和多用户实机耗时矩阵 | [临时 helper](../../tools/app_icons/Main.java) 保留用户校验和退出保护；协议与页面测试覆盖文字优先、精确缓存失效、取消和晚到结果。仍需测量首屏名称/图标时间，并验证设备用户切换、语言变化与应用升级后的刷新 | 待确认 |
@@ -42,6 +42,48 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 仍未闭环，准确节点与基线对照见[修复验证记录](../reviews/2026-10-28-full-audit/REMEDIATION_VALIDATION.md)。
 2026-11-08 的镜像关联测试另复现 9 项既有失败，逐项 HEAD 对照及本轮验证范围见
 [UI 修复验证记录](../reviews/2026-11-08-ui-refinements-validation.md#既有失败与基线对照)。
+
+## 交互、功能与架构复核
+
+2026-12-27 按风险排序。下列是静态核对得到的触发条件和验收建议。所列测试是后续补测入口，
+本次滚动验证没有执行这些业务操作。先保护可能丢失的数据，再处理归属、退出和等待问题。
+
+### 优先保护用户数据
+
+| 场景 | 当前路径与影响 | 建议与验收 | 状态 |
+| --- | --- | --- | --- |
+| 文件预览切换 | [预览页](../../gui/features/file_explorer/page.py)关闭或换文件时放弃原稿来源，打开 B 会覆盖 A 的编辑内容。[目录请求](../../gui/features/file_explorer/list.py)在加载成功前已收起预览。[保存回调](../../gui/features/file_explorer/ops.py)按当前预览代次过滤，切走后也可能漏记写入失败 | 有修改时先保留草稿或提供保存、放弃、取消。把写入结果绑定提交时的设备与文件，只限制过期结果改动新正文。[覆盖](../../tests/test_file_explorer_text.py)换文件、目录加载失败、保存失败晚到 | Open |
+| 粘贴同名文件或目录 | [粘贴](../../gui/features/file_explorer/ops.py)跳过源、目标相同的项，其余交给[复制或移动](../../services/file_explorer.py)。已有同名目标时可能覆盖文件或多嵌一层目录，与重命名的保护不同 | 建议默认跳过冲突并保留未完成项。设备侧写入前再核对，覆盖同名目录、混合批次和中途新增目标。[回归入口](../../tests/test_file_explorer_mutations.py) | Open |
+| 搜索后批量卸载 | [列表](../../gui/features/app_manager/views.py)有意保留隐藏项的选择，[批量操作](../../gui/features/app_manager/batch.py)提交全部勾选项。[现行流程](BUSINESS_FLOW.md)没有二次确认，用户很难核对屏外目标 | 保留跨搜索选择，提交前显示隐藏数量、应用名和目标用户。先确定高影响操作的确认方式，再验证勾选 A、搜索 B、追加 B、取消及提交的实际范围。[选择约定](../../tests/test_app_manager_visual.py) | 待确认 |
+| 图库删除同名新文件 | [图库](../../gui/features/media/__init__.py)能识别应用内部换代，[删除线程](../../gui/features/media/tasks.py)仍按路径删除。预览后若外部替换同名文件，用户看到的旧图可能与删除对象不同 | 在读取时记录[文件身份](../../services/screenshot.py)，删除前复核，变化则跳过并提示。补测外部替换、已移走与批次取消，记录最后一次复核与删除间的并发边界。[回归入口](../../tests/test_screenshot_io.py) | Partial |
+| 日志重新启动失败 | [采集入口](../../gui/features/logcat/stream.py)在登记任务和 [Android 包名校验](../../gui/features/logcat/worker.py)前清空原有日志。无效输入或登记失败可能导致未导出的上一轮记录消失 | 先校验输入与登记，成功接管后再换缓冲区，保证旧记录仍可导出。[启动失败用例](../../tests/test_live_logcat_empty_state.py)加上原有内容、重试和空缓冲三种状态 | Open |
+
+### 任务归属和响应速度
+
+| 场景 | 当前路径与影响 | 建议与验收 | 状态 |
+| --- | --- | --- | --- |
+| 多台镜像并行 | [输入](../../gui/panels/remote_panel_input.py)已绑定会话，但失败消息只带级别和文本。[任务反馈](../../gui/panels/remote_panel_form.py)再取[首个活动进程](../../gui/panels/remote_panel_scrcpy.py)的设备，B 的失败可能记到 A。同型号 iPhone 的[会话](../../gui/panels/remote_panel_ios.py)也可能只有相同显示名 | 从提交到反馈保留设备和会话代次，界面使用稳定的脱敏编号。验证 B 失败时 A 不受影响，交换连接顺序、旧回调晚到及两台同名设备时仍能分辨 | Partial |
+| 批量镜像准备期间单台离线 | [设备变更](../../gui/device_context_coordinator.py)可触发[撤回整个准备队列](../../gui/panels/remote_panel.py)。它能保护过期请求，也可能打断仍有资格的目标 | 先决定是否在可信扫描结果下按台撤回。显式停止、扫描不可信及取消选择仍须撤回旧操作，已运行会话保持原约定。[回归入口](../../tests/test_remote_sessions.py) | 待确认 |
+| 关闭时前台包名查询仍未退出 | [性能](../../gui/features/performance/page.py)与[日志](../../gui/features/logcat/stream.py)保留独立查询线程。页面有停止与等待逻辑，但[超时后的最终复核](../../gui/close_controller.py)枚举 Qt 子线程并单独补扫描线程，可能遗漏无 Qt 父对象的查询线程。未证实与历史退出异常有关 | 将未回收线程纳入统一复核。用延迟退出的替身跨过停止期限，确认窗口等到线程真正结束、收尾只执行一次 | 待确认 |
+| 慢输出目录拖住操作 | [压力测试](../../controllers/_app_monkey.py)、[诊断与 ANR](../../controllers/_app.py)提交时会同步[创建输出目录](../../controllers/_base.py)。断开的共享盘可能阻塞界面 | 每批只固定一次路径，按[媒体目录](../../services/media_directory.py)的方式后台检查，覆盖路径改变、拒绝访问、取消和多设备批次回收 | Open |
+| 预览排队影响保存 | [结果库队列](../../gui/run_library.py)会合并等待中的预览，但正在读取的慢附件与归档写入仍共用队列，也影响退出时排空 | 先测慢读取对最后一条保存的影响。若显著，保留单个写队列，限制预览并发且只交付最新请求。验证关闭时等待写入、过期预览不更新新卡片 | Partial |
+| 隐藏任务中心仍整理整页 | [后台刷新](../../gui/task_feedback.py)每秒读取会话。[会话变更](../../gui/pages/tasks_page.py)已主动刷新，隐藏页仍可能再次整理操作和归档 | 先计数，再合并同一轮更新。无变化时只更新导航需要的数据，保留未关联操作、跨日分组、异常未读与重新打开后的顺序 | Partial |
+
+### 界面、辅助操作和项目指引
+
+- **键盘操作，待确认。** [任务行](../../gui/widgets/task_table.py)会保留离开视口的焦点行。
+  Tab 已处理重入，回车仍可触发停止。用滚轮移走有焦点的停止按钮，检查首次激活能否先定位。
+  [首页](../../gui/pages/home.py)还需验证焦点可见性和长按回车重复打开终端，建议忽略自动重复事件。
+- **配色和语言，Open。** [主题色圆点](../../gui/widgets/theme_presets.py)检查设置模式，
+  跟随系统深色时应对照[实际主题](../../gui/styles/theme.py)。[日志状态](../../gui/features/logcat/stream.py)
+  的完整提示包含动态进程数，建议翻译模板后填值，核对英文和繁体的悬停文字及辅助描述。
+- **启动与自检，Open。** [构建指南](../guides/BUILD_AND_RUN.md#macos-工具发现)中将 macOS
+  源码启动与完整打包分开，说明 Windows 自检对独立更新助手的依赖。[自检入口](../../main.py)
+  使用固定名称 `.self_check` 写入后删除，还会打印本机目录。建议使用独占临时文件并缩减输出，
+  验证同名旧文件保留、两个自检并行以及只读目录失败。
+- **代理验证范围，Open。** [增量验证策略](../guides/TESTING_GUIDE.md#增量验证策略)把文档与
+  普通注释放在同一行。[注释检查器](../../scripts/check_comment_language.py)会把显式文件当作
+  Python 解析，无参数则检查默认目录。建议分开列出纯文档与 Python 注释的命令，避免文档改动扩大测试。
 
 ## 应用内升级验收边界
 
