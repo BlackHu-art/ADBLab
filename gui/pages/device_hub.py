@@ -7,17 +7,19 @@ from math import ceil
 from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
+    QPoint,
     QSignalBlocker,
     Qt,
     QTimer,
     Signal,
     Slot,
 )
-from PySide6.QtGui import QColor, QFocusEvent, QFontMetricsF, QMouseEvent, QPainter
+from PySide6.QtGui import QColor, QFocusEvent, QFontMetricsF, QMouseEvent, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
     QBoxLayout,
+    QGraphicsEffect,
     QGridLayout,
     QHBoxLayout,
     QScrollArea,
@@ -149,6 +151,8 @@ class _DeviceHeaderLabel(BodyLabel):
         super().__init__(parent)
         self.compact_text = ""
         self.width_sample = ""
+        self._display_key: tuple | None = None
+        self._display_text = ""
         self.setWordWrap(False)
         self.setTextFormat(Qt.TextFormat.PlainText)
         self.setMinimumWidth(0)
@@ -162,11 +166,17 @@ class _DeviceHeaderLabel(BodyLabel):
     def display_text(self) -> str:
         """空间不足时优先显示状态或数值，原文继续用于提示和复制。"""
         text = self.text()
-        if self.compact_text and self.fontMetrics().horizontalAdvance(text) > self.width():
+        width = self.contentsRect().width()
+        # 跨屏再回到同一台设备时，位置变了，单行能放下的内容没有变。
+        key = (text, self.compact_text, self.width(), width, self.font())
+        if self._display_key == key:
+            return self._display_text
+        metrics = self.fontMetrics()
+        if self.compact_text and metrics.horizontalAdvance(text) > self.width():
             text = self.compact_text
-        return self.fontMetrics().elidedText(
-            text, Qt.TextElideMode.ElideRight, self.contentsRect().width(),
-        )
+        self._display_key = key
+        self._display_text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, width)
+        return self._display_text
 
     def heightForWidth(self, width: int) -> int:
         """头部只绘一行；原文长度影响省略位置，不能使行高随宽度变化。"""
@@ -258,6 +268,43 @@ class _DeviceField(QWidget):
         if watched is self.value and event.type() == QEvent.Type.Resize:
             self._sync_height()
         return super().eventFilter(watched, event)
+
+
+_ActionImages = dict[tuple, tuple[QPoint, QPixmap]]
+
+
+class _InactiveActions(QGraphicsEffect):
+    """同一页只留一份禁用按钮行。设备专属内容和可操作按钮始终由原控件绘制。"""
+
+    def __init__(self, card: "_DeviceCard", shared: _ActionImages) -> None:
+        super().__init__(card.action_container)
+        self._buttons = (card.files_button, card.apps_button, card.remote_button)
+        self._shared = shared
+        self.setEnabled(False)
+
+    def draw(self, painter: QPainter) -> None:
+        if any(b.isEnabled() or b.isHidden() for b in self._buttons):
+            self.drawSource(painter)
+            return
+        # 按钮字体和图标由设备页统一提供，宽度变化可能让同样的文案换行。
+        key = (
+            BaseStyles.resolved_theme(), painter.device().devicePixelRatioF(),
+            self.sourceBoundingRect().getRect(),
+            self._buttons[0].layoutDirection(), self._buttons[0].font().key(),
+            tuple((b.text(), b.geometry().getRect()) for b in self._buttons),
+        )
+        cached = self._shared.get(key)
+        if cached is None:
+            offset = QPoint()
+            image = self.sourcePixmap(
+                Qt.CoordinateSystem.LogicalCoordinates, offset, self.PixmapPadMode.NoPad,
+            )
+            if image.isNull():
+                self.drawSource(painter)
+                return
+            self._shared.clear()
+            cached = self._shared[key] = (offset, image)
+        painter.drawPixmap(*cached)
 
 
 class _DeviceCard(QWidget):
@@ -630,6 +677,10 @@ class _DeviceCard(QWidget):
         self._sync_mirror_descriptions(detail)
         self.stop_button.setVisible(self._ios and action == "focus")
         self.stop_button.setEnabled(self._ios and action == "focus" and enabled)
+        effect = self.action_container.graphicsEffect()
+        if isinstance(effect, _InactiveActions):
+            # 投屏期间即使取消设备勾选，停止、查看和重试入口仍按该会话的实际状态绘制。
+            effect.setEnabled(not self._selected and operation is None)
         status = operation.status if operation else ""
         self.mirror_status.setText(status)
         self.mirror_status.setVisible(bool(status and status != tr("待启动")))
@@ -1038,6 +1089,7 @@ class DeviceHubPage(QWidget):
         self._mirror_toggle: QAbstractButton | None = None
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self._cards: dict[str, _DeviceCard] = {}
+        self._inactive_actions: _ActionImages = {}
         self._card_signatures: dict[str, tuple] = {}
         self._active_detail_cards: set[_DeviceCard] = set()
         self._shutdown_prepared = False
@@ -1313,6 +1365,10 @@ class DeviceHubPage(QWidget):
                     device_id, self.cards_container, ios=device_id in self._ios_metadata
                     or device_id.startswith("ios:"),
                 )
+                if not card._ios:
+                    card.action_container.setGraphicsEffect(
+                        _InactiveActions(card, self._inactive_actions)
+                    )
                 if self._shutdown_prepared:
                     card.prepare_shutdown()
                 card.selection_toggled.connect(self._request_selection)
@@ -1445,6 +1501,7 @@ class DeviceHubPage(QWidget):
 
     @Slot()
     def _apply_theme(self) -> None:
+        self._inactive_actions.clear()
         # 仅连接入口的选中态强调文字，保留 Fluent 透明底色和悬停、按下反馈。
         selected = "TransparentPushButton:checked:enabled { color: --ThemeColorPrimary; }"
         focus = (

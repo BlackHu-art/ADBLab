@@ -438,6 +438,38 @@ def test_performance_groups_fields_and_results_in_reference_header_cards(qt_appl
         dialog.close()
 
 
+def test_performance_log_hint_is_visible_only_while_empty(qt_application):
+    """首屏外的日志提示不能占用内容行，写入、清空后仍按日志字号正常切换。"""
+    page, _runner = _build_performance_page()
+    try:
+        page.resize(980, 700)
+        page.show()
+        qt_application.processEvents()
+        view = page.log_view
+        hint = view.placeholderText()
+        assert hint and view.document().isEmpty()
+        font = view.document().defaultFont()
+
+        def snapshot():
+            return view.viewport().grab().toImage()
+
+        empty = snapshot()
+        view.setPlaceholderText("")
+        assert snapshot() != empty
+        view.setPlaceholderText(hint)
+        view.appendPlainText("CPU 12%")
+        filled = snapshot()
+        assert view.toPlainText() == "CPU 12%" and filled != empty
+        view.setPlaceholderText("另一条提示")
+        assert snapshot() == filled
+        view.setPlaceholderText(hint)
+        view.clear()
+        assert snapshot() == empty and view.document().isEmpty()
+        assert view.document().defaultFont() == font
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize("theme", ("Light", "Dark"))
 def test_performance_sections_inherit_blank_surface_but_keep_log_reading_background(
     qt_application, theme,

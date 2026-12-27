@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
     QLineEdit,
-    QPlainTextEdit,
     QPushButton,
     QStackedWidget,
     QStyle,
@@ -60,6 +59,7 @@ from .form import (
     CONFIG_HINTS,
     MONKEY_PERCENT_FIELDS,
     PerformanceLauncherForm,
+    _PerformanceLogView,
 )
 from .library import PerformanceLibrary
 from .log import PerformanceLauncherLog
@@ -113,7 +113,7 @@ class PerformancePage(QWidget):
     workspace_geometry_changed = Signal()
 
     # 表单与动作区控件在控制器中创建，此处提供类级类型声明供跨控制器解析。
-    log_view: QPlainTextEdit
+    log_view: _PerformanceLogView
     save_path_edit: QLineEdit
     get_package_btn: QPushButton
     package_edit: QLineEdit
@@ -149,6 +149,8 @@ class PerformancePage(QWidget):
     monkey_kill_after_error: QCheckBox
     _monkey_reveal: ContentReveal
     _config_group: QWidget
+    _configuration_group: QWidget
+    _results_group: ContentSection
 
     def __init__(self, device_ip: str = "", package_name: str = "", parent=None):
         super().__init__(parent)
@@ -922,6 +924,7 @@ class PerformancePage(QWidget):
         self.log_view.setFont(log_font)
         self.log_view.viewport().setFont(log_font)
         self.log_view.document().setDefaultFont(log_font)
+        self.log_view.set_hint_font(default_font)
         # 只采用当前结果视图的测高，避免隐藏图表的自然高度制造无内容空白。
         self.log_view.setMinimumHeight(0)
         self.log_view.setMaximumHeight(16_777_215)

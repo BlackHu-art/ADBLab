@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QFont, QPainter, QPaintEvent, QPalette
 from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractScrollArea,
@@ -282,6 +282,36 @@ class _PerformanceResultBar(QWidget):
 
     def minimumSizeHint(self) -> QSize:
         return QSize(0, super().minimumSizeHint().height())
+
+
+class _PerformanceLogView(PlainTextEdit):
+    """空提示使用界面字形，日志正文保持原生的等宽排版、选择和滚动。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._hint_font = self.font()
+
+    def set_hint_font(self, font: QFont) -> None:
+        """复用页面解析好的界面字体族，提示字号仍跟随日志。"""
+        self._hint_font = QFont(font)
+        self._hint_font.setPointSizeF(self.font().pointSizeF())
+        self.viewport().update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        if not self.document().isEmpty() or not self.placeholderText():
+            super().paintEvent(event)
+            return
+        # 等宽字体常缺少中文。首次翻页才露出空日志时，避免在这一帧触发系统字形查找。
+        # 提示仍保留在原控件上，不写入日志文档，也不遮挡鼠标和滚轮。
+        margin = int(self.document().documentMargin())
+        bounds = self.viewport().rect().adjusted(margin, margin, -margin, -margin)
+        with QPainter(self.viewport()) as painter:
+            painter.setFont(self._hint_font)
+            painter.setPen(self.palette().color(QPalette.ColorRole.PlaceholderText))
+            painter.drawText(
+                bounds, Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
+                self.placeholderText(),
+            )
 
 
 class _PerformanceResultStack(QStackedWidget):
@@ -1107,10 +1137,10 @@ class PerformanceLauncherForm:
         container.setObjectName("inlineRow")
         return container
 
-    def _build_log_view(self) -> PlainTextEdit:
+    def _build_log_view(self) -> _PerformanceLogView:
         from gui.styles.fluent import apply_reading_surface
 
-        log_view = PlainTextEdit()
+        log_view = _PerformanceLogView()
         log_view.setObjectName("performanceLog")
         log_view.setReadOnly(True)
         apply_reading_surface(log_view)

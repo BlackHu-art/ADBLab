@@ -34,7 +34,7 @@ from gui.widgets.device_context_bar import DeviceContextBar
 from gui.widgets.navigation_theme import NavigationThemeToggle
 from gui.widgets.page_transition import PageTransition
 from gui.widgets.workspace_edge import WorkspaceEdge
-from gui.widgets.workspace_scroll import WorkspaceScrollSurface
+from gui.widgets.workspace_scroll import ScrollFormLayer, WorkspaceScrollSurface
 from gui.workspace_router import navigation_entries, register_aliases
 from services.devices.device_selection import selectable
 from services.devices.ios_identity import is_ios_device_key
@@ -288,6 +288,9 @@ def _build_hosts(frame: MainFrame) -> Iterator[int]:
             "run_device_label", frame._global_device_bar.device_label(key.device_id),
         )
         page.set_run_library(frame.run_library)
+        # 只覆盖静态计划与结果工具栏。运行进度、日志和曲线仍通过原控件实时绘制。
+        for section in (page._configuration_group, page._results_group.headerView):
+            ScrollFormLayer(system_host.content_scroll, section)
         return page
 
     system_host.register_feature(

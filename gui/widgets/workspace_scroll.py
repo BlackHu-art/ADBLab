@@ -4,11 +4,92 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from PySide6.QtCore import QEvent, QMargins, QObject, Qt, Slot
-from PySide6.QtGui import QPainter, QPaintEvent
-from PySide6.QtWidgets import QLayout, QScrollArea, QStackedWidget, QWidget
+from PySide6.QtCore import QEvent, QMargins, QObject, QPoint, Qt, QTimer, Slot
+from PySide6.QtGui import QPainter, QPaintEvent, QPixmap
+from PySide6.QtWidgets import (
+    QAbstractButton,
+    QGraphicsEffect,
+    QLayout,
+    QLineEdit,
+    QScrollArea,
+    QStackedWidget,
+    QWidget,
+)
 
 from gui.styles import BaseStyles
+
+
+class ScrollFormLayer(QGraphicsEffect):
+    """在分数缩放下复用稳定表单的绘制结果，不改变滚动距离或控件位置。
+
+    只适用于不含进度、日志或图表的表单区。原控件继续接收输入，普通重绘重新取图，
+    输入、交互和布局变化立即作废旧图。退出页面时归还像素存储。
+    """
+
+    def __init__(self, area: QScrollArea, form: QWidget) -> None:
+        super().__init__(form)
+        self._bar = area.verticalScrollBar()
+        self._form = form
+        self._position = self._bar.value()
+        self._offset = QPoint()
+        self._image = QPixmap()
+        form.installEventFilter(self)
+        buttons = form.findChildren(QAbstractButton)
+        self._controls = [*form.findChildren(QLineEdit), *buttons]
+        self._values: tuple[str, ...] = ()
+        for control in self._controls:
+            control.installEventFilter(self)
+        for button in buttons:
+            button.toggled.connect(self._clear)
+            button.pressed.connect(self._clear)
+            button.released.connect(self._clear)
+        self.setEnabled(False)
+        form.setGraphicsEffect(self)
+
+    @Slot()
+    def _clear(self) -> None:
+        self._image = QPixmap()
+        self._values = ()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+        kind = event.type()
+        if watched is self._form and kind in (QEvent.Type.Show, QEvent.Type.DevicePixelRatioChange):
+            self._clear()
+            self.setEnabled(not self._form.devicePixelRatioF().is_integer())
+        elif watched is self._form and kind == QEvent.Type.Hide:
+            self._clear()
+        elif self.isEnabled() and kind in (
+            QEvent.Type.Resize, QEvent.Type.LayoutRequest, QEvent.Type.EnabledChange,
+            QEvent.Type.PaletteChange, QEvent.Type.StyleChange, QEvent.Type.FontChange,
+            QEvent.Type.FocusIn, QEvent.Type.FocusOut, QEvent.Type.MouseButtonPress,
+        ):
+            self._clear()
+        return False
+
+    def draw(self, painter: QPainter) -> None:
+        pos = self._bar.value()
+        moved = pos != self._position
+        self._position = pos
+        ratio = painter.device().devicePixelRatioF()
+        # 保留编辑中的光标、选区和输入法预编辑。大字号长表单超过约 16 MiB 直接绘制。
+        focus = self._form.focusWidget()
+        if ((isinstance(focus, QLineEdit) and focus.hasFocus())
+                or self._form.width() * self._form.height() * ratio ** 2 > 4 * 1024 ** 2):
+            self._clear()
+            self.drawSource(painter)
+            return
+        # 载入方案时数值框和下拉按钮会屏蔽信号，直接核对显示值。
+        values = tuple(control.text() for control in self._controls)
+        if (not moved or self._image.isNull() or self._image.devicePixelRatioF() != ratio
+                or self._values != values):
+            self._image = self.sourcePixmap(
+                Qt.CoordinateSystem.LogicalCoordinates, self._offset, self.PixmapPadMode.NoPad,
+            )
+            self._values = values
+        if self._image.isNull():
+            self.drawSource(painter)
+        else:
+            painter.drawPixmap(self._offset, self._image)
 
 
 class WorkspaceScrollSurface(QObject):
@@ -32,12 +113,25 @@ class WorkspaceScrollSurface(QObject):
         self._inset = QMargins(16, top, 16, 8)
         self._active = False
         self._page_layout = page_layout
+        self._settle = QTimer(self)
+        self._settle.setSingleShot(True)
+        self._settle.setInterval(120)
+        self._settle.timeout.connect(area.viewport().update)
+        area.verticalScrollBar().valueChanged.connect(self._on_scroll)
         if isinstance(self._body, QStackedWidget):
             self._body.currentChanged.connect(self._sync_page)
         self._sync_page()
 
     @Slot()
+    def _on_scroll(self) -> None:
+        # 分数缩放时，单独刷新表单可能漏掉边界处一个物理像素。停稳后统一补齐背景
+        # 和悬停状态。使用滚动区自己的时钟，切换页面不保留对旧表单的引用。
+        if self._active and not self._area.devicePixelRatioF().is_integer():
+            self._settle.start()
+
+    @Slot()
     def _sync_page(self) -> None:
+        self._settle.stop()
         if isinstance(self._body, QStackedWidget):
             page = self._body.currentWidget()
             layout = self._page_layout(page) if page and self._page_layout else None

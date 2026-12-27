@@ -264,6 +264,110 @@ def test_workspace_scroll_reuses_visible_pixels(edge_frame, qt_application, rout
     assert sum(h >= scroll.viewport().height() // 2 for h in heights) < 2, heights
 
 
+class _PaintCount(QObject):
+    def __init__(self, widgets):
+        super().__init__()
+        self.count = 0
+        for widget in widgets:
+            widget.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Paint:
+            self.count += 1
+        return False
+
+
+def test_device_jumps_reuse_identical_inactive_actions(edge_frame, qt_application):
+    """跨过整屏后仍应绘制各自的设备名，但不必逐台重画相同的灰色操作。"""
+    frame = edge_frame
+    frame.resize(1000, 540)
+    devices = [f"demo-{index}" for index in range(28)]
+    frame._on_devices_updated(devices)
+    frame._on_nav_requested("devices")
+    hub = frame._device_hub
+    scroll = frame._device_scroll_area
+    wait_until(qt_application, lambda: (
+        hub.isVisibleTo(frame) and _animation_finished(frame)
+        and frame.left_panel._responsive_coordinator.diagnostics.stable
+    ))
+    wait_for_stable_geometry(qt_application, (scroll, hub, hub.device_cards[0]))
+    bar = scroll.verticalScrollBar()
+    cards = hub.device_cards
+    names = _PaintCount(card.name_label for card in cards)
+    actions = _PaintCount(card.apps_button for card in cards)
+    for ratio in (0.35, 0.82, 0.45, 1):
+        value = round(bar.maximum() * ratio)
+        assert abs(value - bar.value()) > scroll.viewport().height()
+        bar.setValue(value)
+        qt_application.processEvents()
+        assert bar.value() == value
+    assert names.count >= 4
+    assert actions.count < names.count // 2
+
+    # 末行被选中时，即使滚动位置没变，也应立即恢复自己的按钮状态与绘制。
+    button = cards[-1].apps_button
+    assert button.isVisible() and not button.isEnabled()
+    enabled = _PaintCount([button])
+    hub.set_device_context([devices[-1]], devices, "ready")
+    wait_until(qt_application, lambda: button.isEnabled() and enabled.count > 0)
+
+
+def test_performance_scroll_reuses_unchanged_settings(edge_frame, qt_application):
+    """非整像素滚动需保持原始距离，静态配置可复用，修改参数时立即刷新。"""
+    frame = edge_frame
+    frame.resize(1000, 540)
+    host = frame._workspace_feature_hosts["system"]
+    host.set_device_context(["demo"], ["demo"])
+    assert frame._open_workspace_feature("system", "performance", device_id="demo")
+    page = host.stack.currentWidget()
+    scroll = host.content_scroll
+    wait_until(qt_application, lambda: (
+        page.isVisibleTo(frame) and _animation_finished(frame)
+        and frame.left_panel._responsive_coordinator.diagnostics.stable
+    ))
+    wait_for_stable_geometry(qt_application, (scroll, page, page.package_edit))
+    bar = scroll.verticalScrollBar()
+    assert bar.maximum() >= 15
+    bar.setValue(0)
+    qt_application.processEvents()
+    field = page.package_edit
+    top = mapped_rect(field, scroll).top()
+    paints = _PaintCount([field])
+    for position in [15, 0] * 4:
+        _wheel(qt_application, scroll.viewport(), 0, pixel=QPoint(0, bar.value() - position),
+               phase=Qt.ScrollPhase.ScrollUpdate)
+        qt_application.processEvents()
+        assert bar.value() == position and mapped_rect(field, scroll).top() == top - position
+    assert paints.count < 4
+    previous = paints.count
+    field.setText("com.example.updated")
+    bar.setValue(15)
+    qt_application.processEvents()
+    assert paints.count > previous
+
+    # 载入方案会在屏蔽 textChanged 时同步数字框，滚动恰好同帧也要看到新值。
+    frequency = _PaintCount([page.frequency_input])
+    page.frequency_input.setValue(17)
+    bar.setValue(0)
+    qt_application.processEvents()
+    assert page.frequency_input.text() == "17" and frequency.count > 0
+
+    # 开始采集会锁住配置，日志与进度仍由可见控件独立刷新。
+    try:
+        page._set_running(True)
+        page._set_progress(27)
+        page.log_view.appendPlainText("模拟采集输出")
+        log = _PaintCount([page.log_view.viewport()])
+        bar.setValue(bar.maximum())
+        qt_application.processEvents()
+        assert not field.isEnabled() and page.stop_btn.isEnabled()
+        assert page.progress_bar.value() == 27
+        assert log.count > 0 and page.log_view.toPlainText().endswith("模拟采集输出")
+    finally:
+        page._set_running(False)
+    assert field.isEnabled() and page.log_view.isEnabled()
+
+
 def test_performance_scroll_restores_shared_page_geometry(edge_frame, qt_application):
     """切出性能页要归还完整视口，切回和换设备不能再次扣除相同的留白。"""
     frame = edge_frame
