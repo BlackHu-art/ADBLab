@@ -24,7 +24,7 @@ from mobileperf.android.process_status import ProcessStatusSampler
 from mobileperf.android.process_target import is_safe_process_name
 from mobileperf.android.report import Report, ReportError
 from mobileperf.android.thread_num import ThreadNumMonitor
-from mobileperf.android.tools.androiddevice import ADB, AndroidDevice
+from mobileperf.android.tools.androiddevice import ADB, AndroidDevice, require_local_adb
 from mobileperf.android.trafficstats import TrafficMonitor
 from mobileperf.common.log import logger
 from mobileperf.common.utils import FileUtils, TimeUtils
@@ -59,14 +59,6 @@ def _remove_config_bom_prefix(content: str) -> str:
 def _split_config_list(value: str) -> list[str]:
     """清理分号列表的首尾空白和空项，同时保留顺序与重复项。"""
     return [item.strip() for item in value.split(";") if item.strip()]
-
-
-def _local_adb(device: AndroidDevice) -> ADB:
-    """远程设备占位对象没有本地 ADB，禁止隐式改用其他设备。"""
-    adb = device.adb
-    if adb is None:
-        raise ValueError("MobilePerf requires a locally accessible ADB device")
-    return adb
 
 
 class StartUp:
@@ -315,7 +307,7 @@ class StartUp:
         with ExitStack() as cleanup:
             # 先停止监控器，再关闭执行器；任一步失败也须释放本次运行状态。
             cleanup.callback(self._end_run)
-            adb = _local_adb(self.device)
+            adb = require_local_adb(self.device)
             execution = MobilePerfAdbExecutor(
                 ADB.get_adb_path, self.serialnum, RuntimeData.exit_event, self.stop_file or ""
             )
@@ -341,7 +333,7 @@ class StartUp:
         """启动所有采集器并等待超时、停止文件或异常退出信号。"""
         self._stop_called = False
         self._exit_event = RuntimeData.exit_event
-        adb = _local_adb(self.device)
+        adb = require_local_adb(self.device)
         monkey_monitor = None
         # 启动采集前检查目标设备是否可用。
         if not self.serialnum:
@@ -517,7 +509,7 @@ class StartUp:
         directory = getattr(self, "_heap_cleanup_directory", RuntimeData.package_save_path)
         if not directory or os.path.islink(directory) or not os.path.isdir(directory):
             return
-        _local_adb(self.device).cleanup_owned_heapdumps(
+        require_local_adb(self.device).cleanup_owned_heapdumps(
             directory, self.packages, older_than_days=3,
         )
 
@@ -597,12 +589,12 @@ class StartUp:
     def pull_heapdump(self):
         """重试本次精确清单中的堆转储，未知设备文件不参与拉取或清理。"""
         directory = RuntimeData.require_result_dir()
-        _local_adb(self.device).pull_owned_heapdumps(directory, self.packages)
+        require_local_adb(self.device).pull_owned_heapdumps(directory, self.packages)
 
     def pull_log_files(self):
         """将配置的设备日志目录拉取到本次结果目录。"""
         if self.config_dic["phone_log_path"]:
-            adb = _local_adb(self.device)
+            adb = require_local_adb(self.device)
             directory = RuntimeData.require_result_dir()
             for src_path in self.config_dic["phone_log_path"]:
                 adb.pull_file(src_path, directory)
@@ -614,7 +606,7 @@ class StartUp:
         元数据不可用只记录未知状态，不阻止后续可运行的指标采集。
         """
         # 调用边界已连接 ADB 并创建结果目录；固定局部值供后续查询闭包使用。
-        adb = _local_adb(self.device)
+        adb = require_local_adb(self.device)
         directory = RuntimeData.require_result_dir()
         run_id = os.environ.get("MOBILEPERF_RUN_ID", "")
         if re.fullmatch(r"[a-f0-9]{32}", run_id) is None:

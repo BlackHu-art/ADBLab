@@ -1217,3 +1217,11 @@ class AndroidDevice:
             return True
         else:
             return False
+
+
+def require_local_adb(device: AndroidDevice) -> ADB:
+    """远程设备占位对象没有本地 ADB，禁止隐式改用其他设备。"""
+    adb = device.adb
+    if adb is None:
+        raise ValueError("MobilePerf requires a locally accessible ADB device")
+    return adb

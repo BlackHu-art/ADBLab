@@ -9,7 +9,7 @@ import traceback
 
 from core.monkey_process import MonkeyProcessLease
 from mobileperf.android.globaldata import RuntimeData
-from mobileperf.android.tools.androiddevice import AndroidDevice
+from mobileperf.android.tools.androiddevice import AndroidDevice, require_local_adb
 from mobileperf.common.log import logger
 from mobileperf.common.utils import FileUtils, TimeUtils
 
@@ -56,6 +56,8 @@ class Monkey:
         """
         self.package = package
         self.device = AndroidDevice(device_id)
+        self._adb = require_local_adb(self.device)
+        self._run_event = RuntimeData.exit_event
         self.running = False  # 标记 Monkey 是否已经启动。
         self.throttle_ms = max(1, int(throttle_ms))
         self.seed = max(0, int(seed))
@@ -105,6 +107,9 @@ class Monkey:
         with self._lifecycle_lock:
             self._start_monkey(package, event_count, timeout_seconds)
 
+    def _active_run(self) -> bool:
+        return self._run_event is RuntimeData.exit_event and not self._run_event.is_set()
+
     def _start_monkey(self, package, event_count=None, timeout_seconds=None):
         """持有生命周期锁发布远端租约和本地句柄，停止不会遗漏在途启动。"""
         if self.running or (self._monkey_thread is not None and self._monkey_thread.is_alive()):
@@ -112,6 +117,9 @@ class Monkey:
             return
         if self._owns_process:
             self.stop_monkey()
+        if not self._active_run():
+            raise MonkeyError("性能采集已停止，不能启动 Monkey。")
+        directory = RuntimeData.require_result_dir()
         event_count = max(1, int(event_count if event_count is not None else self.event_count))
         self.monkey_cmd = self._build_monkey_cmd(package, event_count)
         if timeout_seconds is not None:
@@ -130,18 +138,23 @@ class Monkey:
         self._log_pipe = None
         try:
             # Monkey 的失败诊断可能写入 stderr；合并后由同一个 reader 持续排空。
-            self._log_pipe = self.device.adb.run_shell_cmd(
+            self._log_pipe = self._adb.run_shell_cmd(
                 self._lease.command(shlex.split(self.monkey_cmd)), sync=False, merge_stderr=True
             )
             if self._log_pipe is None:
                 raise RuntimeError("Monkey 未返回可读取的进程")
             self._owns_process = True
+            if not self._active_run() or self._stop_event.is_set():
+                raise MonkeyError("Monkey 启动期间性能采集已停止。")
             if self._log_pipe.stdout is None:
                 raise RuntimeError("Monkey 未返回可读取的输出管道")
+            # 启动线程前固定本次采集的目录和起点，迟到的 reader 不得修改下一轮状态。
+            if RuntimeData.start_time is None:
+                RuntimeData.start_time = TimeUtils.getCurrentTimeUnderline()
             self.running = True
             self._monkey_thread = threading.Thread(
                 target=self._monkey_thread_func,
-                args=[RuntimeData.package_save_path],
+                args=[directory],
                 daemon=True,
             )
             self._monkey_thread.start()
@@ -249,7 +262,7 @@ class Monkey:
         failure = None
         try:
             if self._lease is None or not self._lease.stop(
-                lambda command: self.device.adb.run_shell_cmd(command, timeout=5),
+                lambda command: self._adb.run_shell_cmd(command, timeout=5),
             ):
                 raise RuntimeError("Monkey 远端退出尚未确认")
         except Exception as exc:
@@ -293,8 +306,6 @@ class Monkey:
         self.log_file_create_time = None
         logs = []
         logger.debug("monkey_thread_func")
-        if RuntimeData.start_time is None:
-            RuntimeData.start_time = TimeUtils.getCurrentTime()
         try:
             process = self._log_pipe
             if process is None or process.stdout is None:
@@ -332,8 +343,6 @@ class Monkey:
                             save_dir, f"monkey_{self.log_file_create_time}.log"
                         )
                         self.append_log_line_num = 0
-                        # 降低音量，避免音量过大导致语音指令失败。
-                        self.device.adb.run_shell_cmd("input keyevent 25")
                         self.save(log_file, logs)
                         logs = []
                     # 单个日志文件达到行数上限后切换到新的时间戳文件。

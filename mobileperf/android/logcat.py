@@ -5,7 +5,7 @@ import os
 import time
 
 from mobileperf.android.globaldata import RuntimeData
-from mobileperf.android.tools.androiddevice import AndroidDevice
+from mobileperf.android.tools.androiddevice import AndroidDevice, require_local_adb
 from mobileperf.common.basemonitor import Monitor
 from mobileperf.common.log import logger
 from mobileperf.common.utils import FileUtils, TimeUtils, ms2s
@@ -25,9 +25,7 @@ class LogcatMonitor(Monitor):
         self.package = package
         self.device_id = device_id
         self.device = AndroidDevice(device_id)
-        if self.device.adb is None:
-            raise ValueError("MobilePerf requires a locally accessible ADB device")
-        self._adb = self.device.adb
+        self._adb = require_local_adb(self.device)
         self._run_event = RuntimeData.exit_event
         self.running = False  # 标记 logcat 是否已经启动。
         self.launchtime = LaunchTime(self.device_id, self.package or "")

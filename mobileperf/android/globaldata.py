@@ -90,6 +90,13 @@ class RuntimeData(metaclass=_RuntimeDataMeta):
         return directory
 
     @classmethod
+    def publish_pid(cls, owner: threading.Event, pid: int) -> None:
+        """在同一临界区检查运行身份并写入 PID，迟到的样本不得修改新会话。"""
+        with cls._instance_lock:
+            if owner is cls.exit_event and not owner.is_set():
+                cls.old_pid = pid
+
+    @classmethod
     def begin_run(cls) -> None:
         """开始一次采集运行：创建全新的运行级实例并切换代理目标。"""
         with cls._instance_lock:

@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from typing import Literal, TypedDict
 
 from mobileperf.android.globaldata import RuntimeData
-from mobileperf.android.tools.androiddevice import AndroidDevice, _shq
+from mobileperf.android.tools.androiddevice import AndroidDevice, _shq, require_local_adb
 from mobileperf.common.basemonitor import Monitor
 from mobileperf.common.log import logger
 from mobileperf.common.utils import TimeUtils
@@ -499,9 +499,10 @@ class FPSMonitor(Monitor):
         self.frequency = frequency  # 采样频率
         self.jank_threshold = jank_threshold
         self.device = AndroidDevice(device_id)
+        adb = require_local_adb(self.device)
         self.timeout = timeout
         if not package_name:
-            package_name = self.device.adb.get_foreground_process()
+            package_name = adb.get_foreground_process()
         self.package = package_name
         self.fpscollector = SurfaceStatsCollector(
             self.device,

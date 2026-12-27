@@ -11,7 +11,7 @@ import traceback
 
 from mobileperf.android.globaldata import RuntimeData
 from mobileperf.android.process_target import process_file_segment
-from mobileperf.android.tools.androiddevice import AndroidDevice, _shq
+from mobileperf.android.tools.androiddevice import AndroidDevice, _shq, require_local_adb
 from mobileperf.common.log import logger
 from mobileperf.common.utils import TimeUtils
 
@@ -437,8 +437,9 @@ class MemMonitor:
         self.device = AndroidDevice(
             device_id,
         )
+        adb = require_local_adb(self.device)
         if not packages:
-            packages = self.device.adb.get_foreground_process().split("#")
+            packages = adb.get_foreground_process().split("#")
         self.packages = packages
         self.meminfo_package_collector = MemInfoPackageCollector(
             self.device, self.packages, interval, timeout, mem_queue
