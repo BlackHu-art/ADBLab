@@ -1,10 +1,11 @@
 """验证 Intent 表单的请求快照、输入边界和内嵌交互。"""
 
 import pytest
-from PySide6.QtCore import QPoint, QRect
+from PySide6.QtCore import QAbstractAnimation, QPoint, QRect
 from PySide6.QtTest import QSignalSpy
 
 from tests.test_system_panel_categories import _build_system_panel
+from tests.ui_geometry_helpers import wait_until
 
 pytestmark = pytest.mark.ui
 
@@ -129,11 +130,22 @@ def test_advanced_fields_are_inline_and_collapsed_by_default(intent_panel, qt_ap
     form = panel.intent_controls
     assert not form.advanced.isVisibleTo(widget)
     form.advanced_toggle.click()
-    qt_application.processEvents()
+    assert form.advanced.isEnabled()
+    wait_until(qt_application, lambda: (
+        form.advanced_reveal.animation.state() == QAbstractAnimation.State.Stopped
+    ))
     assert form.advanced.isVisibleTo(widget)
+    assert form.advanced_reveal.height() > 0
     assert form.data_uri.window() is widget
     form.advanced_toggle.click()
+    # 收起立即退出交互链，剩余画面在最后一帧隐藏。
+    assert not form.advanced.isEnabled()
+    assert not form.advanced_toggle.isChecked()
+    wait_until(qt_application, lambda: (
+        form.advanced_reveal.animation.state() == QAbstractAnimation.State.Stopped
+    ))
     assert not form.advanced.isVisibleTo(widget)
+    assert form.advanced_reveal.height() == 0
 
 
 @pytest.mark.parametrize("width,font_size", [(420, 12), (860, 18)])
