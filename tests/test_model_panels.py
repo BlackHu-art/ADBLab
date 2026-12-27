@@ -965,6 +965,8 @@ def test_emu_call_rejects_empty_and_newline_number_before_adb():
 
 
 def test_side_panel_loaded_buttons_have_tooltips_and_registered_icons():
+    from gui.styles.icon_loader import ResourceIcon
+
     _app = QApplication.instance() or QApplication([])
     panel = SidePanel()
     try:
@@ -984,11 +986,28 @@ def test_side_panel_loaded_buttons_have_tooltips_and_registered_icons():
 
         assert buttons
         assert [button.text() for button in buttons if not button.toolTip().strip()] == []
-        assert [
-            button.text()
-            for button in buttons
+        # 投屏选项由各控件按启用状态给 SVG 着色，不交给侧栏通用刷新覆盖。
+        remote = panel.remote_panel
+        assert remote is not None
+        option_icons = {
+            remote.settings_toggle: "sliders-horizontal.svg",
+            remote.chk_aot: "push-pin.svg",
+            remote.chk_fullscreen: "arrows-out.svg",
+            remote.chk_showtouches: "hand-tap.svg",
+            remote.chk_stayawake: "sun.svg",
+            remote.chk_turnscreenoff: "device-mobile-slash.svg",
+            remote.chk_noaudio: "speaker-slash.svg",
+            remote.chk_record: "video-camera.svg",
+            remote.chk_noplayback: "record.svg",
+        }
+        assert {
+            button for button in buttons
             if not button.icon().isNull() and not button.property("iconName")
-        ] == []
+        } == set(option_icons)
+        for button, filename in option_icons.items():
+            rendered = button.icon().pixmap(24, 24).toImage()
+            assert not rendered.isNull()
+            assert rendered == ResourceIcon(filename).qicon().pixmap(24, 24).toImage()
     finally:
         panel.close()
 

@@ -540,8 +540,9 @@ class SidePanel(QWidget):
                 if isinstance(child, HeaderCardWidget):
                     title_label = child.headerLabel
                     title_label.setFont(BaseStyles.font_for_role(FontRole.TITLE))
-                    # 隐藏页不会立即收到布局事件；主动激活标题区，避免首次
-                    # 切入页面时仍沿用旧字号高度而裁掉字形底部。
+                    # 隐藏页可能尚无可分配高度，单独激活布局仍会沿用旧字号的行高。
+                    # 保留一行的下限，换行所需的额外高度继续由标题布局计算。
+                    title_label.setMinimumHeight(title_label.fontMetrics().height())
                     title_label.updateGeometry()
                     child.headerLayout.invalidate()
                     child.headerLayout.activate()
