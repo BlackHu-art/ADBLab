@@ -18,6 +18,7 @@ from PySide6.QtCore import (
     QRunnable,
     QSignalBlocker,
     QSize,
+    Qt,
     QThreadPool,
     QTimer,
     Signal,
@@ -840,14 +841,26 @@ class AdbEnvironmentSettingCard(_ContinuousExpandGroupSettingCard):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(FluentIcon.SYNC, tr("ADB 执行环境"), tr("正在检查执行环境"), parent)
+        self._initial_status = self.contentLabel.text()
         self._mode = "auto"
         self._radios: dict[str, RadioButton] = {}
         self._titles: dict[str, str] = {}
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
         self._recheck_button = PushButton(tr("重新检测"), self)
-        # 重新检测常驻折叠标题右侧：状态一目了然，也不用先展开才够得着。
+        # 重新检测常驻折叠表头，窄窗移到状态下方时复用同一按钮。
         self.addWidget(self._recheck_button)
+        row, column = self.card.hBoxLayout, self.card.vBoxLayout
+        self._recheck_index = row.indexOf(self._recheck_button)
+        # 原生表头把剩余宽度留空，改由文字列占满，避免宽窗也按窄列换行。
+        for index in range(row.count()):
+            if row.stretch(index):
+                row.setStretch(index, 0)
+        row.setStretchFactor(column, 1)
+        for label in (self.titleLabel, self.contentLabel):
+            label.setWordWrap(True)
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            column.setAlignment(label, Qt.AlignmentFlag.AlignVCenter)
         for key, title, detail in self.MODES:
             self._titles[key] = title
             row = _settings_row(
@@ -881,11 +894,37 @@ class AdbEnvironmentSettingCard(_ContinuousExpandGroupSettingCard):
     def set_status(self, text: str) -> None:
         """更新折叠态状态行；不改变当前执行模式。"""
 
-        label = self.card.contentLabel
-        label.setText(text)
-        # sizeHint 会受旧最小高度约束；先解除它，字形行高增减后都能恢复自然高度。
-        label.setMinimumHeight(0)
-        label.setMinimumHeight(label.sizeHint().height())
+        self.contentLabel.setText(text)
+
+    def reflow_header(self, width: int) -> None:
+        """按设置页实际卡宽测量状态，不让状态更新打断展开动画。"""
+        row, column = self.card.hBoxLayout, self.card.vBoxLayout
+        button = self._recheck_button
+        # 两个标签都不贡献最小宽度，扣掉图标、按钮和留白后即为同行文字宽度。
+        inline = width - row.minimumSize().width()
+        compact = inline < max(
+            self.titleLabel.fontMetrics().horizontalAdvance(self.titleLabel.text()),
+            self.contentLabel.fontMetrics().horizontalAdvance(self._initial_status),
+        )
+        if compact and row.indexOf(button) >= 0:
+            row.removeWidget(button)
+            column.addWidget(button, 0, Qt.AlignmentFlag.AlignRight)
+        elif not compact and column.indexOf(button) >= 0:
+            column.removeWidget(button)
+            row.insertWidget(self._recheck_index, button, 0, Qt.AlignmentFlag.AlignRight)
+        text_width = max(1, inline + (button.sizeHint().width() if compact else 0))
+        for label in (self.titleLabel, self.contentLabel):
+            label.setMinimumHeight(0)
+            label.setMaximumHeight(16_777_215)
+            label.setFixedHeight(label.heightForWidth(text_width))
+        column.invalidate()
+        row.invalidate()
+        height = max(70, row.minimumSize().height())
+        delta = height - self.viewportMargins().top()
+        if delta:
+            self.card.setFixedHeight(height)
+            self.setViewportMargins(0, height, 0, 0)
+            self.setFixedHeight(self.height() + delta)
 
     def set_recheck_enabled(self, enabled: bool) -> None:
         self._recheck_button.setEnabled(enabled)

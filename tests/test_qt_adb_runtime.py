@@ -160,6 +160,7 @@ def test_adapter_recheck_discovers_new_macos_tool_through_both_path_caches(
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setattr(adb_resolver.sys, "platform", "darwin")
+    monkeypatch.setattr(adb_resolver, "_bundled_candidate", lambda: None)
     monkeypatch.setattr(adb_resolver.shutil, "which", lambda _name: None)
     monkeypatch.setattr(adb_resolver, "macos_tool_candidates", lambda _tool: [])
     monkeypatch.setattr(adb_resolver, "_client_preference", "auto")
@@ -806,7 +807,11 @@ def test_settings_translated_runtime_status_fits_narrow_large_font_page(
             assert card.isVisibleTo(page)
             assert control.isVisibleTo(page)
             for label in (card.titleLabel, card.contentLabel):
+                if label.fontMetrics().horizontalAdvance(label.text()) > label.width():
+                    assert label.wordWrap() and label.height() > label.fontMetrics().height()
                 assert label.height() >= label.heightForWidth(label.width())
+                assert card.card.rect().contains(label.geometry())
+                assert not label.geometry().intersects(control.geometry())
             point = control.mapTo(card, QPoint())
             assert 0 <= point.x() and point.x() + control.width() <= card.width()
             assert 0 <= point.y() and point.y() + control.height() <= card.height()
@@ -848,6 +853,14 @@ def test_settings_runtime_status_remeasures_height_when_text_grows_and_shrinks(
             heights.append(label.height())
         assert heights[1] > heights[0]
         assert heights[2] == heights[0]
+        # 恢复常用宽度和字号后，状态与重检按钮回到同一表头，不残留窄窗的多行高度。
+        values["ui_font_size"] = 12
+        BaseStyles.reload_from_settings()
+        page.resize(978, 640)
+        page._reflow_settings()
+        wait_for_stable_geometry(qt_application, (page, card, label, card.button))
+        assert card.height() == card.card.height() == card.viewportMargins().top() == 70
+        assert label.geometry().right() < card.button.geometry().left()
         frame.set_adb_selection_mode.assert_not_called()
     finally:
         page.close()
