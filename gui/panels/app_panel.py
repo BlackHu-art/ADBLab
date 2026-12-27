@@ -492,6 +492,8 @@ class AppPanel(BasePanel):
         for checkbox in (
             self.monkey_chk_crashes, self.monkey_chk_timeouts, self.monkey_chk_security,
         ):
+            # 以完整点击区域排版，避免 macOS 原生复选框越过网格间距并覆盖相邻选项。
+            checkbox.setAttribute(Qt.WidgetAttribute.WA_LayoutUsesWidgetRect)
             checkbox.setToolTip(self.monkey_exceptions_hint.text())
             checkbox.setAccessibleDescription(self.monkey_exceptions_hint.text())
         self._add_responsive_row(

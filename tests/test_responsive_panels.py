@@ -1863,15 +1863,17 @@ def test_monkey_parameter_and_percentage_pairs_survive_reflow(
         _close_feature_panel(panel)
 
 
+@pytest.mark.parametrize("width", [160, 140])
 def test_monkey_fields_stay_visible_at_minimum_panel_width(
     qt_application,
     monkeypatch,
+    width,
 ):
-    """最小面板宽度下 Monkey 字段进入堆叠模式，值贴左可见而非被并排布局推出视口。"""
+    """字段在窄视口内保持可见，连一对标签和值都放不下时严格使用单列。"""
 
     panel, app_panel, scroll, content = _show_feature_panel(
         "apps",
-        160,
+        width,
         12,
         qt_application,
         monkeypatch,
@@ -1890,11 +1892,15 @@ def test_monkey_fields_stay_visible_at_minimum_panel_width(
         ):
             plan = binding.applied_plan
             assert plan is not None
-            assert plan.mode.columns == 1
+            # 72 DPI 下标签和输入框合计只需 151px，160px 可并排，140px 必须拆列。
+            assert_non_overlapping(binding.widgets(), content)
+            if width == 140:
+                assert plan.mode.columns == 1
             for field in fields:
                 left = field.mapTo(content, field.rect().topLeft()).x()
                 assert 0 <= left < viewport_width, (plan.mode.name, left, viewport_width)
                 assert field.width() > 0
+                assert left + field.width() <= viewport_width
         total = app_panel._pct_total_lbl
         assert 0 <= total.mapTo(content, total.rect().topLeft()).x() < viewport_width
         assert total.width() > 0
@@ -2037,9 +2043,7 @@ def test_system_field_errors_follow_edits_theme_and_preserve_action_admission(
     try:
         devices = ["test-device"]
         panel.update_device_list(devices)
-        monkeypatch.setattr(
-            type(panel._devices_tab), "selected_devices", property(lambda _: devices),
-        )
+        panel.set_selected_devices(devices)
         system.update_action_states()
         _show_widget_category(qt_application, system, system.tcpip_port_input)
         field = system.tcpip_port_input
@@ -2084,9 +2088,7 @@ def test_system_validation_marks_all_required_fields_and_rechecks_changed_range(
     try:
         devices = ["test-device"]
         panel.update_device_list(devices)
-        monkeypatch.setattr(
-            type(panel._devices_tab), "selected_devices", property(lambda _: devices),
-        )
+        panel.set_selected_devices(devices)
         system.update_action_states()
         assert not system.fwd_local.isError() and not system.fwd_remote.isError()
         assert not system.intent_controls.data_uri.isError()
@@ -2105,7 +2107,7 @@ def test_system_validation_marks_all_required_fields_and_rechecks_changed_range(
         system.btn_reverse.click()
         assert list(forward.at(0)) == [devices, "2345", "3456"]
         assert list(reverse.at(0)) == [devices, "3456", "2345"]
-        devices.clear()
+        panel.set_selected_devices([])
         system.btn_reverse.clicked.emit()
         assert reverse.count() == 1
 
@@ -2155,9 +2157,7 @@ def test_app_validation_recovers_text_and_monkey_without_extra_submission(
     try:
         devices = ["test-device"]
         panel.update_device_list(devices)
-        monkeypatch.setattr(
-            type(panel._devices_tab), "selected_devices", property(lambda _: devices),
-        )
+        panel.set_selected_devices(devices)
         apps._update_action_states()
         assert apps.email_text_sender.isVisibleTo(media)
         text_request = QSignalSpy(panel.signals.send_text_requested)
@@ -3014,11 +3014,8 @@ def test_remote_reflow_preserves_session_values_identity_and_single_action(
         _expand_remote_settings(qt_application, remote)
         current_device = "current-device"
         active_device = "session-device"
-        monkeypatch.setattr(
-            type(panel._devices_tab),
-            "selected_devices",
-            property(lambda _manager: [current_device]),
-        )
+        panel.update_device_list([current_device, active_device])
+        panel.set_selected_devices([current_device])
         session_config = object()
         process = object()
         remote._active_device = active_device
@@ -3511,11 +3508,7 @@ def test_apps_real_reflow_preserves_all_binding_state_batches_and_one_signal(
 
         devices = ["device-a", "device-b"]
         panel.update_device_list(devices)
-        monkeypatch.setattr(
-            type(panel._devices_tab),
-            "selected_devices",
-            property(lambda _manager: devices),
-        )
+        panel.set_selected_devices(devices)
         apps.email_text_sender.setText("verification 123456")
         apps.record_duration.setCurrentText("120s")
         apps.program_edit.setText("com.example.contract")
@@ -3609,11 +3602,7 @@ def test_system_real_reflow_preserves_all_binding_state_validators_and_one_signa
     try:
         devices = ["device-system"]
         panel.update_device_list(devices)
-        monkeypatch.setattr(
-            type(panel._devices_tab),
-            "selected_devices",
-            property(lambda _manager: devices),
-        )
+        panel.set_selected_devices(devices)
         for field, text in (
             (system.shell_cmd_input, "echo responsive-contract"),
             (system.tcpip_port_input, "45678"),
