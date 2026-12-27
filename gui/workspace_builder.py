@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, cast
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLayout, QVBoxLayout, QWidget
 from qfluentwidgets import FluentIcon, FluentStyleSheet, NavigationItemPosition
 
 from gui.adapters.app_update import QtAppUpdate
@@ -34,6 +34,7 @@ from gui.widgets.device_context_bar import DeviceContextBar
 from gui.widgets.navigation_theme import NavigationThemeToggle
 from gui.widgets.page_transition import PageTransition
 from gui.widgets.workspace_edge import WorkspaceEdge
+from gui.widgets.workspace_scroll import WorkspaceScrollSurface
 from gui.workspace_router import navigation_entries, register_aliases
 from services.devices.device_selection import selectable
 from services.devices.ios_identity import is_ios_device_key
@@ -131,6 +132,7 @@ def _build_hosts(frame: MainFrame) -> Iterator[int]:
     devices_overview = WorkspaceSectionPage(
         "devicesOverviewPage", frame._device_hub, scroll_area=device_scroll, parent=frame,
     )
+    WorkspaceScrollSurface(device_scroll, top=1)
     yield WindowStartupStage.REMOTE_OVERVIEW
 
     apps_panel = frame.left_panel.app_panel
@@ -266,6 +268,12 @@ def _build_hosts(frame: MainFrame) -> Iterator[int]:
         create_logcat_page,
         close_label=tr("关闭日志会话"),
     )
+
+    def performance_layout(page: QWidget) -> QLayout | None:
+        # 系统工具的其他页面仍由原滚动容器决定大小和底色。
+        return page._config_group.layout() if isinstance(page, PerformancePage) else None
+
+    WorkspaceScrollSurface(system_host.content_scroll, page_layout=performance_layout)
 
     def create_performance_page(key):
         try:

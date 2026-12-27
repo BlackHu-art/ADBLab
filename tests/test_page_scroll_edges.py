@@ -1,7 +1,7 @@
 """真实主窗口页面的滚动边界与正文留白回归。"""
 
 import pytest
-from PySide6.QtCore import QAbstractAnimation, QPoint, QSize
+from PySide6.QtCore import QAbstractAnimation, QEvent, QObject, QPoint, QSize, Qt
 
 from core.settings_manager import AppSettings
 from models.device_store import DeviceStore
@@ -11,6 +11,7 @@ from tests.test_main_window_layout import (
     _MainFrameSettings,
     build_main_frame,
 )
+from tests.test_settings_scroll import _wheel
 from tests.ui_geometry_helpers import mapped_rect, wait_for_stable_geometry, wait_until
 
 pytestmark = pytest.mark.ui
@@ -193,6 +194,104 @@ def test_reading_content_keeps_inset_while_scrollbar_reaches_edge(
     wait_for_stable_geometry(qt_application, (scroll, content))
     assert content.mapTo(scroll.viewport(), QPoint()).x() == 20
     assert mapped_rect(content, scroll.viewport()).right() == scroll.viewport().width() - 21
+
+
+@pytest.mark.parametrize("route", ["devices", "performance"])
+def test_workspace_scroll_reuses_visible_pixels(edge_frame, qt_application, route):
+    """小幅滚动需补绘新露出的内容，稳定的屏内控件不应每一步都被重画。"""
+    frame = edge_frame
+    frame.resize(1000, 540)
+    if route == "devices":
+        frame._on_devices_updated([f"demo-{index}" for index in range(10)])
+        frame._on_nav_requested("devices")
+        scroll = frame._device_scroll_area
+        content = frame._device_hub.toolbar
+    else:
+        host = frame._workspace_feature_hosts["system"]
+        host.set_device_context(["demo"], ["demo"])
+        assert frame._open_workspace_feature("system", "performance", device_id="demo")
+        scroll = host.content_scroll
+        page = host.stack.currentWidget()
+        content = page.header_card
+        page.monkey_check.click()
+        page._monkey_reveal.finish()
+    wait_until(qt_application, lambda: (
+        content.isVisibleTo(frame) and _animation_finished(frame)
+        and frame.left_panel._responsive_coordinator.diagnostics.stable
+    ))
+    _assert_visible_track_at_window_edge(frame, scroll, qt_application)
+    body = scroll.widget()
+    bar = scroll.verticalScrollBar()
+    bar.setValue(0)
+    wait_for_stable_geometry(qt_application, (scroll, content, body))
+    for width in (1000, 930):
+        frame.resize(width, 540)
+        wait_for_stable_geometry(qt_application, (scroll, content, body))
+        rect = mapped_rect(content, scroll)
+        assert rect.left() == scroll.width() - rect.right() - 1 == 20
+        assert scroll.horizontalScrollBar().maximum() == 0
+    assert bar.maximum() >= 64
+    # 各档缩放下都保留原始像素位移。分数缩放时非整像素移动由 Qt 回退为完整绘制。
+    _wheel(qt_application, scroll.viewport(), 0, pixel=QPoint(0, -15),
+           phase=Qt.ScrollPhase.ScrollUpdate)
+    qt_application.processEvents()
+    assert bar.value() == 15 and mapped_rect(content, scroll).top() == rect.top() - 15
+    bar.setValue(0)
+    qt_application.processEvents()
+
+    class PaintProbe(QObject):
+        def eventFilter(self, watched, event):
+            if event.type() == QEvent.Type.Paint:
+                rect = event.rect()
+                if rect.width() > scroll.width() // 2:
+                    heights.append(rect.height())
+            return False
+
+    # 16 在 100% 至 200% 的所有受支持档位都能映射到整数物理像素。
+    probe = PaintProbe()
+    heights = []
+    body.installEventFilter(probe)
+    try:
+        for step in range(1, 5):
+            _wheel(qt_application, scroll.viewport(), 0, pixel=QPoint(0, -16),
+                   phase=Qt.ScrollPhase.ScrollUpdate)
+            qt_application.processEvents()
+            assert bar.value() == step * 16
+            assert mapped_rect(content, scroll).top() == rect.top() - step * 16
+    finally:
+        body.removeEventFilter(probe)
+    assert heights and min(heights) <= 16, heights
+    assert sum(h >= scroll.viewport().height() // 2 for h in heights) < 2, heights
+
+
+def test_performance_scroll_restores_shared_page_geometry(edge_frame, qt_application):
+    """切出性能页要归还完整视口，切回和换设备不能再次扣除相同的留白。"""
+    frame = edge_frame
+    frame.resize(930, 540)
+    host = frame._workspace_feature_hosts["system"]
+    host.set_device_context(["first", "second"], ["first"])
+    scroll = host.content_scroll
+    stack = host.stack
+    initial_maximum = stack.maximumWidth()
+    initial_margins = scroll.viewportMargins()
+    for device in ("first", "second", "first"):
+        assert frame._open_workspace_feature("system", "performance", device_id=device)
+        page = stack.currentWidget()
+        wait_until(qt_application, lambda: page.isVisibleTo(frame) and _animation_finished(frame))
+        wait_for_stable_geometry(qt_application, (scroll, stack, page.header_card))
+        assert mapped_rect(page.header_card, scroll).left() == 20
+        assert page.header_card.width() == scroll.width() - 40
+        assert scroll.horizontalScrollBar().maximum() == 0
+        scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
+        wait_for_stable_geometry(qt_application, (scroll, stack, page.log_view))
+        assert mapped_rect(page.log_view, scroll).bottom() < scroll.viewport().height()
+        assert host.show_overview()
+        wait_for_stable_geometry(qt_application, (scroll, stack))
+        assert stack.maximumWidth() == initial_maximum
+        assert scroll.viewportMargins() == initial_margins
+        assert stack.width() == scroll.viewport().width()
+        assert not stack.testAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        assert scroll.verticalScrollBar().value() == 0
 
 
 @pytest.mark.parametrize("closing", [False, True])
