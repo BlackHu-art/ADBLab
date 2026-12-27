@@ -14,6 +14,7 @@ from services.task_history import TaskHistoryEntry, TaskHistoryStore
 from services.tasks.action_results import ActionItem, ActionResult, ActionSpec
 from services.tasks.operations import OperationManager, OperationState
 from tests.ui_geometry_helpers import (
+    activate_test_window,
     assert_contained,
     mapped_rect,
     wait_for_stable_geometry,
@@ -43,12 +44,15 @@ def test_sources_share_one_table_and_filters_apply_to_both(qt_application, tmp_p
         page.refresh()
         assert set(page.table.rows) == {"action:query", "run:run"}
         assert page._ordered_keys == ("run:run", "action:query")
+        archive = page.table.rows["run:run"]
         page.search_edit.setText("com.example")
         assert set(page.table.rows) == {"run:run"}
         page.search_edit.clear()
         page.search_edit.setText("Shell")
         assert set(page.table.rows) == {"action:query"}
         assert not hasattr(page, "history_views")
+        page.search_edit.clear()
+        assert page.table.rows["run:run"] is archive
     finally:
         page.close()
         assert library.shutdown()
@@ -109,7 +113,7 @@ def test_background_updates_do_not_expand_or_replace_current_reader(qt_applicati
     assert page.table.expanded_key == "action:query"
     assert page.action_results._selected == "query"
     assert page.action_results.output.textCursor().selectedText() == "marker"
-    page.activateWindow()
+    activate_test_window(page)
     page.action_results.output.setFocus()
     qt_application.processEvents()
     QTest.keyClick(page.action_results.output, Qt.Key.Key_Escape)
@@ -138,6 +142,7 @@ def test_select_request_reveals_distant_inline_row_without_moving_focus(qt_appli
             result = _result(f"request-{index}", state="succeeded")
             page.present_action_result(replace(result, started_at=100 + index))
         page.show()
+        activate_test_window(page)
         page.search_edit.setFocus()
         key = "action:request-0"
         assert page.table.record_keys[-1] == key

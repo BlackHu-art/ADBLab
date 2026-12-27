@@ -10,6 +10,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QWidget
+from shiboken6 import isValid
 
 from gui.pages.tasks_page import TaskCenterPage
 from gui.run_library import RunLibraryController
@@ -213,6 +214,65 @@ def test_date_groups_survive_live_insertion_and_preserve_reading_position(timeli
     page.search_edit.setText("2026-12-19")
     assert len(table.rows) == 7
     assert table.rows["action:0"].date_label.isVisible()
+
+
+def test_filtered_card_restores_current_session_and_releases_evicted_row(timeline, qt_application):
+    page, _, _, clock = timeline
+    session = SessionTaskSnapshot("one", "first", "logcat", "running", True, True, ("示例",))
+    page.set_session_snapshots((session,))
+    page.present_action_result(_result("apk", clock() - 1))
+    key = "session:one"
+    row = page.table.rows[key]
+    assert page.select_entry(key)
+    activate_test_window(page.window())
+    page.search_edit.setFocus()
+    page.search_edit.setText("安装")
+    assert page.table.record_keys == ("action:apk",)
+    assert not page.selected_key and page.detail.isHidden()
+    page.set_session_snapshots((replace(session, revision="second", target_labels=("另一台",)),))
+    page.search_edit.clear()
+    assert page.search_edit.hasFocus()
+    assert page.table.rows[key] is row
+    assert row.isVisible() and "另一台" in row.accessibleName()
+    row.title.setFocus()
+    QTest.keyClick(row.title, Qt.Key.Key_Tab)
+    assert row.cancel.hasFocus()
+    stops = Mock()
+    page.session_stop_requested.connect(stops)
+    row.cancel.click()
+    stops.assert_called_once_with("one", "second")
+
+    page.search_edit.setText("安装")
+    page.set_session_snapshots(())
+    wait_until(qt_application, lambda: not isValid(row))
+    page.search_edit.clear()
+    assert page.table.record_keys == ("action:apk",)
+
+
+def test_filtering_revokes_pending_card_click_and_hidden_stop(timeline, qt_application):
+    page, _, _, _ = timeline
+    session = SessionTaskSnapshot("one", "first", "logcat", "running", True, True, ("示例",))
+    page.set_session_snapshots((session,))
+    row = page.table.rows["session:one"]
+    wait_for_stable_geometry(qt_application, (row, row.header))
+    point = row.header.mapTo(row, row.header.rect().center())
+    stops = Mock()
+    page.session_stop_requested.connect(stops)
+    QTest.mousePress(row, Qt.MouseButton.LeftButton, pos=point)
+    page.search_edit.setText("无匹配")
+    assert row.isHidden()
+    row.cancel.click()
+    page.search_edit.clear()
+    QTest.mouseRelease(row, Qt.MouseButton.LeftButton, pos=point)
+    stops.assert_not_called()
+    assert not page.selected_key
+
+    # 辅助功能触发的按压由 Qt 定时完成，不能在快速恢复后打开已筛掉的卡片。
+    row.title.animateClick()
+    page.search_edit.setText("无匹配")
+    page.search_edit.clear()
+    QTest.qWait(150)
+    assert not page.selected_key and not row.title.isChecked()
 
 
 def test_session_time_changes_only_on_revision_or_release(timeline, qt_application):

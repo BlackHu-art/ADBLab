@@ -890,7 +890,7 @@ class TaskCenterPage(QWidget):
             if self._reader_hosted and not self.external_details:
                 # 卡片详情已标明记录来源，折叠时右侧只显示状态与可用动作。
                 rows = tuple(replace(row, scope="") for row in rows)
-            self.table.set_rows(rows)
+            self.table.set_rows(rows, retained_keys=self._entries.keys())
             self.count_label.setText(
                 tr("{visible} / {total} 条记录 · {active} 项进行中 · {unread} 项异常待查看").format(
                     visible=len(rows),

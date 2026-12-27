@@ -16,7 +16,7 @@ from gui.pages.tasks_page import TaskCenterPage
 from gui.styles import BaseStyles, FontRole
 from gui.widgets.task_table import TaskRowData, TaskTable
 from services.tasks.action_results import ActionResult, ActionSpec
-from tests.ui_geometry_helpers import wait_for_stable_geometry, wait_until
+from tests.ui_geometry_helpers import activate_test_window, wait_for_stable_geometry, wait_until
 
 pytestmark = pytest.mark.ui
 
@@ -405,7 +405,7 @@ def test_real_tab_reaches_detail_title_and_stop_after_reorder(qt_application):
     table.set_rows((record, other))
     table.resize(1100, 320)
     table.show()
-    table.activateWindow()
+    activate_test_window(table)
     row = table.rows[record.key]
     controls = (row.title, row.cancel)
     details = QSignalSpy(table.detail_requested)
@@ -448,7 +448,7 @@ def test_real_tab_skips_hidden_or_disabled_stop(qt_application, cancellable, can
     table.set_rows((record, other))
     table.resize(1100, 320)
     table.show()
-    table.activateWindow()
+    activate_test_window(table)
     row = table.rows[record.key]
     try:
         wait_until(qt_application, table.isActiveWindow)

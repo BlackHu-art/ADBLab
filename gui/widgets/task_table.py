@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Collection
 from dataclasses import dataclass
+from itertools import chain
 
 from PySide6.QtCore import QEvent, QPointF, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QKeyEvent, QKeySequence, QPainter, QPen, QShortcut
@@ -252,7 +254,10 @@ class TaskRow(QWidget):
             self.reveal,
         ):
             surface.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
-        self.title.clicked.connect(lambda: self.activated.emit(self.data.key))
+        self._title_gesture = TaskActionGesture(
+            self.title, lambda: (self.data.key, False, ""), admission=lambda: not self.isHidden(),
+        )
+        self._title_gesture.activated.connect(lambda key, *_: self.activated.emit(key))
         for button in (self.title, self.cancel):
             # Cocoa 默认键盘导航会跳过仅有 TabFocus 的按钮，行内动作需真实可达。
             button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -261,6 +266,7 @@ class TaskRow(QWidget):
         self._cancel_gesture = TaskActionGesture(
             self.cancel,
             lambda: (self.data.key, self.data.stop_action, self.data.stop_revision),
+            admission=lambda: not self.isHidden(),
         )
         self._cancel_gesture.activated.connect(self._dispatch_cancel)
         self.update_data(data)
@@ -419,6 +425,11 @@ class TaskRow(QWidget):
         date_h = 0 if self.date_label.isHidden() else self.date_label.sizeHint().height()
         self.setFixedHeight(date_h + self.header.height() + self.reveal.height() + 9)
 
+    def hideEvent(self, event) -> None:
+        # 过滤后卡片还会复用，旧按压不能在恢复显示时被解释成新点击。
+        self._pointer_pressed = False
+        super().hideEvent(event)
+
     def leaveEvent(self, event) -> None:
         self._pointer_pressed = False
         super().leaveEvent(event)
@@ -505,6 +516,7 @@ class TaskTable(QWidget):
     def __init__(self, parent=None, *, external_details: bool = False):
         super().__init__(parent)
         self.rows: dict[str, TaskRow] = {}
+        self._filtered_rows: dict[str, TaskRow] = {}
         self.expanded_key = ""
         self._external_details = external_details
         self._detail: QWidget | None = None
@@ -560,8 +572,13 @@ class TaskTable(QWidget):
         """返回本表当前选择，和外部阅读器独立保留的任务身份无关。"""
         return self._selected_key
 
-    def set_rows(self, records: tuple[TaskRowData, ...]) -> None:
-        """按身份原位更新与移动；移除行前先归还共享阅读器，再延迟销毁行。"""
+    def set_rows(
+        self, records: tuple[TaskRowData, ...], *, retained_keys: Collection[str] = (),
+    ) -> None:
+        """仅复用仍在源快照中但被搜索筛掉的卡片，真实淘汰前先归还共享阅读器。"""
+        # 筛选结果不变时，底层归档和会话仍可能淘汰，不能等下次修改搜索词再释放。
+        for key in self._filtered_rows.keys() - retained_keys:
+            self._filtered_rows.pop(key).deleteLater()
         if (tuple(record.key for record in records) == self._order
                 and all(self.rows[record.key].data == record for record in records)):
             return
@@ -576,11 +593,16 @@ class TaskTable(QWidget):
             row = self.rows.pop(key)
             self._rows_layout.removeWidget(row)
             row.hide()
-            row.deleteLater()
+            if key in retained_keys:
+                self._filtered_rows[key] = row
+            else:
+                row.deleteLater()
         if self._selected_key not in keys:
             self._selected_key = ""
         for index, record in enumerate(records):
             row = self.rows.get(record.key)
+            if row is None and record.key in self._filtered_rows:
+                row = self.rows[record.key] = self._filtered_rows.pop(record.key)
             if row is None:
                 row = TaskRow(record, self.content)
                 row.title.setCheckable(not self._external_details)
@@ -715,7 +737,7 @@ class TaskTable(QWidget):
         self._reflow()
 
     def _sync_theme_state(self, *_args) -> None:
-        for row in self.rows.values():
+        for row in chain(self.rows.values(), self._filtered_rows.values()):
             row.sync_style()
         self._reflow()
 
