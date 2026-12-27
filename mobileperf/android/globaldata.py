@@ -50,20 +50,20 @@ class _RuntimeDataMeta(type):
 class RuntimeData(metaclass=_RuntimeDataMeta):
     """集中保存当前采集会话的共享状态（每运行一个实例）。"""
 
-    _instance = None
+    _instance: RuntimeData | None = None
     _instance_lock = threading.Lock()
 
     # 无活动运行时的类级回退值。
     old_pid: int | None = None
-    packages = None
-    package_save_path = None
-    start_time = None
+    packages: list[str] | None = None
+    package_save_path: str | None = None
+    start_time: str | None = None
     exit_event = threading.Event()
-    top_dir = None
+    top_dir: str | None = None
     config_dic = {}
     adb_execution: MobilePerfAdbExecutor | None = None
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.old_pid: int | None = None
         self.packages = None
         self.package_save_path = None
@@ -74,13 +74,29 @@ class RuntimeData(metaclass=_RuntimeDataMeta):
         self.adb_execution: MobilePerfAdbExecutor | None = None
 
     @classmethod
-    def begin_run(cls):
+    def require_top_dir(cls) -> str:
+        """只有完成运行目录初始化后才能拼接相对配置和默认结果路径。"""
+        directory = cls.top_dir
+        if not directory:
+            raise RuntimeError("性能采集根目录尚未初始化。")
+        return directory
+
+    @classmethod
+    def require_result_dir(cls) -> str:
+        """只允许在本次采集已独占创建的目录中写入或拉取结果。"""
+        directory = cls.package_save_path
+        if not directory:
+            raise RuntimeError("性能采集结果目录尚未创建。")
+        return directory
+
+    @classmethod
+    def begin_run(cls) -> None:
         """开始一次采集运行：创建全新的运行级实例并切换代理目标。"""
         with cls._instance_lock:
             cls._instance = cls()
 
     @classmethod
-    def end_run(cls):
+    def end_run(cls) -> None:
         """结束采集运行并丢弃运行级状态，防止跨会话残留。"""
         with cls._instance_lock:
             cls._instance = None

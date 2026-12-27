@@ -6,6 +6,7 @@ import errno
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -102,6 +103,72 @@ def _worker_environment(monkeypatch, tmp_path, package="com.example.app"):
                         lambda self: _write_cpu_csv(Path(RuntimeData.package_save_path)))
     monkeypatch.setattr(startup.StartUp, "_collection_finished", lambda *args: True)
     return config, config_path, events, checked_packages
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_configuration_failure_releases_session(tmp_path, missing):
+    path = tmp_path / "mobileperf.conf"
+    if not missing:
+        path.write_text("[Common]\npackage=com.example.app\nfrequency=invalid\n", encoding="utf-8")
+
+    with pytest.raises(RuntimeError if missing else SystemExit):
+        startup.StartUp(config_path=str(path))
+
+    assert RuntimeData._instance is None
+
+
+@pytest.mark.parametrize("phase", ["create", "close"])
+def test_executor_failure_releases_session(monkeypatch, tmp_path, phase):
+    _, path, _, _ = _worker_environment(monkeypatch, tmp_path)
+    factory = Mock()
+    factory.return_value.stop_requested.return_value = True
+    failing_call = factory if phase == "create" else factory.return_value.close
+    failing_call.side_effect = RuntimeError("synthetic executor failure")
+    monkeypatch.setattr(startup, "MobilePerfAdbExecutor", factory)
+
+    with pytest.raises(RuntimeError, match="synthetic executor failure"):
+        startup.StartUp(config_path=path).run()
+
+    failing_call.assert_called_once()
+    assert RuntimeData._instance is None
+
+
+@pytest.mark.parametrize("phase", ["cancel", "directory_error"])
+def test_stop_before_output_directory_releases_monitors_without_report_or_pull(
+    monkeypatch, tmp_path, phase,
+):
+    _, path, events, _ = _worker_environment(monkeypatch, tmp_path)
+    worker = startup.StartUp(config_path=path)
+    report = Mock()
+    monkeypatch.setattr(startup, "Report", report)
+    if phase == "cancel":
+        execution = startup.MobilePerfAdbExecutor()
+        execution.stop_requested = lambda: bool(worker.monitors)
+        worker.run()
+    else:
+        monkeypatch.setattr(
+            startup, "_create_result_directory", Mock(side_effect=OSError("directory unavailable")),
+        )
+        with pytest.raises(OSError, match="directory unavailable"):
+            worker.run()
+
+    report.assert_not_called()
+    assert events == ["cleanup", *(["monitor-stopped"] * 6), "executor-closed"]
+    assert RuntimeData._instance is None
+
+
+def test_duplicate_stop_cannot_touch_a_later_run(monkeypatch, tmp_path):
+    _, path, events, _ = _worker_environment(monkeypatch, tmp_path)
+    worker = startup.StartUp(config_path=path)
+    worker.run(time_out=0)
+    previous = events.copy()
+
+    RuntimeData.begin_run()
+    next_session = RuntimeData._instance
+    worker.stop()
+
+    assert events == previous
+    assert RuntimeData._instance is next_session
 
 
 def test_same_second_run_never_overwrites_existing_samples(monkeypatch, tmp_path):
