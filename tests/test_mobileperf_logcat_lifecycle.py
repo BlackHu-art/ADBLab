@@ -232,6 +232,132 @@ def test_performance_logcat_never_clears_device_history(logcat_device, runtime):
     assert command[command.index("-b") + 1] == "all"
 
 
+def test_dead_logcat_reopens_at_tail_without_replaying_last_record(
+    logcat_device, runtime, monkeypatch,
+):
+    line = "12-27 09:00:00.002  100  101 E App: event"
+    adb, shell = logcat_device([line], block=False)
+    first = shell.process
+    first.returncode = 1
+    next_client = _LogcatProcess([line, "after reconnect"])
+    delays = []
+
+    def wait(seconds):
+        delays.append(seconds)
+        if len(delays) >= 4:
+            adb._logcat_running = False
+        return False
+
+    monkeypatch.setattr(adb._logcat_stop, "wait", wait)
+    adb.run_shell_cmd = Mock(side_effect=[first, next_client])
+    probe = _LineProbe(2)
+    adb._logcat_handle.append(probe)
+    adb.start_logcat(str(runtime))
+    try:
+        assert probe.done.wait(1)
+        assert delays == [1]
+        assert first.stdout.closed
+        assert adb.run_shell_cmd.call_count == 2
+        assert probe.lines == [line, "after reconnect"]
+    finally:
+        adb.stop_logcat()
+    _read_log_content(runtime, [line, "after reconnect"])
+    assert next_client.terminated == 1 and next_client.stdout.closed
+
+
+@pytest.mark.parametrize("phase", ["waiting", "spawning"])
+def test_stop_during_reconnect_reclaims_inflight_spawn(logcat_device, runtime, monkeypatch, phase):
+    adb, shell = logcat_device([], block=False)
+    first = shell.process
+    first.returncode = 1
+    delayed = _LogcatProcess(["not for this run"])
+    pending = threading.Event()
+    release = threading.Event()
+    wait = adb._logcat_stop.wait
+
+    def backoff(seconds):
+        if phase == "waiting":
+            pending.set()
+            return wait(2)
+        return False
+
+    def launch(*args, **kwargs):
+        if not first.stdout.closed:
+            return first
+        pending.set()
+        assert release.wait(2)
+        return delayed
+
+    monkeypatch.setattr(adb._logcat_stop, "wait", backoff)
+    adb.run_shell_cmd = Mock(side_effect=launch)
+    probe = Mock()
+    adb._logcat_handle.append(probe)
+    adb.start_logcat(str(runtime))
+    stop = threading.Thread(target=adb.stop_logcat)
+    try:
+        assert pending.wait(2)
+        stop.start()
+        assert wait(1)
+    finally:
+        release.set()
+        if stop.is_alive():
+            stop.join(3)
+    assert not stop.is_alive() and not adb._logcat_thread.is_alive()
+    probe.assert_not_called()
+    assert adb.run_shell_cmd.call_count == (1 if phase == "waiting" else 2)
+    if phase == "spawning":
+        assert delayed.terminated == 1 and delayed.stdout.closed
+
+
+def test_logcat_steady_stream_does_not_poll_execution_files_per_line(logcat_device, runtime):
+    adb, _ = logcat_device([str(index) for index in range(500)])
+    executor = Mock()
+    executor._cancelled.return_value = False
+    adb._execution = executor
+    probe = _LineProbe(500)
+    adb._logcat_handle.append(probe)
+    adb.start_logcat(str(runtime))
+    try:
+        assert probe.done.wait(2)
+    finally:
+        adb.stop_logcat()
+    assert executor._cancelled.call_count <= 1
+    _read_log_content(runtime, probe.lines)
+
+
+@pytest.mark.parametrize("failure", ["read", "save"])
+def test_logcat_io_failure_bounds_pending_lines_and_reaps_client(
+    logcat_device, runtime, monkeypatch, failure,
+):
+    adb, shell = logcat_device([f"entry {n}" for n in range(300)])
+    process = shell.process
+    # 即使旧代码吞掉异常也有上限，反例不进入无限循环。
+    failures = []
+
+    def fail(*args):
+        failures.append(len(args[-1]) if args else 0)
+        if len(failures) == 2:
+            adb._logcat_running = False
+        raise OSError("sample.private.path")
+
+    if failure == "read":
+        monkeypatch.setattr(process.stdout, "readline", fail)
+    else:
+        monkeypatch.setattr(adb, "save", fail)
+    diagnostics = Mock()
+    monkeypatch.setattr(androiddevice, "logger", diagnostics)
+    adb.start_logcat(str(runtime))
+    try:
+        adb._logcat_thread.join(1)
+        assert not adb._logcat_thread.is_alive()
+        assert failures == ([0] if failure == "read" else [101])
+        assert not adb._logcat_running and process.terminated == 1
+        assert process.stdout.closed
+        assert diagnostics.error.called and "sample.private.path" not in str(diagnostics.mock_calls)
+    finally:
+        adb.stop_logcat()
+
+
 def test_timed_out_reader_keeps_its_pipe_until_reaped(logcat_device, runtime):
     adb, shell = logcat_device([])
     process = shell.process

@@ -6,7 +6,6 @@ import re
 import shlex
 import shutil
 import subprocess
-import sys
 import threading
 import time
 from typing import Literal, overload
@@ -98,6 +97,7 @@ class ADB:
         self._device_id = device_id  # 设备id adb serialNum
         self._need_quote = None
         self._logcat_handle = []
+        self._logcat_stop = threading.Event()
         self._system_version = None
         self._sdk_version = None
         self._phone_brand = None
@@ -486,98 +486,119 @@ class ADB:
         """与实时日志页一样从缓冲区尾部订阅。清空设备日志仅允许由明确的清理操作触发。"""
         return self.run_shell_cmd(f"logcat -T 1 -v threadtime {params}", sync=False)
 
-    def _logcat_thread_func(self, save_dir, process_list, params=""):
-        """获取logcat线程"""
-        self.append_log_line_num = 0
-        self.file_log_line_num = 0
-        self.log_file_create_time = None
-        logs = []
-        logger.debug("logcat_thread_func")
-        log_is_none = 0
-        try:
-            while self._logcat_running:
-                try:
-                    stdout = self._log_pipe.stdout
-                    if stdout is None:
-                        logger.error("logcat 客户端缺少标准输出管道。")
-                        break
-                    log = stdout.readline().strip()
-                    if not isinstance(log, str):
-                        try:
-                            log = str(log, "utf8")
-                        except Exception as e:
-                            log = repr(log)
-                            logger.error(
-                                "logcat decode failed: exception_type=%s payload_length=%s",
-                                type(e).__name__,
-                                _payload_length(log),
-                            )
-                    if log:
-                        log_is_none = 0
-                        logs.append(log)
-                        for _handle in self._logcat_handle:
-                            try:
-                                _handle(log)
-                            except Exception as e:
-                                logger.error(
-                                    "logcat handler failed: exception_type=%s",
-                                    type(e).__name__,
-                                )
+    def _logcat_active(self) -> bool:
+        """逐行检查只读取内存状态，不能在高频日志到达时逐行探测停止文件。"""
+        return (
+            self._logcat_running and not self._logcat_stop.is_set()
+            and self._run_event is RuntimeData.exit_event and not self._run_event.is_set()
+        )
 
-                        self.append_log_line_num = self.append_log_line_num + 1
-                        self.file_log_line_num = self.file_log_line_num + 1
-                        if self.append_log_line_num > 100:
-                            if not self.log_file_create_time:
-                                self.log_file_create_time = TimeUtils.getCurrentTimeUnderline()
-                            logcat_file = os.path.join(
-                                save_dir, f"logcat_{self.log_file_create_time}.log"
-                            )
-                            self.append_log_line_num = 0
-                            self.save(logcat_file, logs)
-                            logs = []
-                        # 新建文件
-                        if self.file_log_line_num > 600000:
-                            self.file_log_line_num = 0
-                            self.log_file_create_time = TimeUtils.getCurrentTimeUnderline()
-                            logcat_file = os.path.join(
-                                save_dir, f"logcat_{self.log_file_create_time}.log"
-                            )
-                            self.save(logcat_file, logs)
-                            logs = []
-                    else:
-                        # 终止客户端会唤醒阻塞读取。此时直接补写尾部，不再等待重连。
-                        if not self._logcat_running:
-                            break
-                        time.sleep(1)  # readline() 到 EOF 时避免忙等空转。
-                        log_is_none = log_is_none + 1
-                        if log_is_none % 1000 == 0:
-                            logger.info("log is none")
-                            # 停止流程可能正好落在这一秒空转窗口内，重建客户端前必须复查运行标志，
-                            # 否则会拉起一个无人终止的 adb logcat 客户端。
-                            if self._logcat_running and self._log_pipe.poll() is not None:
-                                self._close_logcat_streams(self._log_pipe)
-                                self._log_pipe = self._open_logcat(params)
-                except Exception:
-                    exc = sys.exc_info()[1]
-                    logger.error(
-                        "logcat thread failed: exception_type=%s",
-                        type(exc).__name__,
-                    )
-        finally:
-            # 停止时内存中可能残留不足 100 行阈值的日志，丢弃会丢掉采集尾部；
-            # 此时必须补齐文件名，否则会落成 logcat_None.log。
+    def _logcat_lines(self, params: str):
+        """仅在客户端已退出时退避重连，保留最后一条带时间戳记录以识别尾部回放。"""
+        delay = 1
+        replay = False
+        last_record = ""
+        while self._logcat_active():
+            stdout = self._log_pipe.stdout
+            if stdout is None:
+                logger.error("logcat 客户端缺少标准输出管道。")
+                return
             try:
-                if logs:
-                    self.log_file_create_time = (
-                        self.log_file_create_time or TimeUtils.getCurrentTimeUnderline()
-                    )
-                    logcat_file = os.path.join(
-                        save_dir, f"logcat_{self.log_file_create_time}.log"
-                    )
-                    self.save(logcat_file, logs)
-            finally:
-                # 回调阻塞时 stop 可能已超时返回。最后一次读取完成后由 reader 释放管道。
+                raw = stdout.readline()
+            except (OSError, ValueError) as error:
+                logger.error("logcat 读取失败：%s", type(error).__name__)
+                return
+            if not raw:
+                if not self._logcat_active():
+                    return
+                if self._log_pipe.poll() is None:
+                    # 管道关闭可能先于进程退出，不能覆盖仍在运行的客户端。
+                    time.sleep(1)
+                    continue
                 self._close_logcat_streams(self._log_pipe)
+                while self._logcat_active():
+                    if self._logcat_stop.wait(delay) or not self._logcat_active():
+                        return
+                    if self._execution is not None and self._execution._cancelled(None):
+                        return
+                    delay = min(30, delay * 2)
+                    try:
+                        self._log_pipe = self._open_logcat(params)
+                    except OSError as error:
+                        logger.warning("logcat 重连失败：%s", type(error).__name__)
+                        continue
+                    replay = True
+                    break
+                continue
+
+            log = raw.strip()
+            if not log:
+                continue
+            if isinstance(log, bytes):
+                try:
+                    log = log.decode("utf-8")
+                except UnicodeDecodeError:
+                    logger.warning("logcat 解码失败，字节数 %s", len(log))
+                    log = repr(log)
+            if not log.startswith("--------- "):
+                # -T 1 可能重发上一连接的最后一条。只有首条完整时间戳和正文均相同才去重。
+                repeated = replay and log == last_record
+                replay = False
+                if repeated and re.match(r"\d\d-\d\d \d\d:\d\d:\d\d\.\d+", log):
+                    continue
+                last_record = log
+                delay = 1
+            yield log
+
+    def _logcat_thread_func(self, save_dir, process_list, params=""):
+        """读写失败时有界结束本次日志订阅，不重复追加可能已部分写出的批次。"""
+        logs = []
+        file_lines = 0
+        path = None
+        try:
+            for log in self._logcat_lines(params):
+                if path is None:
+                    stamp = TimeUtils.getCurrentTimeUnderline()
+                    path = os.path.join(save_dir, f"logcat_{stamp}.log")
+                logs.append(log)
+                for handler in tuple(self._logcat_handle):
+                    try:
+                        handler(log)
+                    except Exception as error:
+                        # 单个可选解析器失败不能阻止原始日志归档，诊断不携带日志原文。
+                        logger.error("logcat 回调失败：%s", type(error).__name__)
+                file_lines += 1
+                if len(logs) > 100 or file_lines > 600000:
+                    self.save(path, logs)
+                    logs = []
+                if file_lines > 600000:
+                    file_lines = 0
+                    path = None
+            if logs:
+                self.save(path, logs)
+        except OSError as error:
+            logger.error("logcat 日志写入失败，已停止日志订阅：%s", type(error).__name__)
+        finally:
+            # 即使停止线程已经超时返回，也由本次 reader 回收可能迟到的重连进程。
+            self._logcat_running = False
+            try:
+                self._reap_logcat_client(self._log_pipe)
+            finally:
+                self._close_logcat_streams(self._log_pipe)
+
+    @staticmethod
+    def _reap_logcat_client(process):
+        """有界回收已创建的本地客户端，不触碰设备上的其他会话。"""
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    logger.warning("logcat client did not exit after kill")
 
     @staticmethod
     def _close_logcat_streams(process):
@@ -610,6 +631,7 @@ class ADB:
         if previous is not None and previous.is_alive():
             raise RuntimeError("上一次日志读取尚未结束。")
         self._logcat_running = False
+        self._logcat_stop.clear()
         self._log_pipe = self._open_logcat(params)
         try:
             self._logcat_thread = threading.Thread(
@@ -630,6 +652,7 @@ class ADB:
         未启动或重复停止都必须安全返回，非法状态不得抛出异常。
         """
         self._logcat_running = False
+        self._logcat_stop.set()
         logger.debug("stop logcat")
         process = getattr(self, "_log_pipe", None)
         if process is not None and process.poll() is None:  # 判断logcat进程是否存在
@@ -649,16 +672,7 @@ class ADB:
         # reader 已退出，空闲重启分支不会再替换 _log_pipe；此处复查可回收停止竞态中
         # 新建的客户端，同时对本进程做有界收尾，避免留下孤儿 adb logcat。
         process = getattr(self, "_log_pipe", None)
-        if process is not None and process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                try:
-                    process.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    logger.warning("logcat client did not exit after kill")
+        self._reap_logcat_client(process)
         if thread is not None and thread.is_alive():
             # 阻塞读取持有缓冲锁，跨线程 close 可能突破上面的等待上限。
             logger.warning("日志读取线程仍在退出，管道由读取线程清理。")
