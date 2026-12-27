@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-27
+last_verified: 2026-12-28
 related: [BUSINESS_FLOW.md, DEPENDENCY_MAP.md, RISKS_AND_DEBT.md]
 ---
 
@@ -280,7 +280,14 @@ Auto 持久化的是选择模式，实际系统 pt 只在字体层解析，不�
   新基线，避免负流量或把接口已有累计值计入本次采集。
 - gfxinfo 按当前窗口的表头定位 `Flags`、`IntendedVsync`、`Vsync`、`FrameCompleted`，
   不依赖 Android 版本之间变化的固定列号；缺列、目标窗口缺失、仅有损坏记录时表示不可用，
-  未完成帧不进入有效 FPS 样本。
+  仅有未完成帧、时间倒序或标志异常的表也不可用。表头有效且无帧时才按空表处理。
+  窗口模式只读取目标包的焦点窗口，用首次有效快照建立时间基线，不清空设备的共享帧统计。
+  未知 SDK、临时无焦点或空响应不会消耗基线。样本记录采集时的窗口和时间，切换窗口时
+  保留去重时间戳，但不将切换间隔拼为一帧。显式请求兼容模式，或建立基线前检测到设备
+  明确不支持窗口延迟选项时，使用全屏帧计数。首份样本确定 CSV 列结构。
+- `launch_logcat.csv` 记录设备的 Activity 启动事件。Android 的 `wm_activity_launch_time` 和
+  单耗时 `am_activity_launch_time` 只填本次耗时，未报告的总耗时留空。保留旧双耗时事件和
+  `am_activity_fully_drawn_time` 记录。时间戳沿用主机接收时间，耗时采用秒。
 - 结果图同时接受 ISO 时间与采集器既有的 `YYYY_MM_DD_HH_MM_SS` 时间，按完整日期计算跨度，
   不把下划线时间当作数值时间戳。
 
