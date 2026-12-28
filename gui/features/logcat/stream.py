@@ -725,6 +725,7 @@ class LiveLogcatStream(QObject):
         self._export_worker = worker
         self._export_path = fp
         self._export_in_progress = True
+        self._frame.status_bar.setText(tr("导出中"))
         self._frame.reports.export_state_changed(True)
         self._update_content_actions()
         try:
@@ -811,6 +812,7 @@ class LiveLogcatStream(QObject):
                 ),
                 tr("已导出"),
             )
+            frame.reports.notify_success(tr("导出完成"), self._export_path)
             return
         if message == "已取消导出":
             frame.status_bar.setText(tr("已取消导出"), tr("已取消"))

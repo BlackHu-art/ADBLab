@@ -10,8 +10,10 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QLayout, QVBoxLayout, QWidget
 from qfluentwidgets import FluentIcon, FluentStyleSheet, NavigationItemPosition
 
+from controllers.action_catalog import ACTION_SIGNALS
 from gui.adapters.app_update import QtAppUpdate
 from gui.i18n import tr
+from gui.notifications import show_toast
 from gui.pages.device_hub import DeviceHubPage
 from gui.pages.fluent_pages import (
     GalleryPage,
@@ -236,17 +238,23 @@ def _build_hosts(frame: MainFrame) -> Iterator[int]:
         record = frame._ios_records.get(device, {})
         return bool(udid and record.get("trust") == "trusted" and record.get("udid") == udid)
 
+    report_signals = {
+        "bugreport": "capture_bugreport_requested",
+        "anr": "pull_anr_file_requested",
+        "history": "retrieve_logs_requested",
+        "cleanup": "cleanup_logs_requested",
+    }
+
     def dispatch_report(kind: str, device: str) -> None:
         """转发到原报告信号，保留任务归属和产物反馈，目标始终为当前单台 Android。"""
         if not report_available(device, None):
             return
-        signals = frame.left_panel.signals
-        {
-            "bugreport": signals.capture_bugreport_requested,
-            "anr": signals.pull_anr_file_requested,
-            "history": signals.retrieve_logs_requested,
-            "cleanup": signals.cleanup_logs_requested,
-        }[kind].emit([device])
+        signal = report_signals[kind]
+        spec = ACTION_SIGNALS[signal]
+        if frame._action_feedback.pending_request(spec) is not None:
+            show_toast(frame, tr(spec.title), tr("正在执行，可在任务中心查看进度。"))
+            return
+        getattr(frame.left_panel.signals, signal).emit([device])
 
     def create_logcat_page(key):
         page = LiveLogcatPage(
@@ -258,6 +266,12 @@ def _build_hosts(frame: MainFrame) -> Iterator[int]:
             task_supervisor=frame.task_supervisor,
             log_service=frame.log_service,
         )
+        page.reports.open_artifact = frame.run_library.open_artifact
+        if page.ios_udid is None:
+            page.reports.report_kinds = {
+                ACTION_SIGNALS[name].key: kind for kind, name in report_signals.items()
+            }
+            frame.adb_controller.signals.action_result_changed.connect(page.reports.present)
         frame._settings_page.logcatMaxLinesChanged.connect(page.set_logcat_max_lines)
         return page
 

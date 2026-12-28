@@ -46,6 +46,14 @@ class ActionFeedbackPresenter(QObject):
                 return lambda *args, spec=spec, handler=handler: self.dispatch(spec, handler, args)
         raise ValueError("Controller action is missing its result destination")
 
+    def pending_request(self, spec: ActionSpec) -> ActionResult | None:
+        """不同入口共享同一命令的准入条件，设备不同也不能重复提交。"""
+        return next(
+            (result for result in self.frame.adb_controller.action_results.recent()
+             if result.state == "running" and result.spec.key == spec.key),
+            None,
+        )
+
     def dispatch(self, spec: ActionSpec, handler: Callable, args: tuple) -> None:
         """复制提交目标并通过现有 Controller 入口执行，保留全部准入和确认逻辑。"""
         if self.frame._closing:
@@ -62,14 +70,7 @@ class ActionFeedbackPresenter(QObject):
         journal = self.frame.log_service.diagnostics
         journal.private_values = tuple(dict.fromkeys((*journal.private_values, *targets)))
         store = self.frame.adb_controller.action_results
-        pending = next(
-            (
-                result
-                for result in store.recent()
-                if result.state == "running" and result.spec.key == spec.key
-            ),
-            None,
-        )
+        pending = self.pending_request(spec)
         retry_save_only = False
         if spec.key == "stop_screen_record" and len(args) == 2:
             # 逐台保存失败可早于同批停止结束。仅实际受理时才让重试目标重新进入等待。

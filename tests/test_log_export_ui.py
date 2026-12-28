@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QFileDialog
 
 from core.tasks.qt_supervisor import QtTaskSupervisor
 from gui.features.logcat.page import LiveLogcatPage
+from gui.notifications import ToastNotification
 from tests.ui_geometry_helpers import wait_until
 
 pytestmark = pytest.mark.ui
@@ -108,8 +109,13 @@ def test_save_captures_filter_before_dialog_eviction(page, qt_application, monke
 
     monkeypatch.setattr(QFileDialog, "getSaveFileName", choose)
     page.export_btn.click()
+    assert page.status_bar.compactText() == "导出中"
+    assert not page.export_btn.isEnabled()
     wait_until(qt_application, lambda: page._stream_controller._export_worker is None)
     assert destination.read_text(encoding="utf-8") == "needle 1\nneedle 2"
+    assert page.status_bar.compactText() == "已导出"
+    notice, = page.findChildren(ToastNotification)
+    assert notice.level == "success" and notice.isVisibleTo(page)
 
 
 def test_export_empty_selection_preserves_existing_file(
@@ -144,6 +150,30 @@ def test_ios_reports_revalidate_target_after_dialog(ios_page, monkeypatch, tmp_p
     assert not list(tmp_path.iterdir())
 
 
+def test_ios_repeated_export_opens_latest_folder(ios_page, qt_application, monkeypatch, tmp_path):
+    """两次同名成功提示之间不手动关闭，打开文件夹仍应定位到最新产物。"""
+    def collect(_target, _kind, folder, _since, _cancelled):
+        folder.mkdir()
+        report = folder / "report.ips"
+        report.write_text("fixture", encoding="utf-8")
+        return [report]
+
+    monkeypatch.setattr("services.logs.export.collect", collect)
+    opened = ios_page.reports.open_artifact = Mock()
+    for name in ("first", "second"):
+        folder = tmp_path / name
+        folder.mkdir()
+        path = folder / "report.zip"
+        monkeypatch.setattr(QFileDialog, "getSaveFileName", Mock(return_value=(str(path), "")))
+        ios_page.report_buttons[1].click()
+        assert ios_page.status_bar.compactText() == "导出中"
+        wait_until(qt_application, lambda: ios_page._stream_controller._export_worker is None)
+        assert path.is_file() and ios_page.status_bar.compactText() == "已导出"
+    notice, = [n for n in ios_page.findChildren(ToastNotification) if n.isVisible()]
+    notice.action_button.click()
+    opened.assert_called_once_with(str(tmp_path / "second" / "report.zip"), True)
+
+
 def test_ios_report_failure_clears_busy_status(ios_page, qt_application, monkeypatch, tmp_path):
     """缺少采集工具时，错误提示和状态栏都应结束等待，允许再次导出。"""
     monkeypatch.setattr("services.logs.devices.resolve_ios_tool", lambda _name: None)
@@ -157,6 +187,7 @@ def test_ios_report_failure_clears_busy_status(ios_page, qt_application, monkeyp
     wait_until(qt_application, lambda: ios_page._stream_controller._export_worker is None)
     error.assert_called_once()
     assert ios_page.status_bar.text() == ios_page.status_bar.compactText() == "日志导出失败"
+    assert not ios_page.findChildren(ToastNotification)
     assert button.isEnabled() and button.text() == "提取日志"
     assert not path.exists()
 
@@ -197,6 +228,7 @@ def test_cancel_or_close_during_device_export(
             assert history.text() == "提取日志" and crash.isEnabled()
             assert page.status_bar.text() == "已取消导出"
         assert page._task_supervisor.supervisor.active_count == 0
+        assert not page.findChildren(ToastNotification)
         assert not list(tmp_path.iterdir())
     finally:
         done.set()

@@ -215,7 +215,7 @@ class LiveLogcatPage(QWidget):
         """暂停批量绘制但继续消费日志，防止切页隐式停止设备进程。"""
 
         self._view_active = False
-        self.reports.reset_cleanup()
+        self.reports.deactivate()
         if self.ios_udid is not None:
             self._invalidate_package_query()
         self._stream_controller._render_paused = True
@@ -693,7 +693,7 @@ class LiveLogcatPage(QWidget):
         self._close_pending = True
         self._closing = True
         self.search.stop()
-        self.reports.reset_cleanup()
+        self.reports.deactivate()
         if self._app_picker is not None:
             self._app_picker.close()
         if export_pending:

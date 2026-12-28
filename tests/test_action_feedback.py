@@ -11,6 +11,7 @@ from qfluentwidgets import SearchLineEdit
 
 from controllers.action_catalog import ACTION_SIGNALS
 from controllers.signals import ADBControllerSignals
+from gui.notifications import ToastNotification
 from gui.widgets.action_result_view import ActionResultView
 from services.tasks.action_results import (
     ActionEnvelope,
@@ -20,7 +21,7 @@ from services.tasks.action_results import (
 )
 from tests.test_logging_contract import create_log_service  # noqa: F401  复用隔离单例的 fixture。
 from tests.test_main_window_layout import build_main_frame
-from tests.ui_geometry_helpers import activate_test_window
+from tests.ui_geometry_helpers import activate_test_window, wait_until
 
 pytestmark = pytest.mark.ui
 
@@ -886,6 +887,114 @@ def test_restart_signal_rejects_closing_and_reports_hook_exceptions(
     ctx.notify.assert_not_called()
     ctx.timer.assert_not_called()
     assert capture_action_job("probe") is None
+
+
+def test_logcat_reports_follow_only_their_own_requests(
+    result_frame, qt_application, monkeypatch, tmp_path,
+):
+    """从真实设备报告按钮提交，任务中心和当前页共享一份结果。"""
+    frame = result_frame
+    controller = frame.adb_controller
+    host = frame._workspace_feature_hosts["system"]
+    device = "synthetic-a"
+    opened = Mock()
+    monkeypatch.setattr(frame.run_library, "open_artifact", opened)
+    host.set_device_context([device], [device])
+    assert frame._open_workspace_feature("system", "logcat", device_id=device)
+    page = host.stack.currentWidget()
+    wait_until(qt_application, page.isVisible)
+    jobs = []
+    store = controller.action_results
+    commands = (
+        ("capture_bugreport", "bugreport_path"), ("pull_anr_files", "artifact_path"),
+        ("retrieve_device_logs", "log_path"), ("cleanup_device_logs", None),
+    )
+    for index, (command, artifact) in enumerate(commands):
+        button = page.report_buttons[index]
+        handler = getattr(controller, command)
+        handler.side_effect = lambda devices: jobs.append(capture_action_job("report", devices[0]))
+        button.click()
+        if command == "cleanup_device_logs":
+            handler.assert_not_called()
+            button.click()
+        assert not button.isEnabled() and "执行中" in page.status_bar.text()
+        button.click()
+        handler.assert_called_once_with([device])
+        job = jobs[-1]
+        assert store.recent()[0].request_id == job.request_id
+        assert store.recent()[0].state == "running"
+        payload = {"success": True}
+        if artifact:
+            payload[artifact] = str(tmp_path / command)
+        store.complete(job, payload)
+        assert button.isEnabled() and "已完成" in page.status_bar.text()
+        assert len(store.recent()) == index + 1
+        assert store.recent()[0].state == "succeeded"
+        notice, = [n for n in frame.findChildren(ToastNotification) if n.isVisible()]
+        assert notice.level == "success" and notice.title == store.recent()[0].spec.title
+        if not artifact:
+            assert notice.action_button is None
+        else:
+            notice.action_button.click()
+            opened.assert_called_with(str(tmp_path / command), True)
+        notice.close()
+        assert host.stack.currentWidget() is page
+    # 应用与诊断的同名命令也可针对同一设备，不得改写原日志页的状态。
+    before = page.status_bar.text()
+    frame.left_panel.signals.retrieve_logs_requested.emit([device])
+    assert page.report_buttons[2].isEnabled()
+    store.complete(jobs[-1], {"success": True})
+    assert page.status_bar.text() == before
+    assert not any(n.isVisible() for n in frame.findChildren(ToastNotification))
+
+
+def test_logcat_report_does_not_follow_device_switch(result_frame, qt_application):
+    """同类任务被占用时给出反馈，切页后完成不应在另一台设备上提示成功。"""
+    frame = result_frame
+    host = frame._workspace_feature_hosts["system"]
+    devices = ["synthetic-a", "synthetic-b"]
+    host.set_device_context(devices, devices)
+    controller = frame.adb_controller
+    jobs = []
+    controller.retrieve_device_logs.side_effect = lambda targets: jobs.append(
+        capture_action_job("report", targets[0]),
+    )
+    assert frame._open_workspace_feature("system", "logcat", device_id=devices[0])
+    first = host.stack.currentWidget()
+    wait_until(qt_application, first.isVisible)
+    store = controller.action_results
+    controller.capture_bugreport.side_effect = controller.retrieve_device_logs.side_effect
+    first.report_buttons[2].click()
+    first.report_buttons[0].click()
+    store.complete(jobs[-1], {"success": True})
+    assert any(n.isVisible() for n in frame.findChildren(ToastNotification))
+    assert frame._open_workspace_feature("system", "logcat", device_id=devices[1])
+    second = host.stack.currentWidget()
+    wait_until(qt_application, second.isVisible)
+    assert first is not second
+    assert not any(n.isVisible() for n in frame.findChildren(ToastNotification))
+    button = second.report_buttons[2]
+    button.click()
+    controller.retrieve_device_logs.assert_called_once_with([devices[0]])
+    assert button.isEnabled()
+    notice, = [n for n in frame.findChildren(ToastNotification) if n.isVisible()]
+    assert notice.level == "info" and "任务中心" in notice.content
+    notice.close()
+    store.complete(jobs[0], {"success": True})
+    assert first.status_bar.compactText() == "已完成"
+    assert second.status_bar.compactText() != "已完成"
+    assert not any(n.isVisible() for n in frame.findChildren(ToastNotification))
+
+    button.click()
+    assert not button.isEnabled()
+    second.report_buttons[-1].click()
+    store.complete(jobs[-1], {"success": False, "error": "failed"})
+    assert button.isEnabled() and second.status_bar.compactText() == "请确认清理"
+    second.reports._confirm.timeout.emit()
+    assert second.status_bar.compactText() == "失败"
+    assert frame._task_feedback.notice is not None
+    assert not any(n.isVisible() for n in frame.findChildren(ToastNotification)
+                   if n.level == "success")
 
 
 def test_task_center_exposes_running_plain_commands_without_native_operation(
