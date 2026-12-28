@@ -11,7 +11,7 @@ import traceback
 
 from mobileperf.android.globaldata import RuntimeData
 from mobileperf.android.process_status import ProcessStatusSampler
-from mobileperf.android.tools.androiddevice import AndroidDevice
+from mobileperf.android.tools.androiddevice import AndroidDevice, require_local_adb
 from mobileperf.common.log import logger
 from mobileperf.common.utils import TimeUtils
 
@@ -28,6 +28,7 @@ class FdInfoPackageCollector:
         self._interval = interval
         self._timeout = timeout
         self._stop_event = threading.Event()
+        self._run_event = RuntimeData.exit_event
         self.fd_queue = fd_queue
         self._process_samples = process_samples or ProcessStatusSampler(
             device.adb, pacakgename, interval,
@@ -35,8 +36,10 @@ class FdInfoPackageCollector:
 
     def start(self, start_time):
         logger.debug("INFO: FdInfoPackageCollector start... ")
+        self._run_event = RuntimeData.exit_event
         self.collect_fd_thread = threading.Thread(
-            target=self._collect_fd_thread, args=(start_time,), daemon=True
+            target=self._collect_fd_thread,
+            args=(start_time, RuntimeData.require_result_dir()), daemon=True,
         )
         self.collect_fd_thread.start()
 
@@ -46,18 +49,23 @@ class FdInfoPackageCollector:
         self._stop_event.set()
         worker = getattr(self, "collect_fd_thread", None)
         if worker is not None:
-            worker.join(timeout=1)
+            if worker.is_alive():
+                worker.join(timeout=1)
             if not worker.is_alive():
                 self.collect_fd_thread = None
 
+    def _cancelled(self) -> bool:
+        return (
+            self._stop_event.is_set() or self._run_event.is_set()
+            or self._run_event is not RuntimeData.exit_event
+        )
+
     def get_process_fd(self, *, timeout: float = 10):
-        sample = self._process_samples.read(timeout=timeout, cancelled=self._stop_event.is_set)
-        if sample is None:
+        sample = self._process_samples.read(timeout=timeout, cancelled=self._cancelled)
+        if sample is None or self._cancelled():
             return []
         pid = sample.pid
-        # 进程重启导致 PID 变化时更新全局快照。
-        if RuntimeData.old_pid is None or RuntimeData.old_pid != pid:
-            RuntimeData.old_pid = pid
+        RuntimeData.publish_pid(self._run_event, pid)
         out = sample.status
         collection_time = sample.collected_at
         logger.debug("collection time in fd info is : " + str(collection_time))
@@ -72,16 +80,18 @@ class FdInfoPackageCollector:
     def _wait_for_interval(self, seconds: float, end_time: float) -> None:
         """等待到采样时刻或总截止；提前唤醒只复查停止，不能提前重复发布同周期数据。"""
         deadline = min(end_time, time.monotonic() + max(0, seconds))
-        while not self._stop_event.is_set():
+        while not self._cancelled():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return
             self._stop_event.wait(remaining)
 
-    def _collect_fd_thread(self, start_time):
+    def _collect_fd_thread(self, start_time, directory: str | None = None):
+        if self._cancelled():
+            return
         end_time = time.monotonic() + self._timeout
         fd_list_titile = ("datatime", "packagename", "pid", "fd_num")
-        fd_file = os.path.join(RuntimeData.package_save_path, "fd_num.csv")
+        fd_file = os.path.join(directory or RuntimeData.require_result_dir(), "fd_num.csv")
         try:
             with open(fd_file, "a+") as df:
                 csv.writer(df, lineterminator="\n").writerow(fd_list_titile)
@@ -91,7 +101,7 @@ class FdInfoPackageCollector:
         except RuntimeError as e:
             logger.error(e)
 
-        while not self._stop_event.is_set() and time.monotonic() < end_time:
+        while not self._cancelled() and time.monotonic() < end_time:
             try:
                 before = time.time()
                 logger.debug(
@@ -101,7 +111,7 @@ class FdInfoPackageCollector:
 
                 # 从目标进程状态中获取文件描述符容量。
                 fd_pck_info = self.get_process_fd(timeout=min(10, end_time - time.monotonic()))
-                if self._stop_event.is_set():
+                if self._cancelled():
                     break
                 current_time = TimeUtils.getCurrentTime()
                 if not fd_pck_info:
@@ -150,7 +160,7 @@ class FdMonitor:
     ):
         self.device = AndroidDevice(device_id)
         if not packagename:
-            packagename = self.device.adb.get_foreground_process()
+            packagename = require_local_adb(self.device).get_foreground_process()
         self.fd_package_collector = FdInfoPackageCollector(
             self.device, packagename, interval, timeout, fd_queue, process_samples=process_samples,
         )

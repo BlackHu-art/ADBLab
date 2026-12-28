@@ -50,8 +50,13 @@ class MaterialObserver(QObject):
 
     def refresh(self, _value=None, *, force: bool = False) -> None:
         """只在状态变化时重建样式，避免样式事件递归触发重绘。"""
-        widget = self._widget()
-        if self._applying or widget is None or not isValid(widget):
+        # Qt 的宿主事件和主题通知可能晚于 Python 包装层清理。控件引用已清除时
+        # 不再访问观察器的其他属性，也不重新挂载正在销毁的控件。
+        widget_ref = getattr(self, "_widget", None)
+        if widget_ref is None or not isValid(self) or self._applying:
+            return
+        widget = widget_ref()
+        if widget is None or not isValid(widget):
             return
         window = widget.window() or widget
         previous = self._window() if self._window is not None else None
@@ -74,14 +79,16 @@ class MaterialObserver(QObject):
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         """观察显示、重挂和宿主刷新，保留原事件分发与控件交互。"""
-        widget = self._widget()
-        window = self._window() if self._window is not None else None
         kind = event.type()
-        if watched is widget and kind in (QEvent.Type.ParentChange, QEvent.Type.Show):
-            self.refresh()
-        elif watched is window and kind in (
+        if kind in (QEvent.Type.ParentChange, QEvent.Type.Show):
+            target = getattr(self, "_widget", None)
+        elif kind in (
             QEvent.Type.UpdateRequest, QEvent.Type.StyleChange, QEvent.Type.PaletteChange,
         ):
+            target = getattr(self, "_window", None)
+        else:
+            return False
+        if target is not None and watched is target():
             self.refresh()
         return False
 

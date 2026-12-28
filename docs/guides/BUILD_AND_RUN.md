@@ -11,7 +11,7 @@
 | 主平台 | Windows；精确版本兼容矩阵待确认 | README；Windows 内置 adb/scrcpy；CI 未覆盖 OS 版本矩阵 |
 | GUI | PySide6；精确版本见依赖清单 | `requirements.txt` |
 | ADB/scrcpy | Windows/Linux x86_64、macOS x86_64/arm64 提供内置工具；其他架构使用环境工具，具体顺序见下文配置 | `utils/adb_resolver.py`、`services/remote/scrcpy_service.py` |
-| APK 解析与可选工具 | Windows/Linux x64 内置 AAPT2；其他平台兼容 PATH 中的 aapt/aapt2；Java 用于 chkbugreport JAR | [APK 解析工具](#apk-解析工具)、`models/adb_testing.py` |
+| APK 解析与可选工具 | Windows/Linux x64 内置 AAPT2，其他平台兼容 PATH 中的 aapt/aapt2，macOS 也识别已有 SDK。Java 用于 chkbugreport JAR | [APK 解析工具](#apk-解析工具)、`models/adb_testing.py` |
 
 ## 安装
 
@@ -120,7 +120,10 @@ Select existing 重新选择上述 Python 路径，让 IDE 刷新解释器与包
 校验归档后保留可执行文件及完整 `NOTICE`。APK 解析只读文件，不安装或运行 APK，不连接设备。
 
 `utils/apk_tools.py` 优先选择当前平台完整的内置工具；未准备或未提供内置包的平台依次兼容
-PATH 中的 `aapt`、`aapt2`。执行失败会返回原始错误，不切换工具重复执行。源码首次运行使用
+PATH 中的 `aapt`、`aapt2`。macOS 从 Finder 启动且 PATH 中找不到工具时，依次检查
+`ANDROID_HOME`、`ANDROID_SDK_ROOT` 和 `~/Library/Android/sdk`，在每个 SDK 的 `build-tools`
+下按版本从高到低选择可执行的稳定版 `aapt2`。不依赖当前工作目录，也不下载工具。
+执行失败会返回原始错误，不切换工具重复执行。源码首次运行使用
 下方平台工具准备命令；`--aapt2-archive` 可指定离线官方 JAR，已有完整工具可直接复用。
 应用运行时不下载工具，缺失时明确提示准备或恢复工具包。
 

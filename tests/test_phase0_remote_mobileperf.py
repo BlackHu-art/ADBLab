@@ -71,6 +71,9 @@ def test_remote_multi_device_start_snapshots_every_selected_target(tmp_path):
     panel._ios_mirrors = IOSMirrors(None)
     panel.task_snapshot = Mock(return_value=None)
     panel.panel = Mock(selected_devices=["device-a", "device-b"])
+    # Android 首次启动时没有 iOS 选择，也没有上轮任务需要回收。
+    panel._ios_mirrors = IOSMirrors(None)
+    panel.task_snapshot = Mock(return_value=None)
     panel._process = None
     panel._launch_worker = None
     panel._scrcpy_service = Mock()
@@ -79,22 +82,20 @@ def test_remote_multi_device_start_snapshots_every_selected_target(tmp_path):
     panel._set_session_state = Mock()
     panel._update_action_states = Mock()
     panel._update_status = Mock()
+    client = tmp_path / "adb.exe"
+    client.touch()
     panel._scrcpy_config = Mock(
-        side_effect=lambda _exe, device: Mock(device=device, adb=str(tmp_path / "adb.exe")),
+        side_effect=lambda _exe, device: Mock(device=device, adb=str(client)),
     )
     panel._log = Mock()
 
     worker = Mock()
     worker.isRunning.return_value = False
-    with (
-        patch("gui.panels.remote_panel.os.path.isfile", return_value=True),
-        patch(
-            "gui.panels.remote_panel.ScrcpyLaunchWorker",
-            return_value=worker,
-        ),
-    ):
+    with patch("gui.panels.remote_panel.ScrcpyLaunchWorker", return_value=worker) as launch:
         RemotePanel._start_scrcpy(panel)
 
+    panel.panel.selected_devices.clear()
+    assert [config.device for config in launch.call_args.args[0]] == ["device-a", "device-b"]
     assert panel.get_remote_session_devices() == ["device-a", "device-b"]
     assert [config.device for config in panel._session_config] == ["device-a", "device-b"]
     worker.start.assert_called_once()

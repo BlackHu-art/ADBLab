@@ -247,7 +247,8 @@ class LiveLogcatForm:
             self._frame.pkg_input.rightButtons[-1].setAccessibleName(tr("选择应用"))
             choose.triggered.connect(self._frame._stream_controller._fetch_ios_apps)
             self._frame.choose_app_action = choose
-            self._frame.pkg_input.textEdited.connect(self._frame._invalidate_package_query)
+        # 编辑时只撤销旧查询，按 Enter 时才真正切换正在采集的过滤条件。
+        self._frame.pkg_input.textEdited.connect(self._frame._invalidate_package_query)
         keyword = self._frame.keyword_input = LineEdit(self._frame._controls)
         keyword.setPlaceholderText(tr("查找关键词"))
         keyword.setAccessibleName(tr("查找关键词"))
@@ -426,13 +427,18 @@ class LiveLogcatForm:
         keyword = self._frame.keyword_input
         full_package_width = self._full_package_width
         labels = (self._frame._level_label, self._frame._package_label)
-        required = (preferred_level + full_package_width + 120 + spacing * 4
+        preferred_package = 120
+        required = (preferred_level + full_package_width + preferred_package + spacing * 4
                     + sum(label.sizeHint().width() for label in labels))
         # 字号较大但仍能排成一行时，先把「当前应用」收成图标，保留两个输入框的有效宽度。
         search_width = 124 + keyword.fontMetrics().horizontalAdvance("88888/88888 关键词")
         icon_width = max(32, package_button.fontMetrics().height() + 16)
         full_width = required + search_width + spacing
-        inline = available_width >= full_width - full_package_width + icon_width
+        # 先收起当前应用文案，再让两栏收缩。保留计数、三个按钮和至少一个完整汉字。
+        minimum_search = 124 + keyword.fontMetrics().horizontalAdvance("88888/88888 关")
+        room = (available_width - required - spacing + full_package_width - icon_width
+                + preferred_package - self._frame.pkg_input.minimumWidth())
+        inline = room >= minimum_search
         compact = available_width < required
         icon_only = compact or (inline and available_width < full_width)
         for label in labels:
@@ -444,7 +450,7 @@ class LiveLogcatForm:
             if compact else preferred_level
         )
         # 预留计数和三个行内按钮，匹配次数变化时不挤动应用输入框。
-        keyword.setMinimumWidth(search_width if inline else 0)
+        keyword.setMinimumWidth(min(room, search_width) if inline else 0)
         if inline != self._inline_search:
             self._inline_search = inline
             layout.removeWidget(keyword)
@@ -624,14 +630,13 @@ class LiveLogcatForm:
 
         self._frame._logcat_stopping = stopping
         has_device = self._frame._can_operate_device()
-        self._frame.start_action.setEnabled(has_device and not running and not stopping)
+        self._frame.start_action.setEnabled(
+            has_device and not running and not stopping and self._frame.worker is None
+        )
         self._frame.stop_action.setEnabled(running and not stopping)
         self._sync_capture_button()
         self._frame.reports.refresh()
-        package_lookup_active = bool(
-            self._frame._pkg_worker is not None and self._frame._pkg_worker.isRunning()
-        )
-        can_query = has_device and not stopping and not package_lookup_active
+        can_query = has_device and not stopping and self._frame._pkg_worker is None
         self._frame.btn_get_pkg.setEnabled(can_query)
         if self._frame.choose_app_action is not None:
             self._frame.choose_app_action.setEnabled(can_query)

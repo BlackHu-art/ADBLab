@@ -647,6 +647,57 @@ def test_close_keeps_start_worker_until_actual_join(start_page, qt_application, 
         joined.set()
 
 
+def test_navigation_package_supersedes_queued_probe(start_page, monkeypatch, qt_application):
+    """导航传入的包名应优先于已排队的前台应用查询，采集仍需主动启动。"""
+    from gui.features.performance.page import CurrentPackageWorker
+
+    page, runner = start_page
+    monkeypatch.setattr(
+        CurrentPackageWorker, "run", lambda worker: worker.package_ready.emit("com.example.old"),
+    )
+    page.fetch_current_package()
+    assert page._package_worker.wait(1000)
+    page.activate({"package_name": "com.example.new"})
+    wait_until(qt_application, lambda: page._package_worker is None)
+    assert page.package_edit.text() == "com.example.new"
+    assert not runner.calls
+    assert page.get_package_btn.isEnabled() and page.package_feedback.isHidden()
+    runner.release.set()
+    page.start_mobileperf()
+    wait_until(qt_application, lambda: page._status_state == "running")
+    assert runner.calls[0][0].package == "com.example.new"
+
+
+@pytest.mark.parametrize("closing", [False, True])
+def test_stop_thread_creation_failure_retains_runner_and_allows_retry(
+    start_page, monkeypatch, qt_application, closing,
+):
+    """停止线程无法启动时仍保留采集归属，关闭中自动重试，正常页面可手动重试。"""
+    page, runner = start_page
+    runner.release.set()
+    page.start_mobileperf()
+    wait_until(qt_application, lambda: page._status_state == "running")
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", Mock(side_effect=RuntimeError("no thread")))
+        if closing:
+            assert not page.request_dispose()
+        else:
+            page.stop_mobileperf()
+    assert runner.running and not runner.stop_calls
+    assert page._configuration_locked and not page.start_btn.isEnabled()
+    if closing:
+        wait_until(qt_application, lambda: page._dispose_ready_state)
+    else:
+        assert page.stop_btn.isEnabled() and page._poll_timer.isActive()
+        assert not page._run_cancel_requested and not page._library_controller._active.cancelled
+        page.stop_mobileperf()
+        wait_until(qt_application, lambda: page._status_state == "cancelled")
+        page.start_mobileperf()
+        wait_until(qt_application, lambda: page._status_state == "running")
+        assert len(runner.calls) == 2
+    assert len(runner.stop_calls) == 1 and runner.stop_calls[0] != threading.get_ident()
+
+
 def test_start_thread_creation_failure_restores_actions(start_page, monkeypatch):
     from gui.dialogs.performance_launcher_run import PerformanceStartWorker
 

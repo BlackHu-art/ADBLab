@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QFont, QPainter, QPaintEvent, QPalette
+from PySide6.QtGui import QAction, QFont, QPainter, QPaintEvent, QPalette, QTextLayout
 from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractScrollArea,
@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QStackedWidget,
+    QStyle,
+    QStyleOptionButton,
     QVBoxLayout,
     QWidget,
 )
@@ -72,10 +74,10 @@ class _PerformanceGrid(QWidget):
         if not hasattr(self, "_grid"):
             return
         fields = [widget for widget in self._widgets if isinstance(widget, _PerformanceField)]
-        label_width = max((field.label.sizeHint().width() for field in fields), default=0)
+        # 按单行原文估算列宽，避免窄窗折行后的 sizeHint 锁住下一轮宽窗布局。
+        label_width = max((field.label_text_width() for field in fields), default=0)
         for field in fields:
-            if field.label.minimumWidth() != label_width:
-                field.label.setMinimumWidth(label_width)
+            field.set_label_width(label_width)
         cell_width = max(
             176, self.fontMetrics().horizontalAdvance("0" * 12),
             self.fontMetrics().horizontalAdvance(self._minimum_cell_text),
@@ -88,6 +90,7 @@ class _PerformanceGrid(QWidget):
         cell_width = max([
             cell_width, *(row.minimumSizeHint().width() for row in unit_rows),
             *(field.inline_minimum_width() for field in fields),
+            *(flag.sizeHint().width() for flag in self._widgets if isinstance(flag, CheckBox)),
         ])
         gap = self._grid.horizontalSpacing()
         columns = max(1, min(self._maximum_columns, (self.width() + gap) // (cell_width + gap)))
@@ -178,37 +181,61 @@ class _PerformanceRow(QWidget):
 
     def minimumSizeHint(self) -> QSize:
         size = super().minimumSizeHint()
-        return size if self._keep_inline else QSize(0, size.height())
+        if self._keep_inline:
+            return size
+        # 输入框可横向收缩，换到下一行的操作按钮仍须容纳完整图标和文字。
+        button_width = max(
+            (btn.sizeHint().width() for btn in self._widgets if isinstance(btn, PushButton)),
+            default=0,
+        )
+        return QSize(button_width, size.height())
 
 
 class _PerformanceField(QWidget):
-    """标签与选项优先同行，最窄视口整组改成上下排列而不拆开标签文字。"""
+    """标签与选项优先同行，独占一行仍放不下标签时才允许文字换行。"""
 
     def __init__(self, label: BodyLabel, field: QWidget):
         super().__init__()
         self.label, self.field = label, field
+        self._label_width = 0
         self._box = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
         self._box.setContentsMargins(0, 0, 0, 0)
         self._box.setSpacing(8)
         self._box.addWidget(label)
         self._box.addWidget(field, 1)
 
+    def label_text_width(self) -> int:
+        return self.label.fontMetrics().size(Qt.TextFlag.TextSingleLine, self.label.text()).width()
+
+    def set_label_width(self, width: int) -> None:
+        if self._label_width != width:
+            self._label_width = width
+            self.arrange_for_width(self.width())
+
     def _field_minimum_width(self) -> int:
         return max(96, self.field.minimumWidth(), self.field.minimumSizeHint().width())
 
     def inline_minimum_width(self) -> int:
         return (
-            max(self.label.minimumWidth(), self.label.sizeHint().width())
+            max(self._label_width, self.label_text_width())
             + self._box.spacing() + self._field_minimum_width()
         )
 
     def arrange_for_width(self, width: int) -> None:
         if not hasattr(self, "_box"):
             return
+        inline = width >= self.inline_minimum_width()
+        wrap = not inline and width < self.label_text_width()
+        minimum = self._label_width if inline else 0
+        if self.label.minimumWidth() != minimum:
+            self.label.setMinimumWidth(minimum)
+        if self.label.wordWrap() != wrap:
+            self.label.setWordWrap(wrap)
+        height = self.label.heightForWidth(width) if wrap else 0
+        if self.label.minimumHeight() != height:
+            self.label.setMinimumHeight(height)
         self._box.setDirection(
-            QBoxLayout.Direction.LeftToRight
-            if width >= self.inline_minimum_width()
-            else QBoxLayout.Direction.TopToBottom
+            QBoxLayout.Direction.LeftToRight if inline else QBoxLayout.Direction.TopToBottom
         )
 
     def resizeEvent(self, event):
@@ -223,10 +250,52 @@ class _PerformanceField(QWidget):
         return result
 
     def minimumSizeHint(self) -> QSize:
-        return QSize(
-            max(self.label.sizeHint().width(), self._field_minimum_width()),
-            super().minimumSizeHint().height(),
-        )
+        return QSize(self._field_minimum_width(), super().minimumSizeHint().height())
+
+
+class _PerformanceMonkeyCheck(CheckBox):
+    """保留原生复选框的点击与键盘操作，窄窗只折行显示文字。"""
+
+    def __init__(self, text: str):
+        super().__init__(text)
+        self._title = text
+        self.setAccessibleName(text)
+
+    def _fit_title(self) -> None:
+        if not hasattr(self, "_title"):
+            return
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        available = self.style().subElementRect(
+            QStyle.SubElement.SE_CheckBoxContents, option, self,
+        ).width()
+        if available <= 0:
+            return
+        # Qt 的分行位置以 UTF-16 代码单元计，按相同单位截取以保留完整译文。
+        data = self._title.encode("utf-16-le")
+        lines = []
+        layout = QTextLayout(self._title, self.font(), self)
+        layout.beginLayout()
+        while (line := layout.createLine()).isValid():
+            line.setLineWidth(available)
+            start = line.textStart() * 2
+            part = data[start:start + line.textLength() * 2]
+            lines.append(part.decode("utf-16-le").rstrip())
+        layout.endLayout()
+        text = "\n".join(lines)
+        if self.text() != text:
+            self.setText(text)
+            self.setMinimumHeight(max(self.fontMetrics().height() + 10, self.sizeHint().height()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self._fit_title()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.FontChange:
+            self._fit_title()
 
 
 class _PerformanceResultBar(QWidget):
@@ -866,7 +935,7 @@ class PerformanceLauncherForm:
             minimum_cell_text=tr("结束后拉取的设备日志"),
         ))
 
-        self._frame.monkey_check = CheckBox(tr("同时运行 Monkey"))
+        self._frame.monkey_check = _PerformanceMonkeyCheck(tr("同时运行 Monkey"))
         self._frame.monkey_check.toggled.connect(self._frame._on_monkey_enabled_changed)
         monkey_layout.addWidget(self._frame.monkey_check)
         self._apply_hint(self._frame.monkey_check, tr(CONFIG_HINTS["monkey"]))

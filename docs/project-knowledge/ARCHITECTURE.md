@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-26
+last_verified: 2026-12-28
 related: [MODULE_MAP.md, BUSINESS_FLOW.md, DATA_FLOW.md, DEPENDENCY_MAP.md, UI_IMPLEMENTATION.md]
 ---
 
@@ -226,6 +226,8 @@ flowchart LR
 - 四模型创建集中在 `controllers/model_dependencies.py`；公开 Controller 可注入无参 `model_factory`，
   默认工厂按原顺序创建独占模型。base 在设置读取后调用一次，保存到既有四个模型属性，再建立用例和
   信号连接。模型集合只传递构造结果，不缓存模型或接管关闭；业务与 shutdown 仍读取原属性。
+  控制器保存初始化时的结果与进度连接句柄。后台关闭依次排空模型并核验清理，即使某一步失败，
+  也按原始句柄解绑自己的连接，保留外部订阅。已排队的回调仍由关闭状态和结果准入拦截。
 - APK 文件选择通过纯 Python `ApkFilePicker` 接口注入；MainFrame 创建 `QtApkFilePicker`，
   公开 Controller 构造器为旧调用提供相同 Qt 实现，选择时才读取父窗口。安装与解析入口保留原
   同步任务作用域、取消反馈及目标快照；业务 mixin 不直接调用文件框。GUI 关闭入口同步封闭

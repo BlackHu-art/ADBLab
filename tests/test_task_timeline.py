@@ -16,8 +16,9 @@ from PySide6.QtCore import (
     Qt,
 )
 from PySide6.QtGui import QEnterEvent, QImage, QKeyEvent, QMouseEvent
-from PySide6.QtTest import QTest
+from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QWidget
+from shiboken6 import isValid
 
 from core.settings_manager import AppSettings
 from gui.pages.tasks_page import TaskCenterPage
@@ -131,6 +132,20 @@ def test_hidden_timeline_defers_cards_and_reuses_visible_search_results(
     qt_application.processEvents()
     assert table.selected_key == "run:0"
     assert_contained(table.rows["run:0"].header, table.view.viewport())
+
+
+def test_shutdown_before_first_show_does_not_construct_a_measurement_card(
+    archive_page, qt_application,
+):
+    """已关闭的隐藏页面即使收到延迟显示和尺寸事件，也不再创建用于测量的卡片。"""
+    page = archive_page
+    assert page.table.record_keys and not page.findChildren(TaskRow)
+    page.shutdown()
+    page.show()
+    page.resize(840, 500)
+    qt_application.processEvents()
+    assert not page.findChildren(TaskRow)
+    assert not page.table._prefetch.isActive()
 
 
 def test_fast_archive_jumps_bound_live_widgets_and_refresh_every_identity(
@@ -687,6 +702,182 @@ def test_action_clock_exposes_cross_day_range_on_hover(timeline, qt_application)
     assert page.table.record_keys == ("action:late",)
 
 
+@pytest.mark.parametrize("action", ["select", "replace", "shutdown", "show", "close_visible"])
+def test_hidden_archive_loading_keeps_live_state_and_respects_superseding_actions(
+    qt_application, tmp_path, action,
+):
+    """大批归档不独占首个事件循环，实时任务、显式打开和后续快照仍立即生效。"""
+    library = RunLibraryController(RunLibrary(tmp_path / "runs.json"))
+    loaded = QSignalSpy(library.changed)
+    page = TaskCenterPage(run_library=library)
+    try:
+        wait_until(qt_application, lambda: loaded.count() > 0)
+        page.enable_full_results()
+        page.set_session_snapshots((
+            SessionTaskSnapshot("live", "first", "logcat", "running", True, True, ("示例",)),
+        ))
+        rows = tuple(
+            RunRecord(str(i), "monkey", "com.example", i, i + 1, "succeeded", {})
+            for i in range(32)
+        )
+        library._apply_snapshot((rows, ()))
+        assert len(page.recent_rows()) == 33
+        assert page.navigation_snapshot().active_count == 1
+        assert page.table.rows["session:live"].cancel.isEnabled()
+        assert len(page.findChildren(TaskRow)) < len(rows)
+        qt_application.processEvents()
+        # 隐藏时只保留显式访问的会话卡片，归档仍有完整的顺序和计数。
+        assert len(page.findChildren(TaskRow)) == 1
+        if action == "select":
+            assert page.select_entry("run:0")
+            assert page.selected_key == "run:0"
+            assert len(page.table.rows) == 33
+        elif action == "replace":
+            library._apply_snapshot((rows[:16], ()))
+            wait_until(qt_application, lambda: len(page.table.rows) == 17)
+            assert set(page.table.rows) == {"session:live", *(f"run:{i}" for i in range(16))}
+            page.search_edit.setText("Monkey")
+            assert len(page.table.rows) == 16
+        elif action == "show":
+            page.show()
+            assert len(page.table.rows) == 33
+        elif action == "close_visible":
+            page.resize(840, 480)
+            page.show()
+            table = page.table
+            last_key = table.record_keys[-1]
+            assert last_key not in table._cards
+            before = tuple(table._cards)
+            page.shutdown()
+            page.resize(840, 900)
+            bar = table.view.verticalScrollBar()
+            bar.setValue(bar.maximum())
+            QTest.keyClick(table.view, Qt.Key.Key_End)
+            QTest.qWait(60)
+            assert tuple(table._cards) == before
+            assert last_key not in table._cards
+            assert table.selected_key != last_key
+        else:
+            page.shutdown()
+            before = len(page.findChildren(TaskRow))
+            QTest.qWait(60)
+            assert len(page.findChildren(TaskRow)) == before
+    finally:
+        page.shutdown()
+        page.close()
+        page.deleteLater()
+        assert library.shutdown(3)
+
+
+def test_cold_open_prioritises_viewport_and_keyboard_without_losing_archive(
+    qt_application, tmp_path,
+):
+    """冷开立即支持首尾导航、筛选和详情，过时的构建队列不能带回旧卡片。"""
+    library = RunLibraryController(RunLibrary(tmp_path / "runs.json"))
+    loaded = QSignalSpy(library.changed)
+    page = TaskCenterPage(run_library=library, poll_interval_ms=60000)
+    page.resize(840, 550)
+    try:
+        wait_until(qt_application, lambda: loaded.count() > 0)
+        page.enable_full_results()
+        records = tuple(
+            RunRecord(str(i), "monkey", f"com.example.app{i}", i, i + 1, "succeeded", {})
+            for i in range(80)
+        )
+        library._apply_snapshot((records, ()))
+        page.show()
+        table = page.table
+        assert table.record_keys == tuple(f"run:{i}" for i in reversed(range(80)))
+        first = table.rows["run:79"]
+        assert first.title.isVisible()
+        # 控件按需创建，不给较慢的机器设置时间阈值。
+        assert "run:0" not in table._cards
+        QTest.keyClick(first.title, Qt.Key.Key_End)
+        assert table.selected_key == "run:0" and "run:0" in table._cards
+        last = table.rows["run:0"]
+        assert last.title.isVisible()
+        QTest.keyClick(last, Qt.Key.Key_Return)
+        assert page.selected_key == "run:0" and page.detail.isVisible()
+        page.search_edit.setText("com.example.app70")
+        assert table.record_keys == ("run:70",)
+        assert table.rows["run:70"].title.isVisible()
+        assert not page.selected_key and page.detail.isHidden()
+        page.search_edit.clear()
+        # 远距跳转允许重用离屏控件，返回时首行必须展示最新记录。
+        first = table.rows["run:79"]
+        assert first.data.key == "run:79" and first.title.isVisible()
+        assert page.select_entry("run:50")
+        assert page.selected_key == "run:50"
+        library._apply_snapshot((records[40:], ()))
+        wait_until(qt_application, lambda: not table._prefetch.isActive(), timeout_ms=3000)
+        assert len(table._cards) < len(table.rows)
+        assert all(card.data.key == key for key, card in table._cards.items())
+        assert table.record_keys == tuple(f"run:{i}" for i in range(79, 39, -1))
+        assert page.selected_key == "run:50"
+        assert len(table.rows["run:50"].findChildren(type(first.title))) == 1
+        page.close_detail()
+        page.search_edit.setText("com.example.app70")
+        page.search_edit.clear()
+        activate_test_window(page)
+        # 虚拟时间线只把当前视口加入 Tab 链，通过 End 导航让最后一条进入视口。
+        QTest.keyClick(table.view, Qt.Key.Key_End)
+        assert table.selected_key == "run:40"
+        tail = table.rows["run:40"].title
+        assert_contained(table.rows["run:40"].header, table.view.viewport())
+        tail.setFocus(Qt.FocusReason.TabFocusReason)
+        wait_until(qt_application, tail.hasFocus)
+        QTest.keyClick(tail, Qt.Key.Key_Tab)
+        assert page.search_edit.hasFocus()
+    finally:
+        page.shutdown()
+        page.close()
+        page.deleteLater()
+        assert library.shutdown(3)
+
+
+def test_cold_mixed_height_archive_does_not_move_the_open_card(qt_application, tmp_path):
+    """大字号下两种状态的卡片高度不同，补齐上方归档时须保留当前阅读位置。"""
+    from gui.styles import BaseStyles
+    from gui.styles.typography import typography_manager
+
+    config = replace(BaseStyles.current_font_config(), ui_size=22)
+    BaseStyles._sync_legacy_values(config)
+    typography_manager.apply(config)
+    library = RunLibraryController(RunLibrary(tmp_path / "runs.json"))
+    loaded = QSignalSpy(library.changed)
+    page = TaskCenterPage(run_library=library, poll_interval_ms=60000)
+    page.resize(520, 850)
+    try:
+        wait_until(qt_application, lambda: loaded.count() > 0)
+        page.enable_full_results()
+        records = tuple(
+            RunRecord(str(i), "monkey" if i % 2 else "performance", f"com.example.app{i}",
+                      i * 8640, i * 8640 + 1, "partial" if i % 2 else "succeeded", {})
+            for i in range(80)
+        )
+        library._apply_snapshot((records, ()))
+        page.show()
+        qt_application.processEvents()
+        assert page.select_entry("run:32")
+        qt_application.processEvents()
+        table = page.table
+        header = table.rows["run:32"].header
+        viewport = table.view.viewport()
+        y = header.mapTo(viewport, QPoint()).y()
+        assert 0 <= y < viewport.height()
+        wait_until(qt_application, lambda: not table._prefetch.isActive())
+        assert len(table._cards) < len(table.rows)
+        assert table.rows["run:32"].header is header
+        qt_application.processEvents()
+        assert header.mapTo(viewport, QPoint()).y() == y
+        assert page.selected_key == "run:32"
+    finally:
+        page.shutdown()
+        page.close()
+        page.deleteLater()
+        assert library.shutdown(3)
+
+
 @pytest.mark.parametrize("external", [False, True])
 def test_archive_clock_is_only_omitted_inside_a_timeline_card(qt_application, tmp_path, external):
     source = RunLibrary(tmp_path / "runs.json")
@@ -773,6 +964,65 @@ def test_date_groups_survive_live_insertion_and_preserve_reading_position(timeli
     page.search_edit.setText("2026-12-19")
     assert len(table.rows) == 7
     assert table.rows["action:0"].date_label.isVisible()
+
+
+def test_filtered_card_restores_current_session_and_releases_evicted_row(timeline, qt_application):
+    page, _, _, clock = timeline
+    session = SessionTaskSnapshot("one", "first", "logcat", "running", True, True, ("示例",))
+    page.set_session_snapshots((session,))
+    page.present_action_result(_result("apk", clock() - 1))
+    key = "session:one"
+    row = page.table.rows[key]
+    assert page.select_entry(key)
+    activate_test_window(page.window())
+    page.search_edit.setFocus()
+    page.search_edit.setText("安装")
+    assert page.table.record_keys == ("action:apk",)
+    assert not page.selected_key and page.detail.isHidden()
+    page.set_session_snapshots((replace(session, revision="second", target_labels=("另一台",)),))
+    page.search_edit.clear()
+    assert page.search_edit.hasFocus()
+    assert page.table.rows[key] is row
+    assert row.isVisible() and "另一台" in row.accessibleName()
+    row.title.setFocus()
+    QTest.keyClick(row.title, Qt.Key.Key_Tab)
+    assert row.cancel.hasFocus()
+    stops = Mock()
+    page.session_stop_requested.connect(stops)
+    row.cancel.click()
+    stops.assert_called_once_with("one", "second")
+
+    page.search_edit.setText("安装")
+    page.set_session_snapshots(())
+    wait_until(qt_application, lambda: not isValid(row))
+    page.search_edit.clear()
+    assert page.table.record_keys == ("action:apk",)
+
+
+def test_filtering_revokes_pending_card_click_and_hidden_stop(timeline, qt_application):
+    page, _, _, _ = timeline
+    session = SessionTaskSnapshot("one", "first", "logcat", "running", True, True, ("示例",))
+    page.set_session_snapshots((session,))
+    row = page.table.rows["session:one"]
+    wait_for_stable_geometry(qt_application, (row, row.header))
+    point = row.header.mapTo(row, row.header.rect().center())
+    stops = Mock()
+    page.session_stop_requested.connect(stops)
+    QTest.mousePress(row, Qt.MouseButton.LeftButton, pos=point)
+    page.search_edit.setText("无匹配")
+    assert row.isHidden()
+    row.cancel.click()
+    page.search_edit.clear()
+    QTest.mouseRelease(row, Qt.MouseButton.LeftButton, pos=point)
+    stops.assert_not_called()
+    assert not page.selected_key
+
+    # 辅助功能触发的按压由 Qt 定时完成，不能在快速恢复后打开已筛掉的卡片。
+    row.title.animateClick()
+    page.search_edit.setText("无匹配")
+    page.search_edit.clear()
+    QTest.qWait(150)
+    assert not page.selected_key and not row.title.isChecked()
 
 
 def test_session_time_changes_only_on_revision_or_release(timeline, qt_application):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -81,7 +82,7 @@ class InstallerHandoff:
         if self._process is not None:
             raise RuntimeError("handoff already prepared")
         if sys.platform != "win32":
-            raise OSError("Windows installer handoff unavailable")
+            raise OSError(errno.ENOTSUP, "Windows installer handoff is unavailable")
         verified = verify_download(verified.path, verified.asset, cancelled=self._cancel.is_set)
         with ParentProcess(os.getpid()) as parent:
             nonce = secrets.token_hex(16)

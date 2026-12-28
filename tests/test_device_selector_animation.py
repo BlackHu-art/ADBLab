@@ -279,7 +279,12 @@ def test_font_and_short_window_change_during_transition_settle_with_height_budge
     window.resize(430, 320)
     _advance(bar, qt_application, 1)
     assert window.width() == 430 and window.height() == 320
-    assert picker.height() <= int((window.height() - bar._surface.height() - 18) * .45)
+    margins = bar.layout().contentsMargins()
+    available = window.height() - bar._surface.height() - margins.top() - margins.bottom()
+    # 20 台设备已超出短窗口容量，选择区应恰好占满可用正文的 45% 预算。
+    assert picker.y() == 6
+    assert picker.geometry().bottom() + 1 == int(available * .45)
+    assert bar._selector_reveal.height() == int(available * .45)
     assert picker.scroll_area.verticalScrollBar().maximum() > 0
     bar.collapse_selector()
     _advance(bar, qt_application, .35)

@@ -1,5 +1,6 @@
 """验证采集停止时的等待边界，以及进程状态在单周期内的共享。"""
 
+import csv
 import threading
 import time
 from types import SimpleNamespace
@@ -20,6 +21,149 @@ def runtime(tmp_path):
     RuntimeData.package_save_path = str(tmp_path)
     yield
     RuntimeData.end_run()
+
+
+def test_fps_pending_sample_survives_stop_before_calculator_is_scheduled(runtime, tmp_path):
+    from mobileperf.android.fps import SurfaceStatsCollector
+
+    collector = SurfaceStatsCollector(None, 1, "com.example", None, 166)
+    collector._put_latest((1 / 60, [[0, 1, 0], [0, 1.02, 0]], time.time()))
+    calculator = threading.Thread(target=collector._calculator_thread, args=("start",), daemon=True)
+
+    def delayed_join(timeout):
+        # 模拟该线程已创建但尚未取得运行时间，第一条样本仍停留在单槽队列中。
+        calculator.start()
+        calculator.join(timeout)
+
+    collector.calculator_thread = SimpleNamespace(join=delayed_join, is_alive=lambda: True)
+    collector.stop()
+
+    assert not calculator.is_alive()
+    with (tmp_path / "fps.csv").open(encoding="utf-8") as stream:
+        assert [row["fps"] for row in csv.DictReader(stream)] == ["50"]
+
+
+def test_fps_pending_threads_remain_owned_after_timeout():
+    from mobileperf.android.fps import SurfaceStatsCollector
+
+    collector = SurfaceStatsCollector(None, 1, "com.example", None, 166)
+    producer, calculator = Mock(), Mock()
+    producer.is_alive.return_value = calculator.is_alive.return_value = True
+    collector.collector_thread = producer
+    collector.calculator_thread = calculator
+    collector.stop()
+    assert collector.collector_thread is producer
+    assert collector.calculator_thread is calculator
+    producer.join.assert_called_once_with(timeout=2)
+    calculator.join.assert_called_once_with(timeout=2)
+
+
+@pytest.mark.parametrize("pending", [False, True], ids=["before-start", "join-timeout"])
+@pytest.mark.parametrize(
+    ("kind", "slot", "timeout"),
+    [
+        ("cpu", "collect_package_cpu_thread", 2),
+        ("memory", "collect_mem_thread", 1),
+        ("traffic", "collect_traffic_thread", 1),
+        ("activity", "activity_monitor_thread", 1),
+    ],
+)
+def test_collector_stop_is_safe_before_start_and_keeps_pending_worker(
+    monkeypatch, kind, slot, timeout, pending,
+):
+    from mobileperf.android import devicemonitor
+    from mobileperf.android.cpu_top import CpuCollector
+    from mobileperf.android.meminfos import MemInfoPackageCollector
+    from mobileperf.android.trafficstats import TrafficCollecor
+
+    device = SimpleNamespace(adb=SimpleNamespace(
+        get_sdk_version=lambda: 34, run_shell_cmd=lambda _: "",
+    ))
+    if kind == "activity":
+        monkeypatch.setattr(devicemonitor, "AndroidDevice", lambda _: device)
+        collector = devicemonitor.DeviceMonitor("test-device", "com.example.app")
+        stop_event = collector.stop_event
+    else:
+        factories = {
+            "cpu": CpuCollector, "memory": MemInfoPackageCollector, "traffic": TrafficCollecor,
+        }
+        collector = factories[kind](device, ["com.example.app"])
+        stop_event = collector._stop_event
+
+    if pending:
+        worker = Mock()
+        worker.is_alive.return_value = True
+        setattr(collector, slot, worker)
+    collector.stop()
+    assert stop_event.is_set()
+    if pending:
+        worker.join.assert_called_once_with(timeout=timeout)
+        assert getattr(collector, slot) is worker
+        worker.is_alive.return_value = False
+    collector.stop()
+
+
+@pytest.mark.parametrize("kind", ["cpu", "activity", "fd", "threads", "uid", "traffic"])
+def test_delayed_start_cannot_write_headers_or_query_in_a_later_run(
+    monkeypatch, runtime, tmp_path, kind,
+):
+    from mobileperf.android import devicemonitor
+    from mobileperf.android.cpu_top import CpuCollector
+    from mobileperf.android.trafficstats import TrafficCollecor
+
+    adb = Mock()
+    adb.get_sdk_version.return_value = 28 if kind == "uid" else 34
+    adb.run_shell_cmd.return_value = ""
+    device = SimpleNamespace(adb=adb)
+    package = "com.example.app"
+    monkeypatch.setattr(devicemonitor, "AndroidDevice", lambda _: device)
+    factories = {
+        "cpu": lambda: CpuCollector(device, [package]),
+        "activity": lambda: devicemonitor.DeviceMonitor("test-device", package),
+        "fd": lambda: FdInfoPackageCollector(device, package),
+        "threads": lambda: ThreadNumPackageCollector(device, package),
+    }
+    collector = factories.get(kind, lambda: TrafficCollecor(device, [package]))()
+    adb.reset_mock()
+    thread = Mock()
+    with monkeypatch.context() as patch:
+        patch.setattr(threading, "Thread", thread)
+        collector.start("test-start")
+    collector.stop()
+    RuntimeData.end_run()
+    RuntimeData.begin_run()
+    next_dir = tmp_path / "next"
+    next_dir.mkdir()
+    RuntimeData.package_save_path = str(next_dir)
+    scheduled = thread.call_args.kwargs
+    scheduled["target"](*scheduled.get("args", ()))
+    assert not list(next_dir.iterdir())
+    assert not adb.method_calls
+
+
+@pytest.mark.parametrize("factory", [FdInfoPackageCollector, ThreadNumPackageCollector])
+def test_failed_sampler_start_does_not_join_unstarted_thread(monkeypatch, runtime, factory):
+    collector = factory(SimpleNamespace(adb=Mock()), "com.example.app")
+    with monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", Mock(side_effect=RuntimeError("start failed")))
+        with pytest.raises(RuntimeError, match="start failed"):
+            collector.start("test-start")
+    collector.stop()
+    collector.stop()
+    assert collector._stop_event.is_set()
+
+
+def test_fd_status_returning_after_run_change_cannot_publish_stale_pid(runtime):
+    def late_status(*_args, **_options):
+        RuntimeData.end_run()
+        RuntimeData.begin_run()
+        RuntimeData.old_pid = 77
+        return "FDSize:\t64\n"
+
+    adb = SimpleNamespace(get_pid_from_pck=lambda *_args, **_opts: 42, run_shell_cmd=late_status)
+    collector = FdInfoPackageCollector(SimpleNamespace(adb=adb), "com.example.app")
+    collector.get_process_fd()
+    assert RuntimeData.old_pid == 77
 
 
 @pytest.mark.parametrize("signal", ["event", "file"])

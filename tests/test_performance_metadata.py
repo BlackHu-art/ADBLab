@@ -269,6 +269,23 @@ def test_result_query_imports_only_its_metadata_even_after_next_run_changes_fold
     assert result.report_file == ""
 
 
+@pytest.mark.parametrize("own_metadata", [False, True])
+def test_result_query_rejects_foreign_report_even_in_shared_folder(tmp_path, own_metadata):
+    from services.mobileperf_runner import PerformanceResultQuery
+
+    directory = tmp_path / "shared"
+    directory.mkdir()
+    if own_metadata:
+        _write(directory)
+    _write(directory, _capture(run_id="b" * 32))
+    (directory / "summary_foreign.xlsx").write_bytes(b"another run")
+
+    result = PerformanceResultQuery(str(tmp_path), (), (), run_id=RUN_ID).discover()
+
+    assert not result.report_file
+    assert not result.result_dir
+
+
 def test_new_run_missing_metadata_keeps_report_and_marks_metadata_unknown(tmp_path):
     from services.mobileperf_runner import PerformanceResultQuery
 

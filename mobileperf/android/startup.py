@@ -5,8 +5,10 @@ import os
 import queue
 import re
 import sys
+import tempfile
 import time
 from configparser import ConfigParser
+from contextlib import ExitStack
 from functools import cached_property
 from uuid import uuid4
 
@@ -23,7 +25,7 @@ from mobileperf.android.process_status import ProcessStatusSampler
 from mobileperf.android.process_target import is_safe_process_name
 from mobileperf.android.report import Report, ReportError
 from mobileperf.android.thread_num import ThreadNumMonitor
-from mobileperf.android.tools.androiddevice import ADB, AndroidDevice
+from mobileperf.android.tools.androiddevice import ADB, AndroidDevice, require_local_adb
 from mobileperf.android.trafficstats import TrafficMonitor
 from mobileperf.common.log import logger
 from mobileperf.common.utils import FileUtils, TimeUtils
@@ -31,6 +33,16 @@ from services.performance_metadata import capture_metadata, write_metadata
 from utils.app_metadata import APP_VERSION
 
 _CONFIG_BOM_PREFIXES = ("\ufeff", "\xfe\xff", "\xff\xfe", "\xef\xbb\xbf")
+
+
+def _create_result_directory(target: str) -> str:
+    """独占本次采集目录。同秒重试只给目录追加随机后缀，保留原始采样时间。"""
+    try:
+        os.makedirs(target)
+    except FileExistsError:
+        parent, stamp = os.path.split(target)
+        return tempfile.mkdtemp(prefix=f"{stamp}_", dir=parent)
+    return target
 
 
 def _remove_config_bom_prefix(content: str) -> str:
@@ -54,12 +66,23 @@ class StartUp:
     """管理单次 Android 性能采集会话的启动、等待和停止流程。"""
 
     _adb_execution: MobilePerfAdbExecutor | None = None
+    _stop_called = False
 
     def __init__(self, device_id=None, package=None, interval=None, config_path=None):
         RuntimeData.begin_run()
+        try:
+            self._initialize(device_id, package, interval, config_path)
+        except BaseException:
+            # 配置解析也可能以 SystemExit 退出，此时尚未进入 run() 的收尾范围。
+            RuntimeData.end_run()
+            raise
+
+    def _initialize(self, device_id, package, interval, config_path):
         top_dir = os.getcwd()
-        RuntimeData.top_dir = FileUtils.get_top_dir() if "android" in top_dir else top_dir
-        logger.debug(f"RuntimeData.top_dir:{RuntimeData.top_dir}")
+        if "android" in top_dir:
+            top_dir = FileUtils.get_top_dir()
+        RuntimeData.top_dir = top_dir
+        logger.debug("RuntimeData.top_dir:" + top_dir)
         self.config_path = config_path
         self.config_dic = self.parse_data_from_config()
         RuntimeData.config_dic = self.config_dic
@@ -67,10 +90,8 @@ class StartUp:
         self.serialnum = device_id if device_id is not None else self.config_dic["serialnum"]
         self.packages = package if package is not None else self.config_dic["package"]
         if not self.packages or any(not is_safe_process_name(p) for p in self.packages):
-            RuntimeData.end_run()
             raise ValueError("性能采集包含无效的包名或进程名。")
         if ":" in self.packages[0]:
-            RuntimeData.end_run()
             raise ValueError("性能采集必须将主进程包名放在第一项。")
         self.frequency = interval if interval is not None else self.config_dic["frequency"]
         self.timeout = self.config_dic["timeout"]
@@ -117,7 +138,7 @@ class StartUp:
         """读取并校验包名、采样频率、设备序列号等采集配置。"""
         config_dic = {}
         configpath = self.config_path or os.path.join(
-            RuntimeData.top_dir or os.getcwd(), "mobileperf", "config.conf"
+            RuntimeData.require_top_dir(), "mobileperf", "config.conf"
         )
         logger.debug(f"configpath:{configpath}")
         if not os.path.isfile(configpath):
@@ -290,37 +311,38 @@ class StartUp:
 
     def run(self, time_out=None) -> int:
         """返回进程退出码。主动停止正常退出，预检失败返回非零，所有路径释放执行器。"""
-        if self.device.adb is None:
-            RuntimeData.end_run()
-            raise ValueError("MobilePerf requires a locally accessible ADB device")
-        execution = MobilePerfAdbExecutor(
-            ADB.get_adb_path, self.serialnum, RuntimeData.exit_event, self.stop_file or ""
-        )
-        self._adb_execution = execution
-        RuntimeData.adb_execution = execution
-        self.device.adb._execution = execution
-        self._stop_called = False
-        try:
-            execution.start()
-            if execution.stop_requested():
-                return 0
-            return self._run_collection(time_out)
-        finally:
+        with ExitStack() as cleanup:
+            # 先停止监控器，再关闭执行器；任一步失败也须释放本次运行状态。
+            cleanup.callback(self._end_run)
+            adb = require_local_adb(self.device)
+            execution = MobilePerfAdbExecutor(
+                ADB.get_adb_path, self.serialnum, RuntimeData.exit_event, self.stop_file or ""
+            )
+            cleanup.callback(execution.close)
+            self._adb_execution = execution
+            RuntimeData.adb_execution = execution
+            adb._execution = execution
+            self._stop_called = False
             try:
+                execution.start()
+                if execution.stop_requested():
+                    return 0
+                return self._run_collection(time_out)
+            finally:
                 if self.monitors and not self._stop_called:
                     self.stop()
-            finally:
-                execution.close()
-                RuntimeData.end_run()
+
+    def _end_run(self) -> None:
+        """预检即退出时也封闭旧对象的停止入口，避免它操作下一次运行。"""
+        self._stop_called = True
+        RuntimeData.end_run()
 
     def _run_collection(self, time_out=None) -> int:
         """启动所有采集器并等待超时、停止文件或异常退出信号。"""
         self._stop_called = False
         self._exit_event = RuntimeData.exit_event
+        adb = require_local_adb(self.device)
         monkey_monitor = None
-        adb = self.device.adb
-        if adb is None:
-            raise ValueError("MobilePerf requires a locally accessible ADB device")
         # 启动采集前检查目标设备是否可用。
         if not self.serialnum:
             # 未指定设备序列号时，由 ADB 使用当前连接设备。
@@ -346,15 +368,6 @@ class StartUp:
         if not installed:
             logger.error("未在目标设备上找到待测应用，请检查包名和安装状态。")
             return 1
-        # 先独占结果目录，再创建监控器。分配失败时，收尾不能在既有目录写报告。
-        root = self.config_dic["save_path"] or os.path.join(
-            RuntimeData.top_dir or os.getcwd(), "results",
-        )
-        start_time = TimeUtils.getCurrentTimeUnderline()
-        directory = os.path.join(root, self.packages[0], f"{start_time}_{self._run_id}")
-        os.makedirs(directory, exist_ok=False)
-        RuntimeData.package_save_path = directory
-        RuntimeData.start_time = start_time
         try:
             self.add_monitor(
                 CpuMonitor(self.serialnum, self.packages, self.frequency, self.timeout)
@@ -371,7 +384,7 @@ class StartUp:
             )
             # 高版本 Android 可能限制文件描述符读取权限，监控器自行处理采集失败。
             process_samples = ProcessStatusSampler(
-                self.device.adb, self.packages[0], self.frequency,
+                adb, self.packages[0], self.frequency,
             )
             self.add_monitor(
                 FdMonitor(
@@ -408,9 +421,18 @@ class StartUp:
             if len(self.monitors):
                 if self._adb_execution is not None and self._adb_execution.stop_requested():
                     return 0
+                start_time = TimeUtils.getCurrentTimeUnderline()
+                RuntimeData.start_time = start_time
                 timeout = time_out if time_out is not None else self.config_dic["timeout"]
                 self._metadata_timeout_seconds = timeout
                 endtime = time.monotonic() + timeout
+                root = self.config_dic["save_path"] or os.path.join(
+                    RuntimeData.require_top_dir(), "results",
+                )
+                package_dir = os.path.join(root, self.packages[0])
+                RuntimeData.package_save_path = _create_result_directory(
+                    os.path.join(package_dir, f"{start_time}_{self._run_id}"),
+                )
                 self.clear_heapdump()
                 self.save_device_info()
                 for monitor in self.monitors:
@@ -472,7 +494,7 @@ class StartUp:
         except Exception as e:
             logger.error("Exception in run")
             logger.error(e)
-            return 1
+            raise
         return 0
 
     def _collection_finished(self, deadline: float) -> bool:
@@ -492,14 +514,27 @@ class StartUp:
 
     def clear_heapdump(self):
         """仅清理当前受管清单中已归档的历史文件；无归属记录的旧文件保留。"""
-        assert self.device.adb is not None
-        self.device.adb.cleanup_owned_heapdumps(
-            RuntimeData.package_save_path, self.packages, older_than_days=3,
+        # 只读取本次独占目录的清单，不按时间戳推断相邻运行的文件归属。
+        directory = RuntimeData.package_save_path
+        if not directory or os.path.islink(directory) or not os.path.isdir(directory):
+            return
+        require_local_adb(self.device).cleanup_owned_heapdumps(
+            directory, self.packages, older_than_days=3,
         )
 
     def stop(self):
         """停止监控器、生成报告并回收本次采集产生的设备侧文件。"""
+        if self._stop_called:
+            return
         self._stop_called = True
+        try:
+            self._stop_collection()
+        finally:
+            # 直接调用 stop() 时没有 run() 持有执行器和运行状态。
+            if self._adb_execution is None:
+                RuntimeData.end_run()
+
+    def _stop_collection(self):
         if self._adb_execution is not None:
             self._adb_execution.begin_cleanup()
         monkey_failure = None
@@ -518,6 +553,12 @@ class StartUp:
         except Exception as e:
             logger.error("stop exception for logcat monitor")
             logger.error(e)
+        # 监控器构造后可能已取消或建目录失败。此时没有可归档的采集，禁止访问工作目录。
+        directory = RuntimeData.package_save_path
+        if not directory:
+            if monkey_failure is not None:
+                raise monkey_failure
+            return
         try:
             # 将测试时长追加到设备信息文件。
             cost_time = round(
@@ -534,7 +575,7 @@ class StartUp:
             logger.error(e)
         try:
             # 根据 CSV 采集结果生成 Excel 汇总文件。
-            Report(RuntimeData.package_save_path, self.packages)
+            Report(directory, self.packages)
         except Exception as e:
             logger.error("create report failed")
             logger.error(e)
@@ -549,9 +590,6 @@ class StartUp:
         except Exception as e:
             logger.error("pull log files failed")
             logger.error(e)
-        # 结构化收口：采集线程均为 daemon，stop 完成后进程随 run 返回正常退出，
-        # 由父进程 MobilePerfRunner 按退出码与报告存在性判定结果（ADR-0004）。
-        RuntimeData.end_run()
         if monkey_failure is not None:
             raise monkey_failure
         if report_failure is not None:
@@ -559,15 +597,16 @@ class StartUp:
 
     def pull_heapdump(self):
         """重试本次精确清单中的堆转储，未知设备文件不参与拉取或清理。"""
-        assert self.device.adb is not None
-        self.device.adb.pull_owned_heapdumps(RuntimeData.package_save_path, self.packages)
+        directory = RuntimeData.require_result_dir()
+        require_local_adb(self.device).pull_owned_heapdumps(directory, self.packages)
 
     def pull_log_files(self):
         """将配置的设备日志目录拉取到本次结果目录。"""
-        assert self.device.adb is not None
         if self.config_dic["phone_log_path"]:
+            adb = require_local_adb(self.device)
+            directory = RuntimeData.require_result_dir()
             for src_path in self.config_dic["phone_log_path"]:
-                self.device.adb.pull_file(src_path, RuntimeData.package_save_path)
+                adb.pull_file(src_path, directory)
 
     def save_device_info(self):
         """采样前冻结白名单环境；旧文本沿用格式，结构化附件不含设备身份。
@@ -576,10 +615,8 @@ class StartUp:
         元数据不可用只记录未知状态，不阻止后续可运行的指标采集。
         """
         # 调用边界已连接 ADB 并创建结果目录；固定局部值供后续查询闭包使用。
-        adb = self.device.adb
-        directory = RuntimeData.package_save_path
-        assert adb is not None
-        assert isinstance(directory, str)
+        adb = require_local_adb(self.device)
+        directory = RuntimeData.require_result_dir()
         run_id = self._run_id
         captured_at = time.time()
         sampling = {
@@ -639,8 +676,7 @@ class StartUp:
             )
 
     def add_device_info(self, key, value):
-        assert RuntimeData.package_save_path is not None
-        device_file = os.path.join(RuntimeData.package_save_path, "device_test_info.txt")
+        device_file = os.path.join(RuntimeData.require_result_dir(), "device_test_info.txt")
         with open(device_file, "a+", encoding="utf-8") as writer:
             writer.write(key + ":" + value + "\n")
 

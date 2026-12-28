@@ -18,7 +18,7 @@ from shiboken6 import isValid
 from gui.pages.device_hub import DeviceHubPage
 from gui.styles import BaseStyles
 from gui.widgets.device_context_bar import DeviceContextBar
-from tests.ui_geometry_helpers import wait_for_stable_geometry, wait_until
+from tests.ui_geometry_helpers import activate_test_window, wait_for_stable_geometry, wait_until
 
 
 @pytest.fixture
@@ -336,6 +336,9 @@ def test_overview_toolbar_fully_contains_disconnect_and_accepts_real_clicks(
     )
     called = QSignalSpy(hub.disconnect_requested)
     button = hub.disconnect_button
+    # 流式布局在显示后重新测高，须等按钮所在容器也完成定位。
+    wait_for_stable_geometry(qt_application, (hub.toolbar, button.parentWidget(), button))
+    called = QSignalSpy(hub.disconnect_requested)
     assert button.isVisible() and button.isEnabled()
     bounds = QRect(button.mapTo(hub.toolbar, QPoint()), button.size())
     assert hub.toolbar.rect().contains(bounds)
@@ -643,10 +646,12 @@ def test_only_checked_current_session_row_can_request_close(bar_window):
     assert not bar.is_selector_expanded and not picker.close_button.isVisible()
 
 
+@pytest.mark.usefixtures("all_controls_tab_focus")
 def test_picker_close_action_supports_keyboard_and_preserves_expansion_after_completion(
     bar_window, qt_application,
 ):
     window, bar = bar_window
+    activate_test_window(window)
     source = ComboBox(window)
     source.addItem("demo-a", userData="demo-a")
     close = PushButton("清除截图结果", window)

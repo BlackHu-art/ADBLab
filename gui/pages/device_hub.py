@@ -14,7 +14,7 @@ from PySide6.QtCore import (
     Signal,
     Slot,
 )
-from PySide6.QtGui import QColor, QFocusEvent, QFontMetricsF, QMouseEvent, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFocusEvent, QFontMetricsF, QImage, QMouseEvent, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
@@ -326,13 +326,23 @@ class _HeaderGlyph(_SharedDeviceImage):
         ):
             self._draw_live(painter)
             return
-        # 非整像素起点的矢量抗锯齿与整像素贴图不同，切换悬停状态时边缘会跳动。
+        # 单独导出图标时，窗口的缩放比例和亚像素起点不一定适用于目标画布。
+        # 这些绘制不能写入整页共享缓存，否则小图形会丢失细节或在悬停时跳动。
         transform = painter.deviceTransform()
-        if not transform.dx().is_integer() or not transform.dy().is_integer():
+        device = painter.device()
+        ratio = device.devicePixelRatioF()
+        if (
+            ratio != widget.devicePixelRatioF()
+            or (
+                isinstance(device, QImage)
+                and device.deviceIndependentSize().toSize() == widget.size()
+            )
+            or not transform.dx().is_integer() or not transform.dy().is_integer()
+        ):
             self._draw_live(painter)
             return
         self._draw_cached(painter, (
-            BaseStyles.resolved_theme(), painter.device().devicePixelRatioF(),
+            BaseStyles.resolved_theme(), ratio,
             widget.size(), widget.layoutDirection(), widget.font().key(),
         ))
 
@@ -1462,8 +1472,13 @@ class DeviceHubPage(QWidget):
 
     def _refresh_cards(self) -> None:
         """同设备只在投影变化时刷新；拔线后保留原有显示名称、序号和已取得的参数。"""
-        names = {key: _overview_device_name(key, self._card_metadata(key)).casefold()
-                 for key in self._cards} if self._device_labels else {}
+        names = {}
+        if self._device_labels:
+            for key in self._cards:
+                metadata = self._card_metadata(key)
+                # Android 的品牌和型号分栏显示，判断重名时要合看，避免不同品牌误加编号。
+                name = _overview_device_name if metadata.get("platform") == "ios" else _device_name
+                names[key] = name(key, metadata).casefold()
         counts = Counter(names.values())
         for device, card in self._cards.items():
             meta = self._card_metadata(device)

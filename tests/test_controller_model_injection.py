@@ -1,5 +1,6 @@
 """验证模型工厂注入、默认装配时序和构造失败边界。"""
 
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock
 
 import pytest
@@ -25,8 +26,9 @@ def model_bundle():
 
 
 @pytest.fixture
-def controller_factory(isolated_app_settings):
+def controller_factory(isolated_app_settings, monkeypatch):
     instances = []
+    monkeypatch.setattr(_base.ProcessRunner, "stop_all_tracked", lambda: None)
 
     def build(**kwargs):
         controller = ADBController(Mock(), **kwargs)
@@ -34,9 +36,10 @@ def controller_factory(isolated_app_settings):
         return controller
 
     yield build
-    for controller in instances:
-        controller.action_results.close()
-        controller.executor.shutdown(wait=True, cancel_futures=True)
+    # 与应用一致地排空执行器并断开模型连接，避免后续用例的 GC 才释放接收者。
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        for controller in instances:
+            worker.submit(controller.shutdown).result(timeout=5)
 
 
 @pytest.mark.parametrize("falsey", [False, True], ids=["callable", "falsey-callable"])

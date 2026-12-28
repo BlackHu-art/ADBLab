@@ -704,6 +704,7 @@ class TaskTable(QWidget):
         self._prefetch = QTimer(self)
         self._prefetch.setSingleShot(True)
         self._prefetch.timeout.connect(self._prepare_next_card)
+        self._closed = False
         self._prefetch_enabled = True
         self.setMinimumWidth(0)
         self.setAccessibleName(tr("任务中心"))
@@ -853,7 +854,10 @@ class TaskTable(QWidget):
 
     def _fill_viewport(self, *_args) -> None:
         """新卡片构造时布局可能同步改变滚动范围，待本轮注册完再补齐最终视口。"""
-        if self._filling or not self.isVisible() or len(self._offsets) != len(self._order):
+        if (
+            self._closed or self._filling or not self.isVisible()
+            or len(self._offsets) != len(self._order)
+        ):
             return
         self._filling = True
         try:
@@ -959,9 +963,14 @@ class TaskTable(QWidget):
                 break
 
     def stop_prefetch(self) -> None:
-        """页面关闭后，即使窗口还在等待退出也不再准备卡片。"""
+        """停用空闲预取，仍允许用户滚动时按需创建卡片。"""
         self._prefetch_enabled = False
         self._prefetch.stop()
+
+    def shutdown(self) -> None:
+        """页面关闭后拦截晚到的布局和导航事件，不再为已退出的任务页建卡。"""
+        self._closed = True
+        self.stop_prefetch()
 
     def hideEvent(self, event) -> None:
         self._prefetch.stop()
@@ -976,7 +985,7 @@ class TaskTable(QWidget):
 
     def select_row(self, key: str, *, focus: bool = False) -> None:
         """只更新表内选择；聚焦导航时确保入口可见，不执行任务或停止动作。"""
-        if key not in self.rows:
+        if self._closed or key not in self.rows:
             return
         self._selected_key = key
         for name, card in self._cards.items():
@@ -998,7 +1007,7 @@ class TaskTable(QWidget):
             row.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _navigate(self, key: str, direction: int) -> None:
-        if not self._order:
+        if self._closed or not self._order:
             return
         index = self._index.get(key, -1)
         step = self.view.viewport().height()
@@ -1040,6 +1049,8 @@ class TaskTable(QWidget):
             self._cards[self._order[index]].title.setFocus(Qt.FocusReason.TabFocusReason)
 
     def _toggle(self, key: str) -> None:
+        if self._closed:
+            return
         self.select_row(key)
         if key == self.expanded_key:
             self.set_expanded("")
@@ -1117,7 +1128,7 @@ class TaskTable(QWidget):
         self, *, anchor: tuple[str, int] | None = None, reset_scroll: bool = False,
         previous: Mapping[str, TaskRowData] | None = None,
     ) -> None:
-        if not hasattr(self, "view") or self._reflowing:
+        if not hasattr(self, "view") or self._closed or self._reflowing:
             return
         self._reflowing = True
         try:

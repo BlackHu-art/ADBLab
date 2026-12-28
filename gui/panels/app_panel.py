@@ -688,7 +688,11 @@ class AppPanel(BasePanel):
 
     @staticmethod
     def _refresh_responsive_widget_minimum(widget: QWidget) -> None:
-        """Monkey 参数框统一保留最小操作宽度，并为最长合法值或选项留足空间。"""
+        """Monkey 种子模式和数值框共享宽度下限，并容纳翻译文本或合法上限。"""
+        if isinstance(widget, ComboBox) and widget.property(RESPONSIVE_SIZE_HINT_MINIMUM_PROPERTY):
+            texts = [widget.itemText(index) for index in range(widget.count())]
+            widget.setMinimumWidth(max(96, BasePanel._combo_closed_minimum_width(widget, texts)))
+            return
         maximum_text = widget.property(RESPONSIVE_MINIMUM_TEXT_PROPERTY)
         if isinstance(widget, EditableComboBox) and maximum_text:
             # 44 像素与基类的可编辑下拉框留白一致；字体改变时重新计算，不随输入值跳变。

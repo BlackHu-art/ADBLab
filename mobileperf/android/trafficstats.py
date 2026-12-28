@@ -170,6 +170,9 @@ class TrafficCollecor:
         self._interval = interval
         self._timeout = timeout
         self._stop_event = threading.Event()
+        self._run_event: threading.Event | None = None
+        self._result_dir: str | None = None
+        self.collect_traffic_thread: threading.Thread | None = None
         self.traffic_queue = traffic_queue
         self.sdk_version = self.device.adb.get_sdk_version()
 
@@ -179,6 +182,8 @@ class TrafficCollecor:
 
     def start(self, start_time):
         logger.debug("INFO: TrafficCollecor  start...")
+        self._run_event = RuntimeData.exit_event
+        self._result_dir = RuntimeData.require_result_dir()
         self.collect_traffic_thread = threading.Thread(
             target=self._collect_traffic_thread, args=(start_time,), daemon=True
         )
@@ -208,13 +213,23 @@ class TrafficCollecor:
             # Android 10 起只从 /proc/net/dev 读取设备流量，进程流量标记为不可用。
             self.get_traffic_with_dev()
 
+    def _cancelled(self) -> bool:
+        owner = self._run_event
+        return self._stop_event.is_set() or (
+            owner is not None and (owner.is_set() or owner is not RuntimeData.exit_event)
+        )
+
     def _wait_for_next_sample(self, delay, end_time):
         """失败和慢命令也至少短暂等待，并允许停止信号立即打断。"""
         remaining = max(0, end_time - time.time())
-        if remaining:
+        if remaining and not self._cancelled():
             self._stop_event.wait(min(max(0.01, delay), remaining))
 
     def get_traffic_with_stats(self):
+        self._run_event = self._run_event or RuntimeData.exit_event
+        if self._cancelled():
+            return
+        directory = self._result_dir or RuntimeData.require_result_dir()
         end_time = time.time() + self._timeout
         uid = TrafficUtils.getUID(self.device, self.packages[0])
         traffic_list_title = (
@@ -231,7 +246,7 @@ class TrafficCollecor:
             "bg(KB)",
             "lo(KB)",
         )
-        traffic_file = os.path.join(RuntimeData.package_save_path, "traffics_uid.csv")
+        traffic_file = os.path.join(directory, "traffics_uid.csv")
         try:
             with open(traffic_file, "a+") as df:
                 csv.writer(df, lineterminator="\n").writerow(traffic_list_title)
@@ -241,7 +256,7 @@ class TrafficCollecor:
         except RuntimeError as e:
             logger.error(e)
 
-        while not self._stop_event.is_set() and time.time() < end_time:
+        while not self._cancelled() and time.time() < end_time:
             try:
                 before = time.time()
                 logger.debug(
@@ -308,6 +323,10 @@ class TrafficCollecor:
 
     def get_traffic_with_dev(self):
         """采集设备流量；保留 CSV 进程列，但无法可靠归属的字节数写空值。"""
+        self._run_event = self._run_event or RuntimeData.exit_event
+        if self._cancelled():
+            return
+        directory = self._result_dir or RuntimeData.require_result_dir()
         end_time = time.time() + self._timeout
         self.traffic_init = True
         traffic_title = [
@@ -316,7 +335,7 @@ class TrafficCollecor:
             "device_receive(KB)",
             "device_transport(KB)",
         ]
-        traffic_file = os.path.join(RuntimeData.package_save_path, "traffic.csv")
+        traffic_file = os.path.join(directory, "traffic.csv")
         for i in range(0, len(self.packages)):
             traffic_title.extend(["package", "pid", "pid_rx(KB)", "pid_tx(KB)", "pid_total(KB)"])
         if len(self.packages) > 1:
@@ -328,7 +347,7 @@ class TrafficCollecor:
             logger.error(e)
         self.device_init_net = None
         device_grow = NetDevInfo("")
-        while not self._stop_event.is_set() and time.time() < end_time:
+        while not self._cancelled() and time.time() < end_time:
             try:
                 before = time.time()
                 logger.debug(
@@ -362,9 +381,12 @@ class TrafficCollecor:
                     TrafficUtils.byte2kb(device_grow.tx),
                 ]
                 for package in self.packages:
-                    pid = self.device.adb.get_pid_from_pck(package)
-                    if pid is None:
-                        logger.error(f"package pid not found {package}:")
+                    # 已采集到的设备流量继续落盘；取消后的进程列留空，不再启动查询。
+                    pid = None
+                    if not self._cancelled():
+                        pid = self.device.adb.get_pid_from_pck(package)
+                        if pid is None:
+                            logger.error(f"package pid not found {package}:")
                     # /proc/<pid>/net/dev 属于网络命名空间，不能作为该进程的流量。
                     net_row.extend([package, pid if pid is not None else "", "", "", ""])
 
@@ -481,10 +503,13 @@ class TrafficCollecor:
 
     def stop(self):
         logger.debug("INFO: TrafficCollecor  stop...")
-        if self.collect_traffic_thread.is_alive():
-            self._stop_event.set()
-            self.collect_traffic_thread.join(timeout=1)
-            self.collect_traffic_thread = None
+        self._stop_event.set()
+        worker = self.collect_traffic_thread
+        if worker is not None:
+            if worker.is_alive():
+                worker.join(timeout=1)
+            if not worker.is_alive():
+                self.collect_traffic_thread = None
 
 
 class TrafficMonitor:

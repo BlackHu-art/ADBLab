@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -66,7 +67,7 @@ def child_environment() -> dict[str, str]:
 def _launch_installer(path: Path) -> None:
     """只启动交互向导，不拼接 shell 参数、不等待或宣称安装完成。"""
     if sys.platform != "win32":
-        raise OSError("Windows installer launch unavailable")
+        raise OSError(errno.ENOTSUP, "Windows installer launch is unavailable")
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.SetDllDirectoryW.argtypes = [ctypes.c_wchar_p]
     kernel.SetDllDirectoryW.restype = ctypes.c_int

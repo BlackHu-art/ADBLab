@@ -416,6 +416,7 @@ def test_device_row_keeps_name_status_and_action_on_one_line(
         ).x()
     assert window.width() == width
     assert picker.close_button.toolTip()
+    assert picker.close_section.rect().contains(picker.close_button.geometry())
     selected = QSignalSpy(bar.selection_requested)
     closed = QSignalSpy(bar.close_session_requested)
     QTest.mouseClick(picker.close_button, Qt.MouseButton.LeftButton)
@@ -435,6 +436,7 @@ def test_device_toolbar_actions_never_wrap(selector, qt_application, monkeypatch
     bar.open_picker()
     wait_for_stable_geometry(qt_application, (window, bar, bar._picker))
     picker = bar._picker
+    assert picker.close_section.rect().contains(picker.close_button.geometry())
     centers = []
     for control in (picker.select_all_button, picker.clear_button, picker.close_button):
         bounds = QRect(control.mapTo(picker.toolbar, QPoint()), control.size())
@@ -596,6 +598,27 @@ def test_wheel_over_device_rows_scrolls_only_outer_area(selector, qt_application
     assert picker.device_list.verticalScrollBar().value() == 0
 
 
+def test_arrow_keys_skip_unconfirmed_devices_without_changing_checks(selector, qt_application):
+    window, bar, _body = selector
+    bar.set_context(
+        ["demo-a"], ["demo-a", "demo-b", "demo-c"], "ready", unconfirmed=("demo-b",),
+    )
+    bar.open_picker()
+    listing = bar._picker.device_list
+    wait_for_stable_geometry(qt_application, (window, bar, listing))
+    changed = QSignalSpy(bar.selection_requested)
+    listing.setCurrentRow(0)
+    listing.setFocus(Qt.FocusReason.TabFocusReason)
+    assert not listing.item(1).flags() & Qt.ItemFlag.ItemIsEnabled
+    for key, expected in ((Qt.Key.Key_Down, 2), (Qt.Key.Key_Up, 0)):
+        QTest.keyClick(listing, key)
+        assert listing.currentRow() == expected
+        assert not listing.selectedItems()
+        assert listing.item(0).checkState() == Qt.CheckState.Checked
+        assert listing.item(2).checkState() == Qt.CheckState.Unchecked
+        assert changed.count() == 0
+
+
 def test_keyboard_current_row_has_visible_focus_feedback(selector, qt_application):
     window, bar, _body = selector
     bar.open_picker()
@@ -628,9 +651,15 @@ def test_short_window_and_font_round_trip_restores_selector_height(
     font_size = 22
     bar._apply_fonts()
     window.resize(430, 320)
-    wait_for_stable_geometry(qt_application, (window, bar, bar._picker))
+    wait_until(qt_application, lambda: bar._selector_animation.state()
+               == QAbstractAnimation.State.Stopped)
+    wait_for_stable_geometry(qt_application, (window, bar, bar._picker, bar._selector_reveal))
     assert window.size().width() == 430 and window.size().height() == 320
-    assert bar._picker.height() <= int((window.height() - bar._surface.height() - 18) * .45)
+    margins = bar.layout().contentsMargins()
+    available = window.height() - bar._surface.height() - margins.top() - margins.bottom()
+    assert bar._picker.y() == 6
+    assert bar._picker.geometry().bottom() + 1 == int(available * .45)
+    assert bar._selector_reveal.height() == int(available * .45)
     font_size = 12
     bar._apply_fonts()
     window.resize(730, 680)

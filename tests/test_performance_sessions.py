@@ -262,6 +262,8 @@ def test_session_disposal_and_feature_navigation_release_or_hide_list(host, qt_a
     first._set_status("Failed", "failed")
     assert not host.performance_sessions.isVisible()
     assert host.registry.request_dispose(key)
+    first._runner.stop.assert_not_called()
+    assert host.registry.get(key) is None
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     assert not isValid(first)
     host.open_feature("performance")

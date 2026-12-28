@@ -661,7 +661,6 @@ class SettingsPage(BannerScrollArea):
         self._settings_reflow_width = viewport_width
         margins = self.expand_layout.contentsMargins()
         width = max(1, viewport_width - margins.left() - margins.right())
-        self.adb_check_card.reflow_header(width)
         self.banner_image_card.reflow_actions(width)
         body_width = _SettingsCardPresentation.body_width(width)
         self.accent_card.color_button.reflow(body_width)
@@ -675,6 +674,7 @@ class SettingsPage(BannerScrollArea):
         if hasattr(self, "_adb_group"):
             # 保留分组的自由高度，让原生 ExpandLayout 将卡片动画的高度差
             # 逐帧传递给页面；锁定高度会裁切中间帧，直到整页重排才突然展开。
+            self.adb_check_card.reflow_header(width)
             adb_cards = (self.adb_client_card, self.adb_check_card, self.restart_adb_card)
             content = sum(card.height() for card in adb_cards) + 2 * (len(adb_cards) - 1)
             self._adb_group.resize(

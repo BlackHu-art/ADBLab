@@ -70,7 +70,9 @@ def test_device_info_icons_remain_legible_in_both_themes_and_row_widths(qt_appli
                            (android.connection_icon, 128, 204)):
             image = raster(icon)
             dot = image.pixelColor(int(x * image.width() / 256), int(y * image.height() / 256))
-            assert dot.alpha() > 50 and dot.lightness() == (255 if theme == "Dark" else 0)
+            assert dot.alpha() > 50 and dot.lightness() == (255 if theme == "Dark" else 0), (
+                theme, icon.devicePixelRatioF(), scale, x, y, dot.getRgb(),
+            )
     widget.close()
 
 

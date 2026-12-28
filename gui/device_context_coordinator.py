@@ -106,7 +106,9 @@ def sync_device_metadata(
                 ):
                     return _device_name(device, record)
                 # 只沿用安全名称；带序号的任务标签重新参与命名会在每次刷新时重复前缀。
-                return bar.device_display_name(device)
+                fallback = bar.device_display_name(device)
+                record["name"] = fallback
+                return fallback
 
             names = {device: projected_name(device) for device in devices}
             # 任务栏使用品牌和型号组合名；设备卡独立展示品牌，不能把组合名写成用户别名。

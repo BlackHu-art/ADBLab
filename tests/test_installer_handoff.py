@@ -1,5 +1,6 @@
 """升级交接的原生句柄、私有管道和入口授权回归。"""
 
+import errno
 import hashlib
 import io
 import os
@@ -149,6 +150,36 @@ def test_portable_and_source_do_not_get_handoff(monkeypatch):
     monkeypatch.delattr(sys, "frozen", raising=False)
     assert main._create_installer_handoff(SimpleNamespace()) is None
     assert main._create_installer_handoff(None) is None
+
+
+def test_non_windows_handoff_refuses_before_verification_or_native_access(tmp_path, monkeypatch):
+    from core import installer_handoff, installer_update_process
+    from services.app_update import InstallerAsset
+    from services.installer_update import VerifiedInstaller
+
+    request = _request(tmp_path, monkeypatch)
+    verified = VerifiedInstaller(Path(request["path"]), InstallerAsset(**request["asset"]))
+    platform = SimpleNamespace(platform="linux")
+    monkeypatch.setattr(installer_handoff, "sys", platform)
+    monkeypatch.setattr(installer_update_process, "sys", platform)
+    monkeypatch.setattr(
+        installer_handoff, "verify_download", lambda *a, **kw: pytest.fail("verify"),
+    )
+    monkeypatch.setattr(installer_update_process, "ctypes", SimpleNamespace())
+    owner = installer_handoff.InstallerHandoff()
+    with pytest.raises(OSError) as error:
+        owner.prepare(verified)
+    assert error.value.errno == errno.ENOTSUP
+    assert not owner.prepared and not owner.has_pending_helper()
+    with pytest.raises(OSError) as error:
+        installer_update_process.ParentProcess(1)
+    assert error.value.errno == errno.ENOTSUP
+    with pytest.raises(OSError) as error, installer_update_process.locked_file(verified.path):
+        pytest.fail("unexpected file lock")
+    assert error.value.errno == errno.ENOTSUP
+    with pytest.raises(OSError) as error:
+        installer_update_process.read_pipe_line(io.BytesIO(), timeout=1)
+    assert error.value.errno == errno.ENOTSUP
 
 
 def _request(tmp_path, monkeypatch):

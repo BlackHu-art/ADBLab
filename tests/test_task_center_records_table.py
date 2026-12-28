@@ -555,7 +555,7 @@ def test_real_tab_reaches_detail_title_and_stop_after_reorder(qt_application):
     table.set_rows((record, other))
     table.resize(1100, 320)
     table.show()
-    table.activateWindow()
+    activate_test_window(table)
     row = table.rows[record.key]
     controls = (row.title, row.cancel)
     details = QSignalSpy(table.detail_requested)
@@ -602,7 +602,7 @@ def test_real_tab_skips_hidden_or_disabled_stop(qt_application, cancellable, can
     table.set_rows((record, other))
     table.resize(1100, 320)
     table.show()
-    table.activateWindow()
+    activate_test_window(table)
     row = table.rows[record.key]
     try:
         wait_until(qt_application, table.isActiveWindow)

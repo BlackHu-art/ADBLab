@@ -114,6 +114,44 @@ def test_monkey_start_launches_once_and_stop_reaps_reader(monkey_factory):
     monitor.raise_if_failed()
 
 
+def test_busy_monkey_log_flush_does_not_send_device_input(monkey_factory, tmp_path):
+    """分批落盘与尾行写入都不应改变设备音量或注入额外按键。"""
+    output = b"".join(f"event {index}\n".encode() for index in range(204))
+    monitor, adb = monkey_factory(_Process(output))
+    monitor.start("first")
+    monitor._monkey_thread.join(timeout=2)
+    assert not monitor._monkey_thread.is_alive()
+    monitor.raise_if_failed()
+    assert next(tmp_path.glob("monkey_*.log")).read_bytes().splitlines() == output.splitlines()
+    adb.run_shell_cmd.assert_called_once()
+
+
+def test_monkey_not_launched_without_result_directory(monkey_factory):
+    monitor, adb = monkey_factory(_Process())
+    RuntimeData.package_save_path = None
+    with pytest.raises(RuntimeError, match="目录"):
+        monitor.start("first")
+    adb.run_shell_cmd.assert_not_called()
+    assert not monitor.running
+
+
+def test_monkey_launch_finishing_in_next_session_reclaims_original_client(monkey_factory):
+    process = _Process(block=True)
+    monitor, adb = monkey_factory(process)
+
+    def late_client(*args, **kwargs):
+        RuntimeData.begin_run()
+        return process
+
+    adb.run_shell_cmd.side_effect = late_client
+    with pytest.raises(MonkeyError):
+        monitor.start("old")
+    assert RuntimeData.start_time is None
+    monitor._lease.stop.assert_called_once()
+    assert process.terminated == 1 and process.stdout.closed
+    assert not monitor.running
+
+
 def test_monkey_failed_launch_leaves_start_retryable(monkey_factory):
     process = _Process(block=True)
     monitor, adb = monkey_factory(process)

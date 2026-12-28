@@ -50,3 +50,32 @@ def test_consecutive_runs_do_not_leak_state():
 def test_end_run_without_begin_is_idempotent():
     RuntimeData.end_run()
     assert RuntimeData._instance is None
+
+
+@pytest.mark.parametrize("kind", ["memory", "fps", "monkey", "logcat"])
+def test_nonlocal_target_rejected_before_monitor_side_effects(kind):
+    from mobileperf.android.fps import FPSMonitor
+    from mobileperf.android.logcat import LogcatMonitor
+    from mobileperf.android.meminfos import MemMonitor
+    from mobileperf.android.monkey import Monkey
+
+    constructors = {
+        "memory": MemMonitor, "fps": FPSMonitor, "monkey": Monkey, "logcat": LogcatMonitor,
+    }
+    with pytest.raises(ValueError, match="locally accessible"):
+        constructors[kind]("remote:placeholder", "com.example.app")
+
+
+def test_pid_publication_only_accepts_active_owner():
+    RuntimeData.begin_run()
+    old = RuntimeData.exit_event
+    RuntimeData.publish_pid(old, 42)
+    assert RuntimeData.old_pid == 42
+    old.set()
+    RuntimeData.publish_pid(old, 55)
+    assert RuntimeData.old_pid == 42
+    RuntimeData.begin_run()
+    RuntimeData.publish_pid(old, 66)
+    assert RuntimeData.old_pid is None
+    RuntimeData.publish_pid(RuntimeData.exit_event, 77)
+    assert RuntimeData.old_pid == 77

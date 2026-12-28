@@ -170,6 +170,7 @@ class FileExplorerPage(QWidget):
         self._active_refresh_worker = None
         self._pending_navigation = None
         self._directory_loading = False
+        self._directory_generation = 0
         self._closing = False
         self._disposing = False
         self._disposed = False
@@ -347,8 +348,7 @@ class FileExplorerPage(QWidget):
         self.root_cb.setText(tr("Root"))
         self.root_cb.setToolTip(tr("Use root access (su)"))
         self.root_cb.setAccessibleName(tr("Use root access"))
-        self.root_cb.toggled.connect(self._list_controller.cancel_link_requests)
-        self.root_cb.toggled.connect(self._view_controller.invalidate_cache)
+        self.root_cb.toggled.connect(self._invalidate_device_context)
         self._command_layout = QHBoxLayout()
         self._command_layout.setContentsMargins(0, 0, 0, 0)
         self._command_layout.setSpacing(8)
@@ -675,6 +675,8 @@ class FileExplorerPage(QWidget):
                 self.content_splitter.setSizes([620, 380])
 
     def _set_directory_loading(self, loading: bool) -> None:
+        if loading and not self._directory_loading:
+            self._directory_generation += 1
         self._directory_loading = bool(loading)
         self._sync_directory_controls()
 
@@ -1133,13 +1135,16 @@ class FileExplorerPage(QWidget):
 
     # ── 文件菜单 ────────────────────────────────────────────────────────
 
-    def _directory_context(self) -> tuple[str, str, bool, int] | None:
+    def _directory_context(self) -> tuple[str, str, bool, int, int] | None:
         """菜单和输入框返回时，权限、目录或所见内容发生变化即拒绝新的提交。"""
-        if not self._can_use_directory_snapshot() or self._ops_controller.mutating:
+        if (
+            self._directory_loading or not self._can_use_directory_snapshot()
+            or self._ops_controller.mutating
+        ):
             return None
         return (
             self.device_ip, self.current_path, self.root_cb.isChecked(),
-            self._list_controller.revision,
+            self._list_controller.revision, self._directory_generation,
         )
 
     def _file_menu_actions(self, menu, row, name, add_action):
@@ -1360,7 +1365,14 @@ class FileExplorerPage(QWidget):
         """离开页面时保留路径、预览和后台任务，供返回后继续使用。"""
 
         self._active = False
+        self._directory_generation += 1
         self._list_controller.pause_population()
+
+    def _invalidate_device_context(self) -> None:
+        """设备资格或 Root 变化后，待执行动作、链接探测和预览都不得复用旧上下文。"""
+        self._directory_generation += 1
+        self._list_controller.cancel_link_requests()
+        self._view_controller.invalidate_cache()
 
     def _can_operate(self) -> bool:
         """固定会话只允许对当前已选且在线的原设备发起新操作。"""
@@ -1390,8 +1402,7 @@ class FileExplorerPage(QWidget):
         """同步操作资格，保留浏览缓存和原会话资源，不自动换设备。"""
         selected = bool(selected and self.device_ip)
         if selected != self._device_selected:
-            self._list_controller.cancel_link_requests()
-            self._view_controller.invalidate_cache()
+            self._invalidate_device_context()
         self._device_selected = selected
         if not selected:
             self._list_controller.cancel_refresh()
@@ -1415,8 +1426,7 @@ class FileExplorerPage(QWidget):
         connected = bool(connected and self.device_ip)
         became_available = connected and not self._device_connected
         if connected != self._device_connected:
-            self._list_controller.cancel_link_requests()
-            self._view_controller.invalidate_cache()
+            self._invalidate_device_context()
         self._device_connected = connected
         self.setProperty("deviceConnected", connected)
         self._refresh_status_badge()

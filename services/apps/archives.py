@@ -259,9 +259,10 @@ def restore_apps(
                 )
                 if report_cancelled():
                     return
+                # 用户复核可能阻塞；返回有效身份后还须确认期间没有撤销这次恢复。
                 if is_split:
                     user_id = confirm_user()
-                    if user_id is None:
+                    if user_id is None or report_cancelled():
                         return
                     install_result = execute(
                         "install-multiple", "--user", str(user_id), "-r", *apks, timeout=120
@@ -274,7 +275,7 @@ def restore_apps(
                         if report_cancelled():
                             return
                         user_id = confirm_user()
-                        if user_id is None:
+                        if user_id is None or report_cancelled():
                             return
                         install_result = execute(
                             "install", "--user", str(user_id), "-r", a, timeout=120

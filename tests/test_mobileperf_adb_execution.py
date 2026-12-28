@@ -84,6 +84,23 @@ def test_transport_failure_then_reconnect_records_uptime(adb, tmp_path):
     assert adb.before_connect and adb.after_connect
 
 
+def test_reconnect_before_output_is_ready_defers_uptime_without_losing_query(adb, tmp_path):
+    adb.before_connect, adb.after_connect = False, True
+    calls = []
+
+    def query(command, *_args):
+        calls.append(command[-1])
+        return ExecutionResult(b"100.00" if command[-1] == "/proc/uptime" else b"ready")
+
+    adb._execution = SimpleNamespace(run=query)
+    assert adb.run_shell_cmd("getprop") == "ready"
+    assert calls == ["getprop"]
+    RuntimeData.package_save_path = str(tmp_path)
+    assert adb.run_shell_cmd("top") == "ready"
+    assert calls == ["getprop", "/proc/uptime", "top"]
+    assert "100.00" in (tmp_path / "uptime.txt").read_text()
+
+
 def test_cancelled_reconnect_does_not_query_or_write_uptime(adb, tmp_path):
     RuntimeData.package_save_path = str(tmp_path)
     adb.before_connect, adb.after_connect = False, True
@@ -207,6 +224,27 @@ def test_special_calls_preserve_native_process_contract(adb, monkeypatch, option
     assert popen.call_args.kwargs["stderr"] == (
         subprocess.STDOUT if options.get("merge_stderr") else subprocess.PIPE
     )
+
+
+def test_logcat_client_cannot_block_on_or_consume_host_diagnostics(adb, monkeypatch):
+    """模拟客户端先写满错误管道再输出设备日志，读取方只消费标准输出。"""
+    def local_client(_cmd, *, stdin, stdout, stderr, **kwargs):
+        script = (
+            "import sys; sys.stderr.buffer.write(b'x' * 1048576); "
+            "sys.stderr.flush(); sys.stdout.buffer.write(b'device line')"
+        )
+        return subprocess.Popen(
+            [sys.executable, "-I", "-c", script], stdin=stdin, stdout=stdout, stderr=stderr,
+        )
+
+    monkeypatch.setattr(androiddevice, "popen_native", local_client)
+    with adb._open_logcat(" -b all") as client:
+        try:
+            assert client.wait(timeout=3) == 0
+            assert client.stdout.read() == b"device line"
+        finally:
+            if client.poll() is None:
+                client.kill()
 
 
 def test_file_transfer_keeps_native_boundary(adb, monkeypatch):

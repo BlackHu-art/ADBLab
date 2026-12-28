@@ -729,7 +729,13 @@ def test_brand_or_model_refresh_updates_only_its_device_without_selecting(
     second_row = picker.device_list.itemWidget(second_item)
     target_events = QSignalSpy(bar.selection_requested)
     picker_events = QSignalSpy(picker.selection_requested)
+    # 同名卡片沿用会话编号区分，品牌独立显示。更新后不再重名时两边都应撤下编号。
     assert first.name_label.text() == second.name_label.text() == "Phone"
+    for index, card in enumerate((first, second), start=1):
+        assert not card.number_label.isHidden()
+        assert card.number_label.text() == f"设备 {index}"
+        assert card.accessibleName() == f"设备 {index} · Phone"
+    assert first.brand_label.text() == second.brand_label.text() == "Example"
     assert bar.device_label("demo-a") == "设备 1 · Example Phone"
     assert bar.device_label("demo-b") == "设备 2 · Example Phone"
 
@@ -743,6 +749,7 @@ def test_brand_or_model_refresh_updates_only_its_device_without_selecting(
     assert bar._device_details["demo-b"] == {
         "brand": "Example", "model": "Phone", "android_version": "14", "connection": "USB",
     }
+    assert first.number_label.isHidden() and second.number_label.isHidden()
     assert first.name_label.text() == expected_model
     assert first.brand_label.text() == expected_brand
     assert second.name_label.text() == "Phone" and second.brand_label.text() == "Example"
@@ -1715,9 +1722,14 @@ def test_page_scrollbars_stay_close_to_content(frame, qt_application, monkeypatc
         if delegate is None or not delegate.vScrollBar.isVisibleTo(frame):
             continue
         bar = delegate.vScrollBar
-        assert area.viewport().geometry().adjusted(-2, -2, 2, 2).contains(
-            mapped_rect(bar, area)
-        ), route
+        # 工作区的实色留白移到了视口外。轨道覆盖留白并与滚动区下边界对齐。
+        track = mapped_rect(bar, area)
+        viewport = area.viewport().geometry()
+        margins = area.viewportMargins()
+        if margins.bottom():
+            assert margins.bottom() == 8
+            assert abs(track.bottom() - area.rect().bottom()) <= 2, route
+        assert viewport.marginsAdded(margins).adjusted(-2, -2, 2, 2).contains(track), route
         # 阅读留白在正文内部；滚动条与 viewport 对齐，不能拿卡片边缘作外壳边界。
         assert abs(
             mapped_rect(bar, area).right() - area.viewport().geometry().right()

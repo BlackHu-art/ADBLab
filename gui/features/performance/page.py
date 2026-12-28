@@ -8,7 +8,7 @@ import threading
 import time
 from uuid import uuid4
 
-from PySide6.QtCore import QEvent, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QFontMetrics
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -19,6 +19,9 @@ from PySide6.QtWidgets import (
     QStyle,
     QStyleOptionFrame,
     QWidget,
+)
+from PySide6.QtWidgets import (
+    QPlainTextEdit as QPlainTextEdit,
 )
 from qfluentwidgets import (
     BodyLabel,
@@ -285,6 +288,8 @@ class PerformancePage(QWidget):
             else:
                 package = str(payload.get("package_name", "") or "").strip()
                 if package and not self._configuration_locked:
+                    # 导航选定的目标与手动编辑同样优先于排队中的前台查询。
+                    self._on_package_edited()
                     self.package_edit.setText(package)
         self._sync_theme_state(force=True)
         self._theme_sync_timer.start()
@@ -543,6 +548,7 @@ class PerformancePage(QWidget):
     def _with_device_suffix(self, path: str) -> str:
         path = normalize_local_path(path)
         if not path:
+            # 留空时同样保留设备子目录，避免多台设备采集同一应用时共用输出。
             return self._default_save_path()
         tag = self._device_tag()
         if os.path.basename(path) == tag:
@@ -827,16 +833,18 @@ class PerformancePage(QWidget):
         if not hasattr(self, "monkey_throttle_combo"):
             return
         for field in self._all_numeric_inputs():
-            # 输入框边距由当前主题决定，下拉箭头另占文本边距；给光标两侧各留两像素。
+            field.ensurePolished()
             option = QStyleOptionFrame()
             field.initStyleOption(option)
-            contents = field.style().subElementRect(
-                QStyle.SubElement.SE_LineEditContents, option, field,
-            )
+            metrics = field.fontMetrics()
             margins = field.textMargins()
-            padding = field.width() - contents.width() + margins.left() + margins.right()
-            width = field.fontMetrics().horizontalAdvance(str(field.maximum())) + padding + 4
-            field.setMinimumWidth(max(96, width))
+            # 下拉箭头已计入文字边距；另保留 QLineEdit 左右各 2px，边框和内距由样式度量。
+            text_width = metrics.horizontalAdvance(str(field.maximum()))
+            contents = QSize(text_width + margins.left() + margins.right() + 4, metrics.height())
+            required = field.style().sizeFromContents(
+                QStyle.ContentsType.CT_LineEdit, option, contents, field,
+            )
+            field.setMinimumWidth(max(96, required.width()))
         for field in (
             self.package_edit, self.save_path_edit, self.exception_edit, self.phone_log_edit,
         ):

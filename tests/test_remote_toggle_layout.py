@@ -201,6 +201,8 @@ def test_custom_accent_collision_keeps_option_and_focus_visible(
             remote._set_session_state(remote._SESSION_IDLE)
         scroll.ensureWidgetVisible(button)
         wait_for_stable_geometry(qt_application, (scroll, button))
+        _move_pointer(window, QPoint(2, 2))
+        wait_until(qt_application, lambda: not button.underMouse() and not button.isHover)
         target = button.mapTo(window, button.rect().center())
         assert window.childAt(target) is button
         _move_pointer(window, target)
@@ -401,6 +403,7 @@ def test_remote_actions_show_native_hover_and_focus_without_changing_geometry(
         scroll.ensureWidgetVisible(button)
         outside = window.rect().center()
         assert window.childAt(outside) is not button
+        _move_pointer(window, QPoint(1, 1))
         _move_pointer(window, outside)
         wait_until(qt_application, lambda: not button.underMouse())
         wait_for_stable_geometry(qt_application, button)

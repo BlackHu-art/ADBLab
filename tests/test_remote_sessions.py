@@ -1334,7 +1334,12 @@ def test_real_session_actions_keep_visible_parameter_geometry(
     from gui.styles import BaseStyles
     from gui.styles.typography import FontConfig, typography_manager
     from tests.test_remote_first_frame import _VisiblePaintGeometry
-    from tests.ui_geometry_helpers import mapped_rect, wait_for_stable_geometry
+    from tests.ui_geometry_helpers import (
+        assert_contained,
+        assert_non_overlapping,
+        mapped_rect,
+        wait_for_stable_geometry,
+    )
 
     remote, service = remote_session
     monkeypatch.setattr("gui.panels.remote_panel_form.report_feedback", lambda *_a, **_k: None)
@@ -1386,6 +1391,18 @@ def test_real_session_actions_keep_visible_parameter_geometry(
             if before != after
         ]
         assert not differences, differences[:20]
+        footer = (row.details_button, row.files_button, row.apps_button, row.remote_button)
+        if row.mirror_status.text() and row.mirror_status.text() != "待启动":
+            assert row.mirror_status.isVisibleTo(content)
+            footer += (row.mirror_status,)
+        assert_non_overlapping(footer, row)
+        for control in footer:
+            assert_contained(control, row)
+            assert control.width() >= control.sizeHint().width()
+        if width == 1024:
+            assert mapped_rect(row.details_button, row).y() == mapped_rect(
+                row.remote_button, row,
+            ).y()
 
     try:
         assert_visible_phase()
@@ -1410,6 +1427,15 @@ def test_real_session_actions_keep_visible_parameter_geometry(
         assert device_cards(remote)[device].mirror_status.text() == "已停止"
         assert not remote._processes
         assert_visible_phase()
+        assert scroll.horizontalScrollBar().maximum() == 0
+
+        # 失败会在卡片上方显示诊断区，按钮在卡片内的位置和尺寸仍应保持不变。
+        before_retry = mapped_rect(row.remote_button, row)
+        service.failures.add(device)
+        row.remote_button.click()
+        assert _wait(qt_application, lambda: row.remote_button.text() == "重试")
+        wait_for_stable_geometry(qt_application, (row, row.remote_button))
+        assert mapped_rect(row.remote_button, row) == before_retry
         assert scroll.horizontalScrollBar().maximum() == 0
     finally:
         launch_gate.set()

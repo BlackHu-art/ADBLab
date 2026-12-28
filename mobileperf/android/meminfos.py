@@ -11,7 +11,7 @@ import traceback
 
 from mobileperf.android.globaldata import RuntimeData
 from mobileperf.android.process_target import process_file_segment
-from mobileperf.android.tools.androiddevice import AndroidDevice, _shq
+from mobileperf.android.tools.androiddevice import AndroidDevice, _shq, require_local_adb
 from mobileperf.common.log import logger
 from mobileperf.common.utils import TimeUtils
 
@@ -156,30 +156,38 @@ class MemInfoPackageCollector:
         self._interval = interval
         self._timeout = timeout
         self._stop_event = threading.Event()
+        self._result_dir: str | None = None
+        self.collect_mem_thread: threading.Thread | None = None
         self.mem_queue = mem_queue
         self.start_time = 0
         self.num = 0
 
     def start(self, start_time):
         self.start_time = start_time
+        owner = RuntimeData.exit_event
+        self._result_dir = RuntimeData.require_result_dir()
         logger.debug("INFO: MemInfoPackageCollector start... ")
         self.collect_mem_thread = threading.Thread(
-            target=self._collect_memory_thread, args=(start_time,), daemon=True
+            target=self._collect_memory_thread, args=(start_time, owner), daemon=True
         )
         self.collect_mem_thread.start()
 
     def stop(self):
         logger.debug("INFO: MemInfoPackageCollector stop... ")
-        if self.collect_mem_thread.is_alive():
-            self._stop_event.set()
-            self.collect_mem_thread.join(timeout=1)
-            self.collect_mem_thread = None
+        self._stop_event.set()
+        worker = self.collect_mem_thread
+        if worker is not None:
+            if worker.is_alive():
+                worker.join(timeout=1)
+            if not worker.is_alive():
+                self.collect_mem_thread = None
 
     def _dumpsys_meminfo(self):
         """通过 dumpsys meminfo 获取整机和各进程内存，命令本身可能耗时数秒。"""
+        directory = self._result_dir or RuntimeData.require_result_dir()
         time_old = time.time()
         out = self.device.adb.run_shell_cmd("dumpsys meminfo")
-        meminfo_file = os.path.join(RuntimeData.package_save_path, "dumpsys_meminfo.txt")
+        meminfo_file = os.path.join(directory, "dumpsys_meminfo.txt")
         with open(meminfo_file, "a+", encoding="utf-8") as writer:
             writer.write(TimeUtils.getCurrentTime() + " dumpsys meminfo info:\n")
             writer.write(out + "\n\n")
@@ -191,12 +199,11 @@ class MemInfoPackageCollector:
 
     def _dumpsys_process_meminfo(self, process):
         """采集指定进程的详细内存信息，通常在一秒内完成。"""
+        directory = self._result_dir or RuntimeData.require_result_dir()
         time_old = time.time()
         out = self.device.adb.run_shell_cmd(f"dumpsys meminfo {_shq(process)}")
         process_rename = process_file_segment(process)
-        meminfo_file = os.path.join(
-            RuntimeData.package_save_path, f"dumpsys_meminfo_{process_rename}.txt"
-        )
+        meminfo_file = os.path.join(directory, f"dumpsys_meminfo_{process_rename}.txt")
         with open(meminfo_file, "a+", encoding="utf-8") as writer:
             writer.write(TimeUtils.getCurrentTime() + " dumpsys meminfo package info:\n")
             if out:
@@ -207,7 +214,20 @@ class MemInfoPackageCollector:
         out = out.replace("\r", "")
         return MemInfoPackage(dump=out)
 
-    def _collect_memory_thread(self, start_time):
+    def _collect_memory_thread(self, start_time, owner: threading.Event | None = None):
+        """已返回的样本仍落入原目录，每个后续设备操作须重新确认本次采集仍有效。"""
+        run_event = owner or RuntimeData.exit_event
+
+        def stopping() -> bool:
+            return (
+                self._stop_event.is_set() or run_event.is_set()
+                or run_event is not RuntimeData.exit_event
+            )
+
+        if stopping():
+            return
+        directory = self._result_dir or RuntimeData.require_result_dir()
+        config = RuntimeData.config_dic
         end_time = time.time() + self._timeout
         mem_list_titile = ["datatime", "total_ram(MB)", "free_ram(MB)"]
         pid_list_titile = ["datatime"]
@@ -225,11 +245,11 @@ class MemInfoPackageCollector:
             pid_list_titile.extend(["package", "pid"])
         if len(self.packages) > 1:
             mem_list_titile.append("total_pss(MB)")
-        mem_file = os.path.join(RuntimeData.package_save_path, "meminfo.csv")
-        pid_file = os.path.join(RuntimeData.package_save_path, "pid_change.csv")
+        mem_file = os.path.join(directory, "meminfo.csv")
+        pid_file = os.path.join(directory, "pid_change.csv")
         for package in self.packages:
             pss_detail_file = os.path.join(
-                RuntimeData.package_save_path, f"pss_{process_file_segment(package)}.csv"
+                directory, f"pss_{process_file_segment(package)}.csv"
             )
             with open(pss_detail_file, "a+", encoding="utf-8") as df:
                 csv.writer(df, lineterminator="\n").writerow(pss_detail_titile)
@@ -249,12 +269,14 @@ class MemInfoPackageCollector:
         dumpsys_mem_times = 0
         # 部分系统禁止 system_server 访问应用目录，因此使用公共临时目录。
         hprof_path = "/data/local/tmp"
+        if stopping():
+            return
         self.device.adb.run_shell_cmd("mkdir " + hprof_path)
         # heapdump 与 dumpsys meminfo 均走 /data/local/tmp（shell 可写）或系统接口，
         # 无需 SELinux permissive；不执行 setenforce 0，避免整机级且不可逆的安全降级。
         first_dump = True
         first_meminfo = True
-        while not self._stop_event.is_set() and time.time() < end_time:
+        while not stopping() and time.time() < end_time:
             before = time.time()
             try:
                 logger.debug(
@@ -264,12 +286,14 @@ class MemInfoPackageCollector:
                 collection_time = time.time()
                 # 获取目标进程的详细内存信息。
                 for package in self.packages:
+                    if stopping():
+                        return
                     mem_pck_snapshot = self._dumpsys_process_meminfo(package)
                     if 0 == mem_pck_snapshot.totalPSS:
                         logger.error(f"package total pss is 0:{package}")
                         continue
                     pss_detail_file = os.path.join(
-                        RuntimeData.package_save_path, f"pss_{process_file_segment(package)}.csv"
+                        directory, f"pss_{process_file_segment(package)}.csv"
                     )
                     pss_detail_list = [
                         TimeUtils.formatTimeStamp(collection_time),
@@ -285,21 +309,23 @@ class MemInfoPackageCollector:
                         writer_p.writerow(pss_detail_list)
 
                 # 按 dumpheap_freq 配置的间隔生成一次 heapdump。
-                if (before - starttime_stamp) > RuntimeData.config_dic[
-                    "dumpheap_freq"
-                ] or first_dump:
+                if stopping():
+                    return
+                if (before - starttime_stamp) > config["dumpheap_freq"] or first_dump:
                     first_dump = False
                     starttime_stamp = before
                     # 只清理本次清单中已成功归档的堆转储，失败文件留待收尾重试。
-                    self.device.adb.cleanup_owned_heapdumps(
-                        RuntimeData.package_save_path, self.packages,
-                    )
+                    self.device.adb.cleanup_owned_heapdumps(directory, self.packages)
                     for package in self.packages:
-                        self.device.adb.dumpheap(package, RuntimeData.package_save_path)
+                        if stopping():
+                            return
+                        self.device.adb.dumpheap(package, directory)
                 # dumpsys meminfo 开销较大且可能推高 system_server CPU，因此降低采样频率。
                 dumpsys_mem_times = dumpsys_mem_times + 1
                 # 每十个普通采样周期执行一次整机 dumpsys meminfo。
                 if dumpsys_mem_times % 10 == 0 or first_meminfo:
+                    if stopping():
+                        return
                     mem_device_snapshot = self._dumpsys_meminfo()
                     # 正常结果的 totalmem 不应为零，据此识别无效采样。
                     if (
@@ -352,12 +378,12 @@ class MemInfoPackageCollector:
                                 if old_package_pid_pss_list[i]["pid"]:
                                     if (
                                         package
-                                        and package
-                                        in RuntimeData.config_dic["pid_change_focus_package"]
+                                        and package in config["pid_change_focus_package"]
+                                        and not stopping()
                                     ):
                                         # 仅为关注的包拉取可能存在的 tombstones 文件。
                                         self.device.adb.pull_file(
-                                            "/data/vendor/tombstones", RuntimeData.package_save_path
+                                            "/data/vendor/tombstones", directory,
                                         )
                     if pid_change:
                         old_package_pid_pss_list = mem_device_snapshot.package_pid_pss_list
@@ -400,7 +426,7 @@ class MemInfoPackageCollector:
                 time_consume = time.time() - before
                 logger.info("time consume for meminfos: " + str(time_consume))
                 remaining = max(0, end_time - time.time())
-                if remaining:
+                if remaining and not stopping():
                     self._stop_event.wait(min(max(0.01, self._interval - time_consume), remaining))
 
         logger.debug("stop event is set or timeout")
@@ -411,8 +437,9 @@ class MemMonitor:
         self.device = AndroidDevice(
             device_id,
         )
+        adb = require_local_adb(self.device)
         if not packages:
-            packages = self.device.adb.get_foreground_process().split("#")
+            packages = adb.get_foreground_process().split("#")
         self.packages = packages
         self.meminfo_package_collector = MemInfoPackageCollector(
             self.device, self.packages, interval, timeout, mem_queue

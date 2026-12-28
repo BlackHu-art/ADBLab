@@ -659,6 +659,32 @@ def test_real_qthread_page_disposal_reaps_blocking_process_off_gui_thread():
     dialog._on_owner_stopped(dialog._supervisor_owner_id, ())
 
 
+@pytest.mark.parametrize("exit_after,stopped", [(0.07, True), (0.3, False)])
+def test_logcat_stop_wait_yields_until_process_exit_or_deadline(exit_after, stopped):
+    """线程已完成而子进程尚存时，每次重新探测都应让出时间，且不重置总预算。"""
+    worker = LogcatWorker("target")
+    worker._finished_event.set()
+    elapsed = 0.0
+    polls = []
+
+    def sleep(delay):
+        nonlocal elapsed
+        elapsed += delay
+
+    def poll():
+        assert not polls or elapsed > polls[-1], "收尾事件已置位，进程探测发生空转"
+        polls.append(elapsed)
+        return 0 if elapsed >= exit_after else None
+
+    worker._process_runner._procs[worker._process_key] = Mock(poll=poll)
+    with patch("gui.features.logcat.worker.time", monotonic=lambda: elapsed, sleep=sleep):
+        assert worker.wait_for_stop(0.12) is stopped
+    if stopped:
+        assert exit_after <= elapsed <= 0.12
+    else:
+        assert elapsed == pytest.approx(0.12)
+
+
 def test_logcat_cancel_before_run_never_spawns_process():
     worker = LogcatWorker("target")
     terminations = []

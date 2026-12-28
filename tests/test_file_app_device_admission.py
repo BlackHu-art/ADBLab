@@ -126,7 +126,16 @@ def test_cached_file_rows_remain_scrollable_without_operation_access(
         host.set_device_context(selected, connected)
         submitted_workers.clear()
         table.setFocus()
-        QTest.keyClick(table, Qt.Key.Key_End, Qt.KeyboardModifier.ControlModifier)
+        if qt_application.platformName() == "cocoa":
+            # macOS 表格按页移动；每次按键必须确实推进当前行，直至缓存末尾。
+            for _ in range(table.rowCount()):
+                before = table.currentRow()
+                if before == table.rowCount() - 1:
+                    break
+                QTest.keyClick(table, Qt.Key.Key_PageDown)
+                assert table.currentRow() > before
+        else:
+            QTest.keyClick(table, Qt.Key.Key_End, Qt.KeyboardModifier.ControlModifier)
         qt_application.processEvents()
         assert table.currentRow() == table.rowCount() - 1
         assert table.verticalScrollBar().value() > 0
@@ -291,6 +300,83 @@ def test_open_context_menu_rechecks_before_action_trigger(
     submitted_workers.clear()
     page._context_menu(QPoint())
     assert submitted_workers == []
+
+
+def _change_file_context(page, change):
+    if change in ("navigate", "refresh"):
+        path = "/another" if change == "navigate" else page.current_path
+        page._refresh(requested_path=path, navigation_action="push")
+        page._on_ls_result(
+            "-rw-r--r-- 1 shell shell 42 Sep 05 note.txt", False,
+            request_id=page._refresh_request_id, requested_path=path,
+        )
+        assert page.current_path == path
+    elif change == "reconnect":
+        page.set_device_connected(False)
+        page.set_device_connected(True)
+    elif change == "reselect":
+        page.set_device_selected(False)
+        page.set_device_selected(True)
+    elif change == "root":
+        page.root_cb.setChecked(True)
+    elif change == "leave":
+        page.deactivate()
+        page.activate()
+    else:
+        page.set_device_connected(True)
+        page.set_device_selected(True)
+    assert page._can_use_directory_snapshot()
+
+
+@pytest.mark.parametrize("change", [
+    "unchanged", "navigate", "refresh", "reconnect", "reselect", "root", "leave",
+])
+def test_file_menu_delete_keeps_original_directory_and_access(
+    change, submitted_workers, monkeypatch,
+):
+    """即使新目录有同名文件或原设备恢复在线，旧菜单也不能重新取得删除资格。"""
+    _host, page = _host_page(FileExplorerPage)
+    page._on_ls_result("-rw-r--r-- 1 shell shell 1 Sep 05 note.txt", False)
+    row = next(i for i in range(page.table.rowCount()) if page._file_name_at(i) == "note.txt")
+    menu = page._create_context_menu()
+    monkeypatch.setattr(page, "_create_context_menu", lambda: menu)
+    monkeypatch.setattr(page.table, "indexAt", lambda _pos: page.table.model().index(row, 0))
+    monkeypatch.setattr(menu, "exec", lambda _pos: None)
+    page._context_menu(QPoint())
+    delete = next(action for action in menu.actions() if action.text() == "Delete")
+    _change_file_context(page, change)
+    assert page._file_name_at(row) == "note.txt"
+    submitted_workers.clear()
+    delete.trigger()
+    if change == "unchanged":
+        worker, = submitted_workers
+        assert worker.device_ip == "device-a"
+        assert worker.args[1] == "rm -rf '/storage/emulated/0/note.txt'"
+    else:
+        assert submitted_workers == []
+
+
+@pytest.mark.parametrize("change", ["unchanged", "navigate", "reconnect"])
+def test_file_rename_rechecks_directory_after_input(change, submitted_workers, monkeypatch):
+    """输入框中的嵌套事件循环不能将重命名重定向到另一份目录快照。"""
+    _host, page = _host_page(FileExplorerPage)
+
+    def choose(*_args, **_kwargs):
+        _change_file_context(page, change)
+        submitted_workers.clear()
+        return "renamed.txt", True
+
+    monkeypatch.setattr("gui.dialogs.file_explorer_ops.FluentInputDialog.getText", choose)
+    page._rename_item("note.txt")
+    if change == "unchanged":
+        worker, = submitted_workers
+        assert worker.device_ip == "device-a"
+        assert (
+            "mv -nT -- '/storage/emulated/0/note.txt' '/storage/emulated/0/renamed.txt'"
+            in worker.args[1]
+        )
+    else:
+        assert submitted_workers == []
 
 
 @pytest.mark.parametrize("page_class", [FileExplorerPage, AppManagerPage])
@@ -481,13 +567,11 @@ def test_app_manager_large_font_selection_keeps_rows_at_fit_boundary(
     for control in page._top_controls:
         control.setFont(font)
     required_width = sum(
-        max(control.minimumWidth(), control.minimumSizeHint().width())
+        max(
+            control.minimumWidth(), control.minimumSizeHint().width(),
+            control.sizeHint().width() if control is page.search_input else 0,
+        )
         for control in page._top_controls
-    )
-    # 单行时必须留出完整搜索框（包括清除和搜索按钮），不能只计算输入框最小宽度。
-    required_width += max(
-        0, page.search_input.sizeHint().width()
-        - max(page.search_input.minimumWidth(), page.search_input.minimumSizeHint().width()),
     )
     required_width += page._top_layout.spacing() * (len(page._top_controls) - 1)
     margins = page._master_panel.layout().contentsMargins()

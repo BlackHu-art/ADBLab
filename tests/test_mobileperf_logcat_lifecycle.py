@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-import contextlib
+import csv
 import io
 import subprocess
 import threading
@@ -215,6 +215,194 @@ def test_stop_logcat_is_safe_before_start(logcat_device):
     assert adb._logcat_running is False
 
 
+def test_performance_logcat_never_clears_device_history(logcat_device, runtime):
+    adb, shell = logcat_device(["new entry"])
+    probe = _LineProbe(1)
+    adb._logcat_handle.append(probe)
+    adb.start_logcat(str(runtime), [], " -b all")
+    try:
+        assert probe.done.wait(2)
+    finally:
+        adb.stop_logcat()
+    assert shell.calls == shell.spawns
+    assert len(shell.spawns) == 1
+    command = shell.spawns[0][0].split()
+    assert "-c" not in command
+    assert command[command.index("-T") + 1] == "1"
+    assert command[command.index("-b") + 1] == "all"
+
+
+def test_dead_logcat_reopens_at_tail_without_replaying_last_record(
+    logcat_device, runtime, monkeypatch,
+):
+    line = "12-27 09:00:00.002  100  101 E App: event"
+    adb, shell = logcat_device([line], block=False)
+    first = shell.process
+    first.returncode = 1
+    next_client = _LogcatProcess([line, "after reconnect"])
+    delays = []
+
+    def wait(seconds):
+        delays.append(seconds)
+        if len(delays) >= 4:
+            adb._logcat_running = False
+        return False
+
+    monkeypatch.setattr(adb._logcat_stop, "wait", wait)
+    adb.run_shell_cmd = Mock(side_effect=[first, next_client])
+    probe = _LineProbe(2)
+    adb._logcat_handle.append(probe)
+    adb.start_logcat(str(runtime))
+    try:
+        assert probe.done.wait(1)
+        assert delays == [1]
+        assert first.stdout.closed
+        assert adb.run_shell_cmd.call_count == 2
+        assert probe.lines == [line, "after reconnect"]
+    finally:
+        adb.stop_logcat()
+    _read_log_content(runtime, [line, "after reconnect"])
+    assert next_client.terminated == 1 and next_client.stdout.closed
+
+
+@pytest.mark.parametrize("phase", ["waiting", "spawning"])
+def test_stop_during_reconnect_reclaims_inflight_spawn(logcat_device, runtime, monkeypatch, phase):
+    adb, shell = logcat_device([], block=False)
+    first = shell.process
+    first.returncode = 1
+    delayed = _LogcatProcess(["not for this run"])
+    pending = threading.Event()
+    release = threading.Event()
+    wait = adb._logcat_stop.wait
+
+    def backoff(seconds):
+        if phase == "waiting":
+            pending.set()
+            return wait(2)
+        return False
+
+    def launch(*args, **kwargs):
+        if not first.stdout.closed:
+            return first
+        pending.set()
+        assert release.wait(2)
+        return delayed
+
+    monkeypatch.setattr(adb._logcat_stop, "wait", backoff)
+    adb.run_shell_cmd = Mock(side_effect=launch)
+    probe = Mock()
+    adb._logcat_handle.append(probe)
+    adb.start_logcat(str(runtime))
+    stop = threading.Thread(target=adb.stop_logcat)
+    try:
+        assert pending.wait(2)
+        stop.start()
+        assert wait(1)
+    finally:
+        release.set()
+        if stop.is_alive():
+            stop.join(3)
+    assert not stop.is_alive() and not adb._logcat_thread.is_alive()
+    probe.assert_not_called()
+    assert adb.run_shell_cmd.call_count == (1 if phase == "waiting" else 2)
+    if phase == "spawning":
+        assert delayed.terminated == 1 and delayed.stdout.closed
+
+
+def test_logcat_steady_stream_does_not_poll_execution_files_per_line(logcat_device, runtime):
+    adb, _ = logcat_device([str(index) for index in range(500)])
+    executor = Mock()
+    executor._cancelled.return_value = False
+    adb._execution = executor
+    probe = _LineProbe(500)
+    adb._logcat_handle.append(probe)
+    adb.start_logcat(str(runtime))
+    try:
+        assert probe.done.wait(2)
+    finally:
+        adb.stop_logcat()
+    assert executor._cancelled.call_count <= 1
+    _read_log_content(runtime, probe.lines)
+
+
+@pytest.mark.parametrize("failure", ["read", "save"])
+def test_logcat_io_failure_bounds_pending_lines_and_reaps_client(
+    logcat_device, runtime, monkeypatch, failure,
+):
+    adb, shell = logcat_device([f"entry {n}" for n in range(300)])
+    process = shell.process
+    # 即使旧代码吞掉异常也有上限，反例不进入无限循环。
+    failures = []
+
+    def fail(*args):
+        failures.append(len(args[-1]) if args else 0)
+        if len(failures) == 2:
+            adb._logcat_running = False
+        raise OSError("sample.private.path")
+
+    if failure == "read":
+        monkeypatch.setattr(process.stdout, "readline", fail)
+    else:
+        monkeypatch.setattr(adb, "save", fail)
+    diagnostics = Mock()
+    monkeypatch.setattr(androiddevice, "logger", diagnostics)
+    adb.start_logcat(str(runtime))
+    try:
+        adb._logcat_thread.join(1)
+        assert not adb._logcat_thread.is_alive()
+        assert failures == ([0] if failure == "read" else [101])
+        assert not adb._logcat_running and process.terminated == 1
+        assert process.stdout.closed
+        assert diagnostics.error.called and "sample.private.path" not in str(diagnostics.mock_calls)
+    finally:
+        adb.stop_logcat()
+
+
+def test_timed_out_reader_keeps_its_pipe_until_reaped(logcat_device, runtime):
+    adb, shell = logcat_device([])
+    process = shell.process
+    reader = Mock()
+    reader.is_alive.return_value = True
+    adb._log_pipe, adb._logcat_thread = process, reader
+    adb.stop_logcat()
+    assert process.terminated == 1 and not process.stdout.closed
+    with pytest.raises(RuntimeError, match="上一次日志读取"):
+        adb.start_logcat(str(runtime))
+    assert not shell.calls
+    reader.is_alive.return_value = False
+    adb.stop_logcat()
+    assert process.stdin.closed and process.stdout.closed and process.stderr.closed
+
+
+def test_delayed_logcat_handler_releases_pipes_without_a_second_stop(
+    logcat_device, runtime, monkeypatch,
+):
+    adb, shell = logcat_device(["tail"])
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_handler(_line):
+        entered.set()
+        release.wait(3)
+
+    adb._logcat_handle.append(slow_handler)
+    adb.start_logcat(str(runtime))
+    reader = adb._logcat_thread
+    try:
+        assert entered.wait(2)
+        # 暂停在回调中并模拟两次 join 均超时，停止线程不得越过 reader 关闭管道。
+        with monkeypatch.context() as patch:
+            patch.setattr(reader, "join", lambda timeout: None)
+            adb.stop_logcat()
+        assert not shell.process.stdout.closed
+    finally:
+        release.set()
+        reader.join(2)
+    assert not reader.is_alive()
+    process = shell.process
+    assert process.stdout.closed and process.stdin.closed and process.stderr.closed
+    _read_log_content(runtime, ["tail"])
+
+
 def test_idle_restart_does_not_rebuild_client_after_stop(logcat_device, runtime, monkeypatch):
     """停止落在 1 秒空转窗口内时，空闲重启分支不得再 spawn 无人终止的客户端。"""
     adb, shell = logcat_device([], block=False)
@@ -251,6 +439,57 @@ def _build_monitor(monkeypatch, lines):
     return monitor, process
 
 
+def test_logcat_start_is_idempotent_and_shutdown_skips_idle_wait(runtime, monkeypatch):
+    waits = []
+    _install_fast_clock(monkeypatch, lambda: waits.append(True))
+    monitor, process = _build_monitor(monkeypatch, ["first"])
+    adb = monitor.device.adb
+    probe = _LineProbe(1)
+    monitor.add_log_handle(probe)
+    monitor.start("first")
+    try:
+        assert probe.done.wait(2)
+        monitor.start("second")
+    finally:
+        monitor.stop()
+
+    assert len(adb.run_shell_cmd.spawns) == 1
+    assert adb._logcat_handle == [probe]
+    assert not waits
+    assert process.stdin.closed and process.stdout.closed and process.stderr.closed
+
+
+@pytest.mark.parametrize("failure", ["spawn", "reader"])
+def test_logcat_failed_start_releases_resources_and_allows_retry(runtime, monkeypatch, failure):
+    _install_fast_clock(monkeypatch)
+    monitor, process = _build_monitor(monkeypatch, [])
+    adb = monitor.device.adb
+    probe = _LineProbe(1)
+    monitor.add_log_handle(probe)
+    with monkeypatch.context() as patch:
+        if failure == "spawn":
+            patch.setattr(adb, "run_shell_cmd", Mock(side_effect=OSError("spawn")))
+        else:
+            patch.setattr(threading.Thread, "start", Mock(side_effect=RuntimeError("reader")))
+        with pytest.raises((OSError, RuntimeError), match=failure):
+            monitor.start("failed")
+
+    assert not monitor.running and not adb._logcat_running
+    assert adb._logcat_handle == [probe]
+    if failure == "reader":
+        assert process.terminated == 1
+        assert process.stdin.closed and process.stdout.closed and process.stderr.closed
+    retry = _LogcatProcess(["retry"])
+    adb.run_shell_cmd = _ShellStub(retry)
+    monitor.start("retry")
+    try:
+        assert probe.done.wait(2)
+    finally:
+        monitor.stop()
+    assert probe.lines == ["retry"]
+    assert retry.terminated == 1 and adb._logcat_handle == [probe]
+
+
 def test_logcat_monitor_stop_terminates_client_and_clears_handlers(runtime, monkeypatch):
     """Monitor.stop 走完整停止链路：终止客户端、补写尾部并摘除回调。"""
     _install_fast_clock(monkeypatch)
@@ -272,16 +511,30 @@ def test_logcat_monitor_stop_terminates_client_and_clears_handlers(runtime, monk
     _read_log_content(runtime, ["monitor line"])
 
 
+def test_logcat_cancel_during_warmup_removes_only_registered_callbacks(runtime, monkeypatch):
+    monitor, process = _build_monitor(monkeypatch, [])
+    observer = Mock()
+    monitor.add_log_handle(observer)
+    monitor.set_exception_list(["fatal"])
+    monitor.add_log_handle(monitor.handle_exception)
+
+    monitor.stop()
+    monitor.stop()
+
+    assert not monitor.running
+    assert process.terminated == 0
+    assert monitor.device.adb._logcat_handle == [observer]
+
+
 def test_logcat_monitor_stop_still_terminates_when_handler_removal_fails(runtime, monkeypatch):
     """handler 移除失败（重复 stop 的既有语义）不得让 adb logcat 客户端漏停。"""
     _install_fast_clock(monkeypatch)
     monitor, process = _build_monitor(monkeypatch, [])
     monitor.start("2026_09_19_00_00_00")
-    # 模拟二次 stop：目标 handler 已被移除，remove_log_handle 会抛 ValueError。
+    # 目标回调已被移除时仍应停止客户端，且不重复移除。
     monitor.device.adb._logcat_handle.remove(monitor.launchtime.handle_launchtime)
 
-    with contextlib.suppress(ValueError):
-        monitor.stop()
+    monitor.stop()
 
     assert process.terminated == 1
 
@@ -303,3 +556,87 @@ def test_exception_handler_bounds_stack_query_and_honors_stop(runtime, monkeypat
     assert cancelled() is False
     monitor.device.adb._logcat_running = False
     assert cancelled() is True
+
+
+def test_delayed_logcat_callbacks_cannot_use_the_next_session(runtime, monkeypatch):
+    monitor, _ = _build_monitor(monkeypatch, [])
+    monitor.set_exception_list(["fatal"])
+    monitor.device.adb.get_process_stack_from_pid = Mock()
+    next_dir = runtime / "next"
+    next_dir.mkdir()
+    RuntimeData.end_run()
+    RuntimeData.begin_run()
+    RuntimeData.package_save_path = str(next_dir)
+    RuntimeData.old_pid = 4321
+
+    monitor.handle_exception("fatal exception")
+    monitor.launchtime.handle_launchtime("am_activity_launch_time: [0,1,com.example/.Main,10,20]")
+
+    assert not list(next_dir.iterdir())
+    monitor.device.adb.get_process_stack_from_pid.assert_not_called()
+
+
+def test_overlapping_exception_keywords_capture_only_one_stack_per_line(runtime, monkeypatch):
+    monitor, _ = _build_monitor(monkeypatch, [])
+    monitor.set_exception_list(["fatal", "fatal exception", "exception"])
+    capture = Mock()
+    monitor.device.adb.get_process_stack_from_pid = capture
+    RuntimeData.old_pid = 1234
+    line = "E Example: fatal exception in worker"
+    monitor.handle_exception(line)
+    assert (runtime / "exception.log").read_text(encoding="utf-8").splitlines() == [line]
+    capture.assert_called_once()
+    monitor.device.adb._logcat_running = True
+    RuntimeData.begin_run()
+    assert capture.call_args.kwargs["cancelled"]()
+
+
+def test_device_log_text_stays_in_selected_files_not_diagnostics(runtime, monkeypatch):
+    monitor, _ = _build_monitor(monkeypatch, [])
+    logger = Mock()
+    monkeypatch.setattr(logcat_module, "logger", logger)
+    marker = "sample.private.marker"
+    monitor.set_exception_list(["fatal"])
+    monitor.handle_exception(f"fatal {marker}")
+    for duration in ("20", marker):
+        monitor.launchtime.handle_launchtime(
+            f"am_activity_launch_time: [0,1,{marker}/.Example,10,{duration}]"
+        )
+    assert marker in (runtime / "exception.log").read_text(encoding="utf-8")
+    assert marker in (runtime / "launch_logcat.csv").read_text(encoding="utf-8")
+    assert marker not in str(logger.mock_calls)
+
+
+def test_launch_history_restart_keeps_one_header_and_only_finite_samples(runtime, monkeypatch):
+    line = "am_activity_launch_time: [0,1,example/.Example,10,{}]"
+    for duration in ("20", "NaN", "30"):
+        monitor, _ = _build_monitor(monkeypatch, [])
+        monitor.launchtime.handle_launchtime(line.format(duration))
+    with (runtime / "launch_logcat.csv").open(encoding="utf-8") as source:
+        rows = list(csv.reader(source))
+    assert rows[0][0] == "datetime"
+    assert [row[3] for row in rows[1:]] == ["0.02", "0.03"]
+
+
+def test_launch_history_handles_one_or_two_timings_and_ignores_unrelated_logs(runtime):
+    launch = logcat_module.LaunchTime("synthetic")
+    prefix = "12-01 10:10:10.345   225   622 I "
+    for line in (
+        "wm_activity_launch_time: [10,42,org.example/.Main,450]",
+        "am_activity_launch_time: [0, 5, org.example/.Next, 0]",
+        "am_activity_fully_drawn_time: [0,5,org.example/.Next,250,600]",
+        "other_am_activity_launch_time: [0,1,org.example/.Other,20,40]",
+        "Other: message I wm_activity_launch_time: [0,1,org.example/.Other,200]",
+        "wm_activity_launch_time: [0,1,org.example/.Other,20,40]",
+        "am_activity_launch_time: [0,1,org.example/.Invalid,-1,200]",
+        "wm_activity_launch_time: [0,1,org.example/.Invalid,inf]",
+        "wm_activity_launch_time: [0,1,org.example/.Invalid]",
+    ):
+        launch.handle_launchtime(prefix + line)
+    with (runtime / "launch_logcat.csv").open(encoding="utf-8") as source:
+        rows = list(csv.reader(source))
+    assert [row[1:] for row in rows[1:]] == [
+        ["org.example/.Main", "0.45", "", "normal launch"],
+        ["org.example/.Next", "0.0", "", "normal launch"],
+        ["org.example/.Next", "0.25", "0.6", "fullydrawn launch"],
+    ]

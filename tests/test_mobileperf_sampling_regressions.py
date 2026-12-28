@@ -1,5 +1,6 @@
 """覆盖 MobilePerf 首次清理和异常采样路径的节拍与归属。"""
 
+import csv
 import queue
 from pathlib import Path
 from types import SimpleNamespace
@@ -91,6 +92,65 @@ def test_first_startup_cleans_only_owned_heap_after_result_directory_exists(monk
         assert previous.entries() == old_rows
     finally:
         RuntimeData.end_run()
+
+
+def test_late_top_never_rotates_the_next_runs_raw_file(runtime, tmp_path):
+    from mobileperf.android.cpu_top import CpuCollector
+
+    adb = Mock()
+    adb.get_sdk_version.return_value = 34
+    adb.run_shell_cmd.return_value = ""
+    collector = CpuCollector(SimpleNamespace(adb=adb), ["com.example.app"])
+    next_dir = tmp_path / "next"
+    next_dir.mkdir()
+
+    def late_output(*_args, **_options):
+        RuntimeData.end_run()
+        RuntimeData.begin_run()
+        RuntimeData.package_save_path = str(next_dir)
+        return "400%cpu 10%user 0%nice 20%sys 370%idle\nPID USER CPU% NAME\n123 shell 1 app\n"
+
+    adb.run_shell_cmd.side_effect = late_output
+    collector._top_cpuinfo()
+    assert "400%cpu" in (tmp_path / "top.txt").read_text()
+    assert not (next_dir / "top.txt").exists()
+
+
+def test_activity_during_stop_stays_in_csv_without_relaunch(monkeypatch, runtime, tmp_path):
+    from mobileperf.android import devicemonitor
+
+    adb = Mock()
+    monkeypatch.setattr(devicemonitor, "AndroidDevice", lambda _: SimpleNamespace(adb=adb))
+    monitor = devicemonitor.DeviceMonitor(
+        "test-device", "com.example.app", main_activity=[".Main"], activity_list=["allowed"],
+    )
+
+    def query():
+        monitor.stop_event.set()
+        return "com.example.other/.Main"
+
+    adb.get_current_activity.side_effect = query
+    monitor._activity_monitor_thread()
+    adb.start_activity.assert_not_called()
+    assert "com.example.other/.Main" in (tmp_path / "current_activity.csv").read_text()
+
+
+def test_stopped_traffic_keeps_measured_bytes_but_skips_remaining_pids(runtime):
+    adb = Mock()
+    adb.get_sdk_version.return_value = 34
+    adb.run_shell_cmd.return_value = "wlan0: 50 0 0 0 0 0 0 0 50 0 0 0 0 0 0 0\n"
+    packages = ["com.example.app", "com.example.other"]
+    collector = TrafficCollecor(SimpleNamespace(adb=adb), packages, traffic_queue=queue.Queue())
+
+    def first_pid(_package):
+        collector.stop()
+        return 42
+
+    adb.get_pid_from_pck.side_effect = first_pid
+    collector.get_traffic_with_dev()
+    adb.get_pid_from_pck.assert_called_once_with(packages[0])
+    row, = collector.traffic_queue.queue
+    assert row[4:] == [packages[0], 42, "", "", "", packages[1], "", "", "", "", ""]
 
 
 def test_legacy_fps_waits_each_cycle_and_limits_backlog():
@@ -288,3 +348,49 @@ def test_invalid_system_meminfo_waits_and_dumps_heap_once(monkeypatch, runtime):
     collector._collect_memory_thread("2026_09_26_00_00_00")
     assert len(waits) == 3
     adb.dumpheap.assert_called_once_with("com.example.app", RuntimeData.package_save_path)
+
+
+@pytest.mark.parametrize("stop_at", ["process", "cleanup", "dump", "system"])
+def test_memory_stop_keeps_inflight_sample_in_its_run_without_more_device_work(
+    runtime, tmp_path, stop_at,
+):
+    packages = ["com.example.app", "com.example.app:worker"]
+    RuntimeData.config_dic = {"dumpheap_freq": 3600, "pid_change_focus_package": []}
+    next_dir = tmp_path / "next"
+    next_dir.mkdir()
+    calls = []
+
+    def observe(action):
+        calls.append(action)
+        if action == stop_at and calls.count(action) == 1:
+            collector.stop()
+            if action in ("process", "system"):
+                RuntimeData.end_run()
+                RuntimeData.begin_run()
+                RuntimeData.package_save_path = str(next_dir)
+                RuntimeData.config_dic = {"dumpheap_freq": 3600, "pid_change_focus_package": []}
+
+    def query(command):
+        if command.startswith("mkdir "):
+            return ""
+        if command == "dumpsys meminfo":
+            observe("system")
+            return "Total RAM: 4096\n Free RAM: 1024\n 2048K: com.example.app (pid 42)"
+        observe("process")
+        return "** MEMINFO in pid 42 [com.example.app] **\nTOTAL 2048\n"
+
+    adb = SimpleNamespace(
+        run_shell_cmd=query, cleanup_owned_heapdumps=lambda *_: observe("cleanup"),
+        dumpheap=lambda *_: observe("dump"),
+    )
+    collector = MemInfoPackageCollector(SimpleNamespace(adb=adb), packages, interval=1, timeout=1)
+    collector._collect_memory_thread("2026_09_26_00_00_00")
+
+    order = ["process", "process", "cleanup", "dump", "dump", "system"]
+    assert calls == order[:order.index(stop_at) + 1]
+    assert not list(next_dir.iterdir())
+    with (tmp_path / "pss_com.example.app.csv").open(encoding="utf-8") as stream:
+        assert [float(row["pss"]) for row in csv.DictReader(stream)] == [2.0]
+    if stop_at == "system":
+        with (tmp_path / "meminfo.csv").open(encoding="utf-8") as stream:
+            assert [float(row["total_ram(MB)"]) for row in csv.DictReader(stream)] == [4.0]

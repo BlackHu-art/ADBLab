@@ -1090,6 +1090,8 @@ def test_closing_window_ignores_late_theme_signal(
         assert not errors
         assert settings.get("theme") == ("System" if closing else "Dark")
         assert frame._refresh_save_path.call_count == (0 if closing else 1)
+        assert frame._sync_mac_material.call_count == (0 if closing else 1)
+        assert frame._sync_sidebar_toggle.call_count == (0 if closing else 1)
         assert settings._save_timer is None if closing else settings._save_timer is not None
     finally:
         BaseStyles.theme_changed.disconnect(frame._on_theme_changed)

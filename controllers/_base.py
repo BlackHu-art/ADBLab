@@ -5,9 +5,10 @@ import threading
 import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 
 from controllers.model_dependencies import ControllerModelFactory
-from controllers.signals import ADBControllerSignals
+from controllers.signals import ADBControllerSignals, disconnect_model_signal
 from core.exec import ProcessRunner
 from core.log_service import LogService
 from core.perf_trace import (
@@ -98,12 +99,13 @@ class _ADBControllerBase:
     def _connect_model_signals(self):
         # command_finished 由各 model 在工作线程发出；此处不指定连接类型，
         # Qt 的 AutoConnection 会把 _handle_async_response 调度回 GUI 线程执行。
-        self.device_model.command_finished.connect(self._handle_async_response)
-        self.app_model.command_finished.connect(self._handle_async_response)
-        self.testing_model.command_finished.connect(self._handle_async_response)
-        self.advanced_model.command_finished.connect(self._handle_async_response)
-        for model in (self.device_model, self.app_model, self.testing_model, self.advanced_model):
-            model.action_progress.connect(self.action_results.progress)
+        models = (self.device_model, self.app_model, self.testing_model, self.advanced_model)
+        self._model_connections = [
+            model.command_finished.connect(self._handle_async_response) for model in models
+        ]
+        self._model_connections.extend(
+            model.action_progress.connect(self.action_results.progress) for model in models
+        )
 
     def _build_handler_map(self):
         self._handler_map = {}
@@ -327,11 +329,9 @@ class _ADBControllerBase:
                     if result.get("success", False):
                         getattr(self, "_process_device_list")(result["devices"])
                     else:
-                        self._emit_operation(
-                            "refresh",
-                            False,
-                            result.get("error", "Failed to list devices"),
-                        )
+                        # 客户端可能以非零状态静默退出，空消息会被通用反馈层丢弃。
+                        message = str(result.get("error") or "").strip()
+                        self._emit_operation("refresh", False, message or "Failed to list devices")
                 else:
                     self._emit_operation("refresh", False, "Invalid device list format")
                 return
@@ -632,6 +632,11 @@ class _ADBControllerBase:
             if callable(assert_cleanup_complete):
                 actions.append(("model cleanup verification", assert_cleanup_complete))
         self.log_service.log("DEBUG", "controller shutdown started")
+        # 当前模型属性可能已被替换。按初始句柄逐条解绑，避免普通 Python 接收者
+        # 留到后续 GC 才释放 Qt 连接，也不影响注入模型的其他订阅者。
+        for connection in getattr(self, "_model_connections", ()):
+            actions.append(("model disconnect", partial(disconnect_model_signal, connection)))
+        self._model_connections = []
         # 单一模型的关闭或等待失败不能中断后续进程与模型收口，最后统一抛出首个异常。
         self._attempt_actions_preserving_first(*actions)
         self.log_service.log("DEBUG", "controller shutdown completed")

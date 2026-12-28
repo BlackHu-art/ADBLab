@@ -80,6 +80,10 @@ class Report:
                         )
                     logger.info(f"wait to save {book_name}")
                     excel.save()
+                if not excel.has_samples:
+                    # 临时工作簿仍须完整关闭，不能让空表被任务中心识别为本次采集成功。
+                    logger.warning("未采集到可汇总的数据，保留原始 CSV。")
+                    return
                 os.replace(staged, os.path.join(csv_dir, book_name))
 
     def filter_file_names(self, device):

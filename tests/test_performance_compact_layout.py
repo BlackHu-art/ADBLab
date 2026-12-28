@@ -119,12 +119,17 @@ def test_compact_controls_wrap_without_overlap_or_losing_configuration_lock(
     try:
         _show(page, qt_application, width)
         page.monkey_check.setChecked(True)
+        _wait_for_monkey_reveal(qt_application, page)
+        flags = (
+            page.monkey_ignore_crashes, page.monkey_ignore_timeouts,
+            page.monkey_ignore_security, page.monkey_kill_after_error,
+        )
         controls = (
             *_preset_controls(page), page.package_edit, page.get_package_btn,
             page.frequency_input, page.timeout_input, page.save_path_edit, page.pick_save_btn,
             page.dumpheap_input, page.exception_edit, page.phone_log_edit, page.monkey_check,
             page.monkey_throttle_input, page.monkey_seed_input, *page.monkey_pct_inputs.values(),
-            *_result_controls(page), page.start_btn, page.stop_btn,
+            *flags, *_result_controls(page), page.start_btn, page.stop_btn,
         )
         _wait_for_monkey_reveal(qt_application, page)
         wait_for_stable_geometry(qt_application, (page, page._config_group, *controls))
@@ -132,6 +137,8 @@ def test_compact_controls_wrap_without_overlap_or_losing_configuration_lock(
         assert page.width() == width
         assert page._config_scroll.horizontalScrollBar().maximum() == 0
         assert_non_overlapping(controls, page._config_group)
+        for flag in flags:
+            assert flag.width() >= flag.sizeHint().width(), flag.text()
         for control in controls:
             assert control.isVisibleTo(page)
             assert_contained(control, page._config_group)

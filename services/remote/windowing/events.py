@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import errno
 import logging
 import sys
 import threading
@@ -33,7 +34,7 @@ class WinEventSubscription:
         self._hooks: list[int] = []
         self._active = False
         if sys.platform != "win32":
-            raise OSError("Windows event subscription unavailable")
+            raise OSError(errno.ENOTSUP, "Windows event hooks are unavailable")
         callback_type = ctypes.WINFUNCTYPE(
             None, wintypes.HANDLE, wintypes.DWORD, wintypes.HWND,
             wintypes.LONG, wintypes.LONG, wintypes.DWORD, wintypes.DWORD,

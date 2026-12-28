@@ -41,6 +41,7 @@ from gui.styles import BaseStyles, FontRole
 from gui.widgets.collapsible_tools import CollapsibleTools
 from gui.widgets.frame_animation import FrameAnimation
 from services.mobileperf_runner import MobilePerfMonkeyConfig
+from tests.test_dialog_languages import dialog_language as dialog_language
 from tests.ui_geometry_helpers import (
     activate_test_window,
     assert_contained,
@@ -988,6 +989,73 @@ def test_performance_cards_reflow_without_horizontal_scroll_or_clipped_controls(
         assert dialog._results_group not in dialog._configuration_sections
     finally:
         dialog.close()
+
+
+@pytest.mark.usefixtures("all_controls_tab_focus")
+@pytest.mark.parametrize("log_label", ["Device logs to pull", "Device logs to pull on completion"])
+def test_translated_performance_fields_fit_and_keep_keyboard_focus(
+    qt_application, monkeypatch, dialog_language, log_label,
+):
+    """英文长标题在窄窗可换行，往返宽窗保持字号、编辑内容和键盘入口。"""
+    from gui.features.performance import form
+
+    dialog_language("en_US")
+    # 既验证当前译文，又用早期较长的完整文案覆盖窄窗换行。
+    translate = form.tr
+    assert translate("结束后拉取的设备日志") == "Device logs to pull"
+    if log_label != translate("结束后拉取的设备日志"):
+        def long_translation(text):
+            return log_label if text == "结束后拉取的设备日志" else translate(text)
+
+        monkeypatch.setattr(form, "tr", long_translation)
+    monkeypatch.setattr(BaseStyles, "DEFAULT_FONT_SIZE", 22)
+    page, runner = _build_performance_page()
+    try:
+        page.resize(420, 900)
+        page.show()
+        activate_test_window(page)
+        editor = page.phone_log_edit
+        editor.setFocus(Qt.FocusReason.TabFocusReason)
+        wait_until(qt_application, editor.hasFocus)
+        labels = page._diagnostic_tools.findChildren(QLabel, "fieldLabel")
+        assert any(label.text() == log_label for label in labels)
+        changes = QSignalSpy(editor.textChanged)
+        for width in (420, 1200, 420):
+            page.resize(width, 900)
+            wait_for_stable_geometry(qt_application, (page, page._config_group, *labels, editor))
+            assert page.width() == width
+            assert page._config_scroll.horizontalScrollBar().maximum() == 0
+            assert editor.hasFocus() and changes.count() == 0
+            for label in labels:
+                host = label.parentWidget()
+                assert label.font().pointSize() == 22
+                assert_contained(label, host)
+                assert_contained(host, page._config_group)
+                assert_non_overlapping((label, label.buddy()), host)
+                if label.fontMetrics().horizontalAdvance(label.text()) > host.width():
+                    assert label.wordWrap()
+                    assert label.height() >= label.heightForWidth(label.width())
+                else:
+                    assert not label.wordWrap()
+            for action in (page.get_package_btn, page.pick_save_btn, page.monkey_check):
+                assert action.font().pointSize() == 22
+                assert action.width() >= action.sizeHint().width()
+                assert action.height() >= action.sizeHint().height()
+                assert_contained(action, page._config_group)
+            title = "Run Monkey alongside collection"
+            assert page.monkey_check.accessibleName() == title
+            assert " ".join(page.monkey_check.text().splitlines()) == title
+            if width == 1200:
+                assert page.monkey_check.text() == title
+        QTest.keyClick(editor, Qt.Key.Key_Tab)
+        assert page.monkey_check.hasFocus()
+        toggled = QSignalSpy(page.monkey_check.toggled)
+        QTest.keyClick(page.monkey_check, Qt.Key.Key_Space)
+        _wait_for_monkey_reveal(qt_application, page)
+        assert page.monkey_check.isChecked() and toggled.count() == 1
+        assert runner.start_count == 0
+    finally:
+        page.close()
 
 
 def test_duration_first_preset_click_reaches_collection_config(qt_application):

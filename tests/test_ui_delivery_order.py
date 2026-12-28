@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QWidget
 from qfluentwidgets import FluentIcon
 
@@ -141,6 +141,63 @@ def _discovery_controller():
     controller._async_update_devices = Mock()
     controller._log_perf_if_slow = Mock()
     return controller
+
+
+@pytest.mark.parametrize("error", ["", "  "])
+def test_blank_refresh_error_still_finishes_discovery(error):
+    controller = _discovery_controller()
+    del controller._emit_operation  # 走真实信号路径，空白消息会被通用反馈层忽略。
+    controller.log_service = Mock()
+    controller.refresh_devices()
+    controller._handle_async_response(
+        "get_connected_devices_async", {"success": False, "devices": [], "error": error},
+    )
+    assert controller.device_discovery_token()[1] == 0
+    controller.signals.operation_completed.emit.assert_called_once()
+    operation, success, message = controller.signals.operation_completed.emit.call_args.args
+    assert (operation, success) == ("refresh", False)
+    assert message.strip()
+    controller.signals.devices_updated.emit.assert_not_called()
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("next_event", ["none", "recovery", "closing"])
+def test_delayed_refresh_failure_only_updates_current_window_state(qt_application, next_event):
+    frame = QObject()
+    frame._closing = False
+    frame.left_panel = Mock()
+    MainFrame._on_operation_completed(frame, "refresh", False, "offline")
+    if next_event == "recovery":
+        MainFrame._on_operation_completed(frame, "refresh", True, "connected")
+    elif next_event == "closing":
+        frame._closing = True
+    qt_application.processEvents()
+    if next_event == "none":
+        frame.left_panel.set_device_discovery_state.assert_called_once_with("unavailable")
+    else:
+        frame.left_panel.set_device_discovery_state.assert_not_called()
+
+
+def test_scan_failure_discards_only_older_debounced_snapshot():
+    from gui.workers.device_discovery import _ScanDiscoveryState, _ScannedDevices
+
+    controller = _discovery_controller()
+    frame = SimpleNamespace(
+        _closing=False, left_panel=Mock(), adb_controller=controller,
+        _scan_refresh_timer=Mock(), DEVICE_SCAN_DEBOUNCE_MS=300,
+    )
+    token = controller.device_discovery_token()
+    MainFrame._schedule_scan_refresh(frame, _ScannedDevices(["old"], token))
+    MainFrame._on_scan_discovery_state(frame, _ScanDiscoveryState("unavailable", token))
+    MainFrame._publish_scanned_devices(frame)
+    frame.left_panel.set_device_discovery_state.assert_called_once_with("unavailable")
+    controller.signals.devices_updated.emit.assert_not_called()
+    frame._scan_refresh_timer.stop.assert_called_once()
+
+    MainFrame._schedule_scan_refresh(frame, _ScannedDevices(["recovered"], token))
+    MainFrame._on_scan_discovery_state(frame, _ScanDiscoveryState("unavailable", (-1, 0)))
+    MainFrame._publish_scanned_devices(frame)
+    controller.signals.devices_updated.emit.assert_called_once_with(["recovered"])
 
 
 def test_metric_only_update_does_not_republish_device_names():

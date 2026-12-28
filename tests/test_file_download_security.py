@@ -516,3 +516,35 @@ def test_gui_download_entries_never_submit_untrusted_default_paths(
         assert failure.call_args.args[1] is True
     batch.assert_not_called()
     assert defaults == ([] if operation.startswith("batch") else [root + os.sep])
+
+
+@pytest.mark.parametrize("names", [("A.txt", "a.txt"), ("café.txt", "cafe\u0301.txt")])
+def test_macos_recursive_download_rejects_aliases_before_replacing_files(
+    tmp_path, monkeypatch, names,
+):
+    def capture(self, command, path, **_kwargs):
+        if command.startswith("find "):
+            path.write_bytes(b"".join(f"/device/{name}\0".encode() for name in names))
+        elif command.startswith("if "):
+            path.write_bytes(b"FILE" if ".txt" in command else b"/device\n")
+        else:
+            path.write_bytes(b"new")
+
+    # 探测目录按不区分大小写且规范化 Unicode 的卷模拟，与测试宿主所在卷无关。
+    def touch(path, *, exist_ok):
+        assert not exist_ok
+        if path.name == names[1]:
+            raise FileExistsError
+
+    monkeypatch.setattr(Path, "touch", touch)
+    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setattr(SafeFileDownload, "_capture", capture)
+    original = tmp_path / names[0]
+    original.write_bytes(b"original")
+    progress = []
+    with pytest.raises(ValueError, match="重名"):
+        SafeFileDownload("synthetic-device", lambda: False, progress.append).download(
+            "/device", str(tmp_path),
+        )
+    assert original.read_bytes() == b"original"
+    assert progress == []

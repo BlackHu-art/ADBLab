@@ -20,6 +20,7 @@ from uuid import uuid4
 from core.adb_runtime import AdbRuntime
 from core.exec import ExecHandle, ProcessRunner, adb_runtime
 from core.owned_process import OwnedWorkerProcess
+from mobileperf.android.process_target import is_safe_process_name, process_file_segment
 from services.performance.config import (
     MobilePerfMonkeyConfig as MobilePerfMonkeyConfig,
 )
@@ -745,9 +746,15 @@ class MobilePerfRunner:
         stop_path: str | None = None,
     ) -> list[str]:
         """返回本次运行禁止出现在诊断输出中的动态值。"""
+        # 子进程会拆开采集目标，查询版本时只用包名；文件异常还可能包含编码后的进程名。
+        targets = _split_semicolon(config.package)
         candidates = (
             config.device_id,
             config.package,
+            *targets,
+            *(target.partition(":")[0] for target in targets if ":" in target),
+            *(process_file_segment(target) for target in targets
+              if ":" in target and is_safe_process_name(target)),
             config.mailbox,
             config.result_root,
             str(self._project_root),

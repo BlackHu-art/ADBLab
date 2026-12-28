@@ -165,7 +165,12 @@ class LogcatWorker(QThread):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return False
-            self._finished_event.wait(min(remaining, 0.05))
+            interval = min(remaining, 0.05)
+            if self._finished_event.is_set():
+                # 事件置位后 wait 会立刻返回，残留子进程仍需按原截止时间间隔复核。
+                time.sleep(interval)
+            else:
+                self._finished_event.wait(interval)
 
     def acknowledge_batch(self) -> None:
         """GUI 消费或丢弃批次后归还配额；漏调会持续触发背压并丢弃后续日志。"""

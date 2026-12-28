@@ -18,6 +18,16 @@ def path_key(path: Path) -> str:
     return os.path.normcase(os.path.abspath(str(path)))
 
 
+def _has_foreign_metadata(folder: Path, run_id: str, finished_at_ns: int) -> bool:
+    """冻结时已有其他运行的标记，目录内的 CSV 和报告就无法单独确认归属。"""
+    own = metadata_filename(run_id)
+    return any(
+        path.name != own and re.fullmatch(r"performance_metadata_[a-f0-9]{32}\.json", path.name)
+        and path.stat().st_mtime_ns <= finished_at_ns
+        for path in folder.glob("performance_metadata_*.json")
+    )
+
+
 @dataclass(frozen=True)
 class PerformanceArtifacts:
     """后台验证过的本次结果快照，GUI 不再重复查询文件系统。"""
@@ -98,6 +108,12 @@ class PerformanceResultQuery:
                     if ((folder_stat.st_mtime_ns <= self.finished_at_ns
                          and signature != directories.get(path_key(folder)))
                             or current_reports or metadata.path):
+                        # 无元数据的旧产物仍可按基线识别，明确错配时不能回退认领。
+                        if self.run_id and (
+                            metadata.status == "mismatch"
+                            or _has_foreign_metadata(folder, self.run_id, self.finished_at_ns)
+                        ):
+                            continue
                         order = (max(current_reports)[0] if current_reports
                                  else folder_stat.st_mtime_ns)
                         found.append((order, str(folder.absolute()),

@@ -280,6 +280,7 @@ class _DeviceRow(QWidget):
         layout.setContentsMargins(4, 0, 4, 0)
         layout.setSpacing(8)
         self.check_box = CheckBox(self)
+        # macOS 默认只接受 Tab 焦点，点击后也应由复选框接收空格与 Esc。
         self.check_box.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         apply_focus_indicator(self.check_box, keyboard_only=True)
         self.check_box.setFixedWidth(24)
@@ -418,7 +419,9 @@ class DevicePicker(QWidget):
         self._content_layout.addWidget(self.toolbar)
         self.device_list = _DeviceCheckList(self.content)
         self.device_list.setAccessibleName(tr("操作设备多选列表"))
-        self.device_list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        # macOS 的 NoSelection 同时禁止方向键移动当前行。条目不设 ItemIsSelectable，
+        # 只允许移动键盘焦点，设备勾选仍由复选框和空格独立提交。
+        self.device_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.device_list.setItemDelegate(_DeviceRowDelegate(self.device_list))
         self.device_list.setSpacing(0)
         self.device_list.setContentsMargins(0, 0, 0, 0)
@@ -1892,9 +1895,15 @@ class DeviceContextBar(QWidget):
         title_width = self.page_title.sizeHint().width() + 24
         self.page_title.setVisible(self.target_row.isHidden() or width >= natural + title_width)
         available = max(72, width - (title_width if self.page_title.isVisible() else 0))
+        previous_width = self.targets_button.width()
         self.targets_button.setFixedWidth(min(natural, available))
         self.targets_button.setFixedHeight(height)
         self.targets_button.setText(self.targets_button.fontMetrics().elidedText(
             text, Qt.TextElideMode.ElideRight,
             self.targets_button.width() - text_padding,
         ))
+        if self.targets_button.isVisible() and self.targets_button.width() != previous_width:
+            # 固定宽度立即生效，父行的尺寸提示却逐层延迟更新。先落实按钮行再排页头，
+            # 避免「未勾选」等状态变长时，按钮仍从旧位置向右伸出并被裁切。
+            self._target_layout.activate()
+            self._layout.activate()

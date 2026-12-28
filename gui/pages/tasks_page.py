@@ -888,7 +888,7 @@ class TaskCenterPage(QWidget):
             self.navigation_snapshot_changed.emit(snapshot)
 
     def _render(self, *_args) -> None:
-        if self._rendering:
+        if self._rendering or self._closed:
             return
         self._rendering = True
         try:
@@ -1167,7 +1167,7 @@ class TaskCenterPage(QWidget):
     def shutdown(self) -> None:
         """停止轮询并封闭晚到结果准入；共享测试库仍由主窗口负责释放。"""
         self._closed = True
-        self.table.stop_prefetch()
+        self.table.shutdown()
         if self.action_results.screenshot is not None:
             self.action_results.screenshot.present("")
         self._poll_timer.stop()

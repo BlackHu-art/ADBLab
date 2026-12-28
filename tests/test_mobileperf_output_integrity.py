@@ -3,9 +3,11 @@
 import builtins
 import csv
 import errno
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -14,7 +16,7 @@ from mobileperf.android import cpu_top, startup
 from mobileperf.android.globaldata import RuntimeData
 from mobileperf.android.report import Report
 from mobileperf.extlib.xlsxwriter import workbook
-from services.mobileperf_runner import MobilePerfRunConfig
+from services.mobileperf_runner import MobilePerfRunConfig, PerformanceResultQuery
 
 
 @pytest.fixture(autouse=True)
@@ -74,6 +76,105 @@ def test_report_success_publishes_complete_workbook(tmp_path):
     assert len(list(tmp_path.iterdir())) == 2
 
 
+@pytest.mark.parametrize(("source", "prefix", "metric", "total"), [
+    ("cpuinfo", ["datetime", "device_cpu_rate%", "user%", "system%", "idle%"],
+     ["package", "pid", "pid_cpu%"], "total_pid_cpu%"),
+    ("meminfo", ["datatime", "total_ram(MB)", "free_ram(MB)"],
+     ["package", "pid", "pid_pss(MB)"], "total_pss(MB)"),
+    ("pid_change", ["datatime"], ["package", "pid"], ""),
+])
+def test_report_chart_clears_samples_and_identifies_each_process(
+    tmp_path, source, prefix, metric, total,
+):
+    packages = ["com.example.app", "com.example.app:sync", "com.example.app:remote"]
+    headings = prefix + metric * len(packages) + ([total] if total else [])
+    with (tmp_path / f"{source}.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(headings)
+        for second in range(2):
+            row = [f"2026-09-29 10-00-0{second}"] + [10] * (len(prefix) - 1)
+            for i, package in enumerate(packages):
+                name = "" if second == 0 and i == 1 else package
+                row.extend([name, 42 + i + second, 10 + i][:len(metric)])
+            writer.writerow(row + ([33] if total else []))
+
+    Report(str(tmp_path), packages)
+
+    with zipfile.ZipFile(next(tmp_path.glob("*.xlsx"))) as archive:
+        drawing = ET.fromstring(archive.read("xl/drawings/drawing1.xml"))
+        chart = ET.fromstring(archive.read("xl/charts/chart1.xml"))
+        sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    assert int(drawing.findtext(".//{*}from/{*}col")) >= len(headings)
+    series = chart.findall(".//{*}ser")
+    assert [s.findtext("{*}tx//{*}v") for s in series] == packages + ([total] if total else [])
+    widths = {int(col.attrib["min"]): float(col.attrib["width"]) for col in sheet.iterfind(
+        ".//{*}col"
+    )}
+    assert widths[1] >= 19
+    assert widths[len(prefix) + 1] >= len(packages[0])
+
+
+def test_report_missing_package_columns_do_not_reassign_other_curves(tmp_path):
+    (tmp_path / "cpuinfo.csv").write_text(
+        "datetime,pid_cpu%,package,pid,pid_cpu%,package,pid,pid_cpu%\n"
+        "2026-09-29 10-00-00,1,com.example.app,42,2,,43,3\n"
+        "2026-09-29 10-00-01,2,com.example.app,42,3,,43,4\n", encoding="utf-8",
+    )
+    Report(str(tmp_path))
+    with zipfile.ZipFile(next(tmp_path.glob("*.xlsx"))) as archive:
+        chart = ET.fromstring(archive.read("xl/charts/chart1.xml"))
+    series = chart.findall(".//{*}ser")
+    assert [s.findtext("{*}tx//{*}v") for s in series] == [
+        "pid_cpu% #1", "com.example.app", "pid_cpu% #3",
+    ]
+    assert [s.findtext("{*}val//{*}f") for s in series] == [
+        f"cpuinfo!${col}$2:${col}$3" for col in "BEH"
+    ]
+
+
+def test_header_only_report_is_not_published_but_one_sample_keeps_all_sheets(tmp_path):
+    directory = tmp_path / "run"
+    directory.mkdir()
+    cpu, threads = directory / "cpuinfo.csv", directory / "thread_num.csv"
+    cpu.write_text("datetime,package,pid_cpu%\n\n", encoding="utf-8")
+    threads.write_text("datatime,packagename,pid,thread_num\n", encoding="utf-8")
+    Report(str(directory), ["com.example.app"])
+    assert not PerformanceResultQuery(str(tmp_path), (), ()).discover().report_file
+    assert set(directory.iterdir()) == {cpu, threads}
+
+    with threads.open("a", encoding="utf-8") as stream:
+        stream.write("2026-09-29 10:00:00,com.example.app,42,1\n")
+    Report(str(directory), ["com.example.app"])
+    report = PerformanceResultQuery(str(tmp_path), (), ()).discover().report_file
+    with zipfile.ZipFile(report) as archive:
+        assert archive.read("xl/workbook.xml").count(b"<sheet ") == 2
+
+
+@pytest.mark.parametrize("metric", ["", "NaN", "inf", "unknown"])
+def test_unavailable_measurement_does_not_publish_report(tmp_path, metric):
+    source = tmp_path / "cpuinfo.csv"
+    source.write_text(
+        "datetime,package,pid,pid_cpu%\n"
+        f"2026-09-29 10:00:00,com.example.app,42,{metric}\n", encoding="utf-8",
+    )
+    Report(str(tmp_path), ["com.example.app"])
+    assert list(tmp_path.iterdir()) == [source]
+    with source.open("a", encoding="utf-8") as output:
+        output.write("2026-09-29 10:00:01,com.example.app,42,0\n")
+    Report(str(tmp_path), ["com.example.app"])
+    with zipfile.ZipFile(next(tmp_path.glob("*.xlsx"))) as archive:
+        assert archive.testzip() is None
+        assert "xl/charts/chart1.xml" in archive.namelist()
+
+
+def test_missing_chart_cannot_publish_an_incomplete_summary(tmp_path, monkeypatch):
+    _write_cpu_csv(tmp_path)
+    monkeypatch.setattr(workbook.Workbook, "add_chart", lambda *args: None)
+    with pytest.raises(RuntimeError, match="图表"):
+        Report(str(tmp_path), ["com.example.app"])
+    assert [path.name for path in tmp_path.iterdir()] == ["cpuinfo.csv"]
+
+
 def _worker_environment(monkeypatch, tmp_path, package="com.example.app"):
     config = MobilePerfRunConfig(package=package, save_path=str(tmp_path))
     config_path = config.write_config(tmp_path)
@@ -102,6 +203,92 @@ def _worker_environment(monkeypatch, tmp_path, package="com.example.app"):
                         lambda self: _write_cpu_csv(Path(RuntimeData.package_save_path)))
     monkeypatch.setattr(startup.StartUp, "_collection_finished", lambda *args: True)
     return config, config_path, events, checked_packages
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_configuration_failure_releases_session(tmp_path, missing):
+    path = tmp_path / "mobileperf.conf"
+    if not missing:
+        path.write_text("[Common]\npackage=com.example.app\nfrequency=invalid\n", encoding="utf-8")
+
+    with pytest.raises(RuntimeError if missing else SystemExit):
+        startup.StartUp(config_path=str(path))
+
+    assert RuntimeData._instance is None
+
+
+@pytest.mark.parametrize("phase", ["create", "close"])
+def test_executor_failure_releases_session(monkeypatch, tmp_path, phase):
+    _, path, _, _ = _worker_environment(monkeypatch, tmp_path)
+    factory = Mock()
+    factory.return_value.stop_requested.return_value = True
+    failing_call = factory if phase == "create" else factory.return_value.close
+    failing_call.side_effect = RuntimeError("synthetic executor failure")
+    monkeypatch.setattr(startup, "MobilePerfAdbExecutor", factory)
+
+    with pytest.raises(RuntimeError, match="synthetic executor failure"):
+        startup.StartUp(config_path=path).run()
+
+    failing_call.assert_called_once()
+    assert RuntimeData._instance is None
+
+
+@pytest.mark.parametrize("phase", ["cancel", "directory_error"])
+def test_stop_before_output_directory_releases_monitors_without_report_or_pull(
+    monkeypatch, tmp_path, phase,
+):
+    _, path, events, _ = _worker_environment(monkeypatch, tmp_path)
+    worker = startup.StartUp(config_path=path)
+    report = Mock()
+    monkeypatch.setattr(startup, "Report", report)
+    if phase == "cancel":
+        execution = startup.MobilePerfAdbExecutor()
+        execution.stop_requested = lambda: bool(worker.monitors)
+        worker.run()
+    else:
+        monkeypatch.setattr(
+            startup, "_create_result_directory", Mock(side_effect=OSError("directory unavailable")),
+        )
+        with pytest.raises(OSError, match="directory unavailable"):
+            worker.run()
+
+    report.assert_not_called()
+    assert events == ["cleanup", *(["monitor-stopped"] * 6), "executor-closed"]
+    assert RuntimeData._instance is None
+
+
+def test_duplicate_stop_cannot_touch_a_later_run(monkeypatch, tmp_path):
+    _, path, events, _ = _worker_environment(monkeypatch, tmp_path)
+    worker = startup.StartUp(config_path=path)
+    worker.run(time_out=0)
+    previous = events.copy()
+
+    RuntimeData.begin_run()
+    next_session = RuntimeData._instance
+    worker.stop()
+
+    assert events == previous
+    assert RuntimeData._instance is next_session
+
+
+def test_same_second_run_never_overwrites_existing_samples(monkeypatch, tmp_path):
+    config, config_path, _events, _packages = _worker_environment(monkeypatch, tmp_path)
+    monkeypatch.setattr(startup, "DeviceMonitor", lambda *args: SimpleNamespace(stop=lambda: None))
+    stamp = "2026_12_27_18_00_01"
+    run_id = "c" * 32
+    monkeypatch.setenv("MOBILEPERF_RUN_ID", run_id)
+    monkeypatch.setattr(startup.TimeUtils, "getCurrentTimeUnderline", lambda: stamp)
+    startup.StartUp(config_path=config_path).run(time_out=0)
+    first = tmp_path / config.package / f"{stamp}_{run_id}"
+    previous = first / "cpuinfo.csv"
+    previous.write_bytes(b"previous samples")
+
+    startup.StartUp(config_path=config_path).run(time_out=0)
+
+    assert previous.read_bytes() == b"previous samples"
+    folders = {csv.parent for csv in tmp_path.rglob("cpuinfo.csv")}
+    assert len(folders) == 2 and first in folders
+    assert all(list(folder.glob("summary_*.xlsx")) for folder in folders)
 
 
 @pytest.mark.parametrize("device_available", [True, False])

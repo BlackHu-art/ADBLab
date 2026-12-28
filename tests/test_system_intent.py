@@ -133,17 +133,23 @@ def test_advanced_fields_are_inline_and_collapsed_by_default(intent_panel, qt_ap
     toggle.click()
     assert toggle.property("iconName") == "arrow-up.svg"
     assert toggle.accessibleName() == toggle.text()
-    qt_application.processEvents()
+    assert form.advanced.isEnabled()
+    wait_until(qt_application, lambda: (
+        form.advanced_reveal.animation.state() == QAbstractAnimation.State.Stopped
+    ))
     assert form.advanced.isVisibleTo(widget)
+    assert form.advanced_reveal.height() > 0
     assert form.data_uri.window() is widget
     toggle.click()
     assert toggle.property("iconName") == "arrow-down.svg"
     assert toggle.accessibleName() == toggle.text()
     assert not form.advanced.isEnabled()
+    assert not toggle.isChecked()
     wait_until(qt_application, lambda: (
         form.advanced_reveal.animation.state() == QAbstractAnimation.State.Stopped
     ))
     assert not form.advanced.isVisibleTo(widget)
+    assert form.advanced_reveal.height() == 0
 
 
 @pytest.mark.parametrize("width,font_size", [(420, 12), (860, 18)])

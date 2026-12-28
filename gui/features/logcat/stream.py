@@ -81,7 +81,9 @@ class LiveLogcatStream(QObject):
         return LEVEL_ORDER.get(code, -1) if code else None
 
     def _passes(self, level: str, text: str = "") -> bool:
-        minimum = self._min_level()
+        return self._matches(level, text, self._min_level())
+
+    def _matches(self, level: str, text: str, minimum: int | None) -> bool:
         if minimum is not None and LEVEL_ORDER.get(level, -1) < minimum:
             return False
         if self._ios_process:
@@ -92,9 +94,18 @@ class LiveLogcatStream(QObject):
         if self._frame._closing:
             return
         reading = self._rebuild_reading or self._capture_rebuild_reading()
+        minimum = self._min_level()
         visible_entries = [
-            entry for entry in self._frame.entries if self._passes(entry[1], entry[0])
+            entry for entry in self._frame.entries if self._matches(entry[1], entry[0], minimum)
         ]
+        # 仅保存阅读点和选区两端的位置，避免每绘制一片就重新扫描此前的全部记录。
+        targets = {
+            id(reading[key][0]) for key in ("top", "cursor", "anchor") if reading[key] is not None
+        }
+        reading["rows"] = {
+            id(entry): row for row, entry in enumerate(visible_entries) if id(entry) in targets
+        }
+        reading["evicted"] = 0
         # 换掉旧队列前，查找器仍可按原记录身份换算新编号。
         self._frame.search.reindex(filtered=visible_entries)
         self._cancel_render()
@@ -173,14 +184,14 @@ class LiveLogcatStream(QObject):
         if reading is None:
             return
         output = self._frame.output
-        indexes = {
-            id(entry): index for index, entry in enumerate(self._frame._rendered_visible_entries)
-        }
 
         def position(endpoint):
-            if endpoint is None or id(endpoint[0]) not in indexes:
+            if endpoint is None:
                 return None
-            block = output.document().findBlockByNumber(indexes[id(endpoint[0])])
+            row = reading["rows"].get(id(endpoint[0]), -1) - reading["evicted"]
+            if not 0 <= row < len(self._frame._rendered_visible_entries):
+                return None
+            block = output.document().findBlockByNumber(row + self._frame._pending_evicted_visible)
             return block.position() + min(endpoint[1], block.length() - 1)
 
         cursor_position = position(reading["cursor"])
@@ -543,7 +554,8 @@ class LiveLogcatStream(QObject):
     def _start(self):
         from . import page as _live_logcat
 
-        if self._frame.worker and self._frame.worker.is_active():
+        # 线程报告结束后仍可能在等待原生收尾，不能覆盖旧会话的归属。
+        if self._frame.worker is not None:
             return
         if not self._frame._can_operate_device():
             self._frame.status_bar.setText(
@@ -561,7 +573,6 @@ class LiveLogcatStream(QObject):
             worker = IOSLogWorker(self._frame.ios_udid, package=process)
         else:
             worker = _live_logcat.LogcatWorker(self._frame.device_ip, package=pkg)
-        self._frame._worker_release_timer.stop()
         self._cancel_render()
         self._frame.entries.clear()
         self._frame._rendered_visible_entries.clear()
@@ -846,18 +857,19 @@ class LiveLogcatStream(QObject):
         """接收当前工作线程的终止语义。"""
         worker = self._frame.sender()
         if worker is not None:
-            self._on_worker_terminated(worker, result)
+            self._frame._on_worker_terminated(worker, result)
 
     def _on_worker_finished_signal(self):
         """在线程 finished 信号到达 GUI 线程后释放工作对象。"""
-        worker = self._frame.sender() or self._frame.worker
-        if worker is not None:
+        # 旧线程可能已在排队期间释放，缺失的发送者不能由新一轮采集代替。
+        worker = self._frame.sender()
+        if worker is not None and worker is self._frame.worker:
             self._frame._on_worker_finished(worker)
 
     def _on_pkg_worker_finished_signal(self):
         """在包名查询线程 finished 信号到达 GUI 线程后释放工作对象。"""
-        worker = self._frame.sender() or self._frame._pkg_worker
-        if worker is not None:
+        worker = self._frame.sender()
+        if worker is not None and worker is self._frame._pkg_worker:
             self._frame._on_pkg_worker_finished(worker)
 
     def _evict_oldest(self):
@@ -875,6 +887,9 @@ class LiveLogcatStream(QObject):
             self._rebuild_remaining = max(0, self._rebuild_remaining - 1)
         else:
             return
+        if self._rebuild_reading is not None:
+            # 已绘制和待绘制的记录共用同一份筛选快照，只有可见记录淘汰才改变行号。
+            self._rebuild_reading["evicted"] += 1
         frame.search.evict()
 
     def resize_buffer(self, lines: int) -> None:

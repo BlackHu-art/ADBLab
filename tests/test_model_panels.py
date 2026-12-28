@@ -965,6 +965,8 @@ def test_emu_call_rejects_empty_and_newline_number_before_adb():
 
 
 def test_side_panel_loaded_buttons_have_tooltips_and_registered_icons():
+    from gui.styles.icon_loader import ResourceIcon
+
     _app = QApplication.instance() or QApplication([])
     panel = SidePanel()
     try:
@@ -984,11 +986,26 @@ def test_side_panel_loaded_buttons_have_tooltips_and_registered_icons():
 
         assert buttons
         assert [button.text() for button in buttons if not button.toolTip().strip()] == []
-        assert [
-            button.text()
-            for button in buttons
-            if not button.icon().isNull() and not button.property("iconName")
-        ] == []
+        assert all(button.icon().isNull() or button.property("iconName") for button in buttons)
+        # 逐一核对投屏入口和选项的注册名与实际渲染结果，防止主题刷新时替换成通用图标。
+        remote = panel.remote_panel
+        assert remote is not None
+        option_icons = {
+            remote.settings_toggle: ("remote-settings.svg", "sliders-horizontal.svg"),
+            remote.chk_aot: ("remote-always-on-top.svg", "push-pin.svg"),
+            remote.chk_fullscreen: ("remote-fullscreen.svg", "arrows-out.svg"),
+            remote.chk_showtouches: ("remote-show-touches.svg", "hand-tap.svg"),
+            remote.chk_stayawake: ("remote-stay-awake.svg", "sun.svg"),
+            remote.chk_turnscreenoff: ("remote-screen-off.svg", "device-mobile-slash.svg"),
+            remote.chk_noaudio: ("remote-no-audio.svg", "speaker-slash.svg"),
+            remote.chk_record: ("remote-record.svg", "video-camera.svg"),
+            remote.chk_noplayback: ("remote-record-only.svg", "record.svg"),
+        }
+        for button, (name, filename) in option_icons.items():
+            assert button in buttons and button.property("iconName") == name
+            rendered = button.icon().pixmap(24, 24).toImage()
+            assert not rendered.isNull()
+            assert rendered == ResourceIcon(filename).qicon().pixmap(24, 24).toImage()
     finally:
         panel.close()
 

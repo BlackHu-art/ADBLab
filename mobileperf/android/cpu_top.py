@@ -201,6 +201,9 @@ class CpuCollector:
         self._interval = interval
         self._timeout = timeout
         self._stop_event = threading.Event()
+        self._run_event = RuntimeData.exit_event
+        self._result_dir: str | None = None
+        self.collect_package_cpu_thread: threading.Thread | None = None
         self.sdkversion = self.get_sdkversion()
         # 使用批处理模式，避免 top 交互界面截断进程名。
         self.top_cmd = f"top -b -n 1 -d {self._interval:d}"
@@ -219,7 +222,9 @@ class CpuCollector:
     def start(self, start_time):
         """启动后台线程采集 CPU 信息。"""
         self.collect_package_cpu_thread = threading.Thread(
-            target=self._collect_package_cpu_thread, args=(start_time,), daemon=True
+            target=self._collect_package_cpu_thread,
+            args=(start_time, RuntimeData.exit_event, RuntimeData.require_result_dir()),
+            daemon=True,
         )
         self.collect_package_cpu_thread.start()
         logger.debug("INFO: CpuCollector start...")
@@ -228,15 +233,25 @@ class CpuCollector:
         """取消有限时长的 top 查询，再等待采集线程结束。"""
         logger.debug("INFO: CpuCollector stop...")
         self._stop_event.set()
-        if self.collect_package_cpu_thread.is_alive():
-            self.collect_package_cpu_thread.join(timeout=2)
+        worker = self.collect_package_cpu_thread
+        if worker is not None and worker.is_alive():
+            worker.join(timeout=2)
+
+    def _cancelled(self) -> bool:
+        return (
+            self._stop_event.is_set() or self._run_event.is_set()
+            or self._run_event is not RuntimeData.exit_event
+        )
 
     def _top_cpuinfo(self):
+        if self._cancelled():
+            return
+        directory = self._result_dir or RuntimeData.require_result_dir()
         # top -n 1 每次产生一个完整样本，不需要持续进程；预算包含设备采样间隔。
         out = self.device.adb.run_shell_cmd(
             self.top_cmd,
             timeout=max(10, self._interval + 5),
-            cancelled=self._stop_event.is_set,
+            cancelled=self._cancelled,
         )
         if self._stop_event.is_set():
             return
@@ -248,7 +263,7 @@ class CpuCollector:
         if not out.strip():
             logger.debug("top output is empty")
             return
-        top_file = os.path.join(RuntimeData.package_save_path, "top.txt")
+        top_file = os.path.join(directory, "top.txt")
         with open(top_file, "a+", encoding="utf-8") as writer:
             writer.write(TimeUtils.getCurrentTime() + " top info:\n")
             writer.write(out + "\n\n")
@@ -257,11 +272,17 @@ class CpuCollector:
             os.remove(top_file)
         return PckCpuinfo(self.packages, out, self.sdkversion)
 
-    def _collect_package_cpu_thread(self, start_time):
+    def _collect_package_cpu_thread(
+        self, start_time, owner: threading.Event | None = None, directory: str | None = None,
+    ):
         """按指定间隔循环采集并保存 CPU 信息。"""
+        self._run_event = owner or RuntimeData.exit_event
+        if self._cancelled():
+            return
+        self._result_dir = directory or RuntimeData.require_result_dir()
         end_time = time.time() + self._timeout
         cpu_title = ["datetime", "device_cpu_rate%", "user%", "system%", "idle%"]
-        cpu_file = os.path.join(RuntimeData.package_save_path, "cpuinfo.csv")
+        cpu_file = os.path.join(self._result_dir, "cpuinfo.csv")
         for i in range(0, len(self.packages)):
             cpu_title.extend(["package", "pid", "pid_cpu%"])
         if len(self.packages) > 1:
@@ -271,7 +292,7 @@ class CpuCollector:
                 csv.writer(df, lineterminator="\n").writerow(cpu_title)
         except RuntimeError as e:
             logger.error(e)
-        while not self._stop_event.is_set() and time.time() < end_time:
+        while not self._cancelled() and time.time() < end_time:
             before = time.time()
             try:
                 logger.debug(

@@ -841,24 +841,26 @@ class AdbEnvironmentSettingCard(_ContinuousExpandGroupSettingCard):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(FluentIcon.SYNC, tr("ADB 执行环境"), tr("正在检查执行环境"), parent)
+        self._initial_status = self.contentLabel.text()
         self._mode = "auto"
         self._radios: dict[str, RadioButton] = {}
         self._titles: dict[str, str] = {}
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
         self._recheck_button = PushButton(tr("重新检测"), self)
-        # 重新检测常驻折叠标题右侧：状态一目了然，也不用先展开才够得着。
+        # 重新检测常驻折叠表头，窄窗移到状态下方时复用同一按钮。
         self.addWidget(self._recheck_button)
-        # 原生标题行把剩余空间全部交给弹簧，长文本会被右侧按钮截断。
-        header = self.card
-        for i in range(header.hBoxLayout.count()):
-            if header.hBoxLayout.stretch(i):
-                header.hBoxLayout.setStretch(i, 0)
-        header.hBoxLayout.setStretchFactor(header.vBoxLayout, 1)
+        row, column = self.card.hBoxLayout, self.card.vBoxLayout
+        self._recheck_index = row.indexOf(self._recheck_button)
+        # 原生表头把剩余宽度留空，改由文字列占满，避免宽窗也按窄列换行。
+        for index in range(row.count()):
+            if row.stretch(index):
+                row.setStretch(index, 0)
+        row.setStretchFactor(column, 1)
         for label in (self.titleLabel, self.contentLabel):
             label.setWordWrap(True)
             label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            header.vBoxLayout.setAlignment(label, Qt.AlignmentFlag.AlignVCenter)
+            column.setAlignment(label, Qt.AlignmentFlag.AlignVCenter)
         self.set_status(self.contentLabel.text())
         for key, title, detail in self.MODES:
             self._titles[key] = title
@@ -900,17 +902,36 @@ class AdbEnvironmentSettingCard(_ContinuousExpandGroupSettingCard):
         self.button.setAccessibleDescription(text)
 
     def reflow_header(self, width: int) -> None:
-        """按当前语言、字号和操作区实际占宽排版，保留正文动画的当前裁切进度。"""
-        header = self.card
-        layout = header.hBoxLayout
-        layout.invalidate()
-        reserved = layout.minimumSize().width() - header.vBoxLayout.minimumSize().width()
-        available = max(1, width - reserved)
+        """按设置页实际卡宽测量状态，不让状态更新打断展开动画。"""
+        row, column = self.card.hBoxLayout, self.card.vBoxLayout
+        button = self._recheck_button
+        # 两个标签都不贡献最小宽度，扣掉图标、按钮和留白后即为同行文字宽度。
+        row.invalidate()
+        # 按同一行的宽度计算阈值，避免按钮换行后留白变化导致反复切换。
+        reserved = row.minimumSize().width() - column.minimumSize().width()
+        if column.indexOf(button) >= 0:
+            reserved += button.sizeHint().width() + row.spacing()
+        inline = width - reserved
+        compact = inline < max(
+            self.titleLabel.fontMetrics().horizontalAdvance(self.titleLabel.text()),
+            self.contentLabel.fontMetrics().horizontalAdvance(self._initial_status),
+        )
+        if compact and row.indexOf(button) >= 0:
+            row.removeWidget(button)
+            column.addWidget(button, 0, Qt.AlignmentFlag.AlignRight)
+        elif not compact and column.indexOf(button) >= 0:
+            column.removeWidget(button)
+            row.insertWidget(self._recheck_index, button, 0, Qt.AlignmentFlag.AlignRight)
+        row.invalidate()
+        text_width = max(1, width - row.minimumSize().width() + column.minimumSize().width())
         for label in (self.titleLabel, self.contentLabel):
             label.setMinimumHeight(0)
-            label.setMaximumHeight(16777215)
-            label.setFixedHeight(label.heightForWidth(available))
-        height = max(70, self.titleLabel.height() + self.contentLabel.height() + 16)
+            label.setMaximumHeight(16_777_215)
+            label.setFixedHeight(label.heightForWidth(text_width))
+        column.invalidate()
+        row.invalidate()
+        height = max(70, row.minimumSize().height())
+        header = self.card
         if height == header.height() and self.viewportMargins().top() == height:
             return
         header.setFixedHeight(height)

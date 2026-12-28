@@ -2,7 +2,7 @@
 
 import pytest
 from PySide6.QtCore import QAbstractAnimation, QCoreApplication, QEvent, QPoint, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QRegion
+from PySide6.QtGui import QColor, QCursor, QImage, QPainter, QRegion
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget
 from qfluentwidgets import ComboBox, EditableComboBox
@@ -121,6 +121,18 @@ def test_project_dropdown_preserves_reference_background_in_each_state(
     index_changed = QSignalSpy(configured.currentIndexChanged)
     text_changed = QSignalSpy(configured.currentTextChanged)
     try:
+        # Cocoa 切换焦点或启用状态时会按真实指针位置重算悬停。只移动测试窗口，
+        # 避免桌面指针盖住取样控件，悬停仍由下方的窗口命中测试产生。
+        if QApplication.platformName() == "cocoa":
+            cursor = QCursor.pos()
+            bounds = owner.screen().availableGeometry()
+            if owner.geometry().contains(cursor) and bounds.width() > 2 * owner.width():
+                left = (bounds.left() if cursor.x() > bounds.center().x()
+                        else bounds.right() - owner.width() + 1)
+                owner.move(left, owner.y())
+                wait_until(qt_application, lambda: not owner.geometry().contains(cursor))
+        # 相邻窗口可能同位，先移到另一处留白，避免首个同坐标移动被合并。
+        QTest.mouseMove(owner.windowHandle(), QPoint(owner.width() - 2, 2))
         for state in ("normal", "hover", "focus", "disabled"):
             colors = []
             for field in (reference, configured):

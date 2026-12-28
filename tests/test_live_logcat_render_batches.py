@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt, QThread, QTimer
 from PySide6.QtGui import QTextCursor
 from PySide6.QtTest import QTest
 
-from gui.dialogs.live_logcat import LiveLogcatPage, LogcatBatch, LogcatWorker
+from gui.dialogs.live_logcat import CurrentPackageWorker, LiveLogcatPage, LogcatBatch, LogcatWorker
 from tests.test_phase2_live_logcat_gate import FakeQtTaskSupervisor
 from tests.ui_geometry_helpers import wait_for_stable_geometry, wait_until
 
@@ -785,6 +785,35 @@ def test_backlog_eviction_keeps_retained_anchor_and_selection(
     assert not page.follow_btn.isChecked()
 
 
+def test_level_rebuild_scans_history_linearly_and_tracks_concurrent_evictions(page, qt_application):
+    """分批绘制不能反复遍历已绘制前缀；重建期间淘汰旧行后仍选中原记录。"""
+    class CountedHistory(deque):
+        visited = 0
+
+        def __iter__(self):
+            for entry in super().__iter__():
+                self.visited += 1
+                yield entry
+
+    history = CountedHistory()
+    page._rendered_visible_entries = history
+    _feed(page, page.MAX_BUFFER, level="E", width=10)
+    _finish(page, qt_application)
+    cursor = QTextCursor(page.output.document().findBlockByNumber(6001))
+    cursor.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor, 12)
+    page.output.setTextCursor(cursor)
+    page.output.verticalScrollBar().setValue(5995)
+    selected = cursor.selectedText()
+    top = page.output.firstVisibleBlock().text()
+    history.visited = 0
+    page.level_combo.setCurrentIndex(page.level_combo.findData("E"))
+    _feed(page, 400, prefix="new", level="E", width=10)
+    _finish(page, qt_application)
+    assert page.output.textCursor().selectedText() == selected
+    assert page.output.firstVisibleBlock().text() == top
+    assert history.visited <= 2 * page.MAX_BUFFER
+
+
 def test_level_rebuild_preserves_matching_reading_anchor_and_selection(page, qt_application):
     for index in range(1800):
         page._on_line(f"record {index:05d} " + "x" * 260, "E" if index % 2 else "I")
@@ -828,6 +857,39 @@ def test_eviction_slice_does_not_claim_pending_matching_content_is_empty(page, q
     assert page.export_action.isEnabled()
     _finish(page, qt_application)
     assert page.output.toPlainText().splitlines() == newer
+
+
+@pytest.mark.parametrize("source", ["keyboard", "activation"])
+def test_late_frontmost_query_cannot_replace_new_package(page, qt_application, monkeypatch, source):
+    """旧应用查询即使已排队，也不能改写新输入、回切过滤或丢弃待显示记录。"""
+    monkeypatch.setattr(LogcatWorker, "start", lambda _worker: None)
+    replies = iter(("com.example.old", "com.example.fresh"))
+    monkeypatch.setattr(
+        CurrentPackageWorker, "run", lambda worker: worker.package_ready.emit(next(replies)),
+    )
+    page._start()
+    page.btn_get_pkg.click()
+    query = page._pkg_worker
+    assert query.wait(2000) and not page.btn_get_pkg.isEnabled()
+    querying = page.status_bar.text()
+    package = "com.example.new"
+    if source == "keyboard":
+        QTest.keyClicks(page.pkg_input, package)
+    else:
+        page.activate({"package_name": package})
+    page._on_line("pending", "I")
+    wait_until(qt_application, lambda: page._pkg_worker is None)
+    assert page.pkg_input.text() == package
+    assert page.btn_get_pkg.isEnabled() and page.status_bar.text() != querying
+    assert page._stream_controller.visible_lines() == ("pending",)
+    if source == "keyboard":
+        assert page.worker.package == ""
+        QTest.keyClick(page.pkg_input, Qt.Key.Key_Return)
+    assert page.worker.package == package
+    page.btn_get_pkg.click()
+    wait_until(qt_application, lambda: page._pkg_worker is None)
+    assert page.worker.package == page.pkg_input.text() == "com.example.fresh"
+    assert page.btn_get_pkg.isEnabled() and page._task_supervisor.supervisor.active_count == 1
 
 
 def test_package_switch_cancels_only_unrendered_old_generation(page, qt_application, monkeypatch):

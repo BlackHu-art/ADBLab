@@ -925,3 +925,43 @@ def test_restore_empty_and_all_failed_have_distinct_terminal_states(tmp_path):
         ("log", "Restore incomplete: 0 succeeded, 2 failed"),
         ("error", "Restore incomplete: 0 succeeded, 2 failed"),
     ]
+
+
+def test_backup_never_replaces_previous_zip_with_an_empty_apk(tmp_path):
+    events, calls = [], []
+    previous = Path(archive(tmp_path, ("base.apk",), f"backup_{PACKAGE}.zip"))
+    original = previous.read_bytes()
+
+    def pulled(args, _):
+        if args[1].endswith("split.apk"):
+            (Path(args[2]) / "split.apk").write_bytes(b"")
+        return response()
+
+    archives.backup_app(
+        PACKAGE, str(tmp_path), 0, **backup_options(events, puller(calls, on_pull=pulled))
+    )
+    assert previous.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [previous]
+    assert events[-1][0] == "failure"
+    assert not any(event[0] == "done" for event in events)
+
+
+@pytest.mark.parametrize("members", [("one.apk",), ("base.apk", "split.apk")])
+def test_restore_rechecks_cancellation_after_user_confirmation(tmp_path, members):
+    events, writes = [], []
+    stopped = False
+
+    def confirm():
+        nonlocal stopped
+        stopped = True
+        return 10
+
+    def execute(*args, **kwargs):
+        writes.append(args)
+        return response()
+
+    archives.restore_apps(
+        [archive(tmp_path, members)], **restore_options(events, execute, lambda: stopped, confirm)
+    )
+    assert not writes
+    assert events[-1] == ("warning", "Restore cancelled: 0 APKs installed, 0 archives completed")

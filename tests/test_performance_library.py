@@ -201,6 +201,14 @@ def test_parallel_result_readers_keep_failed_device_free_of_foreign_charts_and_a
     assert readers["b"].metrics["cpu"].values == [(0.0, 8.0)]
 
 
+def test_blank_output_path_keeps_the_current_device_directory(page):
+    page.save_path_edit.setText("   ")
+    config = page.build_config()
+    assert config.save_path == page._default_save_path()
+    assert Path(config.save_path).name == page._device_tag()
+    assert page.capture_run_parameters()["save_path"] == str(Path(config.save_path).parent)
+
+
 def test_performance_parameters_round_trip_without_device_binding_or_start(page):
     page.monkey_check.setChecked(True)
     page.frequency_input.setValue(7)

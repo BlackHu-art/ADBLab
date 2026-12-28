@@ -11,7 +11,7 @@ import traceback
 
 from mobileperf.android.globaldata import RuntimeData
 from mobileperf.android.process_status import ProcessStatusSampler
-from mobileperf.android.tools.androiddevice import AndroidDevice
+from mobileperf.android.tools.androiddevice import AndroidDevice, require_local_adb
 from mobileperf.common.log import logger
 from mobileperf.common.utils import TimeUtils
 
@@ -28,6 +28,7 @@ class ThreadNumPackageCollector:
         self._interval = interval
         self._timeout = timeout
         self._stop_event = threading.Event()
+        self._run_event = RuntimeData.exit_event
         self.thread_queue = thread_queue
         self._process_samples = process_samples or ProcessStatusSampler(
             device.adb, pacakgename, interval,
@@ -35,8 +36,10 @@ class ThreadNumPackageCollector:
 
     def start(self, start_time):
         logger.debug("INFO: ThreadNum PackageCollector start... ")
+        self._run_event = RuntimeData.exit_event
         self.collect_thread_num_thread = threading.Thread(
-            target=self._collect_thread_num_thread, args=(start_time,), daemon=True
+            target=self._collect_thread_num_thread,
+            args=(start_time, RuntimeData.require_result_dir()), daemon=True,
         )
         self.collect_thread_num_thread.start()
 
@@ -46,13 +49,20 @@ class ThreadNumPackageCollector:
         self._stop_event.set()
         worker = getattr(self, "collect_thread_num_thread", None)
         if worker is not None:
-            worker.join(timeout=1)
+            if worker.is_alive():
+                worker.join(timeout=1)
             if not worker.is_alive():
                 self.collect_thread_num_thread = None
 
+    def _cancelled(self) -> bool:
+        return (
+            self._stop_event.is_set() or self._run_event.is_set()
+            or self._run_event is not RuntimeData.exit_event
+        )
+
     def get_process_thread_num(self, process, *, timeout: float = 10):
-        sample = self._process_samples.read(timeout=timeout, cancelled=self._stop_event.is_set)
-        if sample is None:
+        sample = self._process_samples.read(timeout=timeout, cancelled=self._cancelled)
+        if sample is None or self._cancelled():
             return []
         pid = sample.pid
         out = sample.status
@@ -69,16 +79,20 @@ class ThreadNumPackageCollector:
     def _wait_for_interval(self, seconds: float, end_time: float) -> None:
         """等待到采样时刻或总截止；提前唤醒只复查停止，不能提前重复发布同周期数据。"""
         deadline = min(end_time, time.monotonic() + max(0, seconds))
-        while not self._stop_event.is_set():
+        while not self._cancelled():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return
             self._stop_event.wait(remaining)
 
-    def _collect_thread_num_thread(self, start_time):
+    def _collect_thread_num_thread(self, start_time, directory: str | None = None):
+        if self._cancelled():
+            return
         end_time = time.monotonic() + self._timeout
         thread_list_titile = ("datatime", "packagename", "pid", "thread_num")
-        thread_num_file = os.path.join(RuntimeData.package_save_path, "thread_num.csv")
+        thread_num_file = os.path.join(
+            directory or RuntimeData.require_result_dir(), "thread_num.csv",
+        )
         try:
             with open(thread_num_file, "a+") as df:
                 csv.writer(df, lineterminator="\n").writerow(thread_list_titile)
@@ -88,7 +102,7 @@ class ThreadNumPackageCollector:
         except RuntimeError as e:
             logger.error(e)
 
-        while not self._stop_event.is_set() and time.monotonic() < end_time:
+        while not self._cancelled() and time.monotonic() < end_time:
             try:
                 before = time.time()
                 logger.debug(
@@ -100,7 +114,7 @@ class ThreadNumPackageCollector:
                 thread_pck_info = self.get_process_thread_num(
                     self.packagename, timeout=min(10, end_time - time.monotonic()),
                 )
-                if self._stop_event.is_set():
+                if self._cancelled():
                     break
                 logger.debug(thread_pck_info)
                 current_time = TimeUtils.getCurrentTime()
@@ -150,7 +164,7 @@ class ThreadNumMonitor:
     ):
         self.device = AndroidDevice(device_id)
         if not packagename:
-            packagename = self.device.adb.get_foreground_process()
+            packagename = require_local_adb(self.device).get_foreground_process()
         self.thread_package_collector = ThreadNumPackageCollector(
             self.device, packagename, interval, timeout, thread_queue,
             process_samples=process_samples,

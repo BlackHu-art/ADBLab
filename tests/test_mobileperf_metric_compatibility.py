@@ -5,10 +5,11 @@ import datetime
 import queue
 import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
-from mobileperf.android import trafficstats
+from mobileperf.android import fps, trafficstats
 from mobileperf.android.fps import SurfaceStatsCollector
 from mobileperf.android.globaldata import RuntimeData
 from mobileperf.android.trafficstats import NetDevInfo, TrafficCollecor
@@ -70,6 +71,151 @@ def test_gfxinfo_matches_whole_window_and_never_combines_other_windows():
     assert _frames(output)[1] == [[1.0, 1.001, 1.015]]
 
 
+def test_gfxinfo_initial_inner_activity_keeps_literal_window_name(monkeypatch, tmp_path):
+    component = "com.example/.Main$Inner"
+    commands = []
+
+    def query(command):
+        commands.append(command)
+        if "--latency-clear" in command:
+            return ""
+        if "--latency" in command:
+            return "16666666\n"
+        return _window(NEW_HEADER, NEW_ROW, component)
+
+    adb = SimpleNamespace(
+        run_shell_cmd=query, get_sdk_version=lambda: 34, get_focus_activity=lambda: component,
+    )
+    collector = SurfaceStatsCollector(SimpleNamespace(adb=adb), 1, "com.example", None, 166)
+    monkeypatch.setattr(RuntimeData, "require_result_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(collector, "_collector_thread", lambda: None)
+    monkeypatch.setattr(collector, "_calculator_thread", lambda *_: None)
+    try:
+        collector.start("test-start")
+        assert collector._get_surfaceflinger_frame_data()[1] == [[1.0, 1.001, 1.015]]
+        assert f"dumpsys SurfaceFlinger --latency '{component}'" in commands
+    finally:
+        collector.stop()
+
+
+def _prepare_fps(monkeypatch, tmp_path, adb, *, legacy=False):
+    collector = SurfaceStatsCollector(
+        SimpleNamespace(adb=adb), 1, "com.example", None, 166, use_legacy=legacy,
+    )
+    # 只拦截线程调度，采集与计算按指定顺序执行，避免样本覆盖或依赖真实时间。
+    collector.data_queue = queue.Queue()
+    monkeypatch.setattr(RuntimeData, "require_result_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(fps, "threading", SimpleNamespace(Thread=Mock()))
+    collector.start("test-start")
+    return collector
+
+
+def _collect_fps_intervals(collector, count):
+    def wait(_seconds):
+        nonlocal count
+        count -= 1
+        if count <= 0:
+            collector.stop_event.set()
+
+    collector.stop_event.wait = wait
+    collector._collector_thread()
+
+
+@pytest.mark.parametrize("existing", [True, False], ids=["history", "empty"])
+def test_fps_start_uses_read_only_baseline_before_counting_new_frames(
+    monkeypatch, tmp_path, existing,
+):
+    calls = []
+    history = "0,1000000000,1001000000,1015000000" if existing else ""
+    frames = ["0,2000000000,2000000000,2015000000", "0,2020000000,2020000000,2035000000"]
+    tables = [history, "\n".join([history, *frames])]
+
+    def query(command):
+        calls.append(command)
+        if "gfxinfo" in command:
+            return _window("Flags,IntendedVsync,Vsync,FrameCompleted", tables.pop(0))
+        return "" if "--latency-clear" in command else "16666666\n"
+
+    adb = SimpleNamespace(
+        run_shell_cmd=query, get_sdk_version=lambda: 34,
+        get_focus_activity=lambda: "com.example/.Main",
+    )
+    collector = _prepare_fps(monkeypatch, tmp_path, adb)
+    _collect_fps_intervals(collector, 2)
+    collector._calculator_thread("test-start", str(tmp_path))
+    assert not any("--latency-clear" in command for command in calls)
+    with (tmp_path / "fps.csv").open(encoding="utf-8") as stream:
+        assert [(row["fps"], row["jank"]) for row in csv.DictReader(stream)] == [("50", "0")]
+
+
+@pytest.mark.parametrize("focus", ["", "com.example.other/.Main"])
+def test_fps_start_waits_for_target_without_touching_other_apps(monkeypatch, tmp_path, focus):
+    adb = SimpleNamespace(run_shell_cmd=Mock(return_value=""), get_focus_activity=lambda: focus)
+    collector = _prepare_fps(monkeypatch, tmp_path, adb)
+    _collect_fps_intervals(collector, 1)
+    adb.run_shell_cmd.assert_not_called()
+    assert not collector.use_legacy_method
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_fps_preserves_explicit_and_unsupported_legacy_start(monkeypatch, tmp_path, explicit):
+    def query(command):
+        return "Result: Parcel(0000000a)" if command.startswith("service") else "Unknown option"
+
+    adb = SimpleNamespace(
+        run_shell_cmd=Mock(side_effect=query), get_focus_activity=lambda: "com.example/.Main",
+    )
+    collector = _prepare_fps(monkeypatch, tmp_path, adb, legacy=explicit)
+    assert collector.use_legacy_method and collector.surface_before["page_flip_count"] == 10
+    assert not any("--latency-clear" in call.args[0] for call in adb.run_shell_cmd.call_args_list)
+    if explicit:
+        adb.run_shell_cmd.assert_called_once_with("service call SurfaceFlinger 1013")
+
+
+def test_fps_delayed_unsupported_probe_uses_only_legacy_columns(monkeypatch, tmp_path):
+    focus = iter(("", "com.example/.Main"))
+    responses = iter(("", "Unknown option --latency"))
+    adb = SimpleNamespace(
+        get_focus_activity=lambda: next(focus, "com.example/.Main"), get_sdk_version=lambda: 25,
+        run_shell_cmd=lambda command: next(responses, ""),
+    )
+    collector = _prepare_fps(monkeypatch, tmp_path, adb)
+    assert not collector.use_legacy_method
+    start = datetime.datetime(2026, 9, 29, 12)
+    samples = [
+        {"timestamp": start + datetime.timedelta(seconds=n), "page_flip_count": 20 * n}
+        for n in (1, 2)
+    ]
+    collector._get_surface_stats_legacy = lambda: samples.pop(0) if samples else None
+    _collect_fps_intervals(collector, 6)
+    collector._calculator_thread("test-start", str(tmp_path))
+    assert collector.use_legacy_method
+    with (tmp_path / "fps.csv").open(encoding="utf-8") as stream:
+        header, row = list(csv.reader(stream))
+    assert header == ["datetime", "fps"] and row == ["2026_09_29_12_00_02", "20"]
+
+
+def test_fps_unknown_sdk_cannot_consume_the_target_history_baseline(monkeypatch, tmp_path):
+    versions = iter((0, 34))
+    calls = []
+
+    def query(command):
+        calls.append(command)
+        if "gfxinfo" in command:
+            return _window(OLD_HEADER, OLD_ROW)
+        return "16666666\n"
+
+    adb = SimpleNamespace(
+        get_sdk_version=lambda: next(versions, 34), run_shell_cmd=query,
+        get_focus_activity=lambda: "com.example/.Main",
+    )
+    collector = _prepare_fps(monkeypatch, tmp_path, adb)
+    _collect_fps_intervals(collector, 2)
+    assert sum("gfxinfo" in cmd for cmd in calls) == 1
+    assert collector.last_timestamp == 1.001
+    assert collector.data_queue.get_nowait() == "Stop"
+
+
 @pytest.mark.parametrize("output", [
     _window(OLD_HEADER, OLD_ROW, "com.example/.MainPopup"),
     _window("", OLD_ROW),
@@ -92,6 +238,7 @@ def test_gfxinfo_missing_target_or_required_header_is_unavailable(output):
         "non-numeric", "short-row", "flagged"])
 def test_gfxinfo_skips_incomplete_and_malformed_frames_without_losing_valid_rows(invalid_row):
     assert _frames(_window(OLD_HEADER, invalid_row + "\n" + OLD_ROW))[1] == [[1.0, 1.001, 1.015]]
+    assert _frames(_window(OLD_HEADER, invalid_row)) == (None, None)
 
 
 def test_gfxinfo_empty_valid_profile_remains_an_empty_sample():
@@ -106,6 +253,56 @@ def test_gfxinfo_only_malformed_rows_are_unavailable_instead_of_zero_fps(row):
     assert _frames(_window(OLD_HEADER, row)) == (None, None)
 
 
+def test_fps_delayed_writer_keeps_window_and_does_not_bridge_activity_switch(tmp_path):
+    collector = SurfaceStatsCollector(None, 1, "com.example", None, 166)
+    collector.focus_window = "com.example/.First"
+    collector.get_focus_activity = lambda: "com.example/.Second"
+    # 暂存所有样本，模拟计算线程在切换后才排空；第二个窗口也返回了一个已见时间戳。
+    collector.data_queue = queue.Queue()
+    samples = [
+        (0.02, [[1, 1, 1], [1.02, 1.02, 1.02]]),
+        (None, None),
+        (0.02, [[1.02, 1.02, 1.02], [10, 10, 10], [10.02, 10.02, 10.02]]),
+        (0.02, []),
+    ]
+    collector._get_surfaceflinger_frame_data = lambda: samples.pop(0)
+    collector.stop_event.wait = lambda _: None if samples else collector.stop_event.set()
+    collector._collector_thread()
+    collector._calculator_thread("test-start", str(tmp_path))
+
+    with (tmp_path / "fps.csv").open(encoding="utf-8") as stream:
+        rows = [(row["activity window"], row["fps"], row["jank"]) for row in csv.DictReader(stream)]
+    assert rows == [
+        ("com.example/.First", "50", "0"),
+        ("com.example/.Second", "50", "0"),
+        ("com.example/.Second", "0", "0"),
+    ]
+
+
+@pytest.mark.parametrize("stop_at", ["sdk", "latency", "gfxinfo"])
+def test_fps_stop_does_not_submit_followup_queries(stop_at):
+    calls = []
+
+    def query(stage, value):
+        calls.append(stage)
+        if stage == stop_at:
+            collector.stop_event.set()
+        return value
+
+    adb = SimpleNamespace(
+        get_sdk_version=lambda: query("sdk", 34),
+        run_shell_cmd=lambda cmd: (
+            query("gfxinfo", "") if "gfxinfo" in cmd else query("latency", "16666666\n")
+        ),
+        get_focus_activity=lambda: query("focus", "com.example/.Main"),
+    )
+    collector = SurfaceStatsCollector(SimpleNamespace(adb=adb), 0, "com.example", None, 166)
+    collector.focus_window = "com.example/.Main"
+    collector._collector_thread()
+    stages = ["sdk", "latency", "gfxinfo"]
+    assert calls == stages[:stages.index(stop_at) + 1]
+
+
 @pytest.mark.parametrize("first,second", [
     ("2026-09-29 12:00:59", "2026-09-29 12:01:00"),
     ("2026-09-29 23:59:59", "2026-09-30 00:00:00"),
@@ -115,7 +312,8 @@ def test_legacy_fps_writer_dates_share_real_seconds_with_other_metrics(
     monkeypatch, tmp_path, first, second,
 ):
     moments = [datetime.datetime.fromisoformat(value) for value in (first, second)]
-    written_times = iter(moment.timestamp() for moment in moments)
+    # 两条样本延迟到同一秒才写入，时间轴仍应使用各自的采样时刻。
+    written_times = iter([moments[-1].timestamp() + 2] * 2)
     monkeypatch.setattr(utils, "time", SimpleNamespace(
         time=lambda: next(written_times), localtime=time.localtime, strftime=time.strftime,
     ))
@@ -149,6 +347,30 @@ def test_invalid_underscore_date_is_not_reinterpreted_as_numeric_timestamp(tmp_p
     )
 
     assert parse_fps_series(str(tmp_path))["fps"].values == [(0.0, 60.0)]
+
+
+@pytest.mark.parametrize("unavailable", ["", "Result: Parcel(NULL)"])
+def test_legacy_fps_recovers_from_missing_baseline_and_counter_reset(tmp_path, unavailable):
+    device = SimpleNamespace(adb=SimpleNamespace(run_shell_cmd=lambda _: unavailable))
+    collector = SurfaceStatsCollector(device, 0, "com.example", None, 166, use_legacy=True)
+    collector.surface_before = collector._get_surface_stats_legacy()
+    assert collector.surface_before is None
+    collector.data_queue = queue.Queue()
+    start = datetime.datetime(2026, 9, 29, 12)
+    for offset, count in [(0, 100), (1, 143), (2, 3), (2, 7), (3, 37)]:
+        collector.data_queue.put({
+            "timestamp": start + datetime.timedelta(seconds=offset), "page_flip_count": count,
+        })
+    collector.data_queue.put("Stop")
+    RuntimeData.begin_run()
+    RuntimeData.package_save_path = str(tmp_path)
+    try:
+        collector._calculator_thread("test-start")
+    finally:
+        RuntimeData.end_run()
+
+    with (tmp_path / "fps.csv").open(encoding="utf-8") as stream:
+        assert [row["fps"] for row in csv.DictReader(stream)] == ["43", "30"]
 
 
 def _interface(name, rx, tx):

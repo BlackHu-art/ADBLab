@@ -283,6 +283,11 @@ def test_integrated_app_views_reveal_material_and_preserve_selection(
     alternate = row_pixel(host, view, 1)
     assert header == host.backdrop
     assert blank == host.backdrop
+    # 原生样式可能继续给不存在的奇数行绘制条纹，不能只测恰好落在偶数行的点。
+    last = view.visualRect(view.model().index(view.model().rowCount() - 1, 0))
+    assert last.bottom() + last.height() < view.viewport().height()
+    for y in range(last.bottom() + 2, view.viewport().height() - 4, last.height() // 2):
+        assert pixel(host, view.viewport(), QPoint(300, y)) == host.backdrop
     assert 0 < abs(alternate.lightness() - host.backdrop.lightness()) <= 6
 
     index = view.model().index(1, 0)

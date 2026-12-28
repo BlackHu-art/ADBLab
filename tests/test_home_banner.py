@@ -37,6 +37,7 @@ from tests.test_main_window_layout import (
 from tests.test_navigation_rendering import _mica_content_color
 from tests.test_navigation_rendering import theme_probe_frame as theme_probe_frame
 from tests.ui_geometry_helpers import (
+    activate_test_window,
     assert_scroll_target_reachable,
     mapped_rect,
     wait_for_stable_geometry,
@@ -187,7 +188,8 @@ def test_home_cards_follow_host_mica_without_losing_input_state(
     host.resize(360, 150)
     host.show()
     try:
-        QTest.mouseMove(host, QPoint(350, 140))
+        activate_test_window(host)
+        QTest.mouseMove(host.windowHandle(), QPoint(350, 140))
         for mica in (True, False, True):
             active[0] = mica
             host.update()
@@ -215,7 +217,7 @@ def test_home_cards_follow_host_mica_without_losing_input_state(
             ))
             activated.assert_not_called()
         normal = card.backgroundColor
-        QTest.mouseMove(card, QPoint(200, 80))
+        QTest.mouseMove(host.windowHandle(), card.mapTo(host, QPoint(200, 80)))
         wait_until(qt_application, lambda: (
             card.backgroundColorAni.state() == QAbstractAnimation.State.Stopped and card.isHover
         ))
@@ -514,8 +516,9 @@ def test_home_banner_font_change_preserves_shortcut_focus_and_routes(
     page.resize(420, 650)
     page.show()
     cards = dict(page.tool_cards)
+    activate_test_window(page)
     page.tool_cards["file_explorer"].setFocus()
-    qt_application.processEvents()
+    wait_until(qt_application, cards["file_explorer"].hasFocus)
     previous_height = page.banner.height()
     home_settings["ui_font_size"] = 22
     BaseStyles.reload_from_settings()
