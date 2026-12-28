@@ -37,7 +37,7 @@ class LiveLogcatLifecycle:
             or result.task_id != self._frame._supervisor_task_id
         ):
             return
-        self._frame._logcat_stop_result_received = True
+        self._frame._logcat_stop_result = result
         self._frame._stream_controller._set_empty_capture_state(
             "cleanup_pending"
             if result.disposition in (StopDisposition.TIMED_OUT, StopDisposition.FAILED)
@@ -54,13 +54,17 @@ class LiveLogcatLifecycle:
         elif result.disposition is StopDisposition.ALREADY_STOPPED:
             self._frame.status_bar.setText(tr("日志采集已停止"), tr("已停止"))
         else:
-            self._frame.status_bar.setText(tr("日志任务清理失败，请重试停止操作"), tr("清理失败"))
+            # 重试提示归停止按钮，避免线程自行退出后仍要求用户执行不可用的操作。
+            self._frame.status_bar.setText(tr("清理失败"))
         worker = self._frame.worker
         if worker is None:
             self._frame._set_running_actions(False)
             self._frame._stream_controller._capture_released()
         elif self._capture_join_pending and self._release_logcat_worker(worker):
             self._frame._set_running_actions(False)
+        elif self._frame._can_retry_stop():
+            # 保持停止屏障，拒绝晚到的采集状态和应用查询，只恢复停止入口。
+            self._frame._set_running_actions(True, stopping=True)
 
     def _on_current_pkg(self, package: str):
         if not self._frame._can_operate_device():

@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-27
+last_verified: 2026-12-28
 related: [ARCHITECTURE.md, MODULE_MAP.md, BUSINESS_FLOW.md, RISKS_AND_DEBT.md, ../guides/OPERATION_RESULTS.md, ../guides/TESTING_GUIDE.md]
 ---
 
@@ -30,11 +30,12 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, BUSINESS_FLOW.md, RISKS_AND_DEBT.md, .
 主窗各页标题、操作行和正文共用 [WORKSPACE_INSET](../../gui/styles/tokens.py) 的 20px 水平留白。
 首页横幅内的常用工具距顶部 16px。
 
-[NavigationWidth](../../gui/widgets/navigation_width.py) 只在手动切换时改变窗口边界。
-普通窗口左侧空间足够时，窗口左边缘跟随导航移动，右边缘与正文保持屏幕原位。收起时仅归还
-实际增加的宽度。只拖高、最小化或最大化不会改写原宽度，手动改宽或在设置中恢复尺寸则采用新值。
-贴边、最大化、全屏或 Wayland 下窗口边界不动。过渡期间在正文内部按当前可用宽度绘制原画面，
-控件按最终宽度排版一次。临时画面只在内存中保留，结束、中断、切页、换主题或隐藏时释放。
+[NavigationWidth](../../gui/widgets/navigation_width.py) 在 Windows 上固定主窗口的位置和尺寸，
+图文栏开合只改变窗口内部占宽。过渡时按原始像素裁切较宽一侧的正文画面，避免逐帧缩放文字和图标。
+其他平台手动切换时，普通窗口左侧空间足够且允许定位才向外展开，保持右边缘和正文位置。
+收起只归还实际增加的宽度。只拖高、最小化或最大化不会改写原宽度，手动改宽或恢复尺寸采用新值。
+贴边、最大化、全屏或 Wayland 下也保持窗口边界不动。正文控件按最终宽度排版一次。
+临时画面只在内存中保留，结束、中断、切页、换主题或隐藏时释放。
 超大画面、样式禁用动画或无法取得画面时沿用实时布局。
 
 macOS 从源码运行时，主窗每次最小化都会取一次当前页面预览，在程序坞缩略图的右下角显示

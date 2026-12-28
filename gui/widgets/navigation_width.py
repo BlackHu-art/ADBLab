@@ -10,9 +10,10 @@ from PySide6.QtWidgets import QApplication, QStyle, QWidget
 class _WidthPreview(QWidget):
     """只显示当前正文的过渡帧，避免变宽过程中鼠标误点还未对齐的按钮。"""
 
-    def __init__(self, surface: QWidget, image: QPixmap) -> None:
+    def __init__(self, surface: QWidget, image: QPixmap, *, clip: bool) -> None:
         super().__init__(surface)
         self.image = image
+        self._clip = clip
         # 正文有实色底，过渡期间无需再绘制底下的控件树。保留四角原有透明度。
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.resize(surface.size())
@@ -20,14 +21,18 @@ class _WidthPreview(QWidget):
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-        painter.drawPixmap(self.rect(), self.image)
+        if self._clip and self.image.deviceIndependentSize().width() >= self.width() - 0.5:
+            # Windows 上保留字形和图标的原生像素，避免分数缩放下每帧重新采样。
+            painter.drawPixmap(0, 0, self.image)
+        else:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawPixmap(self.rect(), self.image)
         painter.end()
 
 
 class NavigationWidth(QObject):
-    """手动收放沿左边缘临时改变窗口宽度，正文和右边缘保持在屏幕原位。
+    """手动收放优先保持正文位置，Windows 始终固定外框。
 
     屏幕空间不足时仅改变外壳占宽，内部布局按最终宽度一次提交。
     用户主动调整宽度后以新宽度为准；改变高度和系统最大化不改变此前借用的宽度。
@@ -71,9 +76,12 @@ class NavigationWidth(QObject):
 
     def _can_extend(self, delta: int) -> bool:
         w = self._window
+        # Windows 无边框窗口移动并改宽会反复同步原生边框、云母和客户区。
+        # 整段过渡保持顶层窗口不动，沿用贴屏时的正文布局。
+        platform = QApplication.platformName()
         if (
             w.width() + delta > w.maximumWidth()
-            or QApplication.platformName().startswith("wayland")
+            or platform == "windows" or platform.startswith("wayland")
         ):
             return False
         # 左侧副屏可能是负坐标，Dock 也可能占据左边缘。
@@ -108,19 +116,32 @@ class NavigationWidth(QObject):
         """仅临时保存应用自己的正文，不抓取桌面。超大窗口及禁用动画时沿用实时布局。"""
         surface = self._surface
         layout = surface.layout()
-        pixels = surface.width() * surface.height() * surface.devicePixelRatioF() ** 2
+        clip = QApplication.platformName() == "windows"
+        target = surface.rect().adjusted(0, 0, -delta, 0)
+        width = max(surface.width(), target.width()) if clip else surface.width()
+        pixels = width * surface.height() * surface.devicePixelRatioF() ** 2
         if (layout is None or not layout.isEnabled() or not surface.isVisible()
                 or not surface.updatesEnabled() or self._window.isMinimized()
                 or not surface.style().styleHint(QStyle.StyleHint.SH_Widget_Animate)
                 or pixels > 16_000_000):
             return
-        image = surface.grab()
+        # 收起时正文变宽。先按最终宽度排版并取一张完整画面，再由父控件逐帧裁切。
+        # 只调整内部内容面，恢复过渡起点前先冻结布局，避免中间宽度传给页面。
+        initial = surface.size()
+        if width != initial.width():
+            surface.resize(width, initial.height())
+        try:
+            image = surface.grab()
+            if not image.isNull():
+                layout.setGeometry(target)
+                layout.setEnabled(False)
+        finally:
+            if width != initial.width():
+                surface.resize(initial)
         if image.isNull():
             return
-        self._preview = _WidthPreview(surface, image)
+        self._preview = _WidthPreview(surface, image, clip=clip)
         surface.installEventFilter(self)
-        layout.setGeometry(surface.rect().adjusted(0, 0, -delta, 0))
-        layout.setEnabled(False)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
         if self._preview is not None:

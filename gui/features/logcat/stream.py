@@ -621,13 +621,17 @@ class LiveLogcatStream(QObject):
             return
         self._frame.worker = worker
         self._frame._supervisor_task_id = task_id
-        self._frame._logcat_stop_result_received = False
+        self._frame._logcat_stop_result = None
+        self._frame._capture_terminated = False
         self._frame._set_running_actions(True)
         self._frame.status_bar.setText(tr("正在启动日志采集…"), tr("启动中"))
         worker.start()
 
     def _stop(self):
+        if self._frame._logcat_stopping and not self._frame._can_retry_stop():
+            return
         if self._frame.worker and self._frame._supervisor_task_id:
+            self._frame._logcat_stop_result = None
             self._frame.status_bar.setText(tr("正在停止采集…"), tr("停止中"))
             self._frame._set_running_actions(True, stopping=True)
             self._set_empty_capture_state("stopping")
@@ -1123,8 +1127,13 @@ class LiveLogcatStream(QObject):
     def _on_worker_terminated(self, worker: LogcatWorker, result: LogcatTermination):
         if self._frame._closing or self._frame.worker is not worker:
             return
+        # 已收到采集结束通知时只等线程释放，不能再向它提交停止请求。
+        retry_enabled = self._frame._can_retry_stop()
+        self._frame._capture_terminated = True
+        if retry_enabled:
+            self._frame._set_running_actions(True, stopping=True)
         # 监督器已报告停止结果后，晚到的线程终止信号不能倒退为“停止中”。
-        if self._frame._logcat_stop_result_received:
+        if self._frame._logcat_stop_result is not None:
             return
         if result.kind is LogcatTerminationKind.CANCELLED:
             self._set_empty_capture_state("stopping")

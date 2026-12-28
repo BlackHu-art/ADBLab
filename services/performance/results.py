@@ -5,12 +5,15 @@ from __future__ import annotations
 import os
 import re
 import time
+from collections.abc import Container
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from services.performance_metadata import MetadataRead, metadata_filename, read_metadata
 
-_RUN_FOLDER = re.compile(r"[0-9]{4}(?:_[0-9]{2}){5}_([a-f0-9]{32})")
+_RUN_FOLDER = re.compile(
+    r"[0-9]{4}(?:_[0-9]{2}){5}_([a-f0-9]{32})(?:_retry-[a-z0-9_]+)?"
+)
 
 
 def path_key(path: Path) -> str:
@@ -50,14 +53,15 @@ class PerformanceResultQuery:
     finished_at_ns: int = field(default_factory=time.time_ns)
     run_id: str = ""
 
-    def _folder_metadata(self, folder: Path) -> MetadataRead | None:
+    def _folder_metadata(self, folder: Path, baseline: Container[str]) -> MetadataRead | None:
         """独立目录可在元数据写入失败时证明归属，旧目录须核对元数据中的运行编号。"""
         if not self.run_id:
             return MetadataRead(status="legacy")
         if folder.is_symlink() or path_key(folder.parent) != path_key(Path(self.root)):
             return None
         identity = _RUN_FOLDER.fullmatch(folder.name)
-        if identity and identity[1] != self.run_id:
+        # 独占目录在启动前就存在时，即使重试复用了运行编号，旧元数据也不能认领它。
+        if identity and (identity[1] != self.run_id or path_key(folder) in baseline):
             return None
         metadata = read_metadata(
             folder / metadata_filename(self.run_id), expected_run_id=self.run_id,
@@ -90,7 +94,7 @@ class PerformanceResultQuery:
                 if not folder.is_dir():
                     continue
                 try:
-                    metadata = self._folder_metadata(folder)
+                    metadata = self._folder_metadata(folder, directories)
                     if metadata is None:
                         continue
                     folder_stat = folder.stat()

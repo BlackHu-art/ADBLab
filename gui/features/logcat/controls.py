@@ -47,7 +47,17 @@ class LogcatReadingButton(CommandButton):
 
 
 class LogcatCommandBar(WorkspaceCommandBar):
-    """仅替换阅读开关，沿用 QAction 同步、原生溢出和非开关命令。"""
+    """阅读开关使用自定义绘制，沿用 QAction 同步和 Fluent 溢出菜单。"""
+
+    full_command_width = 0
+
+    def resizeEvent(self, event) -> None:
+        """整行放得下时按钮左对齐且高度不变，无需反复隐藏、测量和移动。"""
+        old, new = event.oldSize(), event.size()
+        if (self.full_command_width and old.height() == new.height()
+                and min(old.width(), new.width()) >= self.full_command_width):
+            return
+        super().resizeEvent(event)
 
     def _createButton(self, action):
         if not action.isCheckable():

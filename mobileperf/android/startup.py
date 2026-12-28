@@ -41,7 +41,8 @@ def _create_result_directory(target: str) -> str:
         os.makedirs(target)
     except FileExistsError:
         parent, stamp = os.path.split(target)
-        return tempfile.mkdtemp(prefix=f"{stamp}_", dir=parent)
+        # 明确标识重试目录，元数据写入失败时结果查询仍能核对完整运行编号。
+        return tempfile.mkdtemp(prefix=f"{stamp}_retry-", dir=parent)
     return target
 
 

@@ -286,6 +286,19 @@ def test_result_query_rejects_foreign_report_even_in_shared_folder(tmp_path, own
     assert not result.result_dir
 
 
+def test_retry_cannot_reclaim_numbered_directory_from_before_start(tmp_path):
+    from services.performance.results import PerformanceResultQuery, path_key
+
+    old = tmp_path / f"2026_12_20_01_02_03_{RUN_ID}"
+    old.mkdir()
+    _write(old)
+    stat = old.stat()
+    baseline = ((path_key(old), (stat.st_mtime_ns, stat.st_size)),)
+    query = PerformanceResultQuery(str(tmp_path), baseline, (), run_id=RUN_ID)
+    assert not query.discover().result_dir
+    assert not query.discover(result_dir=str(old)).metadata_file
+
+
 def test_new_run_missing_metadata_keeps_report_and_marks_metadata_unknown(tmp_path):
     from services.mobileperf_runner import PerformanceResultQuery
 

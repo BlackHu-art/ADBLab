@@ -57,6 +57,28 @@ def test_embedded_logcat_first_paint_uses_final_filter_rows(page, qt_application
         assert same_row == (width == 1080)
 
 
+def test_wide_logcat_resize_reuses_command_widths(page, qt_application, monkeypatch):
+    """同一行宽度足够时只让布局分配余量，不反复测量所有按钮。"""
+    page.resize(1300, 640)
+    page.show()
+    wait_for_stable_geometry(qt_application, (page, page.actions))
+    bar = page._command_bar
+    measure = bar.suitableWidth
+    calls = []
+
+    def measured():
+        calls.append(page.width())
+        return measure()
+
+    monkeypatch.setattr(bar, "suitableWidth", measured)
+    for width in range(1299, 1200, -1):
+        page.resize(width, 640)
+    assert len(calls) <= 1
+    page.resize(420, 640)
+    page.grab()
+    assert page.keyword_input.geometry().top() > page.pkg_input.geometry().bottom()
+
+
 def test_large_query_coalesces_keystrokes_and_preserves_pending_order(
     page, qt_application, monkeypatch,
 ):

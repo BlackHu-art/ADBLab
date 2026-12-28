@@ -140,7 +140,7 @@ class LiveLogcatForm:
         self._reading_icon_signatures: dict[Action, tuple[str, bool, int | None]] = {}
         self._inline_search: bool | None = None
         self._full_package_width = 0
-        self._full_command_width = 0
+        self._wide_layout_minimum: int | None = None
 
     @property
     def _frame(self):
@@ -459,7 +459,10 @@ class LiveLogcatForm:
                 layout.addWidget(keyword, 0, 5)
             else:
                 layout.addWidget(keyword, 1, 0, 1, 5)
-        self._reflow_action_buttons(available_width)
+        command_width = self._reflow_action_buttons(available_width)
+        self._wide_layout_minimum = (
+            self._frame.width() - available_width + max(full_width, command_width)
+        )
         # 先向上同步行高，再由宿主分配正文空间，保证首次绘制即采用最终行数。
         self._frame._controls.layout().activate()
         self._frame.layout().activate()
@@ -482,10 +485,10 @@ class LiveLogcatForm:
             apply_focus_indicator(button, selector="QToolButton", keyboard_only=True)
         bar.setFixedHeight(max(button.height() for button in (*bar.commandButtons, bar.moreButton)))
         bar.updateGeometry()
-        self._full_command_width = bar.suitableWidth()
+        bar.full_command_width = bar.suitableWidth()
 
-    def _reflow_action_buttons(self, available_width: int) -> None:
-        """命令栏按字体保留自然尺寸，次要命令通过原生溢出菜单保持可达。"""
+    def _reflow_action_buttons(self, available_width: int) -> int:
+        """保留原生溢出菜单，返回状态区与完整命令栏都不再随宽度变化的断点。"""
         bar = self._frame._command_bar
         if hasattr(self._frame, "_status_group"):
             status = self._frame.status_bar
@@ -493,8 +496,9 @@ class LiveLogcatForm:
             preferred = status.fontMetrics().horizontalAdvance("\u3000" * 6) + 36
             status_width = min(preferred, max(100, available_width // 4))
             # 先收起报告文案，再让原生「更多」接管极窄宽度。切换采集状态不重排。
-            room = available_width - self._frame.actions.layout().spacing()
-            style = (Qt.ToolButtonStyle.ToolButtonIconOnly if self._full_command_width + 100 > room
+            spacing = self._frame.actions.layout().spacing()
+            room = available_width - spacing
+            style = (Qt.ToolButtonStyle.ToolButtonIconOnly if bar.full_command_width + 100 > room
                      else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             for button in self._frame.report_buttons:
                 if button.toolButtonStyle() != style:
@@ -503,6 +507,8 @@ class LiveLogcatForm:
             status_width = min(status_width, max(100, room - bar.suitableWidth()))
             self._frame._status_group.setFixedWidth(status_width)
             bar.updateGeometry()
+            return max(preferred * 4, bar.full_command_width + max(100, preferred) + spacing)
+        return 0
 
     def _refresh_reading_icons(self) -> None:
         """仅在阅读状态或有效颜色变化时刷新动作图标，不触发布局及日志重排。"""
@@ -596,23 +602,30 @@ class LiveLogcatForm:
         apply_focus_indicator(button, selector="QPushButton", keyboard_only=True)
 
     def resizeEvent(self, event):
-        if event.size().width() != event.oldSize().width():
-            self._reflow_filters()
+        old, new = event.oldSize().width(), event.size().width()
+        # 跨断点必须在首帧前同步换行。宽窗内只有输入框伸缩，交给网格分配。
+        threshold = self._wide_layout_minimum
+        if old == new or (threshold is not None and min(old, new) >= threshold):
+            return
+        self._reflow_filters()
 
     def _sync_capture_button(self) -> None:
         """按钮图标、悬停提示和窄窗菜单同时跟随采集任务，不从点击次数推断状态。"""
         page = self._frame
         action = page.capture_action
-        stopping = page._logcat_stopping
-        running = page.stop_action.isEnabled() or stopping
+        running = page.stop_action.isEnabled() or page._logcat_stopping
         if running:
-            title = tr("停止中") if stopping else tr("停止采集")
-            hint = (
-                tr("正在停止采集…") if stopping
-                else tr("停止当前日志采集，保留页面与已显示的日志")
-            )
+            if page._can_retry_stop():
+                title = text = tr("重试停止")
+                hint = tr("日志任务清理失败，请重试停止操作")
+            elif page._logcat_stopping:
+                title = text = tr("停止中")
+                hint = tr("正在停止采集…")
+            else:
+                title, text = tr("停止采集"), tr("停止")
+                hint = tr("停止当前日志采集，保留页面与已显示的日志")
             action.setIcon(cached_fluent_icon(FluentIcon.PAUSE).icon(color=themeColor()))
-            action.setText(tr("停止中") if stopping else tr("停止"))
+            action.setText(text)
         else:
             title = tr("开始采集")
             hint = tr("开始读取当前设备的日志，已有内容会清空")
@@ -633,7 +646,8 @@ class LiveLogcatForm:
         self._frame.start_action.setEnabled(
             has_device and not running and not stopping and self._frame.worker is None
         )
-        self._frame.stop_action.setEnabled(running and not stopping)
+        can_stop = running and (not stopping or self._frame._can_retry_stop())
+        self._frame.stop_action.setEnabled(can_stop)
         self._sync_capture_button()
         self._frame.reports.refresh()
         can_query = has_device and not stopping and self._frame._pkg_worker is None

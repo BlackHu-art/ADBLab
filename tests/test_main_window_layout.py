@@ -1852,9 +1852,32 @@ def _space_for_navigation(frame):
     extra = panel.expandWidth - panel.width()
     area = frame.screen().availableGeometry()
     return (
-        not QApplication.platformName().startswith("wayland")
+        QApplication.platformName() != "windows"
+        and not QApplication.platformName().startswith("wayland")
         and area.contains(frame.frameGeometry().adjusted(-extra, 0, 0, 0))
     )
+
+
+def test_windows_navigation_keeps_outer_frame_fixed_even_with_left_space(
+    qt_application, monkeypatch,
+):
+    """模拟 Windows 平台决策，展开与收起途中都不能反复调整原生主窗。"""
+    with _sidebar_window() as frame:
+        frame.move(frame.screen().availableGeometry().topLeft() + QPoint(180, 35))
+        wait_for_stable_geometry(qt_application, frame)
+        monkeypatch.setattr(QApplication, "platformName", staticmethod(lambda: "windows"))
+        original = frame.geometry()
+        outer = _ContentResizes(frame)
+        content = _ContentResizes(frame.stackedWidget)
+        for _ in range(2):
+            content.widths.clear()
+            for width in _navigation_steps(frame, qt_application):
+                assert frame.geometry() == original
+                assert frame._content_surface.x() == width
+            assert not outer.widths
+            assert len(set(content.widths)) <= 1
+            assert frame.stackedWidget.width() == original.width() - width
+            assert frame._content_layout.isEnabled()
 
 
 def test_navigation_at_screen_edge_keeps_visible_content_to_the_right(qt_application):

@@ -272,6 +272,8 @@ def test_duplicate_stop_cannot_touch_a_later_run(monkeypatch, tmp_path):
 
 
 def test_same_second_run_never_overwrites_existing_samples(monkeypatch, tmp_path):
+    from services.performance.results import path_key
+
     config, config_path, _events, _packages = _worker_environment(monkeypatch, tmp_path)
     monkeypatch.setattr(startup, "DeviceMonitor", lambda *args: SimpleNamespace(stop=lambda: None))
     stamp = "2026_12_27_18_00_01"
@@ -282,6 +284,13 @@ def test_same_second_run_never_overwrites_existing_samples(monkeypatch, tmp_path
     first = tmp_path / config.package / f"{stamp}_{run_id}"
     previous = first / "cpuinfo.csv"
     previous.write_bytes(b"previous samples")
+    old_report, = first.glob("summary_*.xlsx")
+
+    def signature(path):
+        stat = path.stat()
+        return path_key(path), (stat.st_mtime_ns, stat.st_size)
+
+    baseline = (signature(first),), (signature(old_report),)
 
     startup.StartUp(config_path=config_path).run(time_out=0)
 
@@ -289,6 +298,17 @@ def test_same_second_run_never_overwrites_existing_samples(monkeypatch, tmp_path
     folders = {csv.parent for csv in tmp_path.rglob("cpuinfo.csv")}
     assert len(folders) == 2 and first in folders
     assert all(list(folder.glob("summary_*.xlsx")) for folder in folders)
+    # 夹具只写采样和报告，模拟元数据发布失败。重试目录也须能独立证明归属。
+    second, = folders - {first}
+    query = PerformanceResultQuery(str(first.parent), *baseline, run_id=run_id)
+    current = query.discover()
+    assert current.result_dir == str(second)
+    assert current.report_file == str(next(second.glob("summary_*.xlsx")))
+    assert current == query.discover(result_dir=str(second))
+    assert current.metadata_status == "missing"
+    assert not query.discover(result_dir=str(first)).result_dir
+    foreign = PerformanceResultQuery(str(first.parent), *baseline, run_id="d" * 32)
+    assert not foreign.discover().result_dir
 
 
 @pytest.mark.parametrize("device_available", [True, False])

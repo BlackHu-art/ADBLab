@@ -105,6 +105,43 @@ def test_late_termination_keeps_explicit_stop_result(qt_application, monkeypatch
         page.close()
 
 
+def test_failed_stop_can_retry_only_the_same_capture(qt_application, monkeypatch):
+    """明确清理失败允许原任务重试，不能重复提交或重新开始采集。"""
+    adapter = FakeQtTaskSupervisor()
+    page = LiveLogcatPage(device_ip="demo", task_supervisor=adapter)
+    monkeypatch.setattr(LogcatWorker, "start", lambda _worker: None)
+    try:
+        page._start()
+        task = page.task_snapshot()
+        owner = page._supervisor_owner_id
+        page.toggle_capture()
+        page._on_task_stopped(TaskStopResult(task.revision, owner, StopDisposition.FAILED))
+        page._on_worker_status(page.worker, "正在采集")
+        page._sync_device_actions()
+        assert page.status_bar.compactText() == "清理失败"
+        assert page.capture_action.isEnabled() and not page.start_action.isEnabled()
+        assert page.start_btn.accessibleName() == "重试停止"
+        assert page.task_snapshot().stop_enabled
+        assert not page.request_task_stop("old")
+        page.toggle_capture()
+        assert not page.request_task_stop(task.revision)
+        assert page.task_snapshot().state == "stopping"
+        page._on_task_stopped(TaskStopResult(task.revision, owner, StopDisposition.FAILED))
+        assert page.request_task_stop(task.revision)
+        assert adapter.stop_requests == [task.revision] * 3
+        page._on_task_stopped(TaskStopResult(task.revision, owner, StopDisposition.GRACEFUL))
+        assert not page.capture_action.isEnabled()
+        page.worker._finished_event.set()
+        page._on_worker_finished(page.worker)
+        assert page.task_snapshot().state == "cancelled"
+        assert page.start_action.isEnabled()
+    finally:
+        if page.worker is not None:
+            page.worker._finished_event.set()
+            page._on_worker_finished(page.worker)
+        page.close()
+
+
 @pytest.fixture
 def release_page(qt_application, monkeypatch):
     """只替换设备线程的启动，保留真实排队信号和页面回收屏障。"""

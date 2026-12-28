@@ -109,7 +109,8 @@ class LiveLogcatPage(QWidget):
         self._owner_cleanup_completed = False
         self._application_cleanup_fallback = False
         self._logcat_stopping = False
-        self._logcat_stop_result_received = False
+        self._logcat_stop_result: TaskStopResult | None = None
+        self._capture_terminated = False
         self._view_active = False
         self._dispose_emitted = False
         self._package_filter_revision = 0
@@ -367,6 +368,15 @@ class LiveLogcatPage(QWidget):
             getattr(self, "_form_controller", None) or LiveLogcatForm(self)
         )._set_running_actions(running, stopping=stopping)
 
+    def _can_retry_stop(self) -> bool:
+        """仅明确失败的本次停止可以重试；超时仍由监督器等待资源释放。"""
+        result = self._logcat_stop_result
+        return (
+            result is not None and result.task_id == self._supervisor_task_id
+            and result.disposition is StopDisposition.FAILED
+            and self.worker is not None and not self._closing and not self._capture_terminated
+        )
+
     def task_snapshot(self) -> SessionTaskSnapshot | None:
         """capture worker 只有实际释放后才解除活动，不把查询或导出计为采集。"""
         if self._supervisor_task_id and self._supervisor_task_id != self._session_task_revision:
@@ -376,7 +386,12 @@ class LiveLogcatPage(QWidget):
             return None
         owned = self.worker is not None
         capture_state = self._stream_controller._empty_capture_state
-        if self._session_task_failed or owned and capture_state in {
+        result = self._logcat_stop_result
+        stop_failed = (
+            result is not None and result.task_id == self._session_task_revision
+            and not result.stopped
+        )
+        if self._session_task_failed or stop_failed or owned and capture_state in {
             "failed", "start_failed", "cleanup_pending",
         }:
             state = "failed"
@@ -445,7 +460,7 @@ class LiveLogcatPage(QWidget):
     @Slot()
     def toggle_capture(self):
         """停止期间不接受第二次操作，未勾选设备仍可停止已开启的采集。"""
-        if self._closing or self._logcat_stopping:
+        if self._closing:
             return
         if self.stop_action.isEnabled():
             self.stop_action.trigger()
@@ -554,7 +569,7 @@ class LiveLogcatPage(QWidget):
 
     def _on_worker_terminated(self, worker: LogcatWorker, result: LogcatTermination):
         if (self.worker is worker and not self._closing
-                and not self._logcat_stop_result_received
+                and self._logcat_stop_result is None
                 and result.kind is not LogcatTerminationKind.CANCELLED):
             self._session_task_failed = True
         return (
@@ -564,10 +579,6 @@ class LiveLogcatPage(QWidget):
     # ── 生命周期控制器委托 wrapper ─────────────────────────────────────
 
     def _on_task_stopped(self, result: TaskStopResult):
-        if (result.owner_id == self._supervisor_owner_id
-                and result.task_id == self._supervisor_task_id
-                and result.disposition in {StopDisposition.TIMED_OUT, StopDisposition.FAILED}):
-            self._session_task_failed = True
         return (
             getattr(self, "_lifecycle_controller", None) or LiveLogcatLifecycle(self)
         )._on_task_stopped(result)
