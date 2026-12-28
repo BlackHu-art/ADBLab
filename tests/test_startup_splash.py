@@ -365,14 +365,15 @@ def test_missing_high_resolution_image_falls_back_once_and_repaint_does_not_read
     qt_application.processEvents()
     initial_paths = list(resolved)
     assert initial_paths == ["resources/app-icon.png", "icon.ico"]
+    best_icon = QIcon(resource_path("icon.ico")).pixmap(256, 256).toImage()
+    assert best_icon.size() == QSize(256, 256)
+    assert best_icon.pixelColor(best_icon.width() // 2, best_icon.height() // 5).alpha() == 255
+    expected = _original_frame(widget.devicePixelRatioF(), best_icon)
     for progress in (0, 50, 100):
         widget.set_progress(progress, animate=False)
         widget.repaint()
-        image = widget.grab().toImage()
-        assert image.pixelColor(image.width() // 2, image.height() // 5).alpha() > 0
+        assert widget.grab().toImage() == expected
     assert resolved == initial_paths
-    best_icon = QIcon(resource_path("icon.ico")).pixmap(256, 256).toImage()
-    assert widget.grab().toImage() == _original_frame(widget.devicePixelRatioF(), best_icon)
     widget.finish()
 
 
@@ -381,7 +382,7 @@ def test_cold_qt_splash_uses_dpr_without_loading_fluent_or_settings(tmp_path, sc
     script = """
 import json, sys
 from PySide6.QtWidgets import QApplication
-from gui.widgets.startup_splash import StartupSplash
+from gui.widgets.startup_splash import SPLASH_ICON_SIZE, SPLASH_MARGIN, StartupSplash
 app = QApplication([])
 widget = StartupSplash()
 widget.show()
@@ -390,7 +391,9 @@ original = widget.grab().toImage()
 for progress in (0, 50, 100):
     widget.set_progress(progress)
     assert widget.grab().toImage() == original
-assert original.pixelColor(original.width() // 2, original.height() // 5).alpha() > 0
+# 在图标内部五分之一高度取样，窗口上边距不计入折带的高度。
+sample_y = round((SPLASH_MARGIN + SPLASH_ICON_SIZE / 5) * original.devicePixelRatio())
+assert original.pixelColor(original.width() // 2, sample_y).alpha() == 255
 pixmap = widget.grab()
 print(json.dumps({
     'logical': [widget.width(), widget.height()],
