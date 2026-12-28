@@ -436,9 +436,20 @@ _TOUCH_HINTS = {
     "touch_unavailable": "要点击手机屏幕，请在这台设备上启动专用 WebDriverAgent（端口 18100）。",
     "touch_busy": "此设备的触控服务正在使用中。请结束占用后再点按。",
     "touch_runner_failed": "触控服务启动失败。请解锁设备，并检查开发者信任和 WDA 签名后重试。",
+    "touch_profile_expired": "WDA 描述文件已过期，请用 Xcode 重新签名并登记。",
     "touch_geometry": "画面尺寸与设备方向尚未同步，请稍后再点按。",
     "touch_button_unavailable": "此设备的系统按键暂不可用，仍可继续使用屏幕手势。",
     "touch_failed": "未能确认这次点按。请检查手机画面和 USB 连接。",
+}
+
+_KEYBOARD_HINTS = {
+    "touch_profile_expired": _TOUCH_HINTS["touch_profile_expired"],
+    "touch_runner_failed": "WDA 启动失败，请解锁设备并检查签名和开发者信任。",
+    "touch_usb_unavailable": "键盘连接中断，请检查 USB 连接和 Apple 移动设备服务。",
+    "touch_busy": "输入通道正忙，请结束占用后重试。",
+    "touch_unavailable": "请在这台设备上启动专用 WDA（端口 18100）。",
+    "touch_command_unsupported": "当前 WDA 不支持此输入操作，请检查版本。",
+    "keyboard_unavailable": "此设备的键盘输入暂不可用，请检查专用 WDA 是否就绪。",
 }
 
 
@@ -711,10 +722,8 @@ def _preview(udid, source, output, binding: str) -> int:
                     pointers.reset()
                     surface.interrupt()
                     message = tr("键盘输入通道已就绪，请重新点选手机输入框后输入。")
-                elif reason in {"touch_busy", "touch_unavailable", "keyboard_unavailable",
-                                "touch_runner_failed", "touch_usb_unavailable",
-                                "touch_command_unsupported"}:
-                    message = tr("此设备的键盘输入暂不可用，请检查专用 WDA 是否就绪。")
+                elif reason in _KEYBOARD_HINTS:
+                    message = tr(_KEYBOARD_HINTS[reason])
                 else:
                     message = tr("键盘输入未完成，请检查手机输入框和连接后重试。")
                 if reason == "keyboard_refocus" or (
@@ -736,7 +745,7 @@ def _preview(udid, source, output, binding: str) -> int:
                 prepare_touch()
                 return
             if reason in {"touch_usb_unavailable", "touch_unavailable", "touch_runner_failed",
-                          "touch_busy", "touch_cancelled"}:
+                          "touch_profile_expired", "touch_busy", "touch_cancelled"}:
                 touch_ready = False
             hint.setText(tr(_TOUCH_HINTS.get(reason, _TOUCH_HINTS['touch_failed'])))
             hint.show()

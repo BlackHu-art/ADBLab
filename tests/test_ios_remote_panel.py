@@ -285,10 +285,27 @@ def test_closing_supervisor_waits_for_each_owned_preview(remote_session, monkeyp
 def test_mirror_empty_state_explains_missing_ios_tools(remote_session):
     remote, _service = remote_session
     select_targets(remote, [])
+    hub = mirror_hub(remote)
+    normal_tip = hub.refresh_button.toolTip()
     show_ios_devices(remote, {}, "tools_missing")
-    assert "libimobiledevice" in mirror_hub(remote).ios_hint.text()
+    assert "libimobiledevice" in hub.ios_hint.text()
+    assert hub.ios_hint.isHidden()
+    select_targets(remote, ["pixel"])
+    show_ios_devices(remote, {}, "tools_missing")
+    assert hub.ios_hint.isHidden()
+    assert hub.refresh_button.toolTip().count("libimobiledevice") == 1
+    assert "libimobiledevice" in hub.refresh_button.accessibleDescription()
+    show_ios_devices(remote, devices(), "tools_missing")
+    assert not hub.ios_hint.isHidden()
+    assert "libimobiledevice" in hub.ios_hint.text()
+    show_ios_devices(remote, {}, "unavailable")
+    assert not hub.ios_hint.isHidden()
+    assert "USB" in hub.ios_hint.text()
     show_ios_devices(remote, {}, "ready")
-    assert "libimobiledevice" not in mirror_hub(remote).ios_hint.text()
+    assert "libimobiledevice" not in hub.ios_hint.text()
+    assert hub.ios_hint.isHidden()
+    assert hub.refresh_button.toolTip() == normal_tip
+    assert "libimobiledevice" not in hub.refresh_button.accessibleDescription()
 
 
 def test_windows_reenumeration_keeps_target_until_capture_exits(remote_session, monkeypatch):

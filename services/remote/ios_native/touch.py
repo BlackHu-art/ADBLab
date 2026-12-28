@@ -164,26 +164,32 @@ class WDATouchSession:
             self._fast = None
             return self._configure_actions(deadline)
 
+    def _session_is_current(self, timeout: float) -> bool:
+        """在写入前核对归属。临时断连保留原会话身份，绝不接管其他测试会话。"""
+        if not self._owned:
+            return False
+        try:
+            active = self._active(time.monotonic() + timeout)
+        except TouchError as exc:
+            if str(exc) != "touch_unavailable":
+                raise
+            return False
+        if active == self._owned:
+            return True
+        if active:
+            raise TouchError("touch_busy")
+        self._owned = ""
+        return False
+
     def prepare(self) -> None:
         """首帧后在后台建立触控会话；仅在已登记的本机运行器缺席时尝试启动。"""
         with self._operation:
             self._check()
             if not self._udid:
                 raise TouchError("touch_unavailable")
-            if self._owned:
-                # 临时断连后可能仍持有原会话，先核对身份，避免把自己的服务报为占用。
-                try:
-                    active = self._active(time.monotonic() + 5)
-                except TouchError as exc:
-                    if str(exc) != "touch_unavailable":
-                        raise
-                else:
-                    if active == self._owned:
-                        self._configure_actions(time.monotonic() + 5)
-                        return
-                    if active:
-                        raise TouchError("touch_busy")
-                    self._owned = ""
+            if self._session_is_current(5):
+                self._configure_actions(time.monotonic() + 5)
+                return
             if self._runner is not None:
                 self._runner.ensure_ready()
                 self._check()
@@ -243,13 +249,9 @@ class WDATouchSession:
             check_focus()
             if self._stroke is not None:
                 raise TouchError("touch_busy")
-            if self._owned:
-                active = self._active(time.monotonic() + 3)
-                if active != self._owned:
-                    if not active:
-                        self._owned = ""
-                    raise TouchError("touch_busy")
-            else:
+            had_session = bool(self._owned)
+            if not self._session_is_current(3):
+                check_focus()
                 launched = self._runner is not None and self._runner.ensure_ready()
                 # 冷启动可能已切换手机前台；即使宿主同时失焦也要保留重新点选提示。
                 if launched:
@@ -257,7 +259,7 @@ class WDATouchSession:
                 else:
                     check_focus()
                 self._session(time.monotonic() + 5)
-                if launched:
+                if launched or had_session:
                     raise TouchError("keyboard_refocus")
             if kind == "key" and value not in {"backspace", "return", "tab"}:
                 commands = [("performIoHidEvent", {"page": 7, "usage": KEY_USAGES[value],

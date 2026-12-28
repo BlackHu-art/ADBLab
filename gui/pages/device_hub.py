@@ -1188,7 +1188,6 @@ class DeviceHubPage(QWidget):
         self.disconnect_button.clicked.connect(self.disconnect_requested)
         self.refresh_button = TransparentToolButton(FluentIcon.SYNC, self._toolbar_actions)
         self.refresh_button.setAccessibleName(tr("刷新设备"))
-        self.refresh_button.setToolTip(tr("重新扫描 USB 与无线设备的在线状态"))
         self.refresh_button.clicked.connect(self.refresh_requested)
         action_layout.addWidget(self.connect_button)
         action_layout.addWidget(self.disconnect_button)
@@ -1510,11 +1509,20 @@ class DeviceHubPage(QWidget):
             self.empty_description.setText(
                 tr("Android 设备请允许 USB 调试，iPhone 或 iPad 请解锁并信任此电脑。")
             )
-        self.ios_hint.setVisible(self._ios_state in {"tools_missing", "unavailable"})
+        # 工具检查早于 USB 枚举。没有已识别的 Apple 设备时，安装说明只放在刷新入口。
+        missing_tools = self._ios_state == "tools_missing"
         self.ios_hint.setText(
-            tr("iOS 识别需要 libimobiledevice 工具。") if self._ios_state == "tools_missing"
+            tr("iOS 识别需要 libimobiledevice 工具。") if missing_tools
             else tr("暂时无法发现 iOS 设备。请检查 USB 连接和 Apple 移动设备服务，然后刷新。")
         )
+        self.ios_hint.setVisible(
+            self._ios_state == "unavailable" or (missing_tools and bool(self._ios_metadata))
+        )
+        refresh_tip = tr("重新扫描 USB 与无线设备的在线状态")
+        if missing_tools and not self._ios_metadata:
+            refresh_tip += f"\n{self.ios_hint.text()}"
+        self.refresh_button.setToolTip(refresh_tip)
+        self.refresh_button.setAccessibleDescription(refresh_tip)
         self.connect_button.setEnabled(self._state != "scanning")
         self.refresh_button.setEnabled(self._state != "scanning")
         # 批量管理沿用已选目标，主窗口提交时再读取当前选择，不缓存旧目标。

@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO
 from xml.parsers.expat import ExpatError
@@ -34,7 +35,7 @@ def prepared_plan_path(raw_udid: str) -> Path:
     return user_data_root() / "config" / "ios-touch" / f"{_device_key(raw_udid)}.xctestrun-path"
 
 
-def _validated_plan(path: Path) -> Path:
+def _validated_plan(path: Path) -> tuple[Path, Path]:
     try:
         if (not path.is_absolute() or path.suffix != ".xctestrun"
                 or not path.is_file() or path.stat().st_size > 1024 * 1024):
@@ -66,7 +67,7 @@ def _validated_plan(path: Path) -> Path:
                 or bundle != host / "PlugIns" / "WebDriverAgentRunner.xctest"
                 or not bundle.is_dir()):
             raise ValueError
-        return path
+        return path, host
     except (OSError, KeyError, TypeError, ValueError, AttributeError, IndexError,
             ExpatError, plistlib.InvalidFileException):
         raise TouchError("touch_runner_failed") from None
@@ -75,7 +76,7 @@ def _validated_plan(path: Path) -> Path:
 def register_prepared_plan(raw_udid: str, path: Path | str) -> None:
     """原子登记已准备的本机 WDA 产物；不修改清单、签名或手机。失败只返回固定错误类别。"""
     destination = prepared_plan_path(raw_udid)
-    plan = _validated_plan(Path(path).expanduser().absolute())
+    plan, _ = _validated_plan(Path(path).expanduser().absolute())
     try:
         atomic_write_text(str(destination), str(plan))
     except OSError:
@@ -153,6 +154,29 @@ class PreparedWDARunner:
         if any("webdriveragent" in str(row).casefold() for row in processes):
             raise TouchError("touch_busy")
 
+    def _check_profile(self, host: Path) -> None:
+        """仅检查本次冷启动的描述文件有效期。无法确定时仍交由 Xcode 校验。"""
+        profile = host / "embedded.mobileprovision"
+        if not profile.is_file():
+            return
+        # 路径单独传参。描述文件只在系统工具间通过管道传递，应用只接收过期日期。
+        result = CommandRunner.run(
+            ["/bin/sh", "-c",
+             '/usr/bin/security cms -D -i "$1" 2>/dev/null | '
+             '/usr/bin/plutil -extract ExpirationDate raw -o - - 2>/dev/null',
+             "adblab-wda-expiry", str(profile)],
+            timeout=3, native_only=True, native_tool=True, cancelled=self._cancelled.is_set,
+        )
+        self._check()
+        if not result.success:
+            return
+        try:
+            expires = datetime.fromisoformat(result.output.strip())
+        except ValueError:
+            return
+        if expires.tzinfo is not None and expires <= datetime.now(UTC):
+            raise TouchError("touch_profile_expired")
+
     def ensure_ready(self) -> bool:
         """等待目标的空闲 WDA；返回是否启动了可能改变手机前台的测试助手。"""
         with self._operation:
@@ -165,7 +189,7 @@ class PreparedWDARunner:
                     raise TouchError("touch_unavailable")
                 registry = prepared_plan_path(self._udid)
                 try:
-                    plan = _validated_plan(Path(registry.read_text(encoding="utf-8")))
+                    plan, host = _validated_plan(Path(registry.read_text(encoding="utf-8")))
                 except FileNotFoundError:
                     raise TouchError("touch_unavailable") from None
                 if self._process is not None:
@@ -174,6 +198,7 @@ class PreparedWDARunner:
                         self._wait_ready()
                         return True
                     self._stop_owned()
+                self._check_profile(host)
                 self._check_other_runner()
                 self._check()
                 if self._idle_port():

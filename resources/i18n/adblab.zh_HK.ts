@@ -9118,5 +9118,29 @@ Android 裝置管理、應用程式操作與診斷工作台</translation>
             <source>无法提交录屏保存任务，请稍后点击停止录屏或重试保存。</source>
             <translation>無法提交錄影儲存工作，請稍後按一下「停止螢幕錄影」或「重試儲存」。</translation>
         </message>
+        <message>
+            <source>WDA 描述文件已过期，请用 Xcode 重新签名并登记。</source>
+            <translation>WDA 描述檔已過期，請用 Xcode 重新簽署並登記。</translation>
+        </message>
+        <message>
+            <source>WDA 启动失败，请解锁设备并检查签名和开发者信任。</source>
+            <translation>WDA 啟動失敗，請解鎖裝置並檢查簽署和開發者信任。</translation>
+        </message>
+        <message>
+            <source>键盘连接中断，请检查 USB 连接和 Apple 移动设备服务。</source>
+            <translation>鍵盤連線中斷，請檢查 USB 連線和 Apple 流動裝置服務。</translation>
+        </message>
+        <message>
+            <source>输入通道正忙，请结束占用后重试。</source>
+            <translation>輸入通道正忙，請結束佔用後重試。</translation>
+        </message>
+        <message>
+            <source>请在这台设备上启动专用 WDA（端口 18100）。</source>
+            <translation>請在這部裝置上啟動專用 WDA（連接埠 18100）。</translation>
+        </message>
+        <message>
+            <source>当前 WDA 不支持此输入操作，请检查版本。</source>
+            <translation>目前的 WDA 不支援此輸入操作，請檢查版本。</translation>
+        </message>
     </context>
 </TS>

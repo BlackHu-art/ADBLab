@@ -118,6 +118,29 @@ def test_cold_keyboard_runner_prepares_without_typing_into_changed_focus(wda):
     device._runner.ensure_ready.assert_called_once()
 
 
+def test_keyboard_reconnects_lost_runner_without_replaying_input(wda, monkeypatch):
+    device = touch.WDATouchSession(DEVICE)
+    device._runner = None
+    device.prepare()
+    wda.active = None
+    wda.next_session = REPLACEMENT
+    device._runner = MagicMock()
+    device._runner.ensure_ready.return_value = True
+
+    def offline_once(*args, **kwargs):
+        monkeypatch.setattr(touch, "_request", wda.request)
+        raise touch.TouchError("touch_unavailable")
+
+    monkeypatch.setattr(touch, "_request", offline_once)
+    with pytest.raises(touch.TouchError, match="keyboard_refocus"):
+        device.keyboard("text", "旧输入", lambda: False)
+    assert wda.active == REPLACEMENT
+    device.keyboard("text", "新输入", lambda: False)
+    assert [data["value"] for _, path, data in wda.calls if path.endswith("/wda/keys")] == [
+        ["新输入"]
+    ]
+
+
 def test_paste_stops_after_focus_loss_between_usb_writes(wda, monkeypatch):
     device = touch.WDATouchSession(DEVICE)
     device._runner = None

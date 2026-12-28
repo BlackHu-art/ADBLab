@@ -87,6 +87,7 @@ iOS 应用查询与镜像共用 `services/devices/ios_usbmux.py` 和 `ios_develo
 | idevicesyslog、ideviceinstaller | iOS 日志与应用列表 | `gui/features/logcat/ios_worker.py`、`services/devices/ios_apps.py` | 缺少应用列表工具时仍可手动输入进程名 |
 | idevicesyslog archive、idevicecrashreport | 最近 10 分钟系统日志归档、保留原件的崩溃报告 | `services/logs/devices.py` | [工具条件与失败处理](../guides/IOS_USB_MIRROR.md#导出设备报告) |
 | Apple 开发服务、USBMux / WDA | 可选的输入和前台应用查询 | `services/devices/ios_developer.py`、`ios_usbmux.py` | 触控方式视设备与主机可用能力而定 |
+| macOS 的 security、plutil 和 Xcode | 已登记 WDA 的冷启动 | [WDA 运行器](../../services/remote/ios_native/wda_runner.py) | 系统工具仅向应用返回描述文件过期日期。已过期时提示重新签名，日期未知时交给 Xcode 校验。已运行的专用 WDA 和 Windows 无需此检查 |
 | macOS CoreMediaIO / AVFoundation，Windows 镜像驱动及 iPhoneMirror.Core.dll | 有线画面 | [iOS 使用指南](../guides/IOS_USB_MIRROR.md) | 缺少采集条件会影响镜像，日志不依赖采集驱动 |
 | Android device | 命令执行和数据源 | 各 ADB model | 返回 device not found/offline 等错误 |
 | AAPT2 / aapt | 本地 APK 元数据解析 | `utils/apk_tools.py`、`models/adb_app.py`；内置平台与兼容选择见 [APK 解析工具](../guides/BUILD_AND_RUN.md#apk-解析工具) | 返回工具缺失或解析失败，不影响其他设备功能 |

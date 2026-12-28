@@ -216,6 +216,8 @@ def _exercise_preview_keyboard(scenario):
                 raise preview.TouchError("keyboard_refocus")
         if value == "unavailable":
             raise preview.TouchError("keyboard_unavailable")
+        if value == "expired":
+            raise preview.TouchError("touch_profile_expired")
         delivered.append((kind, value))
 
     touch.pointer.side_effect = pointer
@@ -304,8 +306,11 @@ def _exercise_preview_keyboard(scenario):
             assert delivered == [*ordered, ("text", "fresh")]
             assert calls == [*before_hold, ("text", "hold"), "down", "up", ("text", "fresh")]
             if scenario == "cold_start":
+                _ime(surface, commit="expired")
+                wait_until(app, lambda: window.hint.isVisible() and "已过期" in window.hint.text())
+                assert window._buttons["home"].isEnabled()
                 _ime(surface, commit="unavailable")
-                wait_until(app, lambda: window.hint.isVisible() and "WDA" in window.hint.text())
+                wait_until(app, lambda: "专用 WDA" in window.hint.text())
                 assert window._buttons["home"].isEnabled()
                 _focus_video(surface)
                 wait_until(app, lambda: calls[-2:] == ["down", "up"])

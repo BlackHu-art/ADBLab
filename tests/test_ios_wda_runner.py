@@ -190,6 +190,30 @@ def test_fail_closed_before_xcode(monkeypatch, setup, device, reason, error):
     assert not device.stopped
 
 
+def test_expired_local_profile_blocks_launch_but_not_an_existing_runner(setup, device):
+    wda.register_prepared_plan(DEVICE, setup.path)
+    app = setup.directory / "Debug-iphoneos/WebDriverAgentRunner-Runner.app"
+    profile = app / "embedded.mobileprovision"
+    profile.write_bytes(b"fixture")
+    probe = device.probe.side_effect
+
+    def run(command, **options):
+        if command[-1] == str(profile):
+            return SimpleNamespace(success=True, output="2001-01-01T12:00:00Z\n")
+        return probe(command, **options)
+
+    device.probe.side_effect = run
+    runner = wda.PreparedWDARunner(DEVICE)
+    try:
+        with pytest.raises(wda.TouchError, match="^touch_profile_expired$"):
+            runner.ensure_ready()
+        device.ports.add(18100)
+        assert not runner.ensure_ready()
+        device.spawn.assert_not_called()
+    finally:
+        runner.close()
+
+
 def test_runs_selected_plan_and_stops_only_owned_process(setup, device):
     wda.register_prepared_plan(DEVICE, setup.path)
     device.processes = [{"executable": "file:///System/Applications/Settings.app"}]

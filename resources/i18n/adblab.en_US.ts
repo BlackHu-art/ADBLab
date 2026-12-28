@@ -9118,5 +9118,29 @@ If shutdown or saving fails, the installer will not run. The downloaded installe
             <source>无法提交录屏保存任务，请稍后点击停止录屏或重试保存。</source>
             <translation>Couldn’t start saving the recording. In a moment, click “Stop recording” or “Retry saving”.</translation>
         </message>
+        <message>
+            <source>WDA 描述文件已过期，请用 Xcode 重新签名并登记。</source>
+            <translation>The WDA provisioning profile expired. Re-sign in Xcode and register the new build.</translation>
+        </message>
+        <message>
+            <source>WDA 启动失败，请解锁设备并检查签名和开发者信任。</source>
+            <translation>WDA failed to start. Unlock the device and check signing and developer trust.</translation>
+        </message>
+        <message>
+            <source>键盘连接中断，请检查 USB 连接和 Apple 移动设备服务。</source>
+            <translation>Keyboard disconnected. Check USB and Apple Mobile Device Service.</translation>
+        </message>
+        <message>
+            <source>输入通道正忙，请结束占用后重试。</source>
+            <translation>Input is busy. Close the other session and try again.</translation>
+        </message>
+        <message>
+            <source>请在这台设备上启动专用 WDA（端口 18100）。</source>
+            <translation>Start the dedicated WDA on this device (port 18100).</translation>
+        </message>
+        <message>
+            <source>当前 WDA 不支持此输入操作，请检查版本。</source>
+            <translation>This input action is unsupported. Check the WDA version.</translation>
+        </message>
     </context>
 </TS>
