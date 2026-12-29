@@ -13,6 +13,7 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 
 | 等级 | 未闭环事项 | 当前保护与剩余工作 | 状态 |
 | --- | --- | --- | --- |
+| High | 整机内存缺项可能生成虚假的零点 | [缺样与真实零值](#整机内存缺样写成零)已在两个后端复现。需在采集端区分缺失和零，保持真实零和部分有效进程的合计 | Open |
 | Medium | 可选 Rust 扩展缺少全平台冻结验收 | [强制自检](../guides/BUILD_AND_RUN.md#可选-rust-计算扩展)会运行[计算样本](ARCHITECTURE.md#可选原生计算边界)并检查随包许可。发布工作流尚未构建扩展。启用前需逐架构安装、在完整冻结程序运行强制自检，并在 Windows 复核性能、Excel 打开与清理、原生工具启动路径。交叉检查和 Rosetta 不能替代目标系统验收 | Partial |
 | Medium | 外部进程在已有文件最终复核与替换之间改写同一目标 | [下载](../../services/file_download.py)和[应用备份](../../services/apps/archives.py)已检查名称、文件身份并防止进程内并发写。已有文件仍未跨进程互斥。新文件独占发布，POSIX 目标卷不支持硬链接时明确提示另选位置。录屏和 APK 校验长度无法识别等长内容损坏 | Partial |
 | Medium | Windows 开发环境的进程文件读取视图不一致阻塞 APK 与 onedir 验收 | 已确认同一 APK 和 `base_library.zip` 在开发解释器与冻结进程中长度、文件头和摘要不同，资源中的 `encodings` 成员完整且可由开发解释器导入；需要环境管理员核对原生工具、主程序和 helper 的文件访问授权，再复验指定 APK 与实际产物。处理边界见 [构建指南](../guides/BUILD_AND_RUN.md#文件访问策略与解析失败) | 待确认 |
@@ -46,14 +47,25 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 
 ## 性能数据完整性
 
+### 整机内存缺样写成零
+
+`Total RAM` 有效时，[MemInfoDevice](../../mobileperf/android/meminfos.py) 有两个相互独立的缺样问题。
+`Free RAM` 缺失、行首无缩进或只有 Tab 时，`freemem` 保持初始值 0。
+进程 PSS 区没有命中任一目标时，目标各自的 PSS 已留空，`total_pss` 仍为 0。
+`_collect_memory_thread` 将其写入 `meminfo.csv`，影响可用内存曲线及多目标 Excel 合计系列。
+[三次合成采样](../memory/2026-12-29/rust-stage-4-review-memory-2026-12-29.md#内存采集)区分了缺失、真实零和有效正值。
+历史 CSV 中的 0 无法可靠还原，不能统一过滤。
+
+### 已处理的数据问题
+
 [阶段评审](../reviews/2026-12-29-rust-next-stage.md)的两项数据问题已移出活动账本。
 为保留历史引用，下列入口指向现行规则与回归。
 
-### 多进程 CPU 缺列串值
+#### 多进程 CPU 缺列串值
 
 见[独立记录与缺样合计](DATA_FLOW.md#性能指标口径)和[多进程反例](../../tests/test_mobileperf_parsers.py)。
 
-### Excel 超限时仍可能发布不完整数据
+#### Excel 超限时仍可能发布不完整数据
 
 见[工作簿输入限制](DATA_FLOW.md#excel-汇总报告)和[发布完整性回归](../../tests/test_mobileperf_output_integrity.py)。
 
