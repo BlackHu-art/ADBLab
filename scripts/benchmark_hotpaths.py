@@ -61,7 +61,9 @@ def _fixtures(directory: Path, count: int) -> None:
                 output.write(f"{stamp},{','.join(values)}\r\n")
 
 
-def _wide_fixtures(directory: Path, count: int, quoted: str = "sparse") -> None:
+def _wide_fixtures(
+    directory: Path, count: int, quoted: str = "sparse", *, sampled_memory: bool = False,
+) -> None:
     """按 MobilePerf 双进程表头生成独立样本，包含重复列、进程流量空值与偶发带逗号的窗口名。"""
     start = datetime(2026, 7, 1, 23, 30)
     with ExitStack() as stack:
@@ -85,7 +87,8 @@ def _wide_fixtures(directory: Path, count: int, quoted: str = "sparse") -> None:
             stamp = (start + timedelta(seconds=row)).strftime("%Y-%m-%d %H-%M-%S")
             load = 10.25 + row % 84
             cpu.writerow([stamp, load, load - 3, 3, 100 - load, *first, 4, *second, 2, 6])
-            mem.writerow([stamp, 8192, 4096.5 - row % 1000, *first, 205, *second, 15, 220])
+            if not sampled_memory or row == 0 or (row + 1) % 10 == 0:
+                mem.writerow([stamp, 8192, 4096.5 - row % 1000, *first, 205, *second, 15, 220])
             name = "org.example.app/.MainActivity"
             if quoted == "sparse" and row % 10000 == 0:
                 name = "窗口,预览"
@@ -96,11 +99,11 @@ def _wide_fixtures(directory: Path, count: int, quoted: str = "sparse") -> None:
                               *first, "", "", "", *second, "", "", "", ""])
 
 
-def _report_fixtures(directory: Path, count: int) -> list[str]:
+def _report_fixtures(directory: Path, count: int, *, sampled_memory: bool = False) -> list[str]:
     """补齐线程数、PID 变更和两个进程的 PSS 明细，FPS、流量仍只供界面读取。"""
     from mobileperf.android.process_target import process_file_segment
 
-    _wide_fixtures(directory, count)
+    _wide_fixtures(directory, count, sampled_memory=sampled_memory)
     packages = ["org.example.app", "org.example.app:worker"]
     with ExitStack() as stack:
         def writer(name, header):
@@ -129,13 +132,16 @@ def _report_fixtures(directory: Path, count: int) -> list[str]:
     return packages
 
 
-def _report(directory: Path, count: int, rounds: int) -> dict[str, object]:
+def _report(
+    directory: Path, count: int, rounds: int, *, sampled_memory: bool = False,
+) -> dict[str, object]:
     """完整测量从 Report 构造到最终发布。生成输入、校验归档和回收样本均在计时区间外。"""
     from mobileperf.android.report import Report
 
-    packages = _report_fixtures(directory, count)
+    packages = _report_fixtures(directory, count, sampled_memory=sampled_memory)
     times = []
     charts = []
+    sheet_hashes = []
     size = 0
     for turn in range(rounds + 1):
         gc.collect()
@@ -152,18 +158,21 @@ def _report(directory: Path, count: int, rounds: int) -> dict[str, object]:
                 if len(sheets) != 6 or book.testzip():
                     raise RuntimeError("报告工作表数量或 ZIP 校验异常")
                 for name in book.namelist():
-                    if name.startswith("xl/charts/chart"):
+                    if name in sheets or name.startswith("xl/charts/chart"):
                         digest = hashlib.sha256()
                         with book.open(name) as source:
                             while data := source.read(256 * 1024):
                                 digest.update(data)
-                        charts.append(digest.hexdigest())
-                if len(charts) != (5 if count > 1 else 0) + (count > 600):
+                        (sheet_hashes if name in sheets else charts).append(digest.hexdigest())
+                # 至少两条记录才生成趋势图。按采集节奏取样的内存表在第十轮才有第二条。
+                memory_chart = count >= 10 if sampled_memory else count > 1
+                if len(charts) != (4 if count > 1 else 0) + memory_chart + (count > 600):
                     raise RuntimeError("趋势图数量异常")
         path.unlink()
     return {
         "report_ms": _samples(times) if rounds else {"first": round(times[0], 3)},
-        "xlsx_mib": round(size / 1024**2, 2), "charts_sha256": sorted(charts),
+        "xlsx_mib": round(size / 1024**2, 2), "xlsx_bytes": size, "sampled_memory": sampled_memory,
+        "charts_sha256": sorted(charts), "sheets_sha256": sheet_hashes,
     }
 
 
@@ -376,12 +385,18 @@ def main():
     parser.add_argument("--rows", type=int)
     parser.add_argument("--rounds", type=int, default=20)
     parser.add_argument("--wide-csv", action="store_true", help="使用双进程 MobilePerf 宽表")
+    parser.add_argument("--sampled-memory", action="store_true",
+                        help="report 按首轮和每十轮一次生成整机内存记录")
     parser.add_argument("--quoted-windows", choices=("none", "sparse", "adjacent", "all"),
                         help="宽表中带逗号的 FPS 窗口名分布")
     parser.add_argument("--log-mix", choices=("plain", "arrow", "fold", "dense"),
                         help="普通日志、每 401 行含箭头或 ß、每行含 ß")
     parser.add_argument("--rate", type=int, help="android-replay 每秒行数，默认 20000，0 为突发")
     parser.add_argument("--render", action="store_true", help="android-replay 计入首屏和文档绘制")
+    parser.add_argument("--keyword-case", choices=("short", "long", "ascii", "mixed", "fold"),
+                        help="安卓采集时查找 render，覆盖中文短行、中文长行、英文、混合及全批折叠")
+    parser.add_argument("--order", choices=("unique", "repeated", "mixed", "size"),
+                        help="directory 改测互异时间、重复时间、混合日期或文件大小重排")
     parser.add_argument("--every", type=int, choices=(2, 100), help="ios-filter 每 N 行命中一次")
     args = parser.parse_args()
     default_rows = 50000 if args.case in ("logs", *live) else 7200
@@ -392,12 +407,18 @@ def main():
         parser.error("--wide-csv 只用于 metrics、chart 和 result")
     if args.quoted_windows and not args.wide_csv:
         parser.error("--quoted-windows 需要 --wide-csv")
+    if args.sampled_memory and args.case != "report":
+        parser.error("--sampled-memory 只用于 report")
     if args.log_mix and args.case != "logs":
         parser.error("--log-mix 只用于 logs")
     if args.every is not None and args.case != "ios-filter":
         parser.error("--every 只用于 ios-filter")
     if args.render and args.case != "android-replay":
         parser.error("--render 只用于 android-replay")
+    if args.keyword_case and args.case not in ("android-intake", "android-replay"):
+        parser.error("--keyword-case 只用于 android-intake 和 android-replay")
+    if args.order and args.case != "directory":
+        parser.error("--order 只用于 directory")
     if args.rate is not None and (args.case != "android-replay" or args.rate < 0
                                   or 0 < args.rate < rows / 25):
         parser.error("--rate 只用于 android-replay，定速回放须能在 25 秒内送完一轮")
@@ -424,7 +445,7 @@ def main():
             report = _metrics(directory, args.rounds)
         elif args.case == "report":
             os.environ.pop("MOBILEPERF_LOG_DIR", None)
-            report = _report(directory, rows, args.rounds)
+            report = _report(directory, rows, args.rounds, sampled_memory=args.sampled_memory)
         else:
             from PySide6.QtWidgets import QApplication
 
@@ -435,14 +456,20 @@ def main():
                 if args.case == "directory":
                     if rows > views.max_directory_rows():
                         parser.error("目录回放超过协议容量")
-                    report = views.directory(app, rows, args.rounds)
+                    if args.order:
+                        report = views.directory_order(app, rows, args.rounds, args.order)
+                    else:
+                        report = views.directory(app, rows, args.rounds)
                 elif args.case == "android-replay":
                     rate = 20000 if args.rate is None else args.rate
-                    report = views.android_replay(app, rows, args.rounds, rate, render=args.render)
+                    report = views.android_replay(app, rows, args.rounds, rate, render=args.render,
+                                                  keyword_case=args.keyword_case)
                 elif args.case == "android-intake":
-                    report = views.android_intake(app, rows, args.rounds)
+                    report = views.android_intake(app, rows, args.rounds, args.keyword_case)
                 else:
                     report = views.ios_filter(app, rows, args.rounds, args.every or 100)
+                if args.keyword_case:
+                    report["keyword_case"] = args.keyword_case
             elif args.case == "logs":
                 report = _logs(app, rows, args.rounds, args.log_mix or "plain")
                 report["log_mix"] = args.log_mix or "plain"

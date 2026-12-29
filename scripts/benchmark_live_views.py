@@ -126,6 +126,95 @@ def directory(app, rows, rounds) -> dict[str, object]:
             "gap_ms": _samples(gap)}
 
 
+def directory_order(app, rows, rounds, kind) -> dict[str, object]:
+    """在同一目录快照上交替升降序，包含文件选择恢复和操作重新开放的时间。"""
+    import random
+    from datetime import datetime, timedelta
+
+    from PySide6.QtCore import QItemSelectionModel
+
+    from gui.features.file_explorer import FileExplorerPage
+    from gui.workers.file_explorer import ADBWorker, TransferWorker
+    from services.file_explorer import DirectoryListing, FileEntry, modified_sort_key
+
+    indices = list(range(rows))
+    random.Random(20261229).shuffle(indices)
+    base = datetime(2026, 10, 1, 10, 15)
+    special = ("2026-02-29 01:02:03", "Jan 01 10:05", "unknown", "2026-10-15 6:02",
+               "2026-02-28 01:02:03")
+
+    def stamp(i):
+        if kind == "mixed" and i % 10 == 0:
+            return special[i // 10 % len(special)]
+        return (base + timedelta(seconds=i % 60 if kind == "repeated" else i)).isoformat(" ")
+
+    data = tuple(
+        FileEntry(f"第{i:05}.txt", "Folder" if i % 29 == 0 else "TXT", "1 KB",
+                  stamp(key), key, i % 29 == 0)
+        for i, key in enumerate(indices)
+    )
+
+    def expected(descending):
+        def key(entry):
+            group = int(entry.is_dir) * (1 if descending else -1)
+            if kind == "size":
+                return group, entry.size
+            category, date, text = modified_sort_key(entry.modified)
+            return group, -category if descending else category, date, text
+
+        return [entry.name for entry in sorted(data, key=key, reverse=descending)]
+
+    names = {direction: expected(direction) for direction in (False, True)}
+    snapshot = DirectoryListing(data, {})
+    ready, gaps = [], []
+    with ExitStack() as stack:
+        for worker in (ADBWorker, TransferWorker):
+            stack.enter_context(patch.object(worker, "start", _no_device))
+        page = FileExplorerPage(device_ip="synthetic")
+        page._loaded_once = True
+        table = page.table
+        column = page.SIZE_COL if kind == "size" else page.MODIFIED_COL
+        try:
+            page.resize(1080, 640)
+            page.show()
+            app.processEvents()
+            for turn in range(rounds + 1):
+                # 每次从相同的乱序输入开始，避免只测已经排好序的反转。
+                if not table.entries:
+                    table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+                    page._on_ls_result(snapshot, False)
+                    if not page._can_use_directory_snapshot():
+                        _wait_ready(perf_counter(), page._can_use_directory_snapshot)
+                else:
+                    table.entries = (table.entries[0], *data)
+                chosen = min(9, rows)
+                flags = QItemSelectionModel.SelectionFlag
+                table.setCurrentCell(chosen, column, flags.ClearAndSelect | flags.Rows)
+                table.scrollToTop()
+                descending = turn % 2 == 0
+                page._sort_col = column
+                page._sort_order = (Qt.SortOrder.AscendingOrder if descending
+                                    else Qt.SortOrder.DescendingOrder)
+                app.processEvents()
+                start = perf_counter()
+                page._header_clicked(column)
+                if not page._can_use_directory_snapshot():
+                    gaps.append(_wait_ready(start, page._can_use_directory_snapshot))
+                else:
+                    gaps.append(1000 * (perf_counter() - start))
+                ready.append(1000 * (perf_counter() - start))
+
+                assert page._file_name_at(0) == ".."
+                assert [page._file_name_at(i) for i in range(1, rows + 1)] == names[descending]
+                assert page._file_name_at(table.currentRow()) == data[chosen - 1].name
+                assert {i.row() for i in table.selectedIndexes()} == {table.currentRow()}
+        finally:
+            page.request_dispose("benchmark")
+            page.close()
+            app.processEvents()
+    return {"order": kind, "ready_ms": _samples(ready), "gap_ms": _samples(gaps)}
+
+
 def ios_filter(app, rows, rounds, every) -> dict[str, object]:
     """交替按回车切换两个进程。计时覆盖首片提交和最后一片，不把正文中的名字当作命中。"""
     from PySide6.QtTest import QTest
@@ -176,7 +265,7 @@ def ios_filter(app, rows, rounds, every) -> dict[str, object]:
             "ready_ms": _samples(ready), "gap_ms": _samples(gap)}
 
 
-def android_intake(app, rows, rounds) -> dict[str, object]:
+def android_intake(app, rows, rounds, keyword_case=None) -> dict[str, object]:
     """分开计时头部解析及隐藏页面接收。跨线程及背压另由定速回放测量。"""
     from gui.features.logcat import LiveLogcatPage
     from gui.features.logcat.worker import LogcatBatch, LogcatWorker
@@ -186,11 +275,13 @@ def android_intake(app, rows, rounds) -> dict[str, object]:
     page.deactivate()
     worker = LogcatWorker("synthetic")
     stream = page._stream_controller
-    lines = _android_lines(rows)
-    parsed, received = [], []
+    if keyword_case:
+        page.keyword_input.setText("render")
+    lines = _android_lines(rows * 3 if keyword_case else rows, keyword_case)
+    parsed, received, cpu, longest = [], [], [], []
     # 旧版逐行处理，同样预先准备好已解码、已去换行符的记录。
     queued = [(0, line) for line in lines]
-    groups = [queued[i:i + worker.BATCH_SIZE] for i in range(0, rows, worker.BATCH_SIZE)]
+    groups = [queued[i:i + worker.BATCH_SIZE] for i in range(0, len(queued), worker.BATCH_SIZE)]
     try:
         page.worker = worker
         for _ in range(rounds + 1):
@@ -205,30 +296,61 @@ def android_intake(app, rows, rounds) -> dict[str, object]:
             parsed.append(1000 * (perf_counter() - start))
             assert batches[0].lines[0] == (lines[0], "I", 201)
             assert batches[-1].lines[-1] == (lines[-1], "I", 201)
-            start = perf_counter()
+            cpu_start = process_time()
+            start = previous = perf_counter()
+            maximum = 0.0
             for batch in batches:
                 stream._on_lines(worker, batch)
-            received.append(1000 * (perf_counter() - start))
-            assert stream.visible_lines() == tuple(lines)
+                now = perf_counter()
+                maximum = max(maximum, now - previous)
+                previous = now
+            received.append(1000 * (previous - start))
+            cpu.append(1000 * (process_time() - cpu_start))
+            longest.append(1000 * maximum)
+            retained = lines[-rows:]
             assert len(page.entries) == rows == len(page._pending_visible_entries)
+            assert list(page._pending_visible_lines) == retained == [r[0] for r in page.entries]
+            _check_keyword(page, retained, keyword_case)
     finally:
         page.worker = None
         page.close()
         app.processEvents()
-    return {"parsed_ms": _samples(parsed), "received_ms": _samples(received)}
+    return {"parsed_ms": _samples(parsed), "received_ms": _samples(received),
+            "cpu_ms": _samples(cpu), "max_batch_ms": _samples(longest), "input_rows": len(lines)}
 
 
-def _android_lines(rows):
+def _android_lines(rows, keyword_case):
+    if keyword_case:
+        pad = "x" * (80 if keyword_case in ("ascii", "short") else 1024)
+        lines = []
+        for i in range(rows):
+            hit = i % 10 == 0
+            tag = "Render: render" if hit else "Other:"
+            body = "plain" if keyword_case == "ascii" else "日志"
+            if keyword_case == "fold" or (hit and keyword_case == "mixed"):
+                body = "Straße"
+            lines.append(f"12-29 05:07:13.002  201  202 I {tag} {body} {i:05d} {pad}")
+        return lines
     return [f"12-29 05:07:13.002  201  202 I Render: 合成日志 {i:05d} " + "x" * 80
             for i in range(rows)]
 
 
-def android_replay(app, rows, rounds, rate, *, render=False) -> dict[str, object]:
+def _check_keyword(page, retained, keyword_case):
+    expected = tuple(line for line in retained if not keyword_case or "Render:" in line)
+    assert page._stream_controller.visible_lines() == expected
+    if keyword_case:
+        assert not page.search.indexing and page.search.total == 2 * len(expected)
+        assert page.search.current == int(bool(expected))
+
+
+def android_replay(
+    app, rows, rounds, rate, *, render=False, keyword_case=None,
+) -> dict[str, object]:
     """经真实读取线程、协调线程、Qt 信号与回执逐轮核账，可选等待首屏绘制和全部行就绪。"""
     from gui.features.logcat import LiveLogcatPage
     from gui.features.logcat.worker import LogcatWorker
 
-    raw = _android_lines(rows)
+    raw = _android_lines(rows, keyword_case)
 
     class Replay:
         def __init__(self):
@@ -281,6 +403,7 @@ def android_replay(app, rows, rounds, rate, *, render=False) -> dict[str, object
 
         @Slot(object)
         def terminate(self, result):
+            page._on_worker_terminated(worker, result)
             self.ended = True
 
     def settled():
@@ -297,6 +420,8 @@ def android_replay(app, rows, rounds, rate, *, render=False) -> dict[str, object
         app.processEvents()
     else:
         page.deactivate()
+    if keyword_case:
+        page.keyword_input.setText("render")
     first, paint, elapsed, gap, dropped, cpu = [], [], [], [], [], []
     try:
         for _ in range(rounds + 1):
@@ -305,6 +430,7 @@ def android_replay(app, rows, rounds, rate, *, render=False) -> dict[str, object
             worker = LogcatWorker("synthetic")
             receiver = Receiver()
             page.worker = worker
+            page._capture_terminated = False
             if render:
                 page.output.viewport().installEventFilter(receiver)
             worker.lines_ready.connect(receiver.receive)
@@ -323,8 +449,9 @@ def android_replay(app, rows, rounds, rate, *, render=False) -> dict[str, object
             assert len(page.entries) + receiver.dropped == rows
             # 被丢弃的区间不一定在队尾，验证幸存记录仍按完整原文顺序到达。
             source = iter(raw)
-            received = page._stream_controller.visible_lines()
-            assert len(received) == len(page.entries) and all(line in source for line in received)
+            received = tuple(entry[0] for entry in page.entries)
+            assert all(line in source for line in received)
+            _check_keyword(page, received, keyword_case)
             if render:
                 page.output.viewport().removeEventFilter(receiver)
                 paint.append(1000 * (receiver.paint - start))
