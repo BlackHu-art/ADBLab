@@ -4,8 +4,10 @@ import heapq
 import os
 import sys
 from collections.abc import Generator
+from itertools import chain
 from time import perf_counter
 from typing import cast as cast
+from unicodedata import normalize
 
 from PySide6.QtCore import (
     QItemSelection,
@@ -245,6 +247,7 @@ class FileExplorerList:
         self._work_timer: QTimer | None = None
         self._order_worker: DirectoryOrderWorker | None = None
         self._paused = False
+        self._suspended_updates = False
         self._uncommitted = False
         self._reordering = False
         self._committed_listing = explorer_service.DirectoryListing((), {})
@@ -267,6 +270,18 @@ class FileExplorerList:
         self._paused = True
         if self._work_timer is not None:
             self._work_timer.stop()
+        self._resume_table_updates()
+
+    def _suspend_table_updates(self) -> None:
+        """仅记录本次主动挂起的重绘，保留外层布局已有的暂停状态。"""
+        if self._frame.table.updatesEnabled():
+            self._frame.table.setUpdatesEnabled(False)
+            self._suspended_updates = True
+
+    def _resume_table_updates(self) -> None:
+        if self._suspended_updates:
+            self._suspended_updates = False
+            self._frame.table.setUpdatesEnabled(True)
 
     def resume_population(self) -> None:
         """返回页面后继续未完成的构建或筛选，不重复读取设备。"""
@@ -332,7 +347,7 @@ class FileExplorerList:
             self._set_loading(False)
             self._filter(self._frame.search_field.text())
         else:
-            self._frame.table.setUpdatesEnabled(True)
+            self._resume_table_updates()
 
     # ── ADB 辅助方法 ────────────────────────────────────────────────────
 
@@ -568,12 +583,22 @@ class FileExplorerList:
         runs = []
         keys = []
         dates = {}
+        name_keys = {}
         for index, entry in enumerate(rows):
             group = 0 if entry.name == ".." else 1 if entry.is_dir else 2
             if col == self._frame.TYPE_COL:
                 keys.append(entry.file_type)
             elif col == self._frame.NAME_COL:
-                keys.append(QTableWidgetItem(entry.name))
+                # 只用标准化结果寻找候选键，设备文件名始终保留原始值。Qt 在不同平台
+                # 可能区分两种写法，只有其比较也相等时才共用键，保证跨段归并的次序。
+                candidate = normalize("NFC", entry.name)
+                key = QTableWidgetItem(entry.name)
+                previous = name_keys.get(candidate)
+                if previous is None:
+                    name_keys[candidate] = key
+                elif not (key < previous or previous < key):
+                    key = previous
+                keys.append(key)
             elif col == self._frame.SIZE_COL:
                 keys.append((sign * group, entry.size))
             else:
@@ -591,7 +616,15 @@ class FileExplorerList:
         if len(runs) == 1:
             return tuple(rows[i] for i in runs[0])
         ordered = []
-        for position in heapq.merge(*runs, key=keys.__getitem__, reverse=descending):
+        # Qt 的名称比较与设备端顺序可能不同。只有各段边界严格有序时才省去逐项归并。
+        if col == self._frame.NAME_COL and all(
+            (keys[right[0]] < keys[left[-1]] if descending else keys[left[-1]] < keys[right[0]])
+            for left, right in zip(runs, runs[1:])
+        ):
+            positions = chain.from_iterable(runs)
+        else:
+            positions = heapq.merge(*runs, key=keys.__getitem__, reverse=descending)
+        for position in positions:
             ordered.append(rows[position])
             if len(ordered) % 512 == 0:
                 yield
@@ -643,20 +676,32 @@ class FileExplorerList:
                 yield
 
     def _populate(self, listing, path, request_id, *, restoring, reordering):
-        """大目录保留重绘，完整排序、选择与筛选均就绪后才允许设备动作。"""
+        """重复导航会关闭未完成的生成器，异常或取消时也要恢复表格更新。"""
+        try:
+            yield from self._populate_rows(
+                listing, path, request_id, restoring=restoring, reordering=reordering,
+            )
+        finally:
+            self._resume_table_updates()
+
+    def _populate_rows(self, listing, path, request_id, *, restoring, reordering):
+        """大目录保留首屏绘制，完整排序、选择与筛选均就绪后才允许设备动作。"""
         table = self._frame.table
         rows = listing.entries
         if isinstance(table, DirectoryTable) and table.entries:
             # 逐段释放多余行，避免从大目录进入小目录时在一次 Qt 调用中析构全部单元格。
             desired = len(rows) + int(path != "/")
             while table.rowCount() - desired > 1024:
+                # 释放阶段只保留上次稳定画面。暂停或取消会恢复更新，继续时重新判断。
+                self._suspend_table_updates()
                 table.setRowCount(table.rowCount() - 1024)
                 table.allocated_rows = min(table.allocated_rows, table.rowCount())
                 yield
         if len(rows) > 128 and isinstance(table, DirectoryTable):
+            self._resume_table_updates()
             yield from self._show_large_directory(table, rows, path, reordering)
         else:
-            table.setUpdatesEnabled(False)
+            self._suspend_table_updates()
             table.setSortingEnabled(False)
             table.selectionModel().clear()
             table.clearContents()
@@ -696,7 +741,6 @@ class FileExplorerList:
         self._frame.symlink_targets = listing.symlink_targets
         self._uncommitted = False
         self._reordering = False
-        table.setUpdatesEnabled(True)
 
     def _restore_selection(
         self, selected_names: set[str], current_cell: tuple[str, int] | None,

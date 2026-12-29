@@ -461,6 +461,99 @@ def test_inactive_page_pauses_population_and_resumes_same_request(page, qt_appli
     assert page.table.rowCount() == 2049
 
 
+def test_shrinking_rows_releases_paint_on_pause_replace_and_close(page, qt_application):
+    table = page.table
+    respond(page, listing(6200))
+    drain(qt_application, lambda: not page._directory_loading)
+    respond(page, listing(6), path="/small")
+    assert page._directory_loading and 7 < table.rowCount() < 6201
+    assert not table.updatesEnabled()
+    page.deactivate()
+    assert table.updatesEnabled() and table.viewport().updatesEnabled()
+    old_count = table.rowCount()
+    page.resize(720, 520)
+    qt_application.processEvents()
+    assert table.rowCount() == old_count
+    page.activate()
+    respond(page, listing(1600, "latest"), path="/latest")
+    drain(qt_application, lambda: not page._directory_loading)
+    assert table.updatesEnabled() and table.viewport().updatesEnabled()
+    assert page.current_path == "/latest"
+    assert page._file_name_at(1) == "latest-00000.txt"
+    respond(page, listing(3), path="/cancel")
+    assert not table.updatesEnabled()
+    page.request_dispose("test")
+    assert table.updatesEnabled() and table.viewport().updatesEnabled()
+
+
+def test_shrinking_rows_restores_only_own_paint_lock(page, qt_application, monkeypatch):
+    table = page.table
+    respond(page, listing(4096))
+    drain(qt_application, lambda: not page._directory_loading)
+    original = table.setRowCount
+    calls = []
+
+    def fail_after_first(count):
+        calls.append(table.updatesEnabled())
+        if len(calls) == 2:
+            raise ValueError("synthetic shrink failure")
+        original(count)
+
+    controller = page._list_controller
+    monkeypatch.setattr(table, "setRowCount", fail_after_first)
+    work = controller._populate(listing(3), "/small", None, restoring=True, reordering=False)
+    next(work)
+    with pytest.raises(ValueError, match="synthetic shrink failure"):
+        next(work)
+    assert calls == [False, False]
+    assert table.updatesEnabled() and table.viewport().updatesEnabled()
+    monkeypatch.setattr(table, "setRowCount", original)
+    table.setUpdatesEnabled(False)
+    try:
+        respond(page, listing(8))
+        drain(qt_application, lambda: not page._directory_loading)
+        assert not table.updatesEnabled()
+    finally:
+        table.setUpdatesEnabled(True)
+
+
+@pytest.mark.parametrize("descending", [False, True])
+def test_ordered_name_runs_skip_merge_only_at_strict_boundaries(page, monkeypatch, descending):
+    from PySide6.QtWidgets import QTableWidgetItem
+
+    from gui.features.file_explorer import list as directory
+
+    def ordered(entries):
+        order = Qt.SortOrder.DescendingOrder if descending else Qt.SortOrder.AscendingOrder
+        work = page._list_controller._sorted_entries(entries, page.NAME_COL, order)
+        with pytest.raises(StopIteration) as result:
+            while True:
+                next(work)
+        return result.value.value
+
+    merge = Mock(wraps=directory.heapq.merge)
+    monkeypatch.setattr(directory.heapq, "merge", merge)
+    rows = list(listing(1300).entries)
+    if descending:
+        rows.reverse()
+    assert ordered(rows) == tuple(rows)
+    merge.assert_not_called()
+    rows[512] = FileEntry(rows[511].name, "TXT", "2 KB", "-", 2048, False)
+    assert ordered(rows) == tuple(rows)
+    merge.assert_called_once()
+    rows[0], rows[-1] = rows[-1], rows[0]
+    expected = sorted(rows, key=lambda row: QTableWidgetItem(row.name), reverse=descending)
+    assert ordered(rows) == tuple(expected)
+    assert merge.call_count == 2
+    # 同一个重音字符的两种原始编码仍是两个远端路径。按平台自身 Qt 比较规则保序。
+    rows[0], rows[-1] = rows[-1], rows[0]
+    prefix = rows[511].name
+    for i, suffix in enumerate(("é", "e\u0301"), 511):
+        rows[i] = FileEntry(prefix + suffix, "TXT", "2 KB", "-", i, False)
+    expected = sorted(rows, key=lambda row: QTableWidgetItem(row.name), reverse=descending)
+    assert ordered(rows) == tuple(expected)
+
+
 def test_filter_releases_header_before_yield_interruption_and_error(
     page, qt_application, monkeypatch,
 ):
