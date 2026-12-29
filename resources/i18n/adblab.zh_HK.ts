@@ -3285,6 +3285,18 @@ Monkey 仍會執行，但事件分布可能不符合預期。
             <translation>無法加載 {value0} 的{value1}。</translation>
         </message>
         <message>
+            <source>无法确认当前用户，请检查设备后重试。</source>
+            <translation>無法確認目前使用者，請檢查裝置後重試。</translation>
+        </message>
+        <message>
+            <source>应用列表读取失败，请刷新重试。</source>
+            <translation>無法讀取應用程式列表，請重新整理後重試。</translation>
+        </message>
+        <message>
+            <source>无法读取应用停用状态，请刷新重试。</source>
+            <translation>無法讀取應用程式停用狀態，請重新整理後重試。</translation>
+        </message>
+        <message>
             <source>无法加载应用列表。</source>
             <translation>無法加載應用列表。</translation>
         </message>

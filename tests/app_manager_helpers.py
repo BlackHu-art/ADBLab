@@ -11,6 +11,7 @@ class MetadataWorker(QObject):
     app_detail_batch = Signal(str, str, str, str)
     app_icon_loaded = Signal(str, bytes, str)
     log_message = Signal(str)
+    operation_feedback = Signal(str, str)
     finished = Signal()
 
     def __init__(self, device, operation, **kwargs):

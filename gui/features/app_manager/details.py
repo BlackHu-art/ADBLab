@@ -141,7 +141,7 @@ class AppDetailsPage(QWidget):
         self.load_error_label = apply_label_role(
             CaptionLabel(tr("无法加载应用详情。")),
             FontRole.UI_SMALL,
-            color_key="ERROR_COLOR",
+            color_key="TASK_ERROR",
         )
         self.load_error_label.setWordWrap(True)
         self.retry_btn = PushButton(tr("重试"))

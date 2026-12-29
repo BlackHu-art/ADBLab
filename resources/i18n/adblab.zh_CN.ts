@@ -3285,6 +3285,18 @@ Monkey 仍会运行，但事件分布可能不符合预期。
             <translation>无法加载 {value0} 的{value1}。</translation>
         </message>
         <message>
+            <source>无法确认当前用户，请检查设备后重试。</source>
+            <translation>无法确认当前用户，请检查设备后重试。</translation>
+        </message>
+        <message>
+            <source>应用列表读取失败，请刷新重试。</source>
+            <translation>应用列表读取失败，请刷新重试。</translation>
+        </message>
+        <message>
+            <source>无法读取应用停用状态，请刷新重试。</source>
+            <translation>无法读取应用停用状态，请刷新重试。</translation>
+        </message>
+        <message>
             <source>无法加载应用列表。</source>
             <translation>无法加载应用列表。</translation>
         </message>

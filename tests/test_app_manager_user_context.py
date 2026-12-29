@@ -5,6 +5,7 @@ from PySide6.QtCore import QObject, QPoint, Qt, Signal
 from PySide6.QtGui import QIcon
 
 from gui.features.app_manager import AppDetailsPage, AppManagerPage
+from gui.i18n import tr
 from tests.ui_geometry_helpers import wait_until
 
 pytestmark = pytest.mark.ui
@@ -71,6 +72,38 @@ def user_page(qt_application, monkeypatch):
             worker.finish()
     qt_application.processEvents()
     page.close()
+
+
+@pytest.mark.parametrize(("failure", "hint"), [
+    ("无法确认设备当前用户，请检查设备并刷新应用列表。", "无法确认当前用户，请检查设备后重试。"),
+    ("Failed to list apps: package query failed; refresh to retry",
+     "应用列表读取失败，请刷新重试。"),
+    ("Failed to read disabled app states; refresh to retry", "无法读取应用停用状态，请刷新重试。"),
+], ids=["unknown-user", "invalid-list", "disabled-states"])
+def test_app_list_feedback_keeps_reason_and_ignores_previous_request(
+    user_page, qt_application, failure, hint,
+):
+    page, workers = user_page
+    assert page._load_apps()
+    first = workers[-1]
+    request = page._active_load_request
+    first.log_message.emit(failure)
+    first.operation_feedback.emit("error", failure)
+    first.finish()
+    wait_until(qt_application, lambda: not page._load_in_progress)
+    assert page.load_state == "error" and page.load_error_label.text() == tr(hint)
+    assert not page._android_user_ready
+
+    page.retry_load()
+    current = workers[-1]
+    assert current is not first
+    page._on_load_failure(request, failure)
+    current.operation_feedback.emit("info", failure)
+    current.finish()
+    wait_until(qt_application, lambda: not page._load_in_progress)
+    assert page.load_error_label.text() == tr("无法加载应用，请检查设备后重试。")
+    snapshot(page, workers, qt_application, 10)
+    assert page.load_state == "ready" and page.load_error_panel.isHidden()
 
 
 def snapshot(page, workers, app, user_id, apps=APPS):

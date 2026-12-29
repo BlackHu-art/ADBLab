@@ -606,6 +606,18 @@ def test_icon_rows_keep_full_names_for_search_and_accessible_details(qt_applicat
         page.close()
 
 
+def test_load_errors_use_readable_theme_colors_on_both_pages(qt_application):
+    """缺失的色值会静默回退到黑色，深色页面将看不清列表和详情的失败原因。"""
+    page = AppManagerPage(device_ip="visual-demo")
+    try:
+        for label in (page.load_error_label, page.details_page.load_error_label):
+            assert label.lightColor == QColor(BaseStyles.color_for("Light", "TASK_ERROR"))
+            assert label.darkColor == QColor(BaseStyles.color_for("Dark", "TASK_ERROR"))
+            assert label.lightColor != label.darkColor
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize("theme", ["Light", "Dark"])
 def test_disabled_icon_rows_refresh_existing_foreground(qt_application, theme):
     """已有停用项即时跟随主题，切换不重建列表或丢失选择。"""

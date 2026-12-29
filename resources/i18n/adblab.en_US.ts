@@ -3285,6 +3285,18 @@ Adjust the percentages so they total 100%.</translation>
             <translation>Unable to load {value1} for {value0}.</translation>
         </message>
         <message>
+            <source>无法确认当前用户，请检查设备后重试。</source>
+            <translation>Could not verify the current user. Check the device and try again.</translation>
+        </message>
+        <message>
+            <source>应用列表读取失败，请刷新重试。</source>
+            <translation>Could not read the app list. Refresh to try again.</translation>
+        </message>
+        <message>
+            <source>无法读取应用停用状态，请刷新重试。</source>
+            <translation>Could not read which apps are disabled. Refresh to try again.</translation>
+        </message>
+        <message>
             <source>无法加载应用列表。</source>
             <translation>Unable to load the app list.</translation>
         </message>

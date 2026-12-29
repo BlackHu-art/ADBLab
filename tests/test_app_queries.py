@@ -117,6 +117,39 @@ def test_list_requires_both_queries_for_one_user(output, expected):
     ]
 
 
+@pytest.mark.parametrize('index', [0, 1])
+@pytest.mark.parametrize('diagnostic', [
+    'Error: unknown option --user',
+    'Failure [not permitted]',
+    "Exception occurred while executing 'list':",
+    'java.lang.SecurityException: access denied',
+    'SecurityException: denied',
+    'Permission Denial: denied',
+    "cmd: Can't find service: package",
+    '  Security exception: private-path',
+])
+def test_package_diagnostics_never_become_apps_or_enabled_states(index, diagnostic):
+    """旧设备可在零退出码的正文中混入错误，已有的正常行也不能作为完整快照发布。"""
+    outputs = ['package:/data/app/base=com.demo', 'package:com.demo']
+    outputs[index] += '\r\n' + diagnostic + '\r\n'
+    execute = Executor(*(CommandResult(True, data) for data in outputs))
+    expected = 'Failed to list apps' if index == 0 else 'Failed to read disabled app states'
+    with pytest.raises(q.QueryError, match=expected) as error:
+        q.load_installed_apps(10, execute=execute, cancelled=lambda: False)
+    assert diagnostic not in str(error.value)
+    assert len(execute.calls) == index + 1
+
+
+def test_package_snapshot_tolerates_text_inside_paths_and_legacy_rows():
+    execute = Executor(
+        CommandResult(True, 'package:/data/app/Error: path=a/base.apk=com.demo\ncom.raw\n'),
+        CommandResult(True, 'package:com.raw'),
+    )
+    assert q.load_installed_apps(10, execute=execute, cancelled=lambda: False) == [
+        ('Demo', 'com.demo', 'Enabled', 'User'), ('Raw', 'com.raw', 'Disabled', 'Other'),
+    ]
+
+
 @pytest.mark.parametrize('failed_index', [0, 1])
 def test_list_failure_and_cancel_never_return_partial_rows(failed_index):
     responses = [CommandResult(True, 'package:/data/app/base=com.demo'),

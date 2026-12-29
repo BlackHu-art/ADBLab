@@ -309,7 +309,7 @@ class AppManagerForm:
         self._frame.load_error_label = apply_label_role(
             CaptionLabel(tr("无法加载应用列表。")),
             FontRole.UI_SMALL,
-            color_key="ERROR_COLOR",
+            color_key="TASK_ERROR",
         )
         self._frame.load_error_label.setWordWrap(True)
         self._frame.load_error_label.setAccessibleName(tr("应用加载错误"))

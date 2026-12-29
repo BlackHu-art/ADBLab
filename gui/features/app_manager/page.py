@@ -22,6 +22,7 @@ from gui.styles.tokens import WORKSPACE_INSET
 from gui.workers.app_manager import (
     AppManagerWorker,  # noqa: F401  供测试通过本模块命名空间补丁。
 )
+from services.apps import queries
 
 from .batch import AppManagerBatch
 from .details import AppDetailsPage
@@ -496,6 +497,19 @@ class AppManagerPage(QWidget):
         normalized = message.strip()
         if normalized.lower().startswith(("error", "failed")):
             self._last_load_error = normalized
+
+    def _on_load_failure(self, request_id: int, message: str) -> None:
+        """保留本次列表查询的明确原因，等线程结束后随重试入口展示，不重复写日志。"""
+        if self._closing or request_id != self._active_load_request or not self._load_in_progress:
+            return
+        if message == queries.UNKNOWN_USER:
+            self._last_load_error = tr("无法确认当前用户，请检查设备后重试。")
+        elif message == queries.INVALID_PACKAGE_LIST:
+            self._last_load_error = tr("应用列表读取失败，请刷新重试。")
+        elif message == queries.DISABLED_QUERY_FAILED:
+            self._last_load_error = tr("无法读取应用停用状态，请刷新重试。")
+        elif message.strip():
+            self._last_load_error = message.strip()
 
     def _record_load_success(self, request_id: int, count: int) -> None:
         if request_id != self._active_load_request or self._closing:

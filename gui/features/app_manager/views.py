@@ -212,6 +212,13 @@ class AppManagerViews:
 
         w.log_message.connect(receive_log, Qt.ConnectionType.QueuedConnection)
 
+        def receive_feedback(level, message):
+            dialog = dialog_ref()
+            if dialog is not None and is_qobject_alive(dialog) and level == "error":
+                dialog._on_load_failure(request_id, message)
+
+        w.operation_feedback.connect(receive_feedback, Qt.ConnectionType.QueuedConnection)
+
         def receive_user(user_id):
             nonlocal pending_user
             if type(user_id) is int and user_id >= 0:
