@@ -82,24 +82,27 @@ class MemInfoDevice:
     ``frameworks/base/core/jni/android_os_Debug.cpp``。
     """
 
-    RE_TOTAL_MEMORY = re.compile(r"Total RAM:\s+([\d,]+)")
-    RE_FREE_MEMORY = re.compile(r" Free RAM:\s+([\d,]+)")
-    RE_USED_MEMORY = re.compile(r" Used RAM:\s+([\d,]+)")
+    # 部分系统不缩进或以 Tab 对齐。只在字段所在行取数，空字段不能借用下一行的值。
+    _KB_NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
+    _RAM_VALUE = rf":[ \t]*({_KB_NUMBER})(?=[ \t\r\nKk(]|$)"
+    RE_TOTAL_MEMORY = re.compile(r"^[ \t]*Total RAM" + _RAM_VALUE, re.MULTILINE)
+    RE_FREE_MEMORY = re.compile(r"^[ \t]*Free RAM" + _RAM_VALUE, re.MULTILINE)
+    RE_USED_MEMORY = re.compile(r"^[ \t]*Used RAM" + _RAM_VALUE, re.MULTILINE)
     RE_PROCESS_MEMORY = re.compile(
-        r"^\s*(?P<pss>[\d,]+)\s*(?:K|kB):\s+"
-        r"(?:[\d,]+\s*(?:K|kB):\s+)?"
+        rf"^\s*(?P<pss>{_KB_NUMBER})\s*(?:K|kB):\s+"
+        rf"(?:{_KB_NUMBER}\s*(?:K|kB):\s+)?"
         r"(?P<process>\S+)\s+\(pid\s+(?P<pid>\d+)(?:\s|\))"
     )
 
     def __init__(self, dump, packages=[]):
         self.totalmem = 0
-        self.freemem = 0
+        self.freemem: float | str = ""
         self.usedmem = 0
         self.datetime = ""
         self.dump = dump
         self.packages = packages
         self.package_pid_pss_list = []
-        self.total_pss = 0
+        self.total_pss: float | str = ""
         self._parse()
 
     def _parse(self):
@@ -114,14 +117,7 @@ class MemInfoDevice:
         if match:
             self.usedmem = round(float(match.group(1).replace(",", "")) / 1024, 2)
 
-        logger.debug(
-            " device general mem锛宼otal mem: "
-            + str(self.totalmem)
-            + ", \n used mem: "
-            + str(self.usedmem)
-            + ", free mem: "
-            + str(self.freemem)
-        )
+        logger.debug("整机内存总量 %s，已用 %s，可用 %s", self.totalmem, self.usedmem, self.freemem)
         lines = self.dump.splitlines()
         # 新版先输出 RSS；存在分类标题时只接纳进程 PSS 段，旧版无标题片段仍可解析。
         in_process_pss = not any(
@@ -137,6 +133,7 @@ class MemInfoDevice:
             if match:
                 # 从行首读取第一列 PSS，避免双数值格式中的第二列抢先匹配。
                 process_samples.setdefault(match.group("process"), match)
+        total = 0.0
         for package in self.packages:
             # 子进程可能尚未启动，先填充空值以保持输出结构一致。
             mem_dic = {"package": package, "pid": "", "pss": ""}
@@ -144,7 +141,9 @@ class MemInfoDevice:
             if match:
                 pss = round(float(match.group("pss").replace(",", "")) / 1024, 2)
                 mem_dic = {"package": package, "pid": match.group("pid"), "pss": str(pss)}
-                self.total_pss = self.total_pss + pss
+                # 只在存在样本时发布合计，真实的 0 和全部缺样在 CSV、队列中保持可区分。
+                total += pss
+                self.total_pss = total
             self.package_pid_pss_list.append(mem_dic)
             logger.debug(mem_dic)
 

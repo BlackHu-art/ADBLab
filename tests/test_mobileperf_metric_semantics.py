@@ -36,15 +36,36 @@ def test_memory_uses_pss_section_even_when_rss_precedes_it(pss_line, expected):
 
 @pytest.mark.parametrize("source", [
     "Total RSS by process:\n  409,600K: com.example.app (pid 123)\n",
+    "Total PSS by process:\n  ,,,K: com.example.app (pid 123)\n",
+    "Total PSS by process:\n  1,,024K: com.example.app (pid 123)\n",
     "Total PSS by process:\n  1K: com.other.app (pid 456)\n"
     "Total PSS by OOM adjustment:\n  409,600K: com.example.app (pid 123)\n",
 ])
 def test_memory_does_not_substitute_other_sections_when_process_pss_is_missing(source):
-    sample = MemInfoDevice(source, ["com.example.app"])
+    sample = MemInfoDevice(source + " Free RAM: 1,024K\n", ["com.example.app"])
 
     assert sample.package_pid_pss_list == [
         {"package": "com.example.app", "pid": "", "pss": ""},
     ]
+    assert sample.total_pss == ""
+    assert sample.freemem == 1.0
+
+
+@pytest.mark.parametrize(("free_line", "expected"), [
+    ("Free RAM: 524,288K (cached)", 512.0),
+    ("\tFree RAM: 524288 kB", 512.0),
+    ("  Free RAM: 0K", 0.0),
+    ("", ""),
+    (" Free RAM:\n  524,288K: other (pid 42)", ""),
+])
+def test_free_ram_is_independent_of_partial_process_samples(free_line, expected):
+    sample = MemInfoDevice(
+        f"Total RAM: 4,194,304K\n{free_line}\nTotal PSS by process:\n"
+        "  1,024K: app:worker (pid 42)\n", ["app", "app:worker"],
+    )
+    assert sample.freemem == expected
+    assert sample.total_pss == 1.0
+    assert [entry["pss"] for entry in sample.package_pid_pss_list] == ["", "1.0"]
 
 
 @pytest.mark.parametrize("line, expected", [

@@ -308,7 +308,7 @@ def test_traffic_repeated_failure_waits_and_remains_cancellable(monkeypatch, run
     assert waits == [1, 1, 1]
 
 
-def test_invalid_system_meminfo_waits_and_dumps_heap_once(monkeypatch, runtime):
+def test_invalid_system_meminfo_waits_and_dumps_heap_once(monkeypatch, runtime, tmp_path):
     from mobileperf.android import meminfos
 
     clock = [0.0]
@@ -348,6 +348,10 @@ def test_invalid_system_meminfo_waits_and_dumps_heap_once(monkeypatch, runtime):
     collector._collect_memory_thread("2026_09_26_00_00_00")
     assert len(waits) == 3
     adb.dumpheap.assert_called_once_with("com.example.app", RuntimeData.package_save_path)
+    with (tmp_path / "meminfo.csv").open(encoding="utf-8", newline="") as stream:
+        header, sample = csv.reader(stream)
+    assert len(header) == len(sample) == 6 and header[-1] == "pid_pss(MB)"
+    assert sample[2:] == ["1024", "com.example.app", "42", "1"]
 
 
 @pytest.mark.parametrize("stop_at", ["process", "cleanup", "dump", "system"])

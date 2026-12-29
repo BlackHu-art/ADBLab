@@ -565,6 +565,61 @@ def test_cpu_write_failure_does_not_join_samples_and_keeps_cancelable_wait(
         assert rows[1][-1] == "2"
 
 
+@pytest.mark.parametrize("queued", [False, True])
+def test_memory_gaps_keep_real_zero_and_chart_positions(monkeypatch, tmp_path, queued):
+    from mobileperf.android import meminfos
+    from services.perf_chart_data import load_result_metrics
+
+    start = "2026_09_29_10_00_00"
+    clock = [meminfos.TimeUtils.getTimeStamp(start, meminfos.TimeUtils.UnderLineFormatter)]
+    monkeypatch.setattr(meminfos, "time", SimpleNamespace(time=lambda: clock[0]))
+    samples = iter([
+        "Total PSS by process:\n  1,024K: other (pid 42)",
+        " Free RAM: 0K\nTotal PSS by process:\n  0K: app (pid 42)",
+        "Free RAM: 524,288K\nTotal PSS by process:\n  1,024K: app (pid 42)",
+    ])
+    adb = SimpleNamespace(
+        run_shell_cmd=lambda cmd: "Total RAM: 4,194,304K\n" + next(samples)
+        if cmd == "dumpsys meminfo" else "",
+        cleanup_owned_heapdumps=lambda *args: None, dumpheap=lambda *args: None,
+    )
+    delivered = []
+    packages = ["app", "app:worker"]
+    collector = meminfos.MemInfoPackageCollector(
+        SimpleNamespace(adb=adb), packages, interval=1, timeout=20,
+        mem_queue=SimpleNamespace(put=delivered.append) if queued else None,
+    )
+    collector._stop_event.wait = lambda delay: clock.__setitem__(0, clock[0] + delay)
+    RuntimeData.begin_run()
+    RuntimeData.package_save_path = str(tmp_path)
+    RuntimeData.config_dic = {"dumpheap_freq": 3600, "pid_change_focus_package": []}
+    collector._collect_memory_thread(start)
+
+    path = tmp_path / "meminfo.csv"
+    if queued:
+        assert delivered[0] == {"mem_file": str(path)}
+        assert [(r[2], r[5], r[8], r[9]) for r in delivered[1:]] == [
+            ("", "", "", ""), (0.0, "0.0", "", 0.0), (512.0, "1.0", "", 1.0),
+        ]
+        return
+    with path.open(encoding="utf-8", newline="") as stream:
+        header, *rows = csv.reader(stream)
+    assert len(header) == 10 and header[-1] == "total_pss(MB)"
+    assert [(r[2], r[9]) for r in rows] == [("", ""), ("0.0", "0.0"), ("512.0", "1.0")]
+    assert load_result_metrics(str(tmp_path))["mem_free"].values == [(9, 0), (19, 512)]
+    Report(str(tmp_path), packages)
+    with zipfile.ZipFile(next(tmp_path.glob("*.xlsx"))) as archive:
+        series = [
+            value for part in archive.namelist() if part.startswith("xl/charts/chart")
+            for value in ET.fromstring(archive.read(part)).findall(".//{*}ser/{*}val")
+            if "$J$2:$J$4" in value.findtext(".//{*}f")
+        ]
+    assert len(series) == 1
+    assert [(p.get("idx"), float(p.findtext("{*}v"))) for p in series[0].findall(".//{*}pt")] == [
+        ("1", 0.0), ("2", 1.0),
+    ]
+
+
 def test_child_pss_files_keep_full_identity_and_all_reach_report(monkeypatch, tmp_path):
     from mobileperf.android import meminfos
 
