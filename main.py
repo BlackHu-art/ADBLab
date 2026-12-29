@@ -478,13 +478,14 @@ def _configure_console_logging(settings) -> None:
 
 def _run_gui(*, handoff=None) -> int:
     """覆盖设置与 Qt 尚未就绪的失败，原始异常优先于清理及诊断落盘异常。"""
-    from core.startup_diagnostics import StartupDiagnostics
+    from core.startup_diagnostics import StartupDiagnostics, windows_ui_diagnostics
 
     trace = StartupDiagnostics(started_at=_ENTRY_STARTED_AT)
     trace.record("entry", detail="frozen" if getattr(sys, "frozen", False) else "source")
     try:
-        return (_run_gui_session(trace, handoff=handoff) if handoff is not None
-                else _run_gui_session(trace))
+        with windows_ui_diagnostics():
+            return (_run_gui_session(trace, handoff=handoff) if handoff is not None
+                    else _run_gui_session(trace))
     except BaseException as error:
         trace.record("failed", detail=type(error).__name__)
         try:
@@ -506,6 +507,7 @@ def _run_gui_session(trace, *, handoff=None) -> int:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(windows_app_user_model_id())
 
     from core.settings_manager import AppSettings, set_error_sink
+    from core.startup_diagnostics import record_ui_runtime
     from utils.adb_resolver import set_client_preference
 
     # Qt 比例必须先于 QApplication 读取。此时日志服务尚未创建，先完整缓冲
@@ -531,6 +533,7 @@ def _run_gui_session(trace, *, handoff=None) -> int:
     from utils.app_icon import load_app_icon
 
     app = QApplication(sys.argv)
+    record_ui_runtime()
     if automatic_platform:
         # 自动候选已由 Qt 完成连接验证，子进程继承实际平台，避免混用 X11/Wayland。
         os.environ["QT_QPA_PLATFORM"] = app.platformName()

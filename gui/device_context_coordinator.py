@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from core.startup_diagnostics import record_ui_phase
 from gui.i18n import tr
 from gui.pages.device_hub import _connection_kind, _device_name, _metadata_text
 from gui.workspace_router import single_selection
@@ -214,11 +215,16 @@ def select_operation_devices(frame: MainFrame, devices: list[str]) -> None:
         if target:
             frame._choose_global_session(target)
         return
+    managing_apps = host is not None and host.current_feature == "manager"
+    if managing_apps:
+        record_ui_phase("apps.selection", count=len(devices))
     frame.left_panel.set_selected_devices(devices)
     if host is not None and devices:
         if single or (host.current_feature == "performance"
                       and host.current_device_id not in devices):
             frame._choose_global_session(devices[0])
+    if managing_apps:
+        record_ui_phase("apps.selected", count=len(devices))
 
 
 def select_ios_overview_devices(frame: MainFrame, devices: list[str]) -> None:

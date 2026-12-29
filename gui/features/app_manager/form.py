@@ -318,16 +318,17 @@ class AppManagerForm:
 
         self._frame.stack = QStackedWidget()
 
-        self._frame.model = QStandardItemModel(0, 6)
+        # 视图先停止使用代理，代理再释放源模型。不能让最后一份 Python 引用决定销毁线程。
+        self._frame.tree = use_smooth_scroll(TreeView())
+        self._frame.proxy = _app_manager.AppSortProxy(self._frame.tree)
+        self._frame.model = QStandardItemModel(0, 6, self._frame.proxy)
         self._frame.model.setHorizontalHeaderLabels(
             ["", tr("应用名称"), tr("包名"), tr("版本"), tr("状态"), tr("类型")]
         )
         self._frame.model.itemChanged.connect(self._frame._on_table_item_changed)
-        self._frame.proxy = _app_manager.AppSortProxy()
         self._frame.proxy.setSourceModel(self._frame.model)
         self._frame.proxy.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self._frame.proxy.setFilterKeyColumn(-1)
-        self._frame.tree = use_smooth_scroll(TreeView())
         self._frame.tree.setHeader(
             AppManagerTableHeader(Qt.Orientation.Horizontal, self._frame.tree)
         )

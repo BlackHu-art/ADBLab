@@ -1,11 +1,14 @@
 """应用管理页面，列出、筛选、管理、备份和恢复设备应用。"""
 
+from collections.abc import Callable
 from typing import cast
 
 from PySide6.QtCore import QSize, QSortFilterProxyModel, Qt, QTimer, Signal
 from PySide6.QtWidgets import QSizePolicy, QSplitter, QVBoxLayout, QWidget
 from qfluentwidgets import CaptionLabel
 
+from core.startup_diagnostics import record_ui_phase
+from gui.adapters.thread_lifecycle import start_checked
 from gui.dialogs.lifecycle import (
     QThreadGroupShutdownTask,
     is_qobject_alive,
@@ -57,31 +60,33 @@ class AppSortProxy(QSortFilterProxyModel):
         return value
 
     def filterAcceptsRow(self, source_row, source_parent):
+        if not self._search_text and self._app_type == "All":
+            return True
         model = self.sourceModel()
         if model is None:
             return False
-        name = str(model.index(source_row, 1, source_parent).data() or "").lower()
-        package = str(model.index(source_row, 2, source_parent).data() or "").lower()
-        app_type = str(model.index(source_row, 5, source_parent).data() or "")
-        type_match = (
-            self._app_type == "All"
-            or (self._app_type == "User Apps" and app_type == "User")
-            or (self._app_type == "System Apps" and app_type == "System")
-        )
-        text_match = (
-            not self._search_text or self._search_text in name or self._search_text in package
-        )
-        return type_match and text_match
+        if self._app_type != "All":
+            app_type = model.index(source_row, 5, source_parent).data()
+            if not (
+                (self._app_type == "User Apps" and app_type == "User")
+                or (self._app_type == "System Apps" and app_type == "System")
+            ):
+                return False
+        if not self._search_text:
+            return True
+        for column in (1, 2):
+            value = model.index(source_row, column, source_parent).data()
+            if self._search_text in str(value or "").lower():
+                return True
+        return False
 
     def lessThan(self, left, right):
         col = left.column()
-        ld = self.sourceModel().data(left)
-        rd = self.sourceModel().data(right)
         order = self.STATUS_ORDER if col == 4 else self.TYPE_ORDER if col == 5 else None
         if order is not None:
             # 未知业务值在升序中排到已知值之后，同组仍沿用 Qt 的文本比较。
-            left_order = order.get(ld, len(order))
-            right_order = order.get(rd, len(order))
+            left_order = order.get(left.data(), len(order))
+            right_order = order.get(right.data(), len(order))
             if left_order != right_order:
                 return left_order < right_order
         return super().lessThan(left, right)
@@ -108,6 +113,7 @@ class AppManagerPage(QWidget):
     _page_layout: QVBoxLayout
 
     def __init__(self, parent=None, device_ip: str = ""):
+        record_ui_phase("apps.create")
         super().__init__(parent)
         self.device_ip = device_ip
         self._android_user_id: int | None = None
@@ -171,6 +177,7 @@ class AppManagerPage(QWidget):
         BaseStyles.theme_changed.connect(self._apply_theme)
         BaseStyles.accent_color_changed.connect(self._apply_theme)
         BaseStyles.fonts_changed.connect(self._apply_theme)
+        record_ui_phase("apps.created")
 
     def _init_master_detail(self) -> None:
         self._master_detail_splitter = QSplitter(Qt.Orientation.Horizontal, self)
@@ -214,6 +221,7 @@ class AppManagerPage(QWidget):
 
         if self._dispose_requested:
             return
+        record_ui_phase("apps.activate", request=self._active_load_request)
         self._active = True
         self._views_controller.resume_population()
         if not self._activated_once:
@@ -506,6 +514,7 @@ class AppManagerPage(QWidget):
         if self._views_controller.defer_load_finished(request_id):
             return
         self._load_in_progress = False
+        record_ui_phase("apps.finished", request=request_id, count=int(self._load_result_received))
         if not self._closing and self._load_result_received:
             self.details_page.set_android_user(self._android_user_id)
             if self._details_open:
@@ -522,13 +531,13 @@ class AppManagerPage(QWidget):
             and self._load_waiting_for_target
             and self._can_operate()
         ):
-            QTimer.singleShot(0, self._retry_available_load)
+            QTimer.singleShot(0, self, self._retry_available_load)
         elif not self._closing and self._load_refresh_pending and self._active:
             self._load_refresh_pending = False
-            QTimer.singleShot(0, self._load_apps)
+            QTimer.singleShot(0, self, self._load_apps)
         else:
             self._update_selection_ui()
-            self._schedule_visible_detail_load()
+            self._schedule_visible_detail_load(delay_ms=0)
             self._icons_controller.schedule()
         self._maybe_finish_dispose()
 
@@ -771,6 +780,18 @@ class AppManagerPage(QWidget):
     def _track_worker(self, w):
         return (getattr(self, "_batch_controller", None) or AppManagerBatch(self))._track_worker(w)
 
+    def _start_read_worker(self, worker: AppManagerWorker, failed: Callable[[], None]) -> None:
+        """线程未启动时不会收到 finished，手动归还该批次占位与页面持有的引用。"""
+        def never_started() -> None:
+            record_ui_phase("apps.start-failed", request=self._active_load_request)
+            try:
+                failed()
+            finally:
+                self._prune_worker(worker)
+
+        self._track_worker(worker)
+        start_checked(self, worker, never_started)
+
     def _prune_worker(self, w):
         return (getattr(self, "_batch_controller", None) or AppManagerBatch(self))._prune_worker(w)
 
@@ -820,6 +841,7 @@ class AppManagerPage(QWidget):
 
         if self._dispose_finalized:
             return True
+        record_ui_phase("apps.dispose", request=self._active_load_request, count=len(self._workers))
         self._dispose_requested = True
         self._closing = True
         self._views_controller._filter_timer.stop()
@@ -853,11 +875,12 @@ class AppManagerPage(QWidget):
         if self._dispose_finalized:
             return
         self._dispose_finalized = True
+        record_ui_phase("apps.disposed", request=self._active_load_request)
         if emit_signal and not self._dispose_signal_emitted:
             self._dispose_signal_emitted = True
             self.dispose_ready.emit()
             if self._close_after_dispose and is_qobject_alive(self):
-                QTimer.singleShot(0, lambda: self.close() if is_qobject_alive(self) else None)
+                QTimer.singleShot(0, self, self.close)
 
     def closeEvent(self, event):
         """直接关闭控件时也遵循会话资源释放屏障。"""

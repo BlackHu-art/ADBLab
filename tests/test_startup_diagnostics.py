@@ -5,6 +5,56 @@ from types import SimpleNamespace
 import pytest
 
 
+def test_windows_ui_trace_preserves_exception_handler_and_excludes_private_values(
+    tmp_path, monkeypatch,
+):
+    """信号槽异常只留类型和位置，调试器的原有处理器仍可收到异常。"""
+    import sys
+
+    from core import startup_diagnostics as diagnostics
+
+    forwarded = []
+
+    def previous(*args):
+        forwarded.append(args)
+
+    monkeypatch.setattr(sys, "excepthook", previous)
+    monkeypatch.setattr(diagnostics, "_windows_source", lambda: True)
+    monkeypatch.setattr("utils.user_data.user_data_root", lambda: tmp_path)
+    with diagnostics.windows_ui_diagnostics():
+        diagnostics.record_ui_runtime()
+        diagnostics.record_ui_phase("apps.rows", count=123)
+        path, = (tmp_path / "logs").glob("windows-ui-*.log")
+        snapshot = path.read_text("utf-8")
+        assert "apps.rows" in snapshot and "gui.runtime" in snapshot
+        try:
+            raise RuntimeError("private-device-name")
+        except RuntimeError:
+            sys.excepthook(*sys.exc_info())
+    assert sys.excepthook is previous and len(forwarded) == 1
+    text = path.read_text("utf-8")
+    assert "RuntimeError" in text and "test_startup_diagnostics.py" in text
+    assert "private-device-name" not in text and str(tmp_path) not in text
+    with diagnostics.windows_ui_diagnostics():
+        diagnostics.record_ui_phase("apps.activate")
+    assert list((tmp_path / "logs").iterdir()) == [path]
+
+
+def test_windows_ui_trace_can_be_disabled_or_unwritable(tmp_path, monkeypatch):
+    from core import startup_diagnostics as diagnostics
+
+    monkeypatch.setattr("utils.user_data.user_data_root", lambda: tmp_path)
+    monkeypatch.setattr(diagnostics, "_windows_source", lambda: False)
+    with diagnostics.windows_ui_diagnostics():
+        diagnostics.record_ui_phase("apps.activate")
+    assert not list(tmp_path.iterdir())
+    (tmp_path / "logs").write_bytes(b"occupied")
+    monkeypatch.setattr(diagnostics, "_windows_source", lambda: True)
+    with diagnostics.windows_ui_diagnostics():
+        diagnostics.record_ui_phase("apps.activate")
+    assert (tmp_path / "logs").read_bytes() == b"occupied"
+
+
 def test_startup_diagnostics_replays_once_and_persists_redacted_failure(tmp_path):
     from core.startup_diagnostics import StartupDiagnostics
 

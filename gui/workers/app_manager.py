@@ -8,6 +8,7 @@ from PySide6.QtCore import QCoreApplication, QThread, Signal
 
 from core.adb_query import query_timeout
 from core.exec import CommandRunner
+from core.startup_diagnostics import record_ui_phase
 from services.app_data_errors import CLEAR_DATA_PERMISSION_MESSAGE
 from services.app_icons import load_app_icons
 from services.app_metadata import AppMetadata, load_app_metadata
@@ -127,6 +128,8 @@ class AppManagerWorker(QThread):
 
     def _bind_current_user(self) -> bool:
         """首次读取固定用户；已绑定任务在用户变化时拒绝继续，不自动改绑。"""
+        if self.operation == "load_apps":
+            record_ui_phase("apps.read-user")
         try:
             current = queries.bind_current_user(
                 self.user_id, read_user=self._read_current_user, cancelled=self._cancelled,
@@ -147,6 +150,7 @@ class AppManagerWorker(QThread):
         return CommandRunner.run(cmd, timeout=timeout)
 
     def _load_apps(self):
+        record_ui_phase("apps.read-list")
         self.log_message.emit("Fetching installed apps...")
         try:
             try:
@@ -158,6 +162,7 @@ class AppManagerWorker(QThread):
                 return
             if apps is None:
                 return
+            record_ui_phase("apps.list-ready", count=len(apps))
             self.log_message.emit(f"Loaded {len(apps)} apps.")
             if not self._cancelled():
                 self.user_context_loaded.emit(self.user_id)

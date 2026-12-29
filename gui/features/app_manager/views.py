@@ -9,6 +9,7 @@ from PySide6.QtCore import QModelIndex, QObject, QPoint, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap, QStandardItem
 from PySide6.QtWidgets import QTreeView, QTreeWidgetItem
 
+from core.startup_diagnostics import record_ui_phase
 from gui.dialogs.lifecycle import (
     alive_callback,
     alive_forwarding_callback,
@@ -57,7 +58,7 @@ def _icon_font(size: int) -> QFont:
 
 
 @lru_cache(maxsize=4096)
-def _painted_icon(name: str, atype: str, size: int) -> QIcon:
+def _painted_icon(abbreviation: str, atype: str, size: int) -> QIcon:
     pix = QPixmap(size, size)
     pix.fill(Qt.GlobalColor.transparent)
     p = QPainter(pix)
@@ -71,7 +72,6 @@ def _painted_icon(name: str, atype: str, size: int) -> QIcon:
     radius = size // 5
     p.drawRoundedRect(margin, margin, rsize, rsize, radius, radius)
     p.setPen(QColor("#ffffff"))
-    abbreviation = name[:2].upper() if len(name) >= 2 else name.upper()
     p.setFont(_icon_font(size))
     p.drawText(margin, margin, rsize, rsize, Qt.AlignmentFlag.AlignCenter, abbreviation)
     p.end()
@@ -175,6 +175,7 @@ class AppManagerViews:
         self._frame._load_waiting_for_target = False
         self._frame._load_request_id += 1
         request_id = self._frame._load_request_id
+        record_ui_phase("apps.load", request=request_id)
         self._frame._active_load_request = request_id
         self._frame._load_in_progress = True
         self._frame._android_user_ready = False
@@ -192,12 +193,15 @@ class AppManagerViews:
         if callable(set_state):
             set_state("loading", tr("正在加载已安装应用…"))
         w = _app_manager.AppManagerWorker(self._frame.device_ip, "load_apps")
-        w.log_message.connect(
-            lambda message: self._frame._on_load_log(request_id, message),
-            Qt.ConnectionType.QueuedConnection,
-        )
         dialog_ref = weakref.ref(self._frame)
         pending_user = None
+
+        def receive_log(message):
+            dialog = dialog_ref()
+            if dialog is not None and is_qobject_alive(dialog):
+                dialog._on_load_log(request_id, message)
+
+        w.log_message.connect(receive_log, Qt.ConnectionType.QueuedConnection)
 
         def receive_user(user_id):
             nonlocal pending_user
@@ -212,16 +216,14 @@ class AppManagerViews:
                 dialog is not None and is_qobject_alive(dialog) and not dialog._closing
                 and request_id == dialog._active_load_request and pending_user is not None
             ):
+                record_ui_phase("apps.populate", request=request_id, count=len(apps))
                 dialog._accept_android_user(pending_user)
                 dialog._populate(apps, request_id=request_id)
 
         w.apps_loaded.connect(populate_current, Qt.ConnectionType.QueuedConnection)
-        w.finished.connect(
-            alive_callback(self._frame, "_on_load_worker_finished", request_id),
-            Qt.ConnectionType.QueuedConnection,
-        )
-        self._frame._track_worker(w)
-        w.start()
+        finished = alive_callback(self._frame, "_on_load_worker_finished", request_id)
+        w.finished.connect(finished, Qt.ConnectionType.QueuedConnection)
+        self._frame._start_read_worker(w, finished)
         return True
 
     def _populate(self, apps, *, request_id=None):
@@ -286,19 +288,14 @@ class AppManagerViews:
                 Qt.CheckState.Checked if pkg in self._frame.selected_packages
                 else Qt.CheckState.Unchecked
             )
-            self._frame.model.appendRow(
-                [
-                    cb,
-                    QStandardItem(name),
-                    QStandardItem(pkg),
-                    QStandardItem(version),
-                    QStandardItem(st),
-                    QStandardItem(at),
-                ]
-            )
-            for column in (1, 2):
-                item = self._frame.model.item(row, column)
-                item.setToolTip(item.text())
+            # 行进入代理前填好提示，避免每行追加两次模型变更和排序通知。
+            name_item, package_item = QStandardItem(name), QStandardItem(pkg)
+            name_item.setToolTip(name)
+            package_item.setToolTip(pkg)
+            self._frame.model.appendRow([
+                cb, name_item, package_item, QStandardItem(version), QStandardItem(st),
+                QStandardItem(at),
+            ])
             self._frame._detail_row_by_pkg[pkg] = row
             name, pkg, st, at = icon_app
             name, version, _installed = self._frame._detail_cache.get(pkg, (name, "", ""))
@@ -325,6 +322,7 @@ class AppManagerViews:
 
     def _finish_population(self):
         """两种视图交付完整后才发布成功并放行详情、图标及排队的刷新。"""
+        record_ui_phase("apps.rows", count=len(self._frame._apps_data))
         self._frame.tree.setSortingEnabled(True)
         self._frame._form_controller._update_view_geometry()
         record_success = getattr(self._frame, "_record_load_success", None)
@@ -423,14 +421,15 @@ class AppManagerViews:
                     self._frame._icons_controller.validate_metadata(package, "")
         self._frame._detail_worker = None
         self._frame._detail_worker_running = False
+        record_ui_phase("apps.details.finished", count=len(self._frame._loaded_detail_packages))
         if self._frame._closing or not is_qobject_alive(self._frame._detail_timer):
             return
         if not self._frame._can_operate():
             return
-        self._frame._icons_controller.schedule()
+        # 已完成批次让出一次事件循环后继续，不再为后台读取反复等待滚动防抖。
+        self._frame._icons_controller.schedule(immediate=True)
         if self._frame._has_unloaded_details():
-            if not self._frame._detail_timer.isActive():
-                self._frame._schedule_visible_detail_load(delay_ms=80)
+            self._frame._schedule_visible_detail_load(delay_ms=0)
             return
         # 滚动或切视图可能已排队定时器；没有剩余工作时仍必须发布本批终态。
         self._frame._detail_timer.stop()
@@ -449,7 +448,7 @@ class AppManagerViews:
             or not is_qobject_alive(self._frame._detail_timer)
         ):
             return
-        if self._frame._detail_timer.isActive():
+        if self._frame._detail_timer.isActive() and delay_ms:
             return
         self._frame._detail_timer.start(delay_ms)
 
@@ -578,22 +577,17 @@ class AppManagerViews:
         w.log_message.connect(
             alive_forwarding_callback(self._frame, "log"), Qt.ConnectionType.QueuedConnection
         )
-        w.finished.connect(
-            alive_callback(
-                self._frame,
-                "_on_detail_worker_finished",
-                packages,
-                request_id,
-                w,
-            ),
-            Qt.ConnectionType.QueuedConnection,
+        finished = alive_callback(
+            self._frame, "_on_detail_worker_finished", packages, request_id, w,
         )
-        self._frame._track_worker(w)
-        w.start()
+        w.finished.connect(finished, Qt.ConnectionType.QueuedConnection)
+        record_ui_phase("apps.details", request=request_id, count=len(packages))
+        self._frame._start_read_worker(w, finished)
 
     @staticmethod
     def _gen_icon(name, atype, size=48):
-        return _painted_icon(name, atype, size)
+        # 占位图只绘制前两个字符；相同字样和底色共享像素，真实图标仍按包和指纹隔离。
+        return _painted_icon(name[:2].upper(), atype, size)
 
     def _toggle_view(self):
         self._frame._sync_selection_views()
@@ -687,15 +681,16 @@ class AppManagerViews:
         if text is None:
             text = self._frame.search_input.text().strip().lower()
             app_type = self._frame.type_filter.currentData()
-        pkg = (item.data(0, Qt.ItemDataRole.UserRole) or "").lower()
-        name = (item.text(1) or "").lower()
         type_match = (
             app_type == "All"
             or (app_type == "User Apps" and item.data(0, Qt.ItemDataRole.UserRole + 1) == "User")
             or (app_type == "System Apps"
                 and item.data(0, Qt.ItemDataRole.UserRole + 1) == "System")
         )
-        hidden = not (type_match and (not text or text in name or text in pkg))
+        hidden = not type_match or bool(
+            text and text not in (item.text(1) or "").lower()
+            and text not in (item.data(0, Qt.ItemDataRole.UserRole) or "").lower()
+        )
         # 重复设置相同的可见性也会使 Qt 重新布局，滚动期间只提交真正的变化。
         if item.isHidden() != hidden:
             item.setHidden(hidden)

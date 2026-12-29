@@ -2,12 +2,112 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import faulthandler
+import logging
+import sys
+import tempfile
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from time import perf_counter
+from traceback import walk_tb
 
 from core.diagnostics import DiagnosticJournal, redact_diagnostic
+
+_ui_sink: Callable[[str], None] | None = None
+
+
+def _windows_source() -> bool:
+    return sys.platform == "win32" and not getattr(sys, "frozen", False)
+
+
+def record_ui_phase(event: str, *, request: int = 0, count: int = 0) -> None:
+    """仅传固定阶段名和数值，不记录设备、包名、命令参数或异常正文。"""
+    sink = _ui_sink
+    if sink is not None:
+        sink(f"{event} request={request} count={count}")
+
+
+def record_ui_runtime() -> None:
+    """在 QApplication 创建后记录实际载入的绑定版本，不额外导入 GUI 或输出安装路径。"""
+    sink = _ui_sink
+    if sink is not None:
+        names = ("PySide6", "PySide6.QtCore", "shiboken6", "qfluentwidgets")
+        versions = (
+            f"{name}={getattr(sys.modules[name], '__version__', 'unknown')}"
+            for name in names if name in sys.modules
+        )
+        sink("gui.runtime " + " ".join(versions))
+
+
+@contextmanager
+def windows_ui_diagnostics() -> Iterator[None]:
+    """Windows 源码 GUI 异常时保留最后的操作阶段，正常退出仅清理本次临时文件。"""
+    global _ui_sink
+    if not _windows_source() or _ui_sink is not None:
+        yield
+        return
+    from utils.user_data import user_data_root
+
+    try:
+        folder = user_data_root() / "logs"
+        folder.mkdir(parents=True, exist_ok=True)
+        stream = tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", buffering=1, prefix="windows-ui-", suffix=".log",
+            dir=folder, delete=False,
+        )
+    except OSError as error:
+        logging.getLogger(__name__).warning("界面诊断不可写 error=%s", type(error).__name__)
+        yield
+        return
+
+    previous = sys.excepthook
+    started = perf_counter()
+    clean_exit = False
+    slot_error = False
+    owns_handler = False
+
+    def write(message: str) -> None:
+        global _ui_sink
+        try:
+            stream.write(f"{(perf_counter() - started) * 1000:.1f}ms {message}\n")
+        except (OSError, ValueError):
+            # 磁盘异常或退出时的迟到通知不能阻止应用操作及原有异常处理。
+            _ui_sink = None
+
+    def hook(kind, error, tb) -> None:
+        nonlocal slot_error
+        slot_error = True
+        write(f"uncaught {kind.__name__}")
+        for frame, line in walk_tb(tb):
+            write(f"  {Path(frame.f_code.co_filename).name}:{line} {frame.f_code.co_name}")
+        previous(kind, error, tb)
+
+    try:
+        if not faulthandler.is_enabled():
+            try:
+                faulthandler.enable(file=stream, all_threads=True)
+                owns_handler = True
+            except (OSError, RuntimeError, ValueError) as error:
+                write(f"faulthandler unavailable {type(error).__name__}")
+        sys.excepthook = hook
+        _ui_sink = write
+        write(f"gui.start python={sys.version.split()[0]} fault_log={int(owns_handler)}")
+        yield
+        clean_exit = not slot_error
+    finally:
+        _ui_sink = None
+        if sys.excepthook is hook:
+            sys.excepthook = previous
+        if owns_handler:
+            faulthandler.disable()
+        try:
+            stream.close()
+            if clean_exit:
+                Path(stream.name).unlink(missing_ok=True)
+        except OSError as error:
+            logging.getLogger(__name__).warning("界面诊断清理失败 error=%s", type(error).__name__)
 
 
 class StartupDiagnostics:

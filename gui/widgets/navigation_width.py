@@ -6,6 +6,8 @@ from PySide6.QtCore import QAbstractAnimation, QEvent, QObject, QPropertyAnimati
 from PySide6.QtGui import QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QStyle, QWidget
 
+from core.startup_diagnostics import record_ui_phase
+
 
 class _WidthPreview(QWidget):
     """只显示当前正文的过渡帧，避免变宽过程中鼠标误点还未对齐的按钮。"""
@@ -127,11 +129,13 @@ class NavigationWidth(QObject):
             return
         # 收起时正文变宽。先按最终宽度排版并取一张完整画面，再由父控件逐帧裁切。
         # 只调整内部内容面，恢复过渡起点前先冻结布局，避免中间宽度传给页面。
+        record_ui_phase("sidebar.expand" if delta > 0 else "sidebar.collapse")
         initial = surface.size()
         if width != initial.width():
             surface.resize(width, initial.height())
         try:
             image = surface.grab()
+            record_ui_phase("sidebar.captured")
             if not image.isNull():
                 layout.setGeometry(target)
                 layout.setEnabled(False)
@@ -212,6 +216,7 @@ class NavigationWidth(QObject):
             layout.setEnabled(True)
             layout.invalidate()
             layout.activate()
+        record_ui_phase("sidebar.released")
 
     def reset(self) -> None:
         """手动改宽和跨屏重设偏好时，不再归还旧窗口的临时宽度。"""

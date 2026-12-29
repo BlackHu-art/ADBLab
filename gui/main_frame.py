@@ -43,7 +43,7 @@ from core.exec import (
 from core.log_service import LogService
 from core.settings.schema import normalise_setting
 from core.settings_manager import AppSettings, set_error_sink
-from core.startup_diagnostics import StartupDiagnostics
+from core.startup_diagnostics import StartupDiagnostics, record_ui_phase
 from core.tasks.qt_supervisor import QtTaskSupervisor
 from core.tasks.supervision import TaskStopResult
 from gui import device_context_coordinator, session_coordinator, workspace_builder, workspace_router
@@ -1645,7 +1645,9 @@ class MainFrame(FluentWindow):
             self.adb_controller.accept_wireless_connection(outcome)
 
     def _on_nav_requested(self, key: str | WorkspaceRoute) -> None:
+        record_ui_phase("navigation.request")
         workspace_router.on_nav_requested(self, key)
+        record_ui_phase("navigation.applied")
 
     def _on_run_library_error(self, message: str) -> None:
         """保存错误在当前页提示，不导航或把底层设备路径写入日志。"""

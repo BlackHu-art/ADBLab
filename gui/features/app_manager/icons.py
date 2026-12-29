@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Slot
 from PySide6.QtGui import QIcon, QImage, QPixmap
 
+from core.startup_diagnostics import record_ui_phase
 from gui.i18n import tr
 
 from .rows import refresh_row_description
@@ -78,12 +79,12 @@ class AppManagerIcons(QObject):
             self.schedule()
         return super().eventFilter(watched, event)
 
-    def schedule(self, *_args) -> None:
+    def schedule(self, *_args, immediate: bool = False) -> None:
         """合并切换、筛选和滚动产生的请求，表格视图与后台页面不发起图标 I/O。"""
         if self._allowed():
             # 到期时读取最新视口，连续滚动不能延长已有请求的等待时间。
-            if not self._timer.isActive():
-                self._timer.start(100)
+            if immediate or not self._timer.isActive():
+                self._timer.start(0 if immediate else 100)
         else:
             self._timer.stop()
 
@@ -240,8 +241,8 @@ class AppManagerIcons(QObject):
         self._pending = set(packages)
         worker.app_icon_loaded.connect(self._receive, Qt.ConnectionType.QueuedConnection)
         worker.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
-        self.page._track_worker(worker)
-        worker.start()
+        record_ui_phase("apps.icons", count=len(packages))
+        self.page._start_read_worker(worker, lambda: self._finish(worker))
 
     @Slot(str, bytes, str)  # type: ignore[reportArgumentType]  # PySide6 多参数 Slot 的桩类型不完整。
     def _receive(self, package: str, data: bytes, error: str) -> None:
@@ -269,16 +270,19 @@ class AppManagerIcons(QObject):
 
     @Slot()
     def _finished(self) -> None:
-        worker = self.sender()
+        self._finish(self.sender())
+
+    def _finish(self, worker) -> None:
         if worker is None or worker is not self._worker:
             return
-        if not self.page._closing and worker.property("iconEpoch") == self._epoch:
-            if not self._cancelled:
-                for package in self._pending:
-                    self._record_failure(package)
-                    self.decorate(package)
+        record_ui_phase("apps.icons.finished", count=len(self._pending))
+        current = not self._cancelled and worker.property("iconEpoch") == self._epoch
+        if not self.page._closing and current:
+            for package in self._pending:
+                self._record_failure(package)
+                self.decorate(package)
         self._pending.clear()
         self._worker = None
-        self.schedule()
+        self.schedule(immediate=current)
         if not self.page._closing:
-            self.page._schedule_visible_detail_load()
+            self.page._schedule_visible_detail_load(delay_ms=0 if current else 120)
