@@ -52,6 +52,7 @@ def recording_actions(qt_application, isolated_app_settings, request):
     frame._task_page = Mock()
     frame._task_page.allows_automatic_details.return_value = False
     presenter = SimpleNamespace(frame=frame, _ended=set())
+    presenter.pending_request = MethodType(ActionFeedbackPresenter.pending_request, presenter)
     presenter.dispatch = MethodType(ActionFeedbackPresenter.dispatch, presenter)
     store = controller.action_results = ActionResults(
         MethodType(ActionFeedbackPresenter.present, presenter),

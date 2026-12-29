@@ -698,6 +698,8 @@ def test_controller_shutdown_stops_model_processes_and_executor():
     controller.testing_model = Mock()
     controller.advanced_model = Mock()
     controller.executor = Mock()
+    # 按初始化流程收集连接句柄，避免 Mock 自动生成不可迭代的连接集合。
+    _ADBControllerBase._connect_model_signals(controller)
     # 未绑定方法调用 Mock 实例时，未显式设置的同名属性会被 Mock 吞掉；
     # 显式绑定真实静态方法，确保 shutdown 真正执行待测动作表。
     controller._attempt_actions_preserving_first = (

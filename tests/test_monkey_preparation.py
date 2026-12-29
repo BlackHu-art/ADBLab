@@ -2,7 +2,7 @@
 
 import threading
 from dataclasses import replace
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -86,6 +86,7 @@ def test_rejected_monkey_stop_retry_leaves_failed_target_retryable(apps):
         log_service=SimpleNamespace(diagnostics=SimpleNamespace(private_values=())),
         _device_metadata={}, _global_device_bar=SimpleNamespace(device_label=str),
     ))
+    presenter.pending_request = MethodType(ActionFeedbackPresenter.pending_request, presenter)
     submitted = []
 
     def submit(devices, batch):

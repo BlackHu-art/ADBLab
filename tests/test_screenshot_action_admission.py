@@ -87,6 +87,7 @@ def screenshot_actions(qt_application, tmp_path, monkeypatch):
         _global_device_bar=SimpleNamespace(device_label=lambda _target: "设备 1"),
     )
     presenter = SimpleNamespace(frame=frame, open_task=lambda _request: None)
+    presenter.pending_request = MethodType(ActionFeedbackPresenter.pending_request, presenter)
     presenter.dispatch = MethodType(ActionFeedbackPresenter.dispatch, presenter)
     panel_owner.signals.screenshot_requested.connect(ActionFeedbackPresenter.bind(
         presenter, panel_owner.signals, panel_owner.signals.screenshot_requested,

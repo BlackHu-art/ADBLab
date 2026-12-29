@@ -2,7 +2,7 @@
 
 import threading
 from collections import Counter
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -46,6 +46,8 @@ def batch_ui(qt_application, monkeypatch):
         stop_hook=lambda key: MainFrame._stop_operation_from_task_center(frame, key),
     )
     controller.action_results = ActionResults(page.present_action_result)
+    presenter = SimpleNamespace(frame=frame)
+    presenter.pending_request = MethodType(ActionFeedbackPresenter.pending_request, presenter)
     page.resize(820, 560)
     page.show()
     qt_application.processEvents()
@@ -53,7 +55,7 @@ def batch_ui(qt_application, monkeypatch):
     def submit(entry, targets, *args):
         spec = next(item for item in ACTION_SIGNALS.values() if item.key == entry)
         ActionFeedbackPresenter.dispatch(
-            SimpleNamespace(frame=frame), spec, getattr(controller, entry), (targets, *args),
+            presenter, spec, getattr(controller, entry), (targets, *args),
         )
         return controller.action_results.recent()[0]
 
