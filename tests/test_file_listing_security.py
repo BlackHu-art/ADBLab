@@ -26,6 +26,33 @@ def framed(*records):
     return bytes(raw)
 
 
+@pytest.mark.parametrize("labels", [None, "11.0 B\0-", "13.0 B\0-\0wrong\0extra", 1])
+def test_incomplete_display_columns_reuse_original_directory_fields(monkeypatch, labels):
+    raw = framed(
+        ("a.txt", "-rw-r--r--", ""), ("目录", "drwxr-xr-x", ""), ("b", "lrwxrwxrwx", "a.txt"),
+    )
+    expected = explorer.parse_directory_listing(raw)
+    columns = (
+        ["a.txt", "目录", "b"], [12] * 3, ["2026-09-29 12:00:00"] * 3,
+        [False, True, False], [None, None, "a.txt"],
+    )
+    calls = []
+
+    def display(payload):
+        calls.append(payload)
+        return columns, labels
+
+    monkeypatch.setattr(explorer, "_NATIVE_DIRECTORY_BYTES", 1)
+    backend = SimpleNamespace(
+        directory_with_sizes=display,
+        directory_listing=lambda _: pytest.fail("不应重复调用原生解析器"),
+    )
+    monkeypatch.setattr(explorer, "native_backend", lambda: backend)
+    monkeypatch.setattr(explorer, "_directory_rows", lambda _: pytest.fail("不应重复解码"))
+    assert explorer.parse_directory_listing(raw) == expected
+    assert calls == [raw]
+
+
 def test_legacy_symlink_parser_rejects_overlapping_arrow_separators():
     rows, targets = explorer.parse_ls_output(
         "lrwxrwxrwx 1 shell shell 6 May 30 12:34 config -> -> target",

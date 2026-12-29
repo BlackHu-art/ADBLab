@@ -271,16 +271,29 @@ def parse_directory_listing(raw: bytes) -> DirectoryListing:
     files: list[FileEntry] = []
     targets: dict[str, str] = {}
     backend = native_backend() if len(raw) >= _NATIVE_DIRECTORY_BYTES else None
-    parsed = backend.directory_listing(raw) if backend else None
+    size_labels = None
+    if backend and backend.directory_with_sizes:
+        prepared = backend.directory_with_sizes(raw)
+        parsed, labels = prepared if prepared is not None else (None, None)
+        if labels is not None and parsed is not None:
+            # 显示列异常只撤回格式化结果，复用已校验的原始字段，不重读设备。
+            values = labels.split("\0") if isinstance(labels, str) else []
+            if len(values) == len(parsed[0]):
+                size_labels = iter(values)
+            else:
+                logging.getLogger(__name__).warning("原生目录大小显示列不完整，改用本地格式化")
+    else:
+        parsed = backend.directory_listing(raw) if backend else None
     records = zip(*parsed, strict=True) if parsed is not None else _directory_rows(raw)
     for name, size, modified, is_dir, target in records:
         is_symlink = target is not None
         if target is not None:
             targets[name] = target
+        size_text = next(size_labels) if size_labels is not None else None
         rows = folders if is_dir or is_symlink else files
         rows.append(FileEntry(
             name, "Folder" if is_dir else "Link" if is_symlink else extension_label(name),
-            "-" if is_dir else _format_bytes(size), modified, size, is_dir, is_symlink,
+            "-" if is_dir else size_text or _format_bytes(size), modified, size, is_dir, is_symlink,
         ))
     folders.sort(key=lambda item: item.name.lower())
     files.sort(key=lambda item: item.name.lower())

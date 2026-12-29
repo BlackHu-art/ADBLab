@@ -166,6 +166,35 @@ def test_directory_native_matches_unicode_sort_links_and_size_limits(rust, monke
             files.parse_directory_listing(raw + tail)
 
 
+def test_large_directory_labels_preserve_python_rounding_and_source_identity(rust, monkeypatch):
+    from services import file_explorer as files
+
+    def row(name, size, mode="-", target=""):
+        return f"{name}\0{mode}rwxr-xr-x|{size}|2026-01-02 03:04:05 +0000\n\0{target}\0".encode()
+
+    edges = [0, 1, 1280, 1792, 2**63 - 1]
+    edges.extend(2**bits + offset for bits in (10, 20, 30, 40, 53) for offset in (-1, 0, 1))
+    raw = (files.DIRECTORY_LIST_PREFIX
+           + row("a.ß", 1280) + row("A.ß", 1792) + row("目录.mp3", 123, "d")
+           + row("链接.txt", 7, "l", "a.ß\n") + row(".env", 4) + row("name.", 5)
+           + b"".join(row(f"边界{i}.tXt", size) for i, size in enumerate(edges))
+           + b"".join(row(f"sample-{i}", i * 1351) for i in range(4096)))
+    with monkeypatch.context() as patch:
+        patch.setenv("ADBLAB_NATIVE_BACKEND", "python")
+        expected = files.parse_directory_listing(raw)
+    with monkeypatch.context() as patch:
+        if rust.directory_with_sizes is not None:
+            batch = rust.directory_with_sizes(raw)
+            assert batch is not None and batch[1] is not None
+            assert len(batch[1].split("\0")) == len(expected.entries)
+            patch.setattr(files, "_format_bytes", lambda _: pytest.fail("应复用已算好的大小列"))
+        assert files.parse_directory_listing(raw) == expected
+    # 旧 API 8 只有五个原始字段，也必须保持排序、显示和链接一致。
+    old = SimpleNamespace(directory_listing=rust.directory_listing, directory_with_sizes=None)
+    monkeypatch.setattr(files, "native_backend", lambda: old)
+    assert files.parse_directory_listing(raw) == expected
+
+
 @pytest.mark.parametrize("rows", [1999, 2000, 2001, 3999, 4000, 4001, 20001])
 def test_native_report_matches_python_across_reductions(rust, tmp_path, rows):
     directory = tmp_path / "图表 数据"

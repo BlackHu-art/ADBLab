@@ -136,16 +136,31 @@ type DirectoryColumns<'a> = (
     Vec<Option<&'a str>>,
 );
 
-#[pyfunction]
-fn directory_listing<'a>(py: Python<'_>, raw: &'a [u8]) -> Option<DirectoryColumns<'a>> {
-    let data = py.detach(|| adblab_core::directory::parse(raw))?;
-    Some((
+fn directory_columns(data: adblab_core::directory::Listing<'_>) -> DirectoryColumns<'_> {
+    (
         data.names,
         data.sizes,
         data.modified,
         data.directories,
         data.links,
-    ))
+    )
+}
+
+#[pyfunction]
+fn directory_listing<'a>(py: Python<'_>, raw: &'a [u8]) -> Option<DirectoryColumns<'a>> {
+    py.detach(|| adblab_core::directory::parse(raw).map(directory_columns))
+}
+
+#[pyfunction]
+fn directory_with_sizes<'a>(
+    py: Python<'_>,
+    raw: &'a [u8],
+) -> Option<(DirectoryColumns<'a>, Option<String>)> {
+    py.detach(|| {
+        let listing = adblab_core::directory::parse(raw)?;
+        let sizes = listing.size_labels();
+        Some((directory_columns(listing), sizes))
+    })
 }
 
 #[pyfunction]
@@ -174,6 +189,7 @@ fn _adblab_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(result_find, module)?)?;
     module.add_function(wrap_pyfunction!(directory_order, module)?)?;
     module.add_function(wrap_pyfunction!(directory_listing, module)?)?;
+    module.add_function(wrap_pyfunction!(directory_with_sizes, module)?)?;
     module.add_function(wrap_pyfunction!(threadtime_headers, module)?)?;
     module.add_function(wrap_pyfunction!(report_batch, module)?)?;
     module.add_function(wrap_pyfunction!(report_csv_batch, module)?)?;

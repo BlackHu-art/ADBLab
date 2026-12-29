@@ -2,6 +2,7 @@
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
+use std::fmt::Write;
 
 /// 按列返回，避免生成大批一次性 Python 元组并触发全堆回收。
 #[derive(Default)]
@@ -11,6 +12,49 @@ pub struct Listing<'a> {
     pub modified: Vec<&'a str>,
     pub directories: Vec<bool>,
     pub links: Vec<Option<&'a str>>,
+}
+
+impl Listing<'_> {
+    /// 仅为尺寸分散的大目录准备显示列。目录、链接和大小原值始终以校验后的五列为准。
+    pub fn size_labels(&self) -> Option<String> {
+        const SAMPLE: usize = 512;
+        let len = self.sizes.len();
+        if len < 4096 || self.directories.len() != len {
+            return None;
+        }
+        // 均匀抽样，避免少量离群值使整份快照放弃 Python 的 256 项尺寸缓存。
+        let mut distinct = HashSet::with_capacity(257);
+        let varied = (0..SAMPLE).any(|i| {
+            let index = i * len / SAMPLE;
+            !self.directories[index] && distinct.insert(self.sizes[index]) && distinct.len() > 256
+        });
+        if !varied {
+            return None;
+        }
+
+        // 一次传递一整列，避免构造与行数相同的跨语言临时字符串。单位判定先于舍入。
+        let mut labels = String::with_capacity(len * 10);
+        for (i, &bytes) in self.sizes.iter().enumerate() {
+            if i > 0 {
+                labels.push('\0');
+            }
+            if self.directories[i] {
+                labels.push('-');
+                continue;
+            }
+            let mut size = bytes as f64;
+            let mut unit = "TB";
+            for candidate in ["B", "KB", "MB", "GB"] {
+                if size < 1024.0 {
+                    unit = candidate;
+                    break;
+                }
+                size /= 1024.0;
+            }
+            write!(labels, "{size:.1} {unit}").ok()?;
+        }
+        Some(labels)
+    }
 }
 
 fn timestamp(input: &str) -> Option<&str> {
@@ -139,6 +183,39 @@ pub fn parse(raw: &[u8]) -> Option<Listing<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn size_labels_follow_python_rounding_and_skip_repeated_values() {
+        let mut listing = Listing {
+            sizes: (0..4095).collect(),
+            directories: vec![false; 4095],
+            ..Listing::default()
+        };
+        assert!(listing.size_labels().is_none());
+        listing.sizes.push(4095);
+        listing.directories.push(false);
+        listing.sizes[..6].copy_from_slice(&[1280, 1792, 0, 1, 1_i64 << 40, i64::MAX]);
+        listing.directories[6] = true;
+        let sizes = listing.size_labels().unwrap();
+        assert_eq!(sizes.split('\0').count(), 4096);
+        assert_eq!(
+            sizes.split('\0').take(7).collect::<Vec<_>>(),
+            [
+                "1.2 KB",
+                "1.8 KB",
+                "0.0 B",
+                "1.0 B",
+                "1.0 TB",
+                "8388608.0 TB",
+                "-"
+            ]
+        );
+        listing.directories[257..].fill(true);
+        assert!(listing.size_labels().is_none());
+        listing.directories.fill(false);
+        listing.sizes[257..].fill(4096);
+        assert!(listing.size_labels().is_none());
+    }
 
     #[test]
     fn stable_groups_and_strict_dates() {

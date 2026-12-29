@@ -78,7 +78,7 @@ flowchart LR
 | [日志页面](../../gui/features/logcat/search.py) | `log_counts` 返回与原行一一对应的计数，`None` 表示需要逐行复核 | 筛选、索引、原文定位、绘制和导出快照 |
 | [任务与诊断正文](../../services/tasks/result_search.py) | `result_find` 只接收当前原文块和 ASCII 查找词，返回字符起点、`-1` 或 `None` | 近端查找、边界重叠、回绕、正则复核、预览和 Qt 坐标 |
 | [采集子进程](../../mobileperf/android/excel_stream.py) | `report_batch` 接收字段，`report_csv_batch` 接收普通物理行。两者返回行与图表片段，后者还返回消费行数、最大列数和进程名位置 | 表头、复杂 CSV 解析、工作表登记、文件句柄、样式、封装、校验和发布 |
-| [目录服务](../../services/file_explorer.py) | `directory_listing` 接收完整字节串，按列返回文件名、尺寸、修改时间、目录标志和链接目标 | 读取事务、协议错误提示、条目对象、取消与失效处理 |
+| [目录服务](../../services/file_explorer.py) | `directory_listing` 返回文件名、尺寸、修改时间、目录标志和链接目标。可选的 `directory_with_sizes` 在同一次解析中附带大小显示列 | 读取事务、协议错误提示、条目对象、名称与类型、排序、取消与失效处理 |
 | [目录排序线程](../../gui/workers/file_explorer.py) | `directory_order` 接收分组、方向和一列大小或日期，返回稳定排序的原行号 | 保管快照、校验行号、处理不兼容输入、提交到当前列表和恢复选区 |
 | [Android 日志协调线程](../../gui/features/logcat/worker.py) | `threadtime_headers` 按原顺序返回各行的等级和 PID，未识别的位置留空 | 采集、原文、筛选代次与 PID 集、兼容识别、配额和停止 |
 
@@ -118,6 +118,10 @@ flowchart LR
   32 KiB 至 8 MiB 之间的完整快照，按 UTF-8 检查 NUL 三元组、重名、元数据和链接。
   小快照或无法确认的格式使用同一份字节走严格 Python 解析。异常整份拒绝，不重发命令。
   UI 的 128 项分批边界与此处字节阈值独立。
+  API 8 的可选方法 `directory_with_sizes` 对至少 4,096 条原始记录均匀抽取 512 行。
+  若样本中非目录的字节数超过 256 种，Rust 按同一顺序一次交付 NUL 分隔的大小文本，
+  保持按 1,024 进位、先选单位再保留一位小数、最高 TB。旧版扩展、未达阈值或显示列长度异常
+  均可直接按原始尺寸在 Python 格式化。条目身份与大小排序始终取原始字段。
 - [目录列表](../../gui/features/file_explorer/list.py)对至少 4,096 行的快照（含上级入口）按大小或修改时间
   排序时，可用一次性 `DirectoryOrderWorker` 在后台生成原行号。Rust 只反转组内键，等值保留输入顺序。
   大小要求非负且适合 `i64`，日期要求合法的 ASCII `YYYY-MM-DD HH:MM:SS`。遇到其他格式、

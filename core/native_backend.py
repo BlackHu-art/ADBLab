@@ -32,6 +32,9 @@ class NativeBackend:
     threadtime_headers: Callable[[str, int], list[tuple[str, int] | None] | None]
     result_find: Callable[[str, str], int | None]
     use_csv_blocks: bool
+    directory_with_sizes: Callable[
+        [bytes], tuple[DirectoryColumns, str | None] | None,
+    ] | None = None
 
 
 def native_backend() -> NativeBackend | None:
@@ -62,6 +65,8 @@ def _resolve(mode: str) -> NativeBackend | None:
                 or not callable(getattr(native, "directory_order", None))
                 or not callable(getattr(native, "threadtime_headers", None))):
             raise ImportError("原生计算接口版本不匹配")
+        # API 8 的可选显示列与旧五列兼容，缺少该能力时仍可复用原生解析器。
+        has_sizes = callable(getattr(native, "directory_with_sizes", None))
         return NativeBackend(
             native.MetricReader, native.log_prefix, native.log_counts, native.report_batch,
             native.report_csv_batch, native.directory_listing, native.directory_order,
@@ -71,6 +76,7 @@ def _resolve(mode: str) -> NativeBackend | None:
                 sys.platform == "darwin" and not getattr(sys, "frozen", False)
                 and platform.machine() == "arm64"
             ),
+            directory_with_sizes=native.directory_with_sizes if has_sizes else None,
         )
     except (ImportError, OSError) as exc:
         if mode == "rust":
@@ -97,9 +103,10 @@ def check_backend() -> str:
     csv_sheet = backend.report_csv_batch(
         1, ["t&,7\r\n", '"t,2",1\n'], [False, True], [0, 1], [(0, "t")], (10, 2, 32, 32),
     )
-    listing = backend.directory_listing(
-        b"ADBLAB_LIST_V1\0a\0lrwxrwxrwx|7|2026-01-01 01:02:03 +0000\n\0b\n\0",
-    )
+    raw = b"ADBLAB_LIST_V1\0a\0lrwxrwxrwx|7|2026-01-01 01:02:03 +0000\n\0b\n\0"
+    listing = backend.directory_listing(raw)
+    if backend.directory_with_sizes and backend.directory_with_sizes(raw) != (listing, None):
+        raise RuntimeError("原生目录计算模块结果异常")
     headers = backend.threadtime_headers("12-07 10:00:00.123  18  19 E Test\0other", 2)
     order = backend.directory_order(b"\x02\x00\x02", False, [9, 0, 2], None)
     if (consumed != 1 or parser.take(True) != [[(1.0, 7.0), (2.0, 8.0)]]
