@@ -50,6 +50,19 @@ def file_explorer_icon(name: str) -> QIcon:
 class FileExplorerItemDelegate(TableItemDelegate):
     """按页面字号绘制并隐藏类型文字，保留 Qt 排序和 Fluent 行状态。"""
 
+    def sync_selected_rows(self, table: "DirectoryTable") -> None:
+        """按选区更新可见行高亮，不改变选择模型中被筛选隐藏的文件。"""
+        hidden = table.verticalHeader().hiddenSectionCount()
+        self.selectedRows.clear()
+        for span in table.selectedRanges():
+            rows = range(span.topRow(), span.bottomRow() + 1)
+            if hidden:
+                self.selectedRows.update(row for row in rows if not table.isRowHidden(row))
+            else:
+                self.selectedRows.update(rows)
+        if self.pressedRow in self.selectedRows:
+            self.setPressedRow(-1)
+
     def initStyleOption(self, option, index):
         init_view_item_style(self, option, index)
         if index.column() == 0:
@@ -186,6 +199,18 @@ class DirectoryTable(TableWidget):
 
     def refresh_icons(self):
         self._icons.clear()
+        self.viewport().update()
+
+    def updateSelectedRows(self) -> None:  # noqa: N802
+        """大目录按行同步委托状态，避免全选时为四列分别创建索引。"""
+        if self.selectionMode() == self.SelectionMode.NoSelection:
+            return
+        delegate = self.itemDelegate()
+        if (not isinstance(delegate, FileExplorerItemDelegate) or not self.entries
+                or self.horizontalHeader().hiddenSectionCount()):
+            super().updateSelectedRows()
+            return
+        delegate.sync_selected_rows(self)
         self.viewport().update()
 
     def sortByColumn(self, column, order):
@@ -902,24 +927,37 @@ class FileExplorerList:
 
     def _filter_rows(self) -> Generator[None, None, None]:
         table = self._frame.table
+        header = table.verticalHeader()
         count = table.rowCount()
+        is_hidden, set_hidden = table.isRowHidden, table.setRowHidden
         entries = table.entries if isinstance(table, DirectoryTable) else ()
         while True:
             revision = self._revision
             text = self._filter_text
-            if not text and not table.verticalHeader().hiddenSectionCount():
+            if not text and not header.hiddenSectionCount():
                 return
-            started = perf_counter()
-            for row in range(count):
-                name = entries[row].name if entries else self._file_name_at(row)
-                hidden = name != ".." and text not in name.lower()
-                if table.isRowHidden(row) != hidden:
-                    table.setRowHidden(row, hidden)
-                if count > 128 and (row % 512 == 511 or perf_counter() - started >= .004):
+            row = 0
+            while row < count and revision == self._revision:
+                # 竖表头本身隐藏，逐行变更仍会不断安排更新。仅合并本片通知，视口始终可绘制。
+                suspend = count > 128 and header.isHidden() and header.updatesEnabled()
+                end = min(count, row + (512 if row == 0 else 4096))
+                deadline = perf_counter() + .004
+                if suspend:
+                    header.setUpdatesEnabled(False)
+                try:
+                    while row < end:
+                        name = entries[row].name if entries else self._file_name_at(row)
+                        hidden = bool(text) and name != ".." and text not in name.lower()
+                        if is_hidden(row) != hidden:
+                            set_hidden(row, hidden)
+                        row += 1
+                        if count > 128 and perf_counter() >= deadline:
+                            break
+                finally:
+                    if suspend:
+                        header.setUpdatesEnabled(True)
+                if row < count:
                     yield
-                    started = perf_counter()
-                    if revision != self._revision:
-                        break
             if revision == self._revision:
                 return
 

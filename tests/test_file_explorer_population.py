@@ -413,6 +413,40 @@ def test_inactive_page_pauses_population_and_resumes_same_request(page, qt_appli
     assert page.table.rowCount() == 2049
 
 
+def test_filter_releases_header_before_yield_interruption_and_error(
+    page, qt_application, monkeypatch,
+):
+    respond(page, listing(2048))
+    drain(qt_application, page._can_use_directory_snapshot)
+    table = page.table
+    header = table.verticalHeader()
+    change = table.setRowHidden
+    states = set()
+
+    def record(row, hidden):
+        states.add((header.updatesEnabled(), table.viewport().updatesEnabled()))
+        change(row, hidden)
+
+    monkeypatch.setattr(table, "setRowHidden", record)
+    page.search_field.setText("00009")
+    assert states == {(False, True)}
+    assert header.updatesEnabled() and not page._can_use_directory_snapshot()
+    page.deactivate()
+    assert header.updatesEnabled()
+    page.search_field.setText("00010")
+    page.activate()
+    drain(qt_application, page._can_use_directory_snapshot)
+    assert header.updatesEnabled() and visible(page) == {"..", "file-00010.txt"}
+
+    controller = page._list_controller
+    monkeypatch.setattr(table, "setRowHidden", Mock(side_effect=RuntimeError("synthetic")))
+    for enabled in (False, True):
+        header.setUpdatesEnabled(enabled)
+        with pytest.raises(RuntimeError, match="synthetic"):
+            controller._filter("")
+        assert header.updatesEnabled() is enabled and table.viewport().updatesEnabled()
+
+
 def test_large_filter_yields_and_latest_query_wins_after_sort(page, qt_application):
     respond(page, listing(2048))
     drain(qt_application, lambda: not page._directory_loading)
@@ -493,7 +527,7 @@ def test_pending_navigation_rejects_old_selection_until_failure_restores_cache(
     ]
 
 
-@pytest.mark.parametrize("count", [12, 2048])
+@pytest.mark.parametrize("count", [12, 128, 129, 2048])
 def test_sort_and_clear_filter_keep_highlight_on_actual_operation_target(
     page, qt_application, count,
 ):
@@ -514,6 +548,29 @@ def test_sort_and_clear_filter_keep_highlight_on_actual_operation_target(
     assert page.clipboard == [f"{page.current_path}/{name}"]
     assert page._file_name_at(table.currentRow()) == name
     assert table.itemDelegate().selectedRows == {table.currentRow()}
+
+
+def test_large_highlight_uses_visible_ranges_without_materializing_cells(
+    page, qt_application, monkeypatch,
+):
+    respond(page, listing(2048))
+    drain(qt_application, page._can_use_directory_snapshot)
+    table = page.table
+    delegate = table.itemDelegate()
+    table.selectAll()
+    table.setRowHidden(2, True)
+    delegate.setPressedRow(2)
+    monkeypatch.setattr(table, "selectedIndexes", Mock(side_effect=AssertionError("all cells")))
+    table.updateSelectedRows()
+    assert delegate.selectedRows == set(range(table.rowCount())) - {2}
+    assert delegate.pressedRow == 2 and table.selectionModel().isRowSelected(2)
+    table.setRowHidden(2, False)
+    table.updateSelectedRows()
+    assert delegate.pressedRow == -1 and 2 in delegate.selectedRows
+    table.setSelectionMode(table.SelectionMode.NoSelection)
+    delegate.setPressedRow(1)
+    table.updateSelectedRows()
+    assert delegate.pressedRow == 1
 
 
 def test_whole_directory_selection_stays_contiguous_across_repeated_sort(
