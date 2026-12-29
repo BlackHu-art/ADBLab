@@ -546,6 +546,56 @@ def test_shrinking_rows_restores_only_own_paint_lock(page, qt_application, monke
 
 
 @pytest.mark.parametrize("descending", [False, True])
+def test_type_order_groups_are_stable_and_bounded(page, monkeypatch, descending):
+    """同类型应保留快照次序，末行才超限时须用原始完整快照回退。"""
+    from gui.features.file_explorer import list as directory
+
+    order = Qt.SortOrder.DescendingOrder if descending else Qt.SortOrder.AscendingOrder
+    merge = Mock(wraps=directory.heapq.merge)
+    monkeypatch.setattr(directory.heapq, "merge", merge)
+
+    def check(rows):
+        task = page._list_controller._sorted_entries(rows, page.TYPE_COL, order)
+        next(task)
+        with pytest.raises(StopIteration) as done:
+            while True:
+                next(task)
+        expected = sorted(rows, key=lambda entry: entry.file_type, reverse=descending)
+        assert done.value.value == tuple(expected)
+
+    kinds = ["Folder", "Link", "APk", "APK", "é", "e\u0301", ""]
+    kinds.extend(str(i) for i in range(256 - len(kinds)))
+    rows = [FileEntry("..", "Folder", "-", "-", 0, True)]
+    for index in range(9000):
+        kind = kinds[index % len(kinds)]
+        rows.append(FileEntry(
+            f"row-{9000 - index}", kind, "-", "-", 0, kind == "Folder", kind == "Link",
+        ))
+    check(tuple(rows))
+    assert merge.call_count == 0
+    rows.append(FileEntry("last", "NEW", "-", "-", 0, False))
+    check(tuple(rows))
+    assert merge.call_count == 1
+
+
+def test_reordered_type_filter_keeps_original_copy_target(page, qt_application):
+    respond(page, listing(4500), path="/mixed")
+    drain(qt_application, page._can_use_directory_snapshot)
+    select(page, "file-00002.txt", "file-00009.txt")
+    page.table.sortByColumn(page.NAME_COL, Qt.SortOrder.DescendingOrder)
+    drain(qt_application, page._can_use_directory_snapshot)
+    page.table.sortByColumn(page.TYPE_COL, Qt.SortOrder.DescendingOrder)
+    drain(qt_application, page._can_use_directory_snapshot)
+    assert selected(page) == {"file-00002.txt", "file-00009.txt"}
+    page._copy_items(True)
+    assert page.clipboard == ["/mixed/file-00009.txt", "/mixed/file-00002.txt"]
+    page._filter("00002")
+    drain(qt_application, page._can_use_directory_snapshot)
+    page._copy_items(True)
+    assert page.clipboard == ["/mixed/file-00002.txt"]
+
+
+@pytest.mark.parametrize("descending", [False, True])
 def test_ordered_name_runs_skip_merge_only_at_strict_boundaries(page, monkeypatch, descending):
     from PySide6.QtWidgets import QTableWidgetItem
 

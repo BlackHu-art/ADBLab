@@ -220,13 +220,22 @@ def directory_order(app, rows, rounds, kind) -> dict[str, object]:
             return special[i // 10 % len(special)]
         return (base + timedelta(seconds=i % 60 if kind == "repeated" else i)).isoformat(" ")
 
-    data = tuple(
-        FileEntry(f"第{i:05}.txt", "Folder" if i % 29 == 0 else "TXT", "1 KB",
-                  stamp(key), key, i % 29 == 0)
-        for i, key in enumerate(indices)
-    )
+    suffixes = ("jpg", "png", "mp4", "xml", "中文", "apk", "txt", "7z")
+
+    def row(i, value):
+        suffix = suffixes[value % len(suffixes)] if kind == "type" else "txt"
+        return FileEntry(f"第{i:05}.{suffix}", "Folder" if i % 29 == 0 else suffix.upper(),
+                         "1 KB", stamp(value), value, i % 29 == 0)
+
+    data = tuple(row(i, value) for i, value in enumerate(indices))
+    parent = FileEntry("..", "Folder", "-", "-", 0, True)
 
     def expected(descending):
+        if kind == "type":
+            # 类型按原始字段比较，上级目录也参与稳定排序。
+            result = sorted((parent, *data), key=lambda entry: entry.file_type, reverse=descending)
+            return [entry.name for entry in result]
+
         def key(entry):
             group = int(entry.is_dir) * (1 if descending else -1)
             if kind in ("size", "size-all"):
@@ -234,7 +243,7 @@ def directory_order(app, rows, rounds, kind) -> dict[str, object]:
             category, date, text = modified_sort_key(entry.modified)
             return group, -category if descending else category, date, text
 
-        return [entry.name for entry in sorted(data, key=key, reverse=descending)]
+        return ["..", *(entry.name for entry in sorted(data, key=key, reverse=descending))]
 
     names = {direction: expected(direction) for direction in (False, True)}
     snapshot = DirectoryListing(data, {})
@@ -246,6 +255,8 @@ def directory_order(app, rows, rounds, kind) -> dict[str, object]:
         page._loaded_once = True
         table = page.table
         column = page.SIZE_COL if kind in ("size", "size-all") else page.MODIFIED_COL
+        if kind == "type":
+            column = page.TYPE_COL
         try:
             page.resize(1080, 640)
             page.show()
@@ -258,7 +269,7 @@ def directory_order(app, rows, rounds, kind) -> dict[str, object]:
                     if not page._can_use_directory_snapshot():
                         _wait_ready(perf_counter(), page._can_use_directory_snapshot)
                 else:
-                    table.entries = (table.entries[0], *data)
+                    table.entries = (parent, *data)
                 chosen = min(9, rows)
                 flags = QItemSelectionModel.SelectionFlag
                 table.setCurrentCell(chosen, column, flags.ClearAndSelect | flags.Rows)
@@ -278,8 +289,7 @@ def directory_order(app, rows, rounds, kind) -> dict[str, object]:
                     gaps.append(1000 * (perf_counter() - start))
                 ready.append(1000 * (perf_counter() - start))
 
-                assert page._file_name_at(0) == ".."
-                assert [page._file_name_at(i) for i in range(1, rows + 1)] == names[descending]
+                assert [page._file_name_at(i) for i in range(rows + 1)] == names[descending]
                 assert page._file_name_at(table.currentRow()) == data[chosen - 1].name
                 if kind == "size-all":
                     span, = table.selectedRanges()

@@ -4,7 +4,7 @@ import heapq
 import posixpath
 import sys
 from collections.abc import Generator
-from itertools import chain
+from itertools import chain, islice
 from time import perf_counter
 from typing import cast as cast
 from unicodedata import normalize
@@ -598,9 +598,35 @@ class FileExplorerList:
             yield
         return result
 
+    @staticmethod
+    def _group_by_type(rows, descending):
+        """原始类型相同时沿用当前行序。类型过多则交还整份快照给通用分片排序。"""
+        groups: dict[str, list[explorer_service.FileEntry]] = {}
+        for index, entry in enumerate(rows, 1):
+            key = entry.file_type
+            if key not in groups:
+                if len(groups) >= 256:
+                    return None
+                groups[key] = []
+            groups[key].append(entry)
+            if index % 512 == 0:
+                yield
+        keys = sorted(groups, reverse=descending)
+        entries = chain.from_iterable(groups[key] for key in keys)
+        ordered = []
+        for offset in range(0, len(rows), 4096):
+            ordered.extend(islice(entries, 4096))
+            if offset + 4096 < len(rows):
+                yield
+        return tuple(ordered)
+
     def _sorted_entries(self, rows, col, order):
         """先分段计算纯数据键，再稳定排序；目录和未知日期分组不随方向颠倒。"""
         descending = order == Qt.SortOrder.DescendingOrder
+        if col == self._frame.TYPE_COL and len(rows) >= 4096:
+            result = yield from self._group_by_type(rows, descending)
+            if result is not None:
+                return result
         if (len(rows) >= 4096 and col in (self._frame.SIZE_COL, self._frame.MODIFIED_COL)
                 and native_backend() is not None):
             result = yield from self._order_in_worker(rows, col, descending)

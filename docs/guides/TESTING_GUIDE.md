@@ -162,7 +162,7 @@ for mode in python rust; do
   ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths logs --log-mix fold --rows 50000 --rounds 20
   ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths report --sampled-memory --rows 43200 --rounds 20
   ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths directory --directory-filter --rows 50000 --rounds 20
-  for order in unique repeated mixed size size-all; do
+  for order in unique repeated mixed size size-all type; do
     ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths directory --order "$order" --rows 50000 --rounds 20
   done
   ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths android-intake --keyword-case long --rows 8000 --rounds 20
@@ -203,6 +203,7 @@ done
   - `directory` 交替两组文件名，走目录线程、临时文件、结束标记和原始页面。分别记录解析、
     新首行首次收到绘制事件、允许操作和抓图完成的时间。设备端命令和 USB 传输不计入。
     加 `--order unique`、`repeated`、`mixed` 或 `size` 时改测互异日期、重复日期、混合格式或大小。
+    `--order type` 使用八类扩展名和目录，按原始类型稳定排序，上级入口与目录同组。
     复用 1080×640 页面，每轮恢复同一乱序快照，交替升降序。`ready_ms` 从表头处理开始到重新允许
     文件操作，包含选择恢复。`size-all` 在全选状态下按大小重排。校验完整顺序、上级入口、选中项和当前单元格。
     `--directory-filter` 单独计时精确筛选、切词、清空三次操作，检查隐藏选择和滚动范围。
@@ -260,7 +261,7 @@ try {
         if ($LASTEXITCODE) { throw "$backend report failed" }
         .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths report --sampled-memory --rows 43200 --rounds 20
         if ($LASTEXITCODE) { throw "$backend sampled report failed" }
-        foreach ($order in 'unique', 'repeated', 'mixed', 'size') {
+        foreach ($order in 'unique', 'repeated', 'mixed', 'size', 'type') {
             .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths directory --order $order --rows 50000 --rounds 20
             if ($LASTEXITCODE) { throw "$backend directory $order failed" }
         }

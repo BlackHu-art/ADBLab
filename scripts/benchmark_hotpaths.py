@@ -466,8 +466,10 @@ def main():
     parser.add_argument("--keyword-case", choices=("short", "long", "ascii", "mixed", "fold"),
                         help="安卓采集时查找 render，覆盖中文短行、中文长行、英文、混合及全批折叠")
     actions = parser.add_mutually_exclusive_group()
-    actions.add_argument("--order", choices=("unique", "repeated", "mixed", "size", "size-all"),
-                         help="目录按时间或大小重排，size-all 保留全选")
+    actions.add_argument(
+        "--order", choices=("unique", "repeated", "mixed", "size", "size-all", "type"),
+        help="目录按时间、大小或类型重排，size-all 保留全选",
+    )
     actions.add_argument("--directory-filter", action="store_true",
                          help="在已就绪的目录页依次筛选、换词、清空")
     parser.add_argument("--every", type=int, choices=(2, 100), help="ios-filter 每 N 行命中一次")
