@@ -24,6 +24,8 @@ from qfluentwidgets import (
     TextEdit,
 )
 
+from core.log_service import LogService
+from gui.adapters.thread_lifecycle import start_checked
 from gui.dialogs.fluent_dialog import FluentMessageBox
 from gui.dialogs.lifecycle import (
     QThreadGroupShutdownTask,
@@ -579,7 +581,25 @@ class AppDetailsPage(QWidget):
             if handler is not None:
                 signal_handlers[signal_name] = handler
         kw.setdefault("user_id", self._android_user_id)
-        w = AppManagerWorker(self.device_ip, op, **kw)
+
+        def report_start_failure():
+            if generation != self._load_generation or self._closing:
+                return
+            message = tr("无法启动应用任务，请重试。")
+            self.log_message.emit(message)
+            report_feedback(
+                self, "apps.manager", tr("应用管理"), message,
+                level="error", notify=True, target=self.device_ip,
+            )
+            if _finished_part is not None:
+                self._on_load_part_finished(generation, str(_finished_part))
+
+        try:
+            w = AppManagerWorker(self.device_ip, op, **kw)
+        except (OSError, RuntimeError, TypeError, ValueError, MemoryError) as exc:
+            LogService().log("ERROR", f"应用详情任务准备失败：{type(exc).__name__}")
+            report_start_failure()
+            return None
         w.setParent(self)
         if op == "app_snapshot":
             def receive_user(user_id):
@@ -624,22 +644,18 @@ class AppDetailsPage(QWidget):
             alive_callback(self, "_prune_worker", w), Qt.ConnectionType.QueuedConnection
         )
         self._workers.append(w)
-        try:
-            w.start()
-        except RuntimeError:
-            # 启动失败不会有 finished；显式归还对象，批次才能继续汇合其余项目。
-            self._workers.remove(w)
-            w.deleteLater()
-            message = tr("无法启动应用任务，请重试。")
-            self.log_message.emit(message)
-            report_feedback(
-                self, "apps.manager", tr("应用管理"), message,
-                level="error", notify=True, target=self.device_ip,
-            )
-            if _finished_part is not None:
-                self._on_load_part_finished(generation, str(_finished_part))
-            return None
-        return w
+
+        def not_started():
+            if w not in self._workers:
+                return
+            try:
+                report_start_failure()
+            finally:
+                # 延后发现的拒绝仍占有权限队列的当前项，统一回收才能推进或取消。
+                self._prune_worker(w)
+
+        start_checked(self, w, not_started)
+        return w if w in self._workers else None
 
     def _prune_worker(self, worker):
         if defer_worker_release(self, worker):

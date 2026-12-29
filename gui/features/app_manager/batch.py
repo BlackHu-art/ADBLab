@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
 from qfluentwidgets import BodyLabel, LineEdit, PrimaryPushButton, PushButton, TextEdit
 
 from core.settings_manager import AppSettings
+from gui.adapters.thread_lifecycle import start_checked
 from gui.dialogs.fluent_dialog import FluentDialog, FluentMessageBox
 from gui.dialogs.lifecycle import (
     alive_callback,
@@ -200,10 +201,6 @@ class AppManagerBatch:
                 alive_forwarding_callback(frame, "_log_backup_progress"),
                 Qt.ConnectionType.QueuedConnection,
             )
-            worker.finished.connect(
-                alive_callback(frame, "_on_batch_worker_finished", worker),
-                Qt.ConnectionType.QueuedConnection,
-            )
             frame._track_worker(worker)
         frame.status_bar.setText(tr("正在执行批量操作，请等待完成。"))
         frame._update_selection_ui()
@@ -233,23 +230,30 @@ class AppManagerBatch:
     def _start_next_worker(self) -> None:
         """仅在上一 worker 完成且原设备仍可操作时消耗下一项。"""
         frame = self._frame
-        if not frame._can_modify_apps() or frame._batch_user_id != frame._android_user_id:
-            self.cancel_pending()
-            return
-        pending = getattr(frame, "_batch_pending", [])
-        while pending:
-            worker = pending.pop(0)
-            try:
-                worker.start()
-            except RuntimeError as exc:
-                # 未启动的线程不会发送 finished；显式释放它，再推进其余任务。
-                frame._batch_workers.discard(worker)
-                frame._prune_worker(worker)
-                frame._on_operation_feedback(
-                    "error", f"Unable to start application operation: {type(exc).__name__}",
-                )
-            else:
+        while getattr(frame, "_batch_pending", None):
+            if not frame._can_modify_apps() or frame._batch_user_id != frame._android_user_id:
+                self.cancel_pending()
                 return
+            if self._start_one(frame._batch_pending.pop(0)):
+                return
+
+    def _start_one(self, worker) -> bool:
+        """同步拒绝交给外层循环推进，异步拒绝按普通终态推进，避免重复派发。"""
+        frame = self._frame
+        starting = True
+
+        def not_started():
+            if worker not in frame._batch_workers:
+                return
+            if not frame._closing:
+                frame._on_operation_feedback("error", tr("无法启动应用任务，请重试。"))
+            if starting:
+                frame._batch_workers.discard(worker)
+            frame._prune_worker(worker)
+
+        start_checked(frame, worker, not_started)
+        starting = False
+        return worker in frame._batch_workers
 
     def _on_batch_worker_finished(self, worker):
         """串行推进批次；所有终态（包括失败）汇合后至多刷新一次。"""
@@ -508,6 +512,9 @@ class AppManagerBatch:
             return
         if w in self._frame._workers:
             self._frame._workers.remove(w)
+        # finished 可能早于原生线程退出。等现有退出检查允许回收，再放行下一项。
+        if w in self._frame._batch_workers:
+            self._frame._on_batch_worker_finished(w)
         if is_qobject_alive(w) and hasattr(w, "deleteLater"):
             w.deleteLater()
         maybe_finish = getattr(self._frame, "_maybe_finish_dispose", None)

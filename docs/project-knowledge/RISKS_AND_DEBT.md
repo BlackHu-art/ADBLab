@@ -119,11 +119,9 @@ Windows 源码运行时在应用管理选设备后报告 `0xC0000005`，尚缺�
 - **远端文件身份，已处理。** [文件操作](../../gui/features/file_explorer/ops.py)已分开处理 Android 和宿主路径。
   [队列与目标回归](../../tests/test_file_explorer_mutations.py)覆盖 Windows 路径规则模拟、冲突阻止、
   选择框返回复核、失选、取消与重叠写入。Windows 原生文件选择框和设备实际挂载卷仍待现场验证。
-- **线程启动不完整，Partial。** 文件变更与提权临时文件清理已覆盖未启动、启动后异常和关闭。
-  模拟启动无效时，[应用批次](../../gui/features/app_manager/batch.py)、
-  [应用详情](../../gui/features/app_manager/details.py)和目录刷新仍有忙碌或登记残留。
-  启动后才抛错还可能使后续应用任务提前开始。按[启动复核](../../gui/adapters/thread_lifecycle.py)
-  区分未运行、已结束与仍运行，保持写操作只提交一次。
+- **线程启动不完整，已处理。** [启动复核](../../gui/adapters/thread_lifecycle.py)覆盖应用批次、详情与权限、
+  目录读取、排序、链接、文件变更与临时文件清理。[故障回放](../memory/2026-12-29/rust-stage-7-worker-lifecycle-memory-2026-12-29.md)
+  区分从未启动、已运行后抛错和完成信号先于实际退出。仍需要 Windows 现场核对原生故障模块。
 - **应用加载提示，已处理。** [详情完成](../../gui/features/app_manager/views.py)与当前屏图标分开报告。
   [预读](../../gui/features/app_manager/icons.py)只覆盖相邻一屏，远跳仍需设备响应。
   首屏图文合并会推迟首个名称，图片出错也可能丢失文字，继续保留先字后图的顺序。

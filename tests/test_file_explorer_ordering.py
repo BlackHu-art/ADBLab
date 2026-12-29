@@ -1,7 +1,7 @@
 """文件数值排序和符号链接的异步类型分派。"""
 
 import pytest
-from PySide6.QtCore import QItemSelectionModel, Qt
+from PySide6.QtCore import QItemSelectionModel, Qt, QThread
 from PySide6.QtTest import QSignalSpy, QTest
 
 from gui.features.file_explorer import FileExplorerPage
@@ -59,6 +59,94 @@ def _select_names(page, names, *, current, column=None):
 
 def _selected_names(page):
     return {page._file_name_at(index.row()) for index in page.table.selectedIndexes()}
+
+
+@pytest.mark.parametrize("mode", ["silent", "exception", "finished", "constructor"])
+def test_directory_read_failure_restores_selection_and_allows_retry(
+    refresh_page, qt_application, monkeypatch, mode,
+):
+    from gui.features.file_explorer import list as listing
+    from tests.ui_geometry_helpers import wait_until
+
+    page, started = refresh_page
+    page._on_ls_result(_listing("a.txt", "b.txt"), False)
+    _select_names(page, {"a.txt"}, current="a.txt")
+    origin = page.current_path
+
+    def fail(*args, **kwargs):
+        raise OSError("synthetic directory failure")
+
+    with monkeypatch.context() as patch:
+        if mode == "constructor":
+            patch.setattr(listing, "DirectoryListWorker", fail)
+        elif mode == "exception":
+            patch.setattr(DirectoryListWorker, "start", fail)
+        page.path_field.setText("/new")
+        page._navigate("/new")
+        if mode == "finished":
+            started[-1].finished.emit()
+        wait_until(qt_application, lambda: not page._directory_loading, timeout_ms=500)
+    assert page.current_path == page.path_field.text() == origin
+    assert _selected_names(page) == {"a.txt"} and page._can_use_directory_snapshot()
+    assert page._active_refresh is None and page._pending_navigation is None
+    assert not page._workers and not page._worker_ui_bindings
+    assert page.status_bar.toolTip() and "synthetic" not in page.status_bar.toolTip()
+    page._navigate("/new")
+    started[-1].result_ready.emit(_listing("c.txt"), False)
+    started[-1].finished.emit()
+    qt_application.processEvents()
+    assert page.current_path == "/new" and page.history == [origin]
+    assert not _selected_names(page) and not page._workers
+
+
+def test_read_error_after_launch_waits_for_current_result(
+    refresh_page, monkeypatch, qt_application,
+):
+    page, started = refresh_page
+    running = [True]
+
+    def start(worker):
+        started.append(worker)
+        worker.isRunning = lambda: running[0]
+        raise RuntimeError("synthetic error after launch")
+
+    monkeypatch.setattr(DirectoryListWorker, "start", start)
+    try:
+        page._navigate("/new")
+        QTest.qWait(45)
+        assert page._directory_loading and page._workers == started
+    finally:
+        running[0] = False
+    started[0].result_ready.emit(_listing("valid.txt"), False)
+    started[0].finished.emit()
+    qt_application.processEvents()
+    assert page.current_path == "/new" and not page._directory_loading
+    assert not page._workers
+
+
+@pytest.mark.parametrize("mode", ["silent", "exception", "no_result"])
+def test_link_start_failure_is_retryable(refresh_page, monkeypatch, qt_application, mode):
+    from tests.ui_geometry_helpers import wait_until
+
+    page, _ = refresh_page
+    page._on_ls_result("lrwxrwxrwx 1 shell shell 12 Sep 05 alias.txt -> ../target.txt", False)
+    row = next(i for i in range(page.table.rowCount()) if page._file_name_at(i) == "alias.txt")
+    starts = []
+
+    def start(worker):
+        starts.append(worker)
+        if mode == "exception" and len(starts) == 1:
+            raise RuntimeError("synthetic failure")
+        if mode == "no_result" and len(starts) == 1:
+            QThread.start(worker)
+
+    monkeypatch.setattr(ADBWorker, "start", start)
+    monkeypatch.setattr(ADBWorker, "run", lambda worker: None)
+    page._on_double_click(row, 0)
+    wait_until(qt_application, lambda: not page._workers, timeout_ms=500)
+    assert not page._list_controller._link_requests and "alias.txt" in page.status_bar.text()
+    page._on_double_click(row, 0)
+    assert len(starts) == 2
 
 
 @pytest.mark.parametrize("order", [Qt.SortOrder.AscendingOrder, Qt.SortOrder.DescendingOrder])

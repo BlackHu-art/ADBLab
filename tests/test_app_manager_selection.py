@@ -1,3 +1,5 @@
+"""应用管理的筛选、选中、批量操作和详情生命周期回归。"""
+
 import json
 import os
 import threading
@@ -486,7 +488,9 @@ def test_app_manager_refreshes_once_after_entire_modify_batch_finishes():
     dialog._can_modify_apps = dialog._can_operate
     dialog.log = Mock()
     dialog.status_bar = Mock()
-    dialog._track_worker = Mock()
+    dialog._workers = []
+    dialog._track_worker = lambda worker: AppManagerPage._track_worker(dialog, worker)
+    dialog._prune_worker = lambda worker: AppManagerPage._prune_worker(dialog, worker)
     dialog._update_selection_ui = Mock()
     dialog._load_apps = Mock()
     dialog._get_selected_pkgs = lambda: AppManagerPage._get_selected_pkgs(dialog)
@@ -520,17 +524,20 @@ def test_app_manager_refreshes_once_after_entire_modify_batch_finishes():
     ]
     assert dialog._load_apps.call_count == 0
     assert dialog._batch_workers == set(workers)
+    assert dialog._workers == workers and len(finished_callbacks) == 2
     assert workers[0].start.call_count == 1
     assert workers[1].start.call_count == 0
 
     finished_callbacks[0]()
     assert dialog._load_apps.call_count == 0
     assert dialog._batch_workers == {workers[1]}
+    assert dialog._workers == [workers[1]]
     assert workers[1].start.call_count == 1
 
     finished_callbacks[1]()
     dialog._load_apps.assert_called_once_with()
     assert dialog._batch_workers == set()
+    assert not dialog._workers
     assert dialog._batch_total == 0
     assert dialog._batch_action == ""
 

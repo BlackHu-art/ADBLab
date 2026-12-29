@@ -134,6 +134,25 @@ def test_permission_batch_drops_pending_work_at_lifecycle_boundary(
         assert page.grant_btn.isEnabled()
 
 
+def test_silent_permission_refusal_releases_queue_and_refreshes_once(
+    permission_page, qt_application, monkeypatch,
+):
+    from gui.workers.app_manager import AppManagerWorker
+    from tests.ui_geometry_helpers import wait_until
+
+    page, _ = permission_page
+    starts = []
+    monkeypatch.setattr("gui.features.app_manager.details.AppManagerWorker", AppManagerWorker)
+    monkeypatch.setattr(
+        AppManagerWorker, "start", lambda worker: starts.append(worker.operation),
+    )
+    page._mp("grant")
+    wait_until(qt_application, lambda: not page._workers, timeout_ms=750)
+    assert starts == ["modify_permission", "modify_permission", "permissions"]
+    assert page.grant_btn.isEnabled() and page._permission_worker is None
+    assert not page._permission_pending and page._permission_batch is None
+
+
 def test_permission_start_failure_does_not_leave_batch_busy(
     permission_page, qt_application, monkeypatch,
 ):

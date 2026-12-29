@@ -1,3 +1,5 @@
+"""应用操作批次保持串行，失选、启动失败和重复完成均只结算一次。"""
+
 from unittest.mock import Mock, patch
 
 import pytest
@@ -89,7 +91,7 @@ def test_worker_failure_still_advances_and_refreshes_only_at_end():
     workers = [Mock(), Mock()]
     with patch("gui.features.app_manager.page.AppManagerWorker", side_effect=workers):
         frame.controller._modify_selected("disable")
-    # Completion is driven by thread termination, including workers without a success signal.
+    # 没有成功信号的项也必须在线程退出时结算。
     frame.controller._on_batch_worker_finished(workers[0])
     workers[1].start.assert_called_once()
     frame._load_apps.assert_not_called()
@@ -106,6 +108,9 @@ def test_batch_start_failure_releases_busy_and_does_not_report_success(failed_in
     workers = [Mock(), Mock()]
     for index in failed_indexes:
         workers[index].start.side_effect = RuntimeError("cannot start")
+        # 模拟线程确实未启动。已启动后才抛异常的情形另用真实 QThread 验证。
+        workers[index].isRunning.return_value = False
+        workers[index].isFinished.return_value = False
     with patch("gui.features.app_manager.page.AppManagerWorker", side_effect=workers):
         frame.controller._modify_selected("disable")
     for index, worker in enumerate(workers):

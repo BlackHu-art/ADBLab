@@ -1,14 +1,152 @@
-"""应用管理在设备准入延后满足时必须补加载，不能留下空白列表。"""
+"""应用管理在设备准入延后或线程启动失败时必须能恢复，不能留下空白列表。"""
+
+from threading import Event
 
 import pytest
 from PySide6.QtCore import QEvent, QThread
 from shiboken6 import isValid
 
 from gui.features.app_manager import AppManagerPage
+from gui.features.app_manager.details import AppDetailsPage
 from gui.workers.app_manager import AppManagerWorker
 from tests.ui_geometry_helpers import wait_until
 
 pytestmark = pytest.mark.ui
+
+
+@pytest.mark.parametrize("mode", ["silent", "exception", "running"])
+def test_operation_settles_once_and_never_overlaps(qt_application, monkeypatch, mode):
+    """首项无声未启动、明确被拒或已启动后报错，都不能多发第二个写操作。"""
+    page = AppManagerPage(device_ip="synthetic")
+    page._accept_android_user(0)
+    page.selected_packages = {"org.example.one", "org.example.two"}
+    refreshes, starts, feedback = [], [], []
+    entered, release = Event(), Event()
+    monkeypatch.setattr(page, "_load_apps", lambda: refreshes.append(True))
+    monkeypatch.setattr(page, "_on_operation_feedback", lambda *args: feedback.append(args))
+
+    def run(worker):
+        if worker is starts[0]:
+            entered.set()
+            release.wait(2)
+
+    def start(worker):
+        starts.append(worker)
+        if len(starts) > 1:
+            QThread.start(worker)
+        elif mode == "exception":
+            raise OSError("synthetic failure")
+        elif mode == "running":
+            QThread.start(worker)
+            assert entered.wait(1)
+            raise RuntimeError("synthetic failure after launch")
+
+    monkeypatch.setattr(AppManagerWorker, "run", run)
+    monkeypatch.setattr(AppManagerWorker, "start", start)
+    try:
+        page._modify_selected("disable")
+        if mode == "running":
+            assert len(starts) == 1 and starts[0].isRunning() and not feedback
+            release.set()
+        wait_until(qt_application, lambda: not page._batch_workers and not page._workers,
+                   timeout_ms=750)
+        assert not page._batch_action_blocked() and not page._batch_pending
+        assert [w.kwargs["package_name"] for w in starts] == ["org.example.one", "org.example.two"]
+        assert [row[0] for row in feedback] == ([] if mode == "running" else ["error"])
+        assert refreshes == [True]
+    finally:
+        release.set()
+        for worker in starts:
+            if isValid(worker):
+                assert worker.wait(1000)
+        page.request_dispose()
+        page.close()
+
+
+def test_operation_finished_waits_for_native_exit(qt_application, monkeypatch):
+    """先发出 finished，再放开非阻塞等待，队列不得在实际退出前启动第二项。"""
+    page = AppManagerPage(device_ip="synthetic")
+    page._accept_android_user(0)
+    page.selected_packages = {"org.example.one", "org.example.two"}
+    monkeypatch.setattr(page, "_load_apps", lambda: None)
+    starts = []
+    joined = [False]
+
+    def launch(worker):
+        starts.append(worker)
+        if len(starts) == 1:
+            worker.wait = lambda timeout: joined[0]
+        QThread.start(worker)
+
+    monkeypatch.setattr(AppManagerWorker, "start", launch)
+    monkeypatch.setattr(AppManagerWorker, "run", lambda worker: None)
+    try:
+        page._modify_selected("disable")
+        assert QThread.wait(starts[0], 1000)
+        qt_application.processEvents()
+        assert len(starts) == 1 and starts[0] in page._workers
+        joined[0] = True
+        wait_until(qt_application, lambda: not page._workers)
+        assert len(starts) == 2 and not page._batch_workers
+    finally:
+        joined[0] = True
+        for worker in starts:
+            if isValid(worker):
+                assert QThread.wait(worker, 1000)
+        page.request_dispose()
+        page.close()
+
+
+@pytest.mark.parametrize("mode", ["silent", "exception", "late", "running", "constructor"])
+def test_snapshot_admission_retry_or_finish_in_original_generation(
+    qt_application, monkeypatch, mode,
+):
+    page = AppDetailsPage(device_ip="synthetic", package_name="org.example.demo")
+    errors = []
+    monkeypatch.setattr(
+        "gui.features.app_manager.details.report_feedback",
+        lambda *_args, **kwargs: errors.append(kwargs["level"]),
+    )
+
+    def publish(worker):
+        worker.user_context_loaded.emit(0)
+        worker.app_details_loaded.emit({"Package": "org.example.demo"})
+        worker.permissions_loaded.emit([], [], [])
+
+    def start(worker):
+        if mode == "exception":
+            raise OSError("synthetic failure")
+        if mode == "running":
+            QThread.start(worker)
+            raise RuntimeError("synthetic failure after launch")
+
+    monkeypatch.setattr(AppManagerWorker, "run", publish)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(AppManagerWorker, "start", start)
+            if mode == "constructor":
+                def reject(*args, **kwargs):
+                    raise RuntimeError("synthetic creation failure")
+
+                patch.setattr("gui.features.app_manager.details.AppManagerWorker", reject)
+            page._load_data()
+            if mode == "late":
+                page._cancel_current_generation()
+            wait_until(qt_application, lambda: not page._workers, timeout_ms=750)
+        if mode in ("silent", "exception", "constructor"):
+            assert page.load_state == "error" and not page._pending_load_parts
+            assert errors == ["error"]
+            page.retry_load()
+        else:
+            assert not errors
+        if mode != "late":
+            wait_until(qt_application, lambda: not page._workers)
+            assert page.load_state == "ready" and page._android_user_id == 0
+    finally:
+        for worker in page._workers:
+            assert worker.wait(1000)
+        page.request_dispose()
+        page.close()
 
 
 def test_closed_session_releases_both_models_on_gui_thread(qt_application):

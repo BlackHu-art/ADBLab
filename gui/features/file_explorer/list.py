@@ -26,6 +26,7 @@ from qfluentwidgets import TableItemDelegate, TableWidget
 
 from core.log_service import LogService
 from core.native_backend import native_backend
+from gui.adapters.thread_lifecycle import start_checked
 from gui.dialogs.lifecycle import QThreadGroupShutdownTask
 from gui.i18n import tr
 from gui.styles.fluent import init_view_item_style
@@ -456,23 +457,36 @@ class FileExplorerList:
             # 先锁定快照再撤销路径草稿，避免 textChanged 在刷新期间短暂开放旧选区。
             self._frame.path_field.setText(requested_path)
 
-        worker = self._frame._track_worker(DirectoryListWorker(
-            self._frame.device_ip, requested_path, self._frame.root_cb.isChecked(),
-        ))
+        def deliver(output, error):
+            self._on_directory_result(
+                output, error, request_id=request_id, requested_path=requested_path,
+            )
+
+        try:
+            worker = DirectoryListWorker(
+                self._frame.device_ip, requested_path, self._frame.root_cb.isChecked(),
+            )
+        except (OSError, RuntimeError, TypeError, ValueError, MemoryError) as exc:
+            LogService().log("ERROR", f"目录读取准备失败：{type(exc).__name__}")
+            deliver(tr("Directory loading failed"), True)
+            return
         self._frame._active_refresh_worker = worker
         worker.setProperty("refreshRequestId", request_id)
         worker.setProperty("requestedPath", requested_path)
-        self._frame._connect_worker_ui(
-            worker,
-            worker.result_ready,
-            lambda output, error: self._on_directory_result(
-                output,
-                error,
-                request_id=request_id,
-                requested_path=requested_path,
-            ),
-        )
-        worker.start()
+
+        def check_delivery():
+            # 排队结果先于 finished。已经开始分片建表时不能把正常退出误当读取失败。
+            if self._frame._active_refresh_worker is worker:
+                deliver(tr("Directory loading failed"), True)
+
+        def not_started():
+            check_delivery()
+            self._frame._prune_worker(worker)
+
+        self._frame._connect_worker_ui(worker, worker.result_ready, deliver)
+        self._frame._connect_worker_ui(worker, worker.finished, check_delivery)
+        self._frame._track_worker(worker)
+        start_checked(self._frame, worker, not_started, check_delay_ms=25)
 
     def _on_directory_result(self, output, error, **context):
         """真实刷新只接受经过后台原始协议校验的快照，文本兼容解析不可回退。"""
@@ -494,6 +508,9 @@ class FileExplorerList:
             or getattr(self._frame, "_active_refresh", None) != (request_id, requested_path)
         ):
             return
+        if request_id is not None:
+            # 请求到达后只撤销等待标记。页面仍持有线程，直至真正退出。
+            self._frame._active_refresh_worker = None
         if error:
             if request_id is not None:
                 self._frame._active_refresh = None
@@ -546,9 +563,13 @@ class FileExplorerList:
 
     def _order_in_worker(self, rows, col, descending):
         """等待本次后台排序，不用零间隔计时器轮询，也不阻塞导航或下一次点击。"""
-        worker = DirectoryOrderWorker(
-            rows, by_size=col == self._frame.SIZE_COL, descending=descending,
-        )
+        try:
+            worker = DirectoryOrderWorker(
+                rows, by_size=col == self._frame.SIZE_COL, descending=descending,
+            )
+        except (OSError, RuntimeError, TypeError, ValueError, MemoryError) as exc:
+            LogService().log("WARNING", f"排序准备失败，改用分片排序：{type(exc).__name__}")
+            return None
         self._order_worker = worker
         result = None
 
@@ -562,15 +583,14 @@ class FileExplorerList:
         # 先交付结果再由页面释放线程。替换请求已关闭旧生成器，迟到的 finished 不可唤醒新任务。
         self._frame._connect_worker_ui(worker, worker.finished, resume)
         self._frame._track_worker(worker)
-        try:
-            worker.start()
-            if not worker.isRunning() and not worker.isFinished():
-                raise RuntimeError("排序线程未启动")
-        except RuntimeError as exc:
-            LogService().log("WARNING", f"排序线程启动失败，改用分片排序（{type(exc).__name__}）")
-            self._order_worker = None
+
+        def not_started():
+            LogService().log("WARNING", "排序线程未启动，改用分片排序。")
+            resume()
             self._frame._prune_worker(worker)
-        else:
+
+        start_checked(self._frame, worker, not_started)
+        if self._order_worker is worker:
             yield
         return result
 
@@ -964,11 +984,13 @@ class FileExplorerList:
                     "链接目标不存在或无法访问，请刷新后重试。",
                 ))
 
+        def not_started():
+            finish("", True)
+            frame._prune_worker(worker)
+
         frame._connect_worker_ui(worker, worker.result_ready, finish)
-        frame._connect_worker_ui(
-            worker, worker.finished, forget,
-        )
-        worker.start()
+        frame._connect_worker_ui(worker, worker.finished, lambda: finish("", True))
+        start_checked(frame, worker, not_started, check_delay_ms=25)
 
     def cancel_link_requests(self, *_args) -> None:
         """导航、选择或 Root 上下文改变即失效旧查询；只请求取消，不等待线程。"""

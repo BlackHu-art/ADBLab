@@ -359,6 +359,34 @@ def test_sort_start_failure_releases_worker_and_uses_snapshot(page, qt_applicati
     assert not any(isinstance(worker, DirectoryOrderWorker) for worker in page._workers)
 
 
+def test_sort_start_exception_after_dispatch_waits_for_worker(page, qt_application, monkeypatch):
+    from gui.workers.file_explorer import DirectoryOrderWorker
+
+    monkeypatch.setattr("core.native_backend._resolve", lambda mode: object())
+    starts = []
+    running = [True]
+
+    def start(worker):
+        starts.append(worker)
+        worker.isRunning = lambda: running[0]
+        raise RuntimeError("synthetic error after launch")
+
+    monkeypatch.setattr(DirectoryOrderWorker, "start", start)
+    respond(page, listing(4096))
+    drain(qt_application, page._can_use_directory_snapshot)
+    try:
+        page._header_clicked(page.MODIFIED_COL)
+        wait_until(qt_application, lambda: bool(starts))
+        assert page._list_controller._order_worker is starts[0]
+        assert not page._can_use_directory_snapshot()
+    finally:
+        running[0] = False
+        starts[0].finished.emit()
+    wait_until(qt_application, page._can_use_directory_snapshot)
+    assert len(starts) == 1 and starts[0] not in page._workers
+    assert page._file_name_at(1) == "file-00000.txt"
+
+
 def test_large_population_yields_and_commits_latest_filter_and_selection(page, qt_application):
     page._on_ls_result(listing(3), False)
     select(page, "file-00001.txt", "file-00002.txt")
