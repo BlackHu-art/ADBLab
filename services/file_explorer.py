@@ -165,22 +165,65 @@ DIRECTORY_LIST_LIMIT = 8 * 1024 * 1024
 # 小目录扫描只需零点几毫秒，避免在首次浏览时为它加载整个原生模块。
 _NATIVE_DIRECTORY_BYTES = 32 * 1024
 
+# 正式读取后不重试。状态、尾部和完整路径都要匹配，外层 find 即使吞掉子命令失败，
+# 连续空字段也会使整份 V1 数据无效。路径始终来自位置参数，不拼入脚本源码。
+# 失败函数和逐项脚本合计不超过旧脚本的 176 字节，保留长路径的可用空间。
+_DIRECTORY_FAIL = r'die() { printf "\0\0\0\0\0\0";exit 1;}; '
+_DIRECTORY_EACH = (
+    r'for p do printf "%s\0" "${p##*/}"&&stat -c "%A|%s|%y" -- "$p"&&printf "\0"'
+    r'&&{ [ ! -L "$p" ]||readlink -- "$p"; }&&printf "\0"||die;done'
+)
+
+# find 按系统参数上限分组。从六项起探测固定路径。普通条目每 32 项合并输出，
+# 因为部分设备的 printf 也需要启动子进程。链接目标直接输出，保留末尾换行。
+_DIRECTORY_GROUP = " ".join(line.strip() for line in r"""
+    record() { IFS= read -r m; };
+    finish() {
+        record && [ "$m" = ok ] && record && [ "$m" = end ] || return 1;
+        m=; if record || [ -n "$m" ]; then return 1; fi;
+        return 0;
+    };
+    meta() { f=$1; shift; stat -c "$f" -- "$@" && printf "%s\n" ok end || printf "failed\n"; };
+    capable() { record && [ "$m" = / ] && record && [ "$m" = /. ] && finish; };
+    flush() { [ "$#" -eq 0 ] || printf "%s\0%s\n\0\0" "$@"; };
+    batch() {
+        n=0;
+        for p in "$@"; do
+            record || return 1;
+            case "$m" in *"|$p") m=${m%"|$p"};; *) return 1;; esac;
+            if [ "$n" -eq 0 ]; then set --; fi;
+            if [ -L "$p" ]; then
+                flush "$@" || return 1;
+                printf "%s\0%s\n\0" "${p##*/}" "$m" && readlink -- "$p" && printf "\0" || return 1;
+                n=0;
+            else
+                set -- "$@" "${p##*/}" "$m"; n=$#;
+                if [ "$n" -ge 64 ]; then flush "$@" || return 1; n=0; fi;
+            fi;
+        done;
+        finish || return 1;
+        [ "$n" -eq 0 ] || flush "$@";
+    };
+    if [ "$#" -ge 6 ] && meta "%n" / /. 2>/dev/null | capable; then
+        meta "%A|%s|%y|%n" "$@" | batch "$@" || die;
+        exit 0;
+    fi;
+""".splitlines() if line.strip())
+
 
 def directory_list_command(path: str) -> str:
     """以 NUL 分隔名称、stat 元数据及链接目标，不用 ls 展示格式反推身份。"""
     if not path.startswith("/") or any(char in path for char in "\0\r\n"):
         raise ValueError("目录路径无效，请重新选择目录。")
-    # 参数直接由 find 传给 shell，空白、箭头和引号均不会重新变成语法。
-    script = (
-        'for p do printf "%s\\0" "${p##*/}" || exit; '
-        'stat -c "%A|%s|%y" -- "$p" || exit; printf "\\0" || exit; '
-        'if [ -L "$p" ]; then readlink -- "$p" || exit; fi; '
-        'printf "\\0" || exit; done'
-    )
-    directory = path.rstrip("/") + "/"
+    directory = shell_quote(path.rstrip("/") + "/")
+    # 按 su 二次引用后的字节数预留旧版 ADB 的 4 KiB 载荷。长路径仅用短脚本，不截断路径。
+    script = _DIRECTORY_FAIL
+    if len(shell_quote(directory).encode("utf-8", "surrogatepass")) <= 2400:
+        script += _DIRECTORY_GROUP + " "
+    script += _DIRECTORY_EACH
     return (
         "printf 'ADBLAB_LIST_V1\\0' && "
-        f"find {shell_quote(directory)} -mindepth 1 -maxdepth 1 "
+        f"find {directory} -mindepth 1 -maxdepth 1 "
         f"-exec sh -c {shell_quote(script)} sh {{}} +"
     )
 

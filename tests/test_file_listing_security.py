@@ -3,6 +3,7 @@
 import errno
 import os
 import re
+import shlex
 import subprocess
 import threading
 from pathlib import Path
@@ -56,6 +57,21 @@ def test_framed_names_and_link_targets_keep_exact_identity():
 def test_ambiguous_or_invalid_directory_response_never_publishes_partial_rows(raw):
     with pytest.raises(ValueError):
         explorer.parse_directory_listing(raw)
+
+
+@pytest.mark.parametrize(("path", "use_root"), [
+    ("/" + ("汉" * 77 + "/") * 13 + "last", False),
+    ("/" + "'" * 180 + "/last", True),
+    ("/" + ("a" * 250 + "/") * 14 + "b" * 249, False),
+    ("/" + ("a" * 250 + "/") * 14 + "b" * 209, True),
+], ids=["utf8", "root-quoting", "exact-limit", "root-exact-limit"])
+def test_directory_command_fits_legacy_payload_without_shortening_path(path, use_root):
+    command = explorer.directory_list_command(path)
+    parts = shlex.split(command)
+    assert parts[parts.index("find") + 1] == path + "/"
+    marker = "ADBLAB_LIST_END_" + "a" * 32
+    wrapped = explorer.root_command(f"({command}) && printf %s '{marker}'", use_root)
+    assert len(f"exec:{wrapped}\0".encode()) <= 4096
 
 
 @pytest.mark.ui
@@ -222,6 +238,82 @@ def test_worker_rejects_names_that_could_become_another_existing_file(tmp_path, 
     if name == b"config\xff":
         assert "UTF-8" in result[0][0]
     assert (tmp_path / "config").read_text() == "untouched"
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("mode", [
+    "batch", "legacy", "small", "missing", "path", "extra", "failed", "fake_end", "legacy_failed",
+])
+def test_grouped_directory_requires_each_identity_and_success_even_if_find_returns_zero(
+    tmp_path, monkeypatch, local_shell, mode,
+):
+    from models.file_explorer_worker import DirectoryListWorker
+
+    # 固定为三组，首尾各有一项。中组异常后继续交付末组，外层仍返回成功。
+    tool_dir = tmp_path / "tools"
+    tool_dir.mkdir()
+    calls = tmp_path / "calls"
+    monkeypatch.setenv("STAT_CALLS", str(calls))
+    monkeypatch.setenv("STAT_CASE", mode)
+    monkeypatch.setenv("PATH", str(tool_dir) + os.pathsep + os.environ["PATH"])
+    for name, content in (("find", r'''
+dir=$1
+while [ "$#" -gt 0 ] && [ "$1" != -exec ]; do shift; done
+shift
+for group in a b c; do
+    GROUP=$group "$1" "$2" "$3" "$4" "$dir$group"*
+done
+exit 0
+'''), ("stat", r'''
+[ "$1" = -c ] && [ "$3" = -- ] || exit 2
+fmt=$2
+shift 3
+if [ "$GROUP" != b ]; then STAT_CASE=ok; fi
+if [ "$fmt" = "%n" ]; then
+    case "$STAT_CASE" in legacy*) printf "%%n\n"; exit 0;; esac
+    printf "%s\n" "$@"
+    exit 0
+fi
+printf "%s\n" "$#" >> "$STAT_CALLS"
+if [ "$STAT_CASE" = missing ]; then shift; fi
+for p do
+    printf "%s" "-rw-r--r--|12|2026-09-29 12:00:00.000000000 +0000"
+    if [ "$fmt" = "%A|%s|%y|%n" ]; then
+        if [ "$STAT_CASE" = path ]; then p="/different/${p##*/}"; fi
+        printf "|%s" "$p"
+    fi
+    printf "\n"
+done
+case "$STAT_CASE" in
+    extra) printf "extra";;
+    failed|legacy_failed) exit 1;;
+    fake_end) printf "ok\nend\n"; exit 1;;
+esac
+''')):
+        tool = tool_dir / name
+        tool.write_text("#!/bin/sh\n" + content, encoding="utf-8")
+        tool.chmod(0o700)
+
+    directory = tmp_path / "dir ' | *"
+    directory.mkdir()
+    middle = 5 if mode == "small" else 33
+    names = ["a", "c"] + [f"b {i} | [a] ? $ \\ " for i in range(middle)]
+    for name in names:
+        (directory / name).touch()
+    result = []
+    worker = DirectoryListWorker("synthetic-device", str(directory), False)
+    worker.result_ready.connect(lambda *args: result.append(args))
+    worker.run()
+    (value, failed), = result
+    counts = calls.read_text().splitlines()
+    if mode in {"batch", "legacy", "small"}:
+        assert not failed
+        assert {row.name for row in value.entries} == set(names)
+        assert counts == (["1", str(middle), "1"] if mode == "batch" else ["1"] * len(names))
+    else:
+        assert failed and isinstance(value, str)
+        assert str(directory) not in value
+        assert counts == ["1", "1" if mode == "legacy_failed" else str(middle), "1"]
 
 
 @pytest.mark.ui
