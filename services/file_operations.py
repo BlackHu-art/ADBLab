@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import os
 import posixpath
+import re
 import tempfile
 import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
+from core.adb_transport import DirectorySnapshotScript
 from core.exec import CommandResult, command_outcome
 from services import file_explorer as explorer_service
 from services.file_explorer import DirectoryListing, TextPreview
@@ -68,6 +70,8 @@ def read_directory(
             f"({command}) && printf %s "
             + explorer_service.shell_quote(completion_marker.decode()), use_root,
         )
+        if not use_root and re.fullmatch(rb"ADBLAB_LIST_END_[a-f0-9]{32}", completion_marker):
+            command = DirectorySnapshotScript(command)
         with tempfile.TemporaryDirectory(prefix="adblab-directory-") as temporary:
             output = Path(temporary) / "listing"
             # 旧 adbd 的 shell -T 仍可能经过终端换行转换；exec-out 保留协议原始字节。

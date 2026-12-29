@@ -1215,6 +1215,156 @@ def test_custom_executable_and_server_are_not_redirected(backend, monkeypatch):
     assert len(calls) == count
 
 
+def _read_directory_snapshot(*, root=False, path="/sdcard/a'b", cancelled=None):
+    from services import file_operations
+
+    events = []
+    file_operations.read_directory(
+        "fake-device", path, root, b"ADBLAB_LIST_END_" + b"f" * 32, timeout=5,
+        capture=execution.CommandRunner.run_to_file, cancelled=cancelled or (lambda: False),
+        publish=lambda *args: events.append(args),
+    )
+    return events
+
+
+def test_directory_snapshot_uses_ready_raw_shell_without_queueing_a_client(backend, monkeypatch):
+    runtime, _, _, _ = backend
+    prepare(runtime)
+    execution.install_adb_runtime(runtime)
+    monkeypatch.setattr(execution, "require_adb_program", lambda: ADB)
+    monkeypatch.setattr(runtime, "request_device_check", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(execution, "native_capture", Mock(side_effect=AssertionError))
+    paths = []
+
+    def capture(command, args, *, serial, stdout_sink, timeout, cancelled, **kwargs):
+        assert command == "shell" and serial == "fake-device"
+        assert len(args) == 1 and """find '/sdcard/a'"'"'b/'""" in args[0]
+        assert 0 < timeout <= 5 and not cancelled()
+        paths.append(Path(stdout_sink.name))
+        stdout_sink.write(
+            b"ADBLAB_LIST_V1\0link\0lrwxrwxrwx|12|2026-09-29 12:00:00 +0000\n\0"
+            b"line1\r\nline2\r\n\0ADBLAB_LIST_END_" + b"f" * 32
+        )
+        return ExecutionResult()
+
+    monkeypatch.setattr(module, "capture", capture)
+    [(listing, failed)] = _read_directory_snapshot()
+    assert not failed and listing.symlink_targets == {"link": "line1\r\nline2\r"}
+    assert len(paths) == 1 and not paths[0].exists()
+    runtime.request_device_check.assert_not_called()
+    execution.native_capture.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["stderr", "exit", "stale", "cancelled", "partial", "timeout"])
+def test_directory_snapshot_rejects_unconfirmed_results(backend, monkeypatch, reason):
+    runtime, _, _, _ = backend
+    prepare(runtime)
+    execution.install_adb_runtime(runtime)
+    monkeypatch.setattr(execution, "require_adb_program", lambda: ADB)
+    monkeypatch.setattr(execution, "native_capture", Mock(side_effect=AssertionError))
+    # 仅模拟观察到设备重连，后续探测不应与模拟的目录协议共用替身。
+    monkeypatch.setattr(runtime, "request_device_check", lambda: None)
+    stopped = threading.Event()
+    paths = []
+
+    def capture(command, args, *, stdout_sink, **kwargs):
+        paths.append(Path(stdout_sink.name))
+        stdout_sink.write(b"ADBLAB_LIST_V1\0")
+        if reason != "partial":
+            stdout_sink.write(b"ADBLAB_LIST_END_" + b"f" * 32)
+        if reason == "stderr":
+            return ExecutionResult(stderr=b"Permission denied /private/example")
+        if reason == "exit":
+            return ExecutionResult(returncode=1)
+        if reason == "stale":
+            runtime.observe_devices("fake-device\tdevice transport_id:2\n")
+        if reason == "cancelled":
+            stopped.set()
+        if reason == "timeout":
+            return ExecutionResult(kind="timeout")
+        return ExecutionResult()
+
+    monkeypatch.setattr(module, "capture", capture)
+    events = _read_directory_snapshot(cancelled=stopped.is_set)
+    if reason == "cancelled":
+        assert not events
+    else:
+        [(message, failed)] = events
+        assert failed and "/private/example" not in message
+        if reason == "stderr":
+            assert "权限" in message and runtime.can_shell_fast(ADB, "fake-device")
+    assert len(paths) == 1 and not paths[0].exists()
+    execution.native_capture.assert_not_called()
+
+
+def test_directory_snapshot_keeps_unsupported_requests_native(backend, monkeypatch):
+    from services.file_explorer import directory_list_command
+
+    runtime, _, _, _ = backend
+    prepare(runtime)
+    execution.install_adb_runtime(runtime)
+    monkeypatch.setattr(execution, "require_adb_program", lambda: ADB)
+    monkeypatch.setattr(module, "capture", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(runtime, "request_device_check", Mock(side_effect=AssertionError))
+    commands = []
+
+    def native(cmd, timeout, cancelled, *, stdout_sink):
+        commands.append(cmd)
+        assert cmd[:4] == [ADB, "-s", "fake-device", "exec-out"]
+        stdout_sink.write(b"ADBLAB_LIST_V1\0ADBLAB_LIST_END_" + b"f" * 32)
+        return ExecutionResult()
+
+    monkeypatch.setattr(execution, "native_capture", native)
+    assert _read_directory_snapshot(root=True)[0][1] is False
+    assert commands[-1][-1].startswith("su -c ")
+    # 临界路径仍适用于 exec-out，但更长的 shell v2 服务名会使旧设备拒绝请求。
+    path = "/" + "中" * 1000
+    suffix = "ADBLAB_LIST_END_" + "f" * 32
+    request = f"exec:({directory_list_command(path)}) && printf %s '{suffix}'\0"
+    path += "a" * (4096 - len(request.encode()))
+    assert _read_directory_snapshot(path=path)[0][1] is False
+    assert len(f"exec:{commands[-1][-1]}\0".encode()) == 4096
+    assert _read_directory_snapshot(path="/test/\udcff")[0][1] is False
+    assert "/test/\udcff" in commands[-1][-1]
+    runtime._shell["fake-device"].available = False
+    assert _read_directory_snapshot()[0][1] is False
+    runtime._shell["fake-device"].available = True
+    runtime._shell["fake-device"].preference = False
+    assert _read_directory_snapshot()[0][1] is False
+    runtime._shell["fake-device"].preference = True
+    argv = commands[-1]
+    assert runtime._parse([*argv[:-1], str(argv[-1])], binary=True) is None
+    monkeypatch.setenv("ANDROID_SERIAL", "fake-device")
+    assert runtime._parse([ADB, *argv[3:]], binary=True) is None
+    assert runtime._parse(argv, binary=False) is None
+    monkeypatch.setenv("ADB_SERVER_SOCKET", "tcp:localhost:12345")
+    assert _read_directory_snapshot()[0][1] is False
+    assert len(commands) == 6
+    module.capture.assert_not_called()
+    runtime.request_device_check.assert_not_called()
+
+
+def test_directory_snapshot_only_delegates_before_connect(backend, monkeypatch):
+    runtime, _, _, _ = backend
+    prepare(runtime)
+    execution.install_adb_runtime(runtime)
+    monkeypatch.setattr(execution, "require_adb_program", lambda: ADB)
+    direct = Mock(return_value=ExecutionResult(kind="unavailable"))
+    monkeypatch.setattr(module, "capture", direct)
+
+    def native(cmd, timeout, cancelled, *, stdout_sink):
+        assert cmd == [ADB, "-s", "fake-device", "exec-out", direct.call_args.args[1][0]]
+        assert stdout_sink.tell() == 0 and 0 < timeout <= 5
+        stdout_sink.write(b"ADBLAB_LIST_V1\0ADBLAB_LIST_END_" + b"f" * 32)
+        return ExecutionResult()
+
+    monkeypatch.setattr(execution, "native_capture", Mock(side_effect=native))
+    assert _read_directory_snapshot()[0][1] is False
+    direct.assert_called_once()
+    execution.native_capture.assert_called_once()
+    assert not runtime.can_shell_fast(ADB, "fake-device")
+
+
 def test_screenshot_stream_preserves_binary_and_avoids_native_client(
     backend, monkeypatch, tmp_path,
 ):

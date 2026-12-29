@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import BinaryIO
+from typing import BinaryIO, final
 
 CancelCheck = Callable[[], bool]
 # 本机端口无人监听时，连接拒绝大约 2 秒才返回。先到时限就放弃，不要把整段拒绝等完。
@@ -19,6 +19,13 @@ _CONNECT_TIMEOUT = 0.4
 # 5037 服务一次只能由一个 adb.exe 拉起。版本检查和 start-server 同时进行时，
 # 后到的连接会被重置，客户端就报 protocol fault / connection reset。
 adb_client_lock = threading.Lock()
+
+
+@final
+class DirectorySnapshotScript(str):
+    """目录事务的内部选路标记，不替代路径校验和引用，原生客户端仍使用相同文本。"""
+
+    __slots__ = ()
 
 
 class CommandCancelled(Exception):

@@ -14,6 +14,7 @@ from core.adb_discovery import recover_local_emulators
 from core.adb_transport import (
     CancelCheck,
     CommandCancelled,
+    DirectorySnapshotScript,
     ExecutionResult,
     acquire_adb_client,
     adb_client_lock,
@@ -1034,7 +1035,21 @@ class AdbRuntime:
         if len(args) >= 2 and args[0] == "-s":
             serial, args = args[1], args[2:]
         if binary:
-            # 只映射已验证的截图命令，不能将任意 exec-out 改成设备 shell。
+            # 只接收目录事务显式标注的单个脚本。不能按命令内容猜测，也不等待首次探测。
+            if (
+                len(cmd) == 5 and cmd[1] == "-s" and cmd[3] == "exec-out"
+                and type(cmd[4]) is DirectorySnapshotScript
+            ):
+                if not self.can_shell_fast(cmd[0], cmd[2]):
+                    return None
+                # 旧设备的服务名和结尾 NUL 共用 4 KiB。过长时保持原来的 exec-out。
+                try:
+                    request = f"shell,v2,raw:{cmd[4]}\0".encode()
+                except UnicodeEncodeError:
+                    return None
+                if len(request) > 4096:
+                    return None
+                return "shell", [cmd[4]], cmd[2]
             if args != ["exec-out", "screencap", "-p"]:
                 return None
             args = ["shell", "screencap", "-p"]
@@ -1127,8 +1142,8 @@ class AdbRuntime:
     ) -> ExecutionResult | None:
         """返回适配结果或发送前的原生选择；连接建立后的故障绝不回退重放。
 
-        成功设备列表若已被更新的拓扑或能力代次取代，返回 ``stale`` 且不携带旧列表；
-        这不表示连接失败，已完成的业务 Shell 结果仍按原始输出和退出码交付。
+        设备列表或只读目录快照的连接代次失效时，返回 ``stale``，调用方丢弃旧结果。
+        这不表示连接失败，其他已完成的业务 Shell 仍按原始输出和退出码交付。
         cancel_until_sent 用于写命令，选路和握手仍响应停止，发送后保留设备的真实结果。
         """
         deadline = time.monotonic() + timeout
@@ -1152,7 +1167,9 @@ class AdbRuntime:
                 return ExecutionResult(kind="cancelled")
             command, args, serial = parsed
             event = self._request_stop
-            self.request_device_check()
+            directory = stdout_sink is not None and type(cmd[-1]) is DirectorySnapshotScript
+            if not directory:
+                self.request_device_check()
             # 初次元数据请求可能先于能力信号到达；只在后台短等已排队的验证，
             # 避免已知慢环境的首轮查询立即退回原生。等待仍属于原命令预算。
             ready_deadline = min(deadline, time.monotonic() + 0.5)
@@ -1253,10 +1270,10 @@ class AdbRuntime:
                     and (command != "devices" or generation == self._generation)
                 )
                 if (
-                    not current and command == "devices"
+                    not current and (command == "devices" or directory)
                     and result.kind == "completed" and result.returncode == 0
                 ):
-                    # 内部拒收还不够：外部扫描也必须识别旧结果，避免回滚已发布设备。
+                    # 设备列表和目录都是连接快照，不能把旧连接的数据交给新连接。
                     return ExecutionResult(kind="stale")
                 if current and failed:
                     self._invalidate(state)
@@ -1281,6 +1298,9 @@ class AdbRuntime:
                 and not (cancelled and cancelled())
             ):
                 return None
+            if directory and result.kind == "completed" and not result.returncode and result.stderr:
+                # exec-out 会混合两路输出。直连分流后仍须拒绝 find 遗漏条目却返回零的快照。
+                return ExecutionResult(kind="output", stderr=result.stderr)
             return result
         finally:
             with self._condition:
