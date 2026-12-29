@@ -334,12 +334,25 @@ def test_frozen_timeout_reports_unconfirmed_cleanup(monkeypatch):
         )
 
 
+def test_report_probe_runs_without_device_or_user_files(tmp_path):
+    env = dict(os.environ, ADBLAB_NATIVE_BACKEND="python",
+               MOBILEPERF_LOG_DIR=str(tmp_path / "logs"))
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT.parents[1] / "main.py"),
+         "--mobileperf-worker", "--self-check-report"],
+        cwd=tmp_path, env=env, capture_output=True, timeout=10,
+    )
+    assert result.returncode == 0 and result.stdout.strip() == b"mobileperf-report: python ok"
+    assert not list(tmp_path.iterdir())
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Windows 不直接执行带 shebang 的 Python 测试程序")
-def test_frozen_cli_checks_all_three_contracts(tmp_path):
+@pytest.mark.parametrize("backend", [None, "python", "rust"])
+def test_frozen_cli_checks_all_three_contracts(tmp_path, backend):
     executable = tmp_path / "fake app"
     executable.write_text(
         f"#!{sys.executable}\n"
-        "import sys\n"
+        "import os, sys\n"
         "if sys.argv[1:] == ['--self-check', 'packaging']:\n"
         "    sys.exit(0)\n"
         "if sys.argv[1:] == ['--mobileperf-worker', '--help']:\n"
@@ -348,18 +361,26 @@ def test_frozen_cli_checks_all_three_contracts(tmp_path):
         "if sys.argv[1:] == ['--mobileperf-worker', '--编码验证']:\n"
         "    sys.stderr.buffer.write('--编码验证'.encode('utf-8'))\n"
         "    sys.exit(2)\n"
+        "if sys.argv[1:] == ['--mobileperf-worker', '--self-check-report']:\n"
+        "    assert os.environ['ADBLAB_NATIVE_BACKEND'] in ('python', 'rust')\n"
+        "    print('mobileperf-report: python ok')\n"
+        "    sys.exit(0)\n"
         "sys.exit(99)\n",
         encoding="utf-8",
     )
     executable.chmod(0o755)
 
     result = subprocess.run(
-        [sys.executable, str(SCRIPT), "frozen", "--executable", str(executable), "--timeout", "2"],
-        capture_output=True, timeout=10,
+        [sys.executable, str(SCRIPT), "frozen", "--executable", str(executable), "--timeout", "2",
+         *(["--report-backend", backend] if backend else [])],
+        env=dict(os.environ, ADBLAB_NATIVE_BACKEND="auto"), capture_output=True, timeout=10,
     )
 
-    assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
-    assert result.stdout.count(b"PASS") == 3
+    if backend == "rust":
+        assert result.returncode != 0 and b"worker report" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+        assert result.stdout.count(b"PASS") == (4 if backend else 3)
 
 
 @pytest.mark.parametrize("timeout", ["0", "-1", "nan", "inf"])

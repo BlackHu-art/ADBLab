@@ -85,6 +85,7 @@ def run_frozen_check(
     expected_returncode: int,
     stdout_contains: str | None = None,
     stderr_contains: str | None = None,
+    backend: str | None = None,
 ) -> None:
     """等待一次冻结入口探针；超时先清树再回收，输出按严格 UTF-8 验证。
 
@@ -101,6 +102,7 @@ def run_frozen_check(
     process = subprocess.Popen(
         list(command), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         start_new_session=os.name != "nt",
+        env=dict(os.environ, ADBLAB_NATIVE_BACKEND=backend) if backend else None,
     )
     try:
         try:
@@ -175,21 +177,26 @@ def check_native(wheel: Path) -> None:
     }))
 
 
-def check_frozen(executable: Path, timeout: float) -> None:
+def check_frozen(executable: Path, timeout: float, report_backend: str | None = None) -> None:
     """验证实际 EXE 的退出码与 worker 管道，支持无控制台 Windows 程序。"""
     if not executable.is_file():
         raise CheckError("frozen executable is missing or is not a file")
     target = str(executable.resolve())
-    checks = (
+    checks: list[tuple[str, list[str], int, str | None, str | None]] = [
         ("packaging", ["--self-check", "packaging"], 0, None, None),
         ("worker help", ["--mobileperf-worker", "--help"], 0, "--config", None),
         ("worker UTF-8", ["--mobileperf-worker", "--编码验证"], 2, None, "--编码验证"),
-    )
+    ]
+    if report_backend:
+        checks.append((
+            f"worker report {report_backend}", ["--mobileperf-worker", "--self-check-report"],
+            0, f"mobileperf-report: {report_backend} ok", None,
+        ))
     for label, arguments, returncode, stdout_token, stderr_token in checks:
         try:
             run_frozen_check(
                 [target, *arguments], timeout=timeout, expected_returncode=returncode,
-                stdout_contains=stdout_token, stderr_contains=stderr_token,
+                stdout_contains=stdout_token, stderr_contains=stderr_token, backend=report_backend,
             )
         except CheckError as error:
             raise CheckError(f"{label}: {error}") from error
@@ -391,6 +398,8 @@ def main(argv: list[str] | None = None) -> int:
     frozen = commands.add_parser("frozen", help="wait for frozen executable smoke checks")
     frozen.add_argument("--executable", required=True, type=Path)
     frozen.add_argument("--timeout", required=True, type=_timeout)
+    frozen.add_argument("--report-backend", choices=["python", "rust"],
+                        help="require this backend and verify an offline worker workbook")
     release = commands.add_parser("release", help="validate the five downloaded release artifacts")
     release.add_argument("--directory", required=True, type=Path)
     release.add_argument("--version", required=True)
@@ -399,7 +408,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "native":
             check_native(args.wheel)
         elif args.command == "frozen":
-            check_frozen(args.executable, args.timeout)
+            check_frozen(args.executable, args.timeout, args.report_backend)
         else:
             check_release(args.directory, args.version)
     except (CheckError, OSError, ImportError) as error:

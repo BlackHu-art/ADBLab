@@ -260,11 +260,68 @@ def test_packaging_does_not_resolve_windows_installer_helper_on_other_platforms(
         "utils.installer_update_helper.resolve_installer_update_helper",
         lambda: pytest.fail("Non-Windows packaging must not resolve Windows updater"),
     )
+    sentinel = tmp_path / ".self_check"
+    sentinel.write_bytes(b"keep")
     assert main._self_check_packaging() == 0
     output = capsys.readouterr().out
+    assert sentinel.read_bytes() == b"keep"
+    assert "OK writable:user_data_root\n" in output
+    assert str(tmp_path) not in output
     assert "OK runtime:scrcpy-adb-bridge" in output
     assert "installer-update-handoff" not in output
     assert ("OK runtime:ios-frame-delegate" in output) == (platform == "darwin")
+
+
+def test_concurrent_data_probes_only_remove_their_own_files(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+    from threading import Barrier
+
+    both_created = Barrier(2, timeout=5)
+    paths = set()
+    unlink = Path.unlink
+
+    def remove(probe):
+        assert probe.parent == tmp_path and probe.read_bytes()
+        paths.add(probe)
+        both_created.wait()
+        unlink(probe)
+
+    monkeypatch.setattr(Path, "unlink", remove)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(main._probe_user_directory, [tmp_path] * 2)) == ["", ""]
+    assert len(paths) == 2 and not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("step", ["create", "write", "close", "remove"])
+def test_data_probe_reports_only_failed_step_and_exception(tmp_path, monkeypatch, step):
+    import tempfile
+    from pathlib import Path
+
+    create = tempfile.NamedTemporaryFile
+
+    def fail(*_args, **_kwargs):
+        raise PermissionError(str(tmp_path))
+
+    def opened(**kwargs):
+        probe = create(**kwargs)
+        if step == "write":
+            probe.write = fail
+        if step == "close":
+            close = probe.close
+
+            def failed_close():
+                close()
+                fail()
+
+            probe.close = failed_close
+        return probe
+
+    monkeypatch.setattr(tempfile, "NamedTemporaryFile", fail if step == "create" else opened)
+    if step == "remove":
+        monkeypatch.setattr(Path, "unlink", fail)
+    assert main._probe_user_directory(tmp_path) == f"{step}: PermissionError"
+    assert len(list(tmp_path.iterdir())) == int(step == "remove")
 
 
 def test_packaging_rejects_unusable_mac_frame_delegate(

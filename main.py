@@ -136,6 +136,10 @@ def _run_mobileperf_worker(argv: list[str]) -> int:
     from core.worker_stdio import prepare_worker_stdio
 
     prepare_worker_stdio()
+    if argv == ["--self-check-report"]:
+        from mobileperf.android.report_check import check_worker_report
+
+        return check_worker_report()
     parser = argparse.ArgumentParser(description="Run mobileperf collection")
     parser.add_argument("--config", default=None, help="Path to mobileperf config file")
     args = parser.parse_args(argv)
@@ -173,9 +177,34 @@ def _self_check_gui() -> int:
     return app.exec()
 
 
+def _probe_user_directory(root: Path) -> str:
+    """独占创建本次探针，关闭后再清理，失败只报告操作与异常类型。"""
+    from tempfile import NamedTemporaryFile
+
+    step = "create"
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        probe = NamedTemporaryFile(dir=root, prefix=".self_check-", delete=False)
+        try:
+            with probe:
+                step = "write"
+                probe.write(f"{APP_NAME} {APP_VERSION}".encode())
+                step = "close"
+        finally:
+            try:
+                Path(probe.name).unlink()
+            except OSError:
+                step = "remove"
+                raise
+    except (OSError, ValueError) as exc:
+        return f"{step}: {type(exc).__name__}"
+    return ""
+
+
 def _self_check_packaging() -> int:
     """验证打包所需依赖、资源和用户数据目录的基本可用性。"""
-    os.environ.setdefault("MOBILEPERF_LOG_DIR", str(user_data_root() / "logs"))
+    root = user_data_root()
+    os.environ.setdefault("MOBILEPERF_LOG_DIR", str(root / "logs"))
     checks: list[tuple[str, bool, str]] = []
 
     def check(name: str, ok: bool, detail: str = "") -> None:
@@ -189,7 +218,7 @@ def _self_check_packaging() -> int:
                 __import__(module_name)
             check(f"import:{module_name}", True)
         except Exception as exc:
-            check(f"import:{module_name}", False, str(exc))
+            check(f"import:{module_name}", False, type(exc).__name__)
 
     importable("PySide6")
     importable("PySide6.QtNetwork")
@@ -243,7 +272,7 @@ def _self_check_packaging() -> int:
 
         check("network:tls_backend", QSslSocket.supportsSsl())
     except ImportError as exc:
-        check("network:tls_backend", False, str(exc))
+        check("network:tls_backend", False, type(exc).__name__)
 
     for locale in ("zh_CN", "en_US", "zh_HK"):
         translation = f":/adblab/i18n/adblab.{locale}.qm"
@@ -386,15 +415,8 @@ def _self_check_packaging() -> int:
             except (OSError, subprocess.TimeoutExpired):
                 check("runtime:installer-update-handoff", False, "CLI self-check failed")
 
-    try:
-        root = user_data_root()
-        root.mkdir(parents=True, exist_ok=True)
-        probe = root / ".self_check"
-        probe.write_text(f"{APP_NAME} {APP_VERSION}", encoding="utf-8")
-        probe.unlink(missing_ok=True)
-        check("writable:user_data_root", True, str(root))
-    except Exception as exc:
-        check("writable:user_data_root", False, str(exc))
+    detail = _probe_user_directory(root)
+    check("writable:user_data_root", not detail, detail)
 
     failed = False
     for name, ok, detail in checks:
