@@ -74,37 +74,53 @@ pub fn result_find(text: &str, query: &str) -> Option<isize> {
     Some(pos.map_or(-1, |byte| text[..byte].chars().count() as isize))
 }
 
-fn count(line: &str, query: &str, folded: &mut String) -> Option<usize> {
-    if query.is_empty() || !supports_ascii_fold(line) {
-        return None;
+/// 每批判断一次关键词。只有含 ASCII 字母的多字节关键词需要折叠缓冲，所有分支都先验证整行。
+fn log_counter(query: &str) -> impl FnMut(&str) -> Option<usize> + '_ {
+    let fold = query.bytes().any(|b| b.is_ascii_alphabetic());
+    let mut folded = String::new();
+    move |line| {
+        if query.is_empty() || !supports_ascii_fold(line) {
+            return None;
+        }
+        // 单字节只可能是 ASCII。UTF-8 多字节中的任一字节都不会被误算成命中。
+        if let [key] = query.as_bytes() {
+            return Some(
+                line.bytes()
+                    .filter(|b| b.to_ascii_lowercase() == *key)
+                    .count(),
+            );
+        }
+        if !fold {
+            return Some(line.matches(query).count());
+        }
+        folded.clear();
+        folded.push_str(line);
+        folded.make_ascii_lowercase();
+        Some(folded.matches(query).count())
     }
-    folded.clear();
-    folded.push_str(line);
-    folded.make_ascii_lowercase();
-    Some(folded.matches(query).count())
 }
 
 /// 输入的查找词已经由 Python 折叠。空值代表无法无损转换的字符串或需标准库复核的行。
 pub fn counts<T: AsRef<[u8]>>(lines: &[Option<T>], query: &str) -> Vec<Option<usize>> {
-    let mut folded = String::new();
+    let mut count = log_counter(query);
     lines
         .iter()
         .map(|line| {
             let text = std::str::from_utf8(line.as_ref()?.as_ref()).ok()?;
-            count(text, query, &mut folded)
+            count(text)
         })
         .collect()
 }
 
 /// 输入以空字符分隔。行数不符说明原文含分隔符，不能使用本次结果。
 pub fn prefix(text: &str, query: &str, rows: usize, mut total: usize) -> Option<Vec<usize>> {
-    let mut folded = String::new();
+    let mut count = log_counter(query);
     let mut result = Vec::with_capacity(rows.min(512));
     for line in text.split('\0') {
         if result.len() == rows {
             return None;
         }
-        total = total.checked_add(count(line, query, &mut folded)?)?;
+        total = total.checked_add(count(line)?)?;
         result.push(total);
     }
     (result.len() == rows).then_some(result)
@@ -166,6 +182,22 @@ mod tests {
         assert_eq!(result_find("K 再查 K", "k"), None);
         assert_eq!(result_find("字", "字"), None);
         assert_eq!(result_find(&"a".repeat(530_000), "a"), None);
+    }
+
+    #[test]
+    fn literal_and_single_byte_counts_keep_the_same_line_guards() {
+        let rows = ["Zz🔋中中中12121", "⚠️ zZ12中", "ßZ中中12", "K12"];
+        let bytes = rows.map(|row| Some(row.as_bytes()));
+        for (query, a, b) in [("z", 2, 2), ("12", 2, 1), ("中中", 1, 0), ("z12", 0, 1)] {
+            assert_eq!(counts(&bytes, query), [Some(a), Some(b), None, None]);
+            assert_eq!(
+                prefix(&rows[..2].join("\0"), query, 2, 7),
+                Some(vec![7 + a, 7 + a + b])
+            );
+            assert_eq!(prefix(&rows.join("\0"), query, 4, 0), None);
+        }
+        assert_eq!(counts(&[Some(b"Z\0Z")], "\0"), [Some(1)]);
+        assert_eq!(counts(&bytes, ""), [None; 4]);
     }
 
     #[test]
