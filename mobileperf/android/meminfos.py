@@ -19,8 +19,19 @@ from mobileperf.common.utils import TimeUtils
 _KB_NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
 
 
+def _mb(kb: str) -> float | str:
+    """保留实际零值，过大或非有限的输入不能进入 CSV 和指标合计。"""
+    value = float(kb.replace(",", ""))
+    return round(value / 1024, 2) if math.isfinite(value) else ""
+
+
 class MemInfoPackage:
-    RE_PROCESS = re.compile(r"\*\* MEMINFO in pid (\d+) \[(\S+)] \*\*")
+    # 损坏的进程头也标志上一段结束，但只有完整身份才能作为目标样本。
+    RE_PROCESS = re.compile(
+        r"^[ \t]*\*\*[ \t]+MEMINFO[ \t]+in[ \t]+pid\b"
+        r"(?:[ \t]+(\d+)[ \t]+\[([^\]\r\n]+)])?[^\n]*",
+        re.MULTILINE,
+    )
     # 只读取字段所在行的首个完整数值。后续列可能是 RSS，不能跨行或截取损坏的数字。
     _VALUE = rf"({_KB_NUMBER})(?:[kK]B?)?(?=[ \t\r\n]|$)"
     RE_TOTAL_PSS = re.compile(r"^[ \t]*TOTAL[ \t]+" + _VALUE, re.MULTILINE)
@@ -33,17 +44,28 @@ class MemInfoPackage:
     datetime = ""
     totalAllocHeap = 0
 
-    def __init__(self, dump):
+    def __init__(self, dump, *, process: str | None = None):
         # 保持单独的回车所代表的行边界，避免把下一行数字拼进前一项。
         self.dump = dump.replace("\r\n", "\n").replace("\r", "\n")
+        headers = list(self.RE_PROCESS.finditer(self.dump))
+        if headers:
+            # 同一包可能返回主进程和多个子进程。没有本轮独立的 PID 证据时不能猜测同名段。
+            targets = [i for i, h in enumerate(headers) if process is None or h[2] == process]
+            if len(targets) == 1 and headers[targets[0]][1] is not None:
+                i = targets[0]
+                header = headers[i]
+                self.pid, self.processName = header.groups()
+                end = headers[i + 1].start() if i + 1 < len(headers) else len(self.dump)
+                self.dump = self.dump[header.end():end]
+            else:
+                self.dump = ""
         self._parse()
 
     def _pss_mb(self, field: re.Pattern[str]) -> float | str:
         match = field.search(self.dump)
         if not match:
             return ""
-        value = float(match.group(1).replace(",", ""))
-        return round(value / 1024, 2) if math.isfinite(value) else ""
+        return _mb(match[1])
 
     def _parse(self):
         """从进程级 dumpsys meminfo 输出中提取稳定的内存指标。
@@ -51,27 +73,17 @@ class MemInfoPackage:
         不同 Android 版本的输出结构差异较大，此处优先提取较稳定且具有代表性的
         Total PSS、Java Heap、Native Heap 和 System 指标。
         """
-        match = self.RE_PROCESS.search(self.dump)
-        if match:
-            self.pid = match.group(1)
-            self.processName = match.group(2)
         # 采集器只接受非零 TOTAL。明细缺样独立留空，实测零仍是有效数据点。
         self.totalPSS = self._pss_mb(self.RE_TOTAL_PSS) or 0
         self.javaHeap = self._pss_mb(self.RE_JAVA_HEAP)
         self.nativeHeap = self._pss_mb(self.RE_Native_HEAP)
         self.system = self._pss_mb(self.RE_System)
 
-        result = self.dump.split("\n")  # 按行解析 TOTAL 汇总记录。
-
-        for line in result:
-            if "TOTAL" in line and ":" not in line:
-                tmp = line.split()
-                if len(tmp) < 2:
-                    continue
-                try:
-                    self.totalAllocHeap = round(float(tmp[-2]) / 1024, 2)
-                except ValueError:
-                    continue
+        total = self.RE_TOTAL_PSS.search(self.dump)
+        if total:
+            fields = self.dump[total.start():].partition("\n")[0].split()
+            if len(fields) >= 4 and re.fullmatch(_KB_NUMBER, fields[-2]):
+                self.totalAllocHeap = _mb(fields[-2]) or 0
 
 
 class MemInfoDevice:
@@ -97,7 +109,7 @@ class MemInfoDevice:
         self.freemem: float | str = ""
         self.usedmem = 0
         self.datetime = ""
-        self.dump = dump
+        self.dump = dump.replace("\r\n", "\n").replace("\r", "\n")
         self.packages = packages
         self.package_pid_pss_list = []
         self.total_pss: float | str = ""
@@ -107,13 +119,13 @@ class MemInfoDevice:
         """解析并保存 Total RAM、Free RAM、Used RAM 及目标进程 PSS。"""
         match = self.RE_TOTAL_MEMORY.search(self.dump)
         if match:
-            self.totalmem = round(float(match.group(1).replace(",", "")) / 1024, 2)
+            self.totalmem = _mb(match[1]) or 0
         match = self.RE_FREE_MEMORY.search(self.dump)
         if match:
-            self.freemem = round(float(match.group(1).replace(",", "")) / 1024, 2)
+            self.freemem = _mb(match[1])
         match = self.RE_USED_MEMORY.search(self.dump)
         if match:
-            self.usedmem = round(float(match.group(1).replace(",", "")) / 1024, 2)
+            self.usedmem = _mb(match[1]) or 0
 
         logger.debug("整机内存总量 %s，已用 %s，可用 %s", self.totalmem, self.usedmem, self.freemem)
         lines = self.dump.splitlines()
@@ -130,18 +142,19 @@ class MemInfoDevice:
             match = self.RE_PROCESS_MEMORY.match(line)
             if match:
                 # 从行首读取第一列 PSS，避免双数值格式中的第二列抢先匹配。
-                process_samples.setdefault(match.group("process"), match)
+                name = match["process"]
+                process_samples[name] = None if name in process_samples else match
         total = 0.0
         for package in self.packages:
             # 子进程可能尚未启动，先填充空值以保持输出结构一致。
             mem_dic = {"package": package, "pid": "", "pss": ""}
             match = process_samples.get(package)
             if match:
-                pss = round(float(match.group("pss").replace(",", "")) / 1024, 2)
-                mem_dic = {"package": package, "pid": match.group("pid"), "pss": str(pss)}
-                # 只在存在样本时发布合计，真实的 0 和全部缺样在 CSV、队列中保持可区分。
-                total += pss
-                self.total_pss = total
+                pss = _mb(match["pss"])
+                mem_dic = {"package": package, "pid": match["pid"], "pss": str(pss)}
+                if isinstance(pss, float):
+                    total += pss
+                    self.total_pss = total if math.isfinite(total) else ""
             self.package_pid_pss_list.append(mem_dic)
             logger.debug(mem_dic)
 
@@ -191,7 +204,6 @@ class MemInfoPackageCollector:
 
         passedtime = time.time() - time_old  # 记录整机 meminfo 命令耗时。
         logger.debug("dumpsys meminfo time consume:" + str(passedtime))
-        out = out.replace("\r", "")
         return MemInfoDevice(dump=out, packages=self.packages)
 
     def _dumpsys_process_meminfo(self, process):
@@ -208,7 +220,7 @@ class MemInfoPackageCollector:
 
         passedtime = time.time() - time_old  # 记录进程级 meminfo 命令耗时。
         logger.debug("dumpsys meminfo package time consume:" + str(passedtime))
-        return MemInfoPackage(dump=out)
+        return MemInfoPackage(dump=out, process=process)
 
     def _collect_memory_thread(self, start_time, owner: threading.Event | None = None):
         """已返回的样本仍落入原目录，每个后续设备操作须重新确认本次采集仍有效。"""

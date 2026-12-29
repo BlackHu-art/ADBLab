@@ -61,6 +61,17 @@ def test_load_result_metrics_reads_all_sources(result_dir):
     assert metrics["traffic_total"].values == [(0.0, 100.0)]
 
 
+def test_utf8_bom_keeps_all_curves_in_streaming_and_cancellable_readers(result_dir):
+    from threading import Event
+
+    expected = {key: s.values for key, s in load_result_metrics(str(result_dir)).items()}
+    for path in result_dir.glob("*.csv"):
+        path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+    for cancelled in (None, Event(), lambda: False):
+        metrics = load_result_metrics(str(result_dir), cancelled=cancelled)
+        assert {key: s.values for key, s in metrics.items()} == expected
+
+
 def test_missing_directory_returns_empty():
     assert load_result_metrics(str(os.path.join("no", "such", "dir"))) == {}
 

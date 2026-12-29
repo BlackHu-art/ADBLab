@@ -190,7 +190,7 @@ def _read_file(path: Path, columns: dict[str, str], cancelled: _Cancellation = N
     result = {name: MetricSeries(name) for name in columns}
     stopped = _cancel_check(cancelled)
     try:
-        with path.open(encoding="utf-8", errors="replace", newline="") as stream:
+        with path.open(encoding="utf-8-sig", errors="replace", newline="") as stream:
             reader = csv.reader(stream)
             header = [cell.strip() for cell in next(reader, [])]
             time_index = next((header.index(key) for key in ("datetime", "datatime")

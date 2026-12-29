@@ -7,7 +7,7 @@ import pytest
 
 from mobileperf.android import trafficstats
 from mobileperf.android.globaldata import RuntimeData
-from mobileperf.android.meminfos import MemInfoDevice
+from mobileperf.android.meminfos import MemInfoDevice, MemInfoPackage, MemInfoPackageCollector
 from mobileperf.android.trafficstats import TrafficCollecor
 from services.perf_chart_data import load_result_metrics
 
@@ -79,6 +79,55 @@ def test_memory_keeps_legacy_single_and_double_column_pss(line, expected):
     assert sample.package_pid_pss_list == [
         {"package": "com.example.app", "pid": "123", "pss": expected},
     ]
+
+
+def test_memory_collector_never_borrows_fields_or_pid_from_other_sections(tmp_path):
+    package = "com.example.app"
+    main = f"** MEMINFO in pid 41 [{package}] **\r TOTAL 2048 0 512 128\r System: 0\r"
+    child = (
+        f"** MEMINFO in pid 42 [{package}:worker] **\r TOTAL 8192 0 3072 128\r"
+        " Java Heap: 4096\r Native Heap: 2048\r"
+    )
+    adb = SimpleNamespace(run_shell_cmd=lambda command: output)
+    collector = MemInfoPackageCollector(SimpleNamespace(adb=adb), [package, package + ":worker"])
+    collector._result_dir = str(tmp_path)
+    for output in (main + child, child + main):
+        sample = collector._dumpsys_process_meminfo(package)
+        assert (sample.pid, sample.totalPSS, sample.totalAllocHeap) == ("41", 2.0, 0.5)
+        assert (sample.javaHeap, sample.nativeHeap, sample.system) == ("", "", 0.0)
+        sample = collector._dumpsys_process_meminfo(package + ":worker")
+        assert (sample.pid, sample.totalPSS, sample.javaHeap, sample.system) == ("42", 8.0, 4.0, "")
+    for output in (child, main + main, main + main.replace("41", "43")):
+        assert not collector._dumpsys_process_meminfo(package).totalPSS
+    output = "TOTAL 1024 0 256 512\r"
+    assert collector._dumpsys_process_meminfo(package).totalPSS == 1.0
+
+
+def test_incomplete_process_header_is_still_a_section_boundary():
+    broken = "** MEMINFO in pid ? [other] **\rTOTAL 3072\rJava Heap: 2048\r"
+    target = "** MEMINFO in pid 12 [main] **\rTOTAL 1024\r"
+    assert MemInfoPackage(broken, process="main").totalPSS == 0
+    for dump in (target + broken, broken + target):
+        sample = MemInfoPackage(dump, process="main")
+        assert sample.totalPSS == 1.0 and sample.javaHeap == ""
+
+
+def test_memory_device_preserves_cr_and_ignores_ambiguous_or_nonfinite_samples(tmp_path):
+    huge = "9" * 310
+    output = (
+        f"Total RAM: 4096K\rFree RAM: {huge}K\rTotal PSS by process:\r"
+        f"1024K: main (pid 1)\r{huge}K: bad (pid 2)\r"
+        "512K: same (pid 3)\r3072K: same (pid 4)\r0K: zero (pid 5)\r"
+    )
+    collector = MemInfoPackageCollector(
+        SimpleNamespace(adb=SimpleNamespace(run_shell_cmd=lambda cmd: output)),
+        ["main", "bad", "same", "zero"],
+    )
+    collector._result_dir = str(tmp_path)
+    sample = collector._dumpsys_meminfo()
+    assert (sample.totalmem, sample.freemem, sample.total_pss) == (4.0, "", 1.0)
+    assert [row["pss"] for row in sample.package_pid_pss_list] == ["1.0", "", "", "0.0"]
+    assert not sample.package_pid_pss_list[2]["pid"]
 
 
 def test_memory_matches_complete_process_names_without_regex_wildcards():
