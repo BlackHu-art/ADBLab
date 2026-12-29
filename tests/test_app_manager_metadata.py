@@ -455,8 +455,9 @@ def test_unverified_refresh_does_not_reuse_cached_icon(metadata_page, qt_applica
         assert not page._has_unloaded_details()
 
 
+@pytest.mark.parametrize("move_again", [False, True])
 def test_scroll_cancels_obsolete_icon_batch_without_starting_parallel_work(
-    metadata_page, qt_application,
+    metadata_page, qt_application, move_again,
 ):
     page, workers = metadata_page
     page._populate(apps(80))
@@ -468,10 +469,21 @@ def test_scroll_cancels_obsolete_icon_batch_without_starting_parallel_work(
     wait_until(qt_application, lambda: old.aborted)
     page._load_visible_details()
     assert len(workers) == 2
+    if move_again:
+        page.icon_list.scrollToItem(page._detail_icon_by_pkg["example.app35"])
+    assert old.isRunning() and len(workers) == 2
     old.finish()
     wait_until(qt_application, lambda: len(workers) == 3)
     assert workers[2].operation == "load_metadata_batch"
-    assert "example.app79" in workers[2].packages
+    assert workers[2].packages == page._visible_detail_packages()
+    assert sum(worker.running for worker in workers) == 1
+    if move_again:
+        assert "example.app35" in workers[2].packages
+        assert "example.app79" not in workers[2].packages
+        assert page._detail_timer.interval() > 0
+    else:
+        assert "example.app79" in workers[2].packages
+        assert page._detail_timer.interval() == 0
     assert page._icons_controller.failures == set()
 
 

@@ -59,6 +59,7 @@ class AppManagerIcons(QObject):
         self._pending: set[str] = set()
         self._worker: AppManagerWorker | None = None
         self._cancelled = False
+        self._resume_names = False
         self._epoch = 0
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -110,6 +111,7 @@ class AppManagerIcons(QObject):
 
     def _scrolled(self, position: int) -> None:
         """整屏跳转等候停稳，连续小幅滚动仍然按时读取当时的可见区。"""
+        self._resume_names = False
         distance = position - self._position
         self._position = position
         self._down = distance > 0
@@ -143,6 +145,7 @@ class AppManagerIcons(QObject):
 
     def pause(self) -> None:
         """停止继续加载，已接收的图标保留；在途 worker 由页面原有关闭屏障管理。"""
+        self._resume_names = False
         self._timer.stop()
         self._idle.stop()
         self._jumps.invalidate()
@@ -263,9 +266,12 @@ class AppManagerIcons(QObject):
         if self._worker is not None:
             # 预读本来就在屏外。只在当前屏确有新需求且完全错开时撤销旧批次。
             waiting = not self._pending.isdisjoint(self._viewport_packages())
-            if (self._pending and not waiting
-                    and (self.page._visible_detail_packages() or self._visible_packages())):
-                self.pause()
+            if self._pending and not waiting:
+                needs_names = bool(self.page._visible_detail_packages())
+                if needs_names or self._visible_packages():
+                    self.pause()
+                    # 此次视口已等过滚动合并。再次滚动、离页或切换设备会撤销这次续读。
+                    self._resume_names = needs_names
             self.page._views_controller.update_loaded_summary(loading_icons=waiting)
             return
         if self.page._detail_worker_running:
@@ -386,5 +392,10 @@ class AppManagerIcons(QObject):
             self.page._views_controller.update_loaded_summary()
         self._prefetching = False
         self.schedule(immediate=current)
+        resume_names = (
+            self._resume_names and self._allowed() and bool(self.page._visible_detail_packages())
+        )
+        self._resume_names = False
         if not self.page._closing:
-            self.page._schedule_visible_detail_load(delay_ms=0 if current or replaced else 120)
+            immediate = current or replaced or resume_names
+            self.page._schedule_visible_detail_load(delay_ms=0 if immediate else 120)
