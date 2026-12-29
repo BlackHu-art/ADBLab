@@ -198,6 +198,19 @@ def _self_check_packaging() -> int:
     importable("mobileperf.android.startup")
     importable("gui.generated.translations_rc")
 
+    from core.native_backend import check_backend
+
+    try:
+        backend = check_backend()
+        check(f"runtime:compute-{backend}", True)
+        if backend == "rust":
+            check("resource:native-license", any(Path(resource_path(name)).is_file() for name in (
+                "licenses/native/THIRD_PARTY_LICENSES.txt",
+                "native/crates/adblab-python/THIRD_PARTY_LICENSES.txt",
+            )))
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        check("runtime:compute", False, type(exc).__name__)
+
     if sys.platform == "darwin":
         # 框架可导入不代表 PyObjC 能注册并实例化画面接收类。
         try:
@@ -461,6 +474,11 @@ def _run_gui(*, handoff=None) -> int:
 
 def _run_gui_session(trace, *, handoff=None) -> int:
     """创建 QApplication、加载主题并进入主界面事件循环。"""
+    if os.environ.get("ADBLAB_NATIVE_BACKEND", "auto").strip().lower() not in ("auto", "python"):
+        # 强制验证原生模块时在进入 Qt 前报告配置错误，防止分片查找在槽内异常中断。
+        from core.native_backend import check_backend
+
+        check_backend()
     automatic_platform = configure_gui_platform(sys.argv)
     if sys.platform == "win32":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(windows_app_user_model_id())

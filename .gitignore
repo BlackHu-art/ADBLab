@@ -6,6 +6,7 @@ __pycache__/
 /venv/
 /env/
 /build/
+/native/target/
 /dist/
 /runtime-tools/
 .tools-prepare-*/

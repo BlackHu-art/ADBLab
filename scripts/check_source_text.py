@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-TEXT_SUFFIXES = frozenset({".py", ".md", ".ts", ".yaml", ".yml", ".toml", ".spec"})
+TEXT_SUFFIXES = frozenset({".py", ".pyi", ".rs", ".md", ".ts", ".yaml", ".yml", ".toml", ".spec"})
 EXCLUDED_ROOTS = frozenset({
     ".git", ".venv", "venv", "env", "build", "dist", "reference", "runtime-tools",
     ".agents", ".codex", "node_modules",
@@ -33,7 +33,7 @@ def is_source_text(relative_path: Path) -> bool:
         return False
     return (
         relative_path.suffix.lower() in TEXT_SUFFIXES
-        or relative_path.name == "constraints.txt"
+        or relative_path.name in {"constraints.txt", "Cargo.lock"}
         or (relative_path.name.startswith("requirements") and relative_path.suffix == ".txt")
     )
 

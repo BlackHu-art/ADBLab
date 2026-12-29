@@ -13,6 +13,7 @@ COMMON_DATA = (
     ("resources/images/gallery_header.png", "resources/images"),
     ("resources/images/LICENSE.gallery.txt", "licenses/gallery"),
     ("resources/licenses/LICENSE.segno.txt", "licenses/segno"),
+    ("native/crates/adblab-python/THIRD_PARTY_LICENSES.txt", "licenses/native"),
     ("resources/app_settings.json", "resources"),
     ("resources/connected_devices.yaml", "resources"),
     ("resources/chkbugreport-0.5-215.jar", "resources"),

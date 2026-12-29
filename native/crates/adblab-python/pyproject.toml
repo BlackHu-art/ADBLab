@@ -1,0 +1,13 @@
+[build-system]
+requires = ["maturin==1.17.3"]
+build-backend = "maturin"
+
+[project]
+name = "adblab-native"
+requires-python = ">=3.11"
+license-files = ["THIRD_PARTY_LICENSES.txt"]
+dynamic = ["version"]
+
+[tool.maturin]
+module-name = "_adblab_native"
+locked = true

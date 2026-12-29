@@ -35,6 +35,7 @@ def test_checker_accepts_utf8_bom_and_generated_byte_literals(tmp_path, content)
     "main.py", "docs/guide.md", "resources/i18n/app.ts", ".github/workflows/Build-exe.yaml",
     "config.yml", "pyproject.toml", "ADBLab.spec", "requirements-dev.txt", "constraints.txt",
     "gui/generated/translations_rc.py", "mobileperf/android/adb_execution.py",
+    "native/crates/adblab-core/src/metrics.rs", "native/Cargo.lock", "typings/_adblab_native.pyi",
 ])
 def test_first_party_text_scope_includes_build_inputs_and_generated_python(name):
     from scripts import check_source_text

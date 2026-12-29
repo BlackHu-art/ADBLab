@@ -1,0 +1,220 @@
+//! 按物理行接收 MobilePerf 的常规 CSV。遇到复杂语法时不提交该行，由调用方从原行续读。
+
+use chrono::NaiveDate;
+
+type Point = (f64, f64);
+
+/// 单个文件的有界曲线，列顺序来自调用方已经解析的表头。
+pub struct MetricReader {
+    time_index: usize,
+    indices: Vec<usize>,
+    limit: usize,
+    field_limit: usize,
+    samples: Vec<Vec<Point>>,
+    pending: Vec<Option<f64>>,
+}
+
+impl MetricReader {
+    pub fn new(
+        time_index: usize,
+        indices: Vec<usize>,
+        limit: usize,
+        field_limit: usize,
+    ) -> Option<Self> {
+        if !(4..=usize::MAX / 2).contains(&limit) {
+            return None;
+        }
+        Some(Self {
+            time_index,
+            limit,
+            field_limit,
+            samples: vec![Vec::new(); indices.len()],
+            pending: vec![None; indices.len()],
+            indices,
+        })
+    }
+
+    /// 输入必须在物理行边界结束。返回已消费的行数，包括空行。
+    pub fn feed(&mut self, chunk: &str) -> usize {
+        let mut consumed = 0;
+        for line in chunk.split_terminator('\n') {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            if line.len() > self.field_limit || line.contains(['"', '\r']) || !self.accept(line) {
+                break;
+            }
+            consumed += 1;
+        }
+        consumed
+    }
+
+    fn accept(&mut self, line: &str) -> bool {
+        if line.is_empty() {
+            return true;
+        }
+        let mut stamp = None;
+        self.pending.fill(None);
+        for (i, cell) in line.split(',').enumerate() {
+            let value = cell.trim();
+            if i == self.time_index && !value.is_empty() {
+                let Some(ts) = timestamp(value) else {
+                    return false;
+                };
+                stamp = Some(ts);
+            }
+            for (slot, &index) in self.indices.iter().enumerate() {
+                if i != index || value.is_empty() {
+                    continue;
+                }
+                let Ok(number) = value.parse::<f64>() else {
+                    return false;
+                };
+                if number.is_finite() {
+                    self.pending[slot] = Some(number);
+                }
+            }
+        }
+        // 必须整行可解析后才能更新曲线，否则兼容读取会重复追加前几列。
+        if let Some(x) = stamp.filter(|x| x.is_finite()) {
+            self.commit(x);
+        }
+        true
+    }
+
+    /// 接纳标准 CSV 读取器解出的单条特殊记录，与前后批次共享抽稀状态。
+    pub fn add_sample(&mut self, x: f64, values: &[Option<f64>]) -> bool {
+        if !x.is_finite()
+            || values.len() != self.pending.len()
+            || values.iter().flatten().any(|y| !y.is_finite())
+        {
+            return false;
+        }
+        self.pending.copy_from_slice(values);
+        self.commit(x);
+        true
+    }
+
+    fn commit(&mut self, x: f64) {
+        for (series, y) in self.samples.iter_mut().zip(&self.pending) {
+            if let Some(y) = y {
+                series.push((x, *y));
+                if series.len() == self.limit * 2 {
+                    reduce(series, self.limit);
+                }
+            }
+        }
+    }
+
+    /// 兼容读取还会追加数据，只允许在真正到达文件末尾时做最后一次压缩。
+    pub fn take(&mut self, eof: bool) -> Vec<Vec<Point>> {
+        self.samples
+            .iter_mut()
+            .map(|points| {
+                if eof {
+                    reduce(points, self.limit);
+                }
+                std::mem::take(points)
+            })
+            .collect()
+    }
+}
+
+/// 常用格式精确到整秒，沿用按 UTC 解释无时区时间的约定。其他格式交回 Python。
+fn timestamp(text: &str) -> Option<f64> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 19 || !matches!(bytes[4], b'_' | b'-') {
+        return text.parse().ok();
+    }
+    match (bytes[4], bytes[7], bytes[10], bytes[13], bytes[16]) {
+        (b'_', b'_', b'_', b'_', b'_')
+        | (b'-', b'-', b' ' | b'T', b'-', b'-')
+        | (b'-', b'-', b' ' | b'T', b':', b':') => {}
+        _ => return None,
+    }
+    let pair = |i: usize| {
+        let a = bytes[i].wrapping_sub(b'0');
+        let b = bytes[i + 1].wrapping_sub(b'0');
+        (a < 10 && b < 10).then_some(u32::from(a) * 10 + u32::from(b))
+    };
+    let year = pair(0)? * 100 + pair(2)?;
+    if year == 0 {
+        return None;
+    }
+    let date = NaiveDate::from_ymd_opt(year as i32, pair(5)?, pair(8)?)?;
+    let stamp = date.and_hms_opt(pair(11)?, pair(14)?, pair(17)?)?;
+    Some(stamp.and_utc().timestamp() as f64)
+}
+
+/// 原地保留首末点和每个桶中首次出现的峰谷。与 Python 端使用完全相同的桶宽。
+fn reduce(points: &mut Vec<Point>, limit: usize) {
+    if points.len() <= limit {
+        return;
+    }
+    let last = points.len() - 1;
+    let width = (last - 1).div_ceil((limit - 2) / 2);
+    let mut write = 1;
+    for start in (1..last).step_by(width) {
+        let (mut low, mut high) = (start, start);
+        for i in start + 1..last.min(start + width) {
+            if points[i].1 < points[low].1 {
+                low = i;
+            } else if points[i].1 > points[high].1 {
+                high = i;
+            }
+        }
+        points[write] = points[low.min(high)];
+        write += 1;
+        if low != high {
+            points[write] = points[low.max(high)];
+            write += 1;
+        }
+    }
+    points[write] = points[last];
+    points.truncate(write + 1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_are_utc_and_unhandled_forms_stop_at_the_original_row() {
+        let mut reader = MetricReader::new(1, vec![2, 0], 2000, 131072).unwrap();
+        let rows = "7,1969-12-31 23-59-59,8\r\n\n,1970_01_01_00_00_00,9\n\
+                    10,1970-01-01T00:00:02,inf\n3,1970-02-29 00:00:00,4\n";
+        assert_eq!(reader.feed(rows), 4);
+        assert_eq!(reader.feed("9,123,1_234\n"), 0);
+        assert_eq!(reader.feed("9,124,\"5\"\n"), 0);
+        assert_eq!(
+            reader.take(false),
+            [vec![(-1., 8.), (0., 9.)], vec![(-1., 7.), (2., 10.)]]
+        );
+    }
+
+    #[test]
+    fn rejected_compatibility_row_does_not_change_either_series() {
+        let mut reader = MetricReader::new(0, vec![1, 2], 4, 100).unwrap();
+        assert!(!reader.add_sample(1., &[Some(7.)]));
+        assert!(!reader.add_sample(1., &[Some(7.), Some(f64::NAN)]));
+        assert!(reader.add_sample(2., &[None, Some(4.)]));
+        assert_eq!(reader.feed("3,6,7\n"), 1);
+        assert_eq!(
+            reader.take(true),
+            [vec![(3., 6.)], vec![(2., 4.), (3., 7.)]]
+        );
+    }
+
+    #[test]
+    fn summary_is_bounded_even_across_partial_batches() {
+        let mut reader = MetricReader::new(0, vec![1], 2000, 131072).unwrap();
+        for i in 0..20001 {
+            let value = if i == 17 { 500 } else { i % 100 };
+            assert_eq!(reader.feed(&format!("{i},{value}\n")), 1);
+            assert!(reader.samples[0].len() < 4000);
+        }
+        let series = reader.take(true);
+        assert!(series[0].len() <= 2000);
+        assert_eq!(series[0][0], (0., 0.));
+        assert!(series[0].contains(&(17., 500.)));
+        assert_eq!(series[0].last(), Some(&(20000., 0.)));
+    }
+}

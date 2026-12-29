@@ -305,6 +305,23 @@ def test_packaging_check_reports_acrylic_capability(
     assert result == (0 if available else 1)
 
 
+def test_packaging_rejects_missing_required_native_extension(
+    qt_application, isolated_app_settings, isolated_packaging_tools, tmp_path, monkeypatch, capsys,
+):
+    """显式要求原生构建时不能把模块缺失当作成功回退。"""
+    from core import native_backend
+
+    monkeypatch.setattr(main, "user_data_root", lambda: tmp_path)
+    monkeypatch.setenv("MOBILEPERF_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", "rust")
+    monkeypatch.setitem(sys.modules, "_adblab_native", None)
+    native_backend._resolve.cache_clear()
+    assert main._self_check_packaging() == 1
+    assert "FAIL runtime:compute" in capsys.readouterr().out
+    with pytest.raises(RuntimeError, match="Rust"):
+        main._run_gui_session(None)
+
+
 def test_packaging_check_reports_missing_tls_without_network(
     qt_application, isolated_app_settings, isolated_packaging_tools, tmp_path, monkeypatch, capsys,
 ):
