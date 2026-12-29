@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod directory;
+pub mod logcat;
 pub mod metrics;
 pub mod report;
 pub mod search;

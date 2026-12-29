@@ -7,8 +7,12 @@ from __future__ import annotations
 
 import posixpath
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
+
+from core.native_backend import native_backend
 
 SHELL_DANGER = re.compile(r'[;&|`$(){}!<>"\'\n\r]')
 _VALID_MODE = re.compile(r"^[0-7]{3,4}$")
@@ -108,6 +112,8 @@ class DirectoryListing:
 
 DIRECTORY_LIST_PREFIX = b"ADBLAB_LIST_V1\0"
 DIRECTORY_LIST_LIMIT = 8 * 1024 * 1024
+# 小目录扫描只需零点几毫秒，避免在首次浏览时为它加载整个原生模块。
+_NATIVE_DIRECTORY_BYTES = 32 * 1024
 
 
 def directory_list_command(path: str) -> str:
@@ -129,53 +135,64 @@ def directory_list_command(path: str) -> str:
     )
 
 
-def parse_directory_listing(raw: bytes) -> DirectoryListing:
-    """整份严格解码后才交付；非法 UTF-8、换行身份及不完整字段均明确失败。"""
-    if len(raw) > DIRECTORY_LIST_LIMIT or not raw.startswith(DIRECTORY_LIST_PREFIX):
-        raise ValueError("设备目录列表格式不受支持或过大。")
-    body = raw[len(DIRECTORY_LIST_PREFIX):]
-    if body and not body.endswith(b"\0"):
+_DIRECTORY_STAT = re.compile(
+    r"([bcdlps-][rwxSsTt-]{9})\|(\d+)\|"
+    r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:\.\d+)? [+-]\d{4}\n"
+)
+
+
+def _directory_rows(raw: bytes) -> Iterator[tuple[str, int, str, bool, str | None]]:
+    """兼容路径保留原有错误分类和 Unicode 数字语义，任何一项失败都不交付快照。"""
+    if not raw.endswith(b"\0") or raw.count(b"\0") % 3 != 1:
         raise ValueError("设备目录列表不完整。")
-    fields = body.split(b"\0")[:-1]
-    if len(fields) % 3:
-        raise ValueError("设备目录列表不完整。")
-    rows: list[FileEntry] = []
-    targets: dict[str, str] = {}
+    fields = iter(raw.split(b"\0"))
+    next(fields)  # 协议头已验证，末尾空字段不组成记录。
     names: set[str] = set()
-    for offset in range(0, len(fields), 3):
-        name, metadata, target = (
-            field.decode("utf-8", errors="strict") for field in fields[offset:offset + 3]
-        )
+    for encoded_name, encoded_stat, encoded_target in zip(fields, fields, fields):
+        name = encoded_name.decode()
+        metadata = encoded_stat.decode()
+        target = encoded_target.decode()
         if (not name or name in {".", ".."} or name in names
-                or any(char in name for char in "/\0\r\n")):
+                or "/" in name or "\r" in name or "\n" in name):
             raise ValueError("目录包含无法安全操作的文件名，请在设备端重命名后刷新。")
-        match = re.fullmatch(
-            r"([bcdlps-][rwxSsTt-]{9})\|(\d+)\|"
-            r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:\.\d+)? [+-]\d{4}\n",
-            metadata,
-        )
+        match = _DIRECTORY_STAT.fullmatch(metadata)
         if match is None:
             raise ValueError("设备不支持所需的文件元数据格式。")
         mode, size_text, modified = match.groups()
-        # 文件尺寸应能以设备 off_t 表示，拒绝超范围数值在 UI 格式化时溢出。
-        if len(size_text) > 19 or int(size_text) > (1 << 63) - 1:
+        if len(size_text) > 19 or (size := int(size_text)) > (1 << 63) - 1:
             raise ValueError("设备返回的文件尺寸超出支持范围。")
-        is_symlink = mode.startswith("l")
-        if is_symlink:
+        if mode[0] == "l":
             if not target.endswith("\n") or len(target) <= 1:
                 raise ValueError("设备返回的链接信息不完整。")
-            targets[name] = target[:-1]
         elif target:
             raise ValueError("设备返回的文件类型不一致，请刷新后重试。")
         names.add(name)
-        is_dir = mode.startswith("d")
+        yield name, size, modified, mode[0] == "d", target[:-1] if target else None
+
+
+def parse_directory_listing(raw: bytes) -> DirectoryListing:
+    """整份严格解码后才交付，名称、链接、分组和大小写比较统一遵循 Python 语义。"""
+    if len(raw) > DIRECTORY_LIST_LIMIT or not raw.startswith(DIRECTORY_LIST_PREFIX):
+        raise ValueError("设备目录列表格式不受支持或过大。")
+    folders: list[FileEntry] = []
+    files: list[FileEntry] = []
+    targets: dict[str, str] = {}
+    backend = native_backend() if len(raw) >= _NATIVE_DIRECTORY_BYTES else None
+    parsed = backend.directory_listing(raw) if backend else None
+    records = zip(*parsed, strict=True) if parsed is not None else _directory_rows(raw)
+    for name, size, modified, is_dir, target in records:
+        is_symlink = target is not None
+        if target is not None:
+            targets[name] = target
+        rows = folders if is_dir or is_symlink else files
         rows.append(FileEntry(
             name, "Folder" if is_dir else "Link" if is_symlink else extension_label(name),
-            "-" if is_dir else format_size(size_text), modified, int(size_text),
-            is_dir, is_symlink,
+            "-" if is_dir else _format_bytes(size), modified, size, is_dir, is_symlink,
         ))
-    rows.sort(key=lambda item: (not (item.is_dir or item.is_symlink), item.name.lower()))
-    return DirectoryListing(tuple(rows), targets)
+    folders.sort(key=lambda item: item.name.lower())
+    files.sort(key=lambda item: item.name.lower())
+    folders.extend(files)
+    return DirectoryListing(tuple(folders), targets)
 
 
 @dataclass(frozen=True)
@@ -291,7 +308,13 @@ def safe_int(value: str | int) -> int:
 def format_size(value: str | int) -> str:
     if not _is_size_token(str(value)):
         return "-"
-    size = float(safe_int(value))
+    return _format_bytes(safe_int(value))
+
+
+@lru_cache(maxsize=256)
+def _format_bytes(value: int) -> str:
+    """只复用已验证的字节数，缓存不持有路径、名称或目录快照。"""
+    size = float(value)
     for unit in ("B", "KB", "MB", "GB"):
         if size < 1024:
             return f"{size:.1f} {unit}"

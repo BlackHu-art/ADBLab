@@ -93,9 +93,40 @@ fn log_prefix(
     py.detach(|| adblab_core::search::prefix(text, query, rows, total))
 }
 
+type DirectoryColumns<'a> = (
+    Vec<&'a str>,
+    Vec<i64>,
+    Vec<&'a str>,
+    Vec<bool>,
+    Vec<Option<&'a str>>,
+);
+
+#[pyfunction]
+fn directory_listing<'a>(py: Python<'_>, raw: &'a [u8]) -> Option<DirectoryColumns<'a>> {
+    let data = py.detach(|| adblab_core::directory::parse(raw))?;
+    Some((
+        data.names,
+        data.sizes,
+        data.modified,
+        data.directories,
+        data.links,
+    ))
+}
+
+#[pyfunction]
+fn threadtime_headers(
+    py: Python<'_>,
+    text: &str,
+    rows: usize,
+) -> Option<Vec<Option<adblab_core::logcat::Header>>> {
+    py.detach(|| adblab_core::logcat::headers(text, rows))
+}
+
 #[pymodule]
 fn _adblab_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add("API_VERSION", 3)?;
+    module.add("API_VERSION", 4)?;
+    module.add_function(wrap_pyfunction!(directory_listing, module)?)?;
+    module.add_function(wrap_pyfunction!(threadtime_headers, module)?)?;
     module.add_function(wrap_pyfunction!(report_batch, module)?)?;
     module.add_function(wrap_pyfunction!(log_counts, module)?)?;
     module.add_function(wrap_pyfunction!(log_prefix, module)?)?;

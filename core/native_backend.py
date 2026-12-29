@@ -10,17 +10,19 @@ from functools import lru_cache
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from _adblab_native import MetricReader, ReportBatch
+    from _adblab_native import DirectoryColumns, MetricReader, ReportBatch
 
 
 @dataclass(frozen=True, slots=True)
 class NativeBackend:
-    """只有整套接口匹配时，才允许同一进程的曲线、日志和报告使用原生路径。"""
+    """整套接口匹配后才启用原生路径，避免同一进程使用不兼容的计算结果。"""
 
     metric_reader: type[MetricReader]
     log_prefix: Callable[[str, str, int, int], list[int] | None]
     log_counts: Callable[[list[str], str], list[int | None]]
     report_batch: Callable[[int, list[list[str]], list[bool], list[int]], ReportBatch | None]
+    directory_listing: Callable[[bytes], DirectoryColumns | None]
+    threadtime_headers: Callable[[str, int], list[tuple[str, int] | None] | None]
 
 
 def native_backend() -> NativeBackend | None:
@@ -38,16 +40,19 @@ def _resolve(mode: str) -> NativeBackend | None:
         import _adblab_native as native
 
         reader = getattr(native, "MetricReader", None)
-        if (getattr(native, "API_VERSION", None) != 3 or not callable(reader)
+        if (getattr(native, "API_VERSION", None) != 4 or not callable(reader)
                 or not callable(getattr(reader, "feed", None))
                 or not callable(getattr(reader, "add_sample", None))
                 or not callable(getattr(reader, "take", None))
                 or not callable(getattr(native, "log_prefix", None))
                 or not callable(getattr(native, "log_counts", None))
-                or not callable(getattr(native, "report_batch", None))):
+                or not callable(getattr(native, "report_batch", None))
+                or not callable(getattr(native, "directory_listing", None))
+                or not callable(getattr(native, "threadtime_headers", None))):
             raise ImportError("原生计算接口版本不匹配")
         return NativeBackend(
             native.MetricReader, native.log_prefix, native.log_counts, native.report_batch,
+            native.directory_listing, native.threadtime_headers,
         )
     except (ImportError, OSError) as exc:
         if mode == "rust":
@@ -60,7 +65,7 @@ def _resolve(mode: str) -> NativeBackend | None:
 
 
 def check_backend() -> str:
-    """实际执行曲线、日志和报告计算，避免冻结包仅能导入模块。"""
+    """实际执行曲线、日志、报告和目录计算，避免冻结包仅能导入模块。"""
     backend = native_backend()
     if backend is None:
         return "python"
@@ -68,7 +73,13 @@ def check_backend() -> str:
     consumed = parser.feed("1970_01_01_00_00_01,7\n")
     parser.add_sample(2.0, [8.0])
     sheet = backend.report_batch(1, [["t&", "7"]], [False, True], [0, 1])
+    listing = backend.directory_listing(
+        b"ADBLAB_LIST_V1\0a\0lrwxrwxrwx|7|2026-01-01 01:02:03 +0000\n\0b\n\0",
+    )
+    headers = backend.threadtime_headers("12-07 10:00:00.123  18  19 E Test\0other", 2)
     if (consumed != 1 or parser.take(True) != [[(1.0, 7.0), (2.0, 8.0)]]
+            or listing != (["a"], [7], ["2026-01-01 01:02:03"], [False], ["b"])
+            or headers != [("E", 18), None]
             or sheet is None or '<c r="B2"><v>7</v></c>' not in sheet[0]
             or "t&amp;" not in sheet[1][0] or sheet[2:] != ((1, 0, 1, 1), True, True)
             or backend.log_counts(["A", "ß", "中→a\0A"], "a") != [1, None, 2]):

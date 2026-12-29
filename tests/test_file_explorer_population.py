@@ -141,6 +141,23 @@ def test_large_directory_paints_before_actions_open_and_reuses_rows(page, qt_app
     assert page._file_name_at(1) == "new-00000.txt"
 
 
+def test_large_directory_publishes_complete_ranges_and_returns_to_small_table(page, qt_application):
+    """交付新行时按完整区间通知视图，不能每个单元格触发一次刷新或跨事件阻塞模型。"""
+    model = page.table.model()
+    changes = []
+    model.dataChanged.connect(lambda first, last, *_: changes.append((first.row(), last.row())))
+    respond(page, listing(129))
+    assert not model.signalsBlocked()
+    drain(qt_application, lambda: not page._directory_loading)
+    assert 0 < len(changes) < 129
+    assert {row for start, end in changes for row in range(start, end + 1)} == set(range(130))
+    assert model.index(129, page.NAME_COL).data() == "file-00128.txt"
+    respond(page, listing(128, "small"))
+    drain(qt_application, lambda: not page._directory_loading)
+    assert not model.signalsBlocked()
+    assert model.index(128, page.NAME_COL).data() == "small-00127.txt"
+
+
 def test_large_sort_yields_and_selection_follows_new_order_and_actions(
     page, qt_application, monkeypatch, tmp_path,
 ):

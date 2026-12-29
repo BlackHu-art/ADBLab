@@ -1,8 +1,11 @@
 """原生计算扩展的 Python 边界，源码环境允许缺少编译产物。"""
 
 API_VERSION: int
+DirectoryColumns = tuple[list[str], list[int], list[str], list[bool], list[str | None]]
 ReportBatch = tuple[str, list[str], tuple[int, int, int, int] | None, bool, bool]
 
+def directory_listing(raw: bytes) -> DirectoryColumns | None: ...
+def threadtime_headers(text: str, rows: int) -> list[tuple[str, int] | None] | None: ...
 def report_batch(
     first_row: int, rows: list[list[str]], metrics: list[bool], cache_columns: list[int],
 ) -> ReportBatch | None: ...

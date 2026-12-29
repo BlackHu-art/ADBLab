@@ -7,7 +7,15 @@ from collections.abc import Generator
 from time import perf_counter
 from typing import cast as cast
 
-from PySide6.QtCore import QItemSelection, QItemSelectionModel, QModelIndex, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QItemSelection,
+    QItemSelectionModel,
+    QModelIndex,
+    QSignalBlocker,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import QFontMetrics as QFontMetrics
 from PySide6.QtGui import QIcon, QKeyEvent
 from PySide6.QtWidgets import QTableWidgetItem
@@ -135,9 +143,12 @@ class DirectoryTable(TableWidget):
     """保留原生表格的选择、辅助功能和小目录行为；大目录只替换一次展示顺序。"""
 
     order_requested = Signal(int, Qt.SortOrder)
+    BATCH_ROWS = 256
 
     def __init__(self, parent, icon_name):
         super().__init__(parent)
+        # 一个批次最多四列。允许 Qt 判断区间是否在视口内，避免每批都触发全表重绘。
+        self.setUpdateThreshold(self.BATCH_ROWS * 4)
         self.entries: tuple[explorer_service.FileEntry, ...] = ()
         self.allocated_rows = 0
         self._icon_name = icon_name
@@ -523,14 +534,24 @@ class FileExplorerList:
         table.setRowCount(len(entries))
         table.entries = entries
         table.viewport().update()
-        started = perf_counter()
-        for row in range(table.allocated_rows, len(entries)):
-            for col in range(4):
-                table.setItem(row, col, _DirectoryCell())
-            table.allocated_rows = row + 1
-            if row == 63 or row % 256 == 255 or perf_counter() - started >= .004:
+        model = table.model()
+        while table.allocated_rows < len(entries):
+            start = table.allocated_rows
+            end = min(len(entries), 64 if start < 64 else start + table.BATCH_ROWS)
+            deadline = perf_counter() + .004
+            # 只压缩同一批新单元格的通知。退出作用域后再投递区间，不能跨事件阻塞模型。
+            with QSignalBlocker(model):
+                for row in range(start, end):
+                    for col in range(4):
+                        table.setItem(row, col, _DirectoryCell())
+                    table.allocated_rows = row + 1
+                    if perf_counter() >= deadline:
+                        break
+            model.dataChanged.emit(
+                model.index(start, 0), model.index(table.allocated_rows - 1, 3), [],
+            )
+            if table.allocated_rows < len(entries):
                 yield
-                started = perf_counter()
 
     def _populate(self, listing, path, request_id, *, restoring, reordering):
         """大目录保留重绘，完整排序、选择与筛选均就绪后才允许设备动作。"""

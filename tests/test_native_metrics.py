@@ -40,6 +40,35 @@ def test_incompatible_extension_falls_back_only_in_auto_mode(monkeypatch):
         native_backend._resolve.cache_clear()
 
 
+def test_directory_native_matches_unicode_sort_links_and_size_limits(rust, monkeypatch):
+    from services import file_explorer as files
+
+    def record(name, size, mode="-", target=""):
+        return f"{name}\0{mode}rwxr-xr-x|{size}|2026-09-29 12:00:00.7 -0800\n\0{target}\0".encode()
+
+    raw = (files.DIRECTORY_LIST_PREFIX
+           + record("A.ß", 0) + record("a.ß", 1280) + record(" 目录 ", 42, "d")
+           + record("链接 -> 旧", 17, "l", "a\r\nb\n\n") + record("İ.TXT", 2**63 - 1)
+           + b"".join(record(f"sample-{i}", i * 128) for i in range(1024)))
+    assert rust.directory_listing(raw) is not None
+    parsed = files.parse_directory_listing(raw)
+    assert parsed.symlink_targets == {"链接 -> 旧": "a\r\nb\n"}
+    assert parsed.entries[2].name == "A.ß" and parsed.entries[2].file_type == "SS"
+    assert parsed.entries[3].size_text == "1.2 KB"
+    with monkeypatch.context() as patch:
+        patch.setenv("ADBLAB_NATIVE_BACKEND", "python")
+        assert parsed == files.parse_directory_listing(raw)
+    # 不支持的元数据交给严格兼容解析器。错误尾部不能使前面的合法行成为可操作快照。
+    localized = raw + record("other", "１２")
+    assert files.parse_directory_listing(localized).entries[5].size == 12
+    for tail in (record("a.ß", 4), record("other", 2**63), record("..", 1), b"tail\0",
+                 record("line\nbreak", 4), record("link", 4, "l"), record("file", 1, "-", "x"),
+                 record("label", 1).replace(b"label", b"\xff")):
+        assert rust.directory_listing(raw + tail) is None
+        with pytest.raises(ValueError):
+            files.parse_directory_listing(raw + tail)
+
+
 @pytest.mark.parametrize("rows", [1999, 2000, 2001, 3999, 4000, 4001, 20001])
 def test_native_report_matches_python_across_reductions(rust, tmp_path, rows):
     directory = tmp_path / "图表 数据"
@@ -114,6 +143,17 @@ def test_only_ambiguous_log_rows_need_python_casefold(rust):
     assert rust.log_counts(["→App: SS", "Straße", "ss\0ss", "K", "Ａ", "\ud800", "SSSS"], "ss") == [
         1, None, 2, None, None, None, 2,
     ]
+
+
+def test_native_threadtime_matches_only_complete_headers(rust):
+    prefix = "11-09 23:10:01.23 "
+    rows = [prefix + "  101 52 E Demo: 中文", prefix + "00202\t53 A  extra",
+            "E/other: msg", prefix + "13 33 WX malformed", prefix + "１３ 33 D unicode",
+            prefix + "13 33 D", prefix + "4294967296 128 D too long"]
+    assert rust.threadtime_headers("\0".join(rows), len(rows)) == [
+        ("E", 101), ("A", 202), None, None, None, None, None,
+    ]
+    assert rust.threadtime_headers("log\0body", 1) is None
 
 
 def test_native_reader_accepts_adjacent_quoted_windows_without_shifting_metrics(rust):
