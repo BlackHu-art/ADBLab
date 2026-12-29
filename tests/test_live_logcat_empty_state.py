@@ -5,7 +5,8 @@ import pytest
 from core.tasks.supervision import StopDisposition, TaskStopResult
 from gui.dialogs.live_logcat import LiveLogcatPage, LogcatWorker
 from gui.dialogs.live_logcat_worker import LogcatTermination, LogcatTerminationKind
-from tests.test_phase2_live_logcat_gate import FakeQtTaskSupervisor
+from tests.test_phase2_live_logcat_gate import FakeQtTaskSupervisor, hold_logcat_worker
+from tests.ui_geometry_helpers import wait_until
 
 pytestmark = pytest.mark.ui
 
@@ -13,7 +14,7 @@ pytestmark = pytest.mark.ui
 @pytest.fixture
 def logcat_page(qt_application, monkeypatch):
     """只替换线程启动，页面、文档和生命周期协调仍使用真实实现。"""
-    monkeypatch.setattr(LogcatWorker, "start", lambda _worker: None)
+    monkeypatch.setattr(LogcatWorker, "start", hold_logcat_worker)
     page = LiveLogcatPage(device_ip="demo", task_supervisor=FakeQtTaskSupervisor())
     try:
         yield page
@@ -324,3 +325,55 @@ def test_registration_failure_shows_retry_without_claiming_capture_started(
     assert page.start_action.isEnabled()
     assert not page.stop_action.isEnabled()
     assert "重试" in _assert_title(page, "日志采集启动失败")
+
+
+@pytest.mark.parametrize("failure", ["invalid", "register", "start", "no_start"])
+@pytest.mark.parametrize("history", [False, True])
+def test_rejected_start_is_retryable_and_keeps_the_previous_search(
+    logcat_page, qt_application, monkeypatch, failure, history,
+):
+    page = logcat_page
+    supervisor = page._task_supervisor.supervisor
+    if history:
+        page._on_line("kept target", "I", 12)
+        page._on_line("context", "W", 34)
+        page._flush_pending_lines()
+        page.keyword_input.setText("target")
+        assert page.search.total == 1 and page.export_action.isEnabled()
+    dispatched = []
+
+    def start(worker):
+        dispatched.append(worker)
+        if failure == "start":
+            raise RuntimeError("synthetic")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(LogcatWorker, "start", start)
+        if failure == "register":
+            def refuse(*args, **kwargs):
+                raise RuntimeError("synthetic")
+
+            patch.setattr(supervisor, "register", refuse)
+        if failure == "invalid":
+            page.pkg_input.setText("invalid package")
+        page._start()
+        assert len(dispatched) == int(failure in {"start", "no_start"})
+        wait_until(qt_application, lambda: page.worker is None)
+        assert not supervisor.active_count and page._supervisor_task_id is None
+        assert page.start_action.isEnabled() and not page.stop_action.isEnabled()
+        if dispatched:
+            assert page.task_snapshot().state == "failed"
+            assert not page.task_snapshot().resource_owned
+            assert dispatched[0]._dialog_lines_handler is None
+            assert dispatched[0]._dialog_finished_handler is None
+        if history:
+            assert page.output.toPlainText() == "kept target\ncontext"
+            assert len(page.entries) == 2 and page.search.total == 1
+            assert page._stream_controller.visible_lines() == ("kept target",)
+            assert page.export_action.isEnabled() and page.clear_action.isEnabled()
+        else:
+            assert not page.export_action.isEnabled()
+            _assert_title(page, "日志采集启动失败")
+    page.pkg_input.clear()
+    _start_running(page)
+    assert supervisor.active_count == 1 and page.task_snapshot().state == "running"

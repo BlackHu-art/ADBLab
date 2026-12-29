@@ -58,6 +58,8 @@ class LiveLogcatStream(QObject):
         self._empty_capture_state = "idle"
         self._startup_hint = ""
         self._ios_process = ""
+        # None 表示尚未启动或已切换。等待新流首条日志期间，保留原缓存和它的进程筛选。
+        self._pending_capture: str | None = None
         # 与本页 iOS 原始记录严格同进同出，不按正文做键，重复日志仍有独立身份。
         self._ios_senders: deque[str] = deque()
         self._empty_filter_wait = ""
@@ -267,6 +269,7 @@ class LiveLogcatStream(QObject):
 
     def _capture_released(self) -> None:
         """资源释放后收口等待提示，失败原因保留到下一次启动。"""
+        self._pending_capture = None
         if self._empty_capture_state not in ("idle", "start_failed", "failed"):
             self._empty_capture_state = "stopped"
         self._refresh_empty_hint()
@@ -434,7 +437,10 @@ class LiveLogcatStream(QObject):
                 return
             if worker.update_package(requested):
                 self._empty_filter_wait = "switching"
-                self._discard_pending_capture()
+                if self._pending_capture is None:
+                    self._discard_pending_capture()
+                else:
+                    self._pending_capture = requested
                 message = (
                     tr('正在切换应用过滤：{value0}').format(value0=requested)
                     if requested
@@ -469,8 +475,11 @@ class LiveLogcatStream(QObject):
                 self._frame.status_bar.setText(tr("请先勾选并连接当前设备"), tr("请连接设备"))
                 return
             worker.update_package(process)
-        self._ios_process = process
-        self._rebuild()
+        if self._pending_capture is not None:
+            self._pending_capture = process
+        else:
+            self._ios_process = process
+            self._rebuild()
         self._frame.status_bar.setText(
             tr("正在筛选进程：{value0}").format(value0=process)
             if process else tr("正在显示全部设备日志"),
@@ -587,28 +596,25 @@ class LiveLogcatStream(QObject):
             self._refresh_empty_hint()
             return
         pkg = self._frame.pkg_input.text().strip()
+        self._startup_hint = ""
         if self._frame.ios_udid is not None:
             process = self._valid_ios_process(pkg)
             if process is None:
+                self._startup_hint = tr("请输入有效的进程名")
+                self._set_empty_capture_state("start_failed")
                 return
-            self._ios_process = process
+            pkg = process
             worker = IOSLogWorker(self._frame.ios_udid, package=process)
         else:
+            if pkg:
+                try:
+                    pkg = normalize_android_package(pkg)
+                except ValueError:
+                    self._startup_hint = tr("包名格式无效，请输入有效包名后按 Enter")
+                    self._frame.status_bar.setText(self._startup_hint, tr("包名无效"))
+                    self._set_empty_capture_state("start_failed")
+                    return
             worker = _live_logcat.LogcatWorker(self._frame.device_ip, package=pkg)
-        self._cancel_render()
-        self._frame.entries.clear()
-        self._ios_senders.clear()
-        self._frame._rendered_visible_entries.clear()
-        self._frame._pending_evicted_visible = 0
-        self._frame.output.clear()
-        self._frame.search.reindex()
-        self._frame.follow_action.setChecked(True)
-        self._frame._unseen_lines = 0
-        self._empty_capture_state = "starting"
-        self._startup_hint = ""
-        self._empty_filter_wait = ""
-        self._empty_cleared = False
-        self._update_content_actions(False)
         task_id = f"live-logcat-{uuid.uuid4()}"
         lines_handler = self._frame._on_lines_signal
         dropped_handler = self._frame._on_dropped_signal
@@ -640,15 +646,44 @@ class LiveLogcatStream(QObject):
         except Exception:
             self._frame.status_bar.setText(tr("无法启动日志任务，请稍后重试"), tr("启动失败"))
             self._set_empty_capture_state("start_failed")
+            self._frame._disconnect_worker(worker)
             worker.deleteLater()
             return
+        self._pending_capture = pkg
+        self._empty_filter_wait = ""
+        self._empty_cleared = False
+        self._set_empty_capture_state("starting")
         self._frame.worker = worker
         self._frame._supervisor_task_id = task_id
         self._frame._logcat_stop_result = None
         self._frame._capture_terminated = False
         self._frame._set_running_actions(True)
         self._frame.status_bar.setText(tr("正在启动日志采集…"), tr("启动中"))
-        worker.start()
+        try:
+            worker.start()
+        except (RuntimeError, OSError) as exc:
+            self._abort_start(worker, type(exc).__name__)
+        else:
+            if not worker.isRunning() and not worker.isFinished():
+                # 在下一轮复核原对象，避免把已经快速结束且终态排队中的线程当作未启动。
+                QTimer.singleShot(0, self, lambda: self._abort_start(worker))
+
+    def _abort_start(self, worker: LogcatWorker, error_type: str = "") -> None:
+        """撤销未启动的采集。若抛错前线程已启动，则仍由监督器异步停止并等待释放。"""
+        frame = self._frame
+        if frame.worker is not worker:
+            return
+        if not error_type and (worker.isRunning() or worker.isFinished()):
+            return
+        worker.abandon_unstarted()
+        frame._on_worker_terminated(
+            worker, LogcatTermination(LogcatTerminationKind.START_FAILED, error_type=error_type),
+        )
+        if worker.is_active():
+            frame._set_running_actions(True, stopping=True)
+            frame._task_supervisor.stop_async(frame._supervisor_task_id)
+        if not worker.isRunning():
+            frame._on_worker_finished(worker)
 
     def _stop(self):
         if self._frame._logcat_stopping and not self._frame._can_retry_stop():
@@ -660,7 +695,7 @@ class LiveLogcatStream(QObject):
             self._set_empty_capture_state("stopping")
             self._frame._task_supervisor.stop_async(self._frame._supervisor_task_id)
 
-    def _clear(self):
+    def _reset_content(self):
         self._cancel_render()
         self._frame.entries.clear()
         self._ios_senders.clear()
@@ -670,6 +705,9 @@ class LiveLogcatStream(QObject):
         self._frame.search.reindex()
         self._frame.follow_action.setChecked(True)
         self._frame._unseen_lines = 0
+
+    def _clear(self):
+        self._reset_content()
         self._empty_cleared = True
         self._frame.status_bar.setText(tr("已清空日志；运行中的采集会继续"), tr("已清空"))
         self._update_content_actions(False)
@@ -1019,10 +1057,23 @@ class LiveLogcatStream(QObject):
 
     def _on_lines(self, worker: LogcatWorker, batch: LogcatBatch):
         try:
-            if self._frame._closing or self._frame.worker is not worker:
+            if (self._frame._closing or self._frame.worker is not worker
+                    or self._frame._capture_terminated):
                 return
             if batch.generation != worker.filter_generation:
                 return
+            lines, senders = batch.lines, batch.ios_processes
+            if self._pending_capture is not None:
+                first = batch.first_record
+                if (self._frame._logcat_stopping or worker.cancel_requested
+                        or first is None or not 0 <= first < len(lines)):
+                    return
+                # 不缓存无法确认归属的前缀。当前筛选代次的第一条真日志与随后的续行同时入页。
+                if self._frame.ios_udid is not None:
+                    self._ios_process = self._pending_capture
+                self._pending_capture = None
+                self._reset_content()
+                lines, senders = lines[first:], senders[first:]
             if batch.dropped_before and not self._frame._logcat_stopping:
                 self._frame.status_bar.setText(
                     tr("正在采集；高负载下已丢弃 {value0} 行日志").format(
@@ -1030,13 +1081,13 @@ class LiveLogcatStream(QObject):
                     ),
                     tr("已丢弃 {value0} 行").format(value0=batch.dropped_before),
                 )
-            self._append_lines(batch.lines, batch.ios_processes)
+            self._append_lines(lines, senders)
         finally:
             worker.acknowledge_batch()
 
     def _on_dropped(self, worker: LogcatWorker, count: int):
         if (not self._frame._closing and self._frame.worker is worker
-                and not self._frame._logcat_stopping):
+                and not self._frame._logcat_stopping and not self._frame._capture_terminated):
             self._frame.status_bar.setText(
                 tr("正在采集；高负载下已丢弃 {value0} 行日志").format(value0=count),
                 tr("已丢弃 {value0} 行").format(value0=count),
@@ -1063,7 +1114,11 @@ class LiveLogcatStream(QObject):
             return
         generation = self._render_generation
         started = perf_counter()
-        # 保持首屏和实时批量不变。只有上一片用时较短时才扩大历史重绘，仍受字符上限约束。
+        # USB 长行先让出首屏，后续恢复常规批量，避免反复排版拖慢整页。历史重绘另按耗时调节。
+        budget = self.RENDER_BATCH_CHARS
+        if (self._frame.ios_udid is not None and not self._frame._rendered_visible_entries
+                and not self._rebuild_remaining):
+            budget = 16 * 1024
         limit = self.RENDER_BATCH_LINES
         if self._fast_history and self._rebuild_remaining >= 2 * limit:
             limit *= 2
@@ -1075,7 +1130,7 @@ class LiveLogcatStream(QObject):
         block = self._frame.output.document().firstBlock()
         while evicted < min(self._frame._pending_evicted_visible, self.RENDER_BATCH_LINES):
             size = block.length()
-            if evicted and char_count + size > self.RENDER_BATCH_CHARS:
+            if evicted and char_count + size > budget:
                 break
             char_count += size
             evicted += 1
@@ -1084,7 +1139,7 @@ class LiveLogcatStream(QObject):
         if not self._frame._pending_evicted_visible:
             while self._frame._pending_visible_lines and len(lines) + evicted < limit:
                 size = len(self._frame._pending_visible_lines[0]) + 1
-                if (lines or evicted) and char_count + size > self.RENDER_BATCH_CHARS:
+                if (lines or evicted) and char_count + size > budget:
                     break
                 char_count += size
                 # Qt 会把段落符与内部框架分隔符拆成多个文本块，导致后续查找和淘汰错行。
@@ -1172,7 +1227,7 @@ class LiveLogcatStream(QObject):
 
     def _on_worker_status(self, worker: LogcatWorker, msg: str):
         if (not self._frame._closing and self._frame.worker is worker
-                and not self._frame._logcat_stopping):
+                and not self._frame._logcat_stopping and not self._frame._capture_terminated):
             if msg == "正在启动日志采集…":
                 self._empty_capture_state = "starting"
             elif msg == "日志采集无法继续，请检查设备连接后重试":
@@ -1190,7 +1245,8 @@ class LiveLogcatStream(QObject):
             self._on_status(msg)
 
     def _on_worker_terminated(self, worker: LogcatWorker, result: LogcatTermination):
-        if self._frame._closing or self._frame.worker is not worker:
+        if (self._frame._closing or self._frame.worker is not worker
+                or self._frame._capture_terminated):
             return
         # 已收到采集结束通知时只等线程释放，不能再向它提交停止请求。
         retry_enabled = self._frame._can_retry_stop()

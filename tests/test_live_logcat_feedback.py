@@ -1,5 +1,6 @@
 """Logcat 交互反馈与正文边界回归，不启动设备命令。"""
 
+import threading
 from collections import deque
 from unittest.mock import Mock
 
@@ -9,11 +10,19 @@ from PySide6.QtGui import QFont, QIcon, QTextCursor
 from PySide6.QtTest import QSignalSpy, QTest
 from qfluentwidgets import themeColor
 
+from core.exec import ProcessRunner
 from core.tasks.supervision import StopDisposition, TaskStopResult
 from gui.dialogs.live_logcat import LiveLogcatPage, LogcatBatch, LogcatWorker
 from gui.dialogs.live_logcat_worker import LogcatTermination, LogcatTerminationKind
+from gui.features.logcat.ios_worker import IOSLogWorker
 from gui.styles import BaseStyles, FontRole
-from tests.test_phase2_live_logcat_gate import FakeQtTaskSupervisor
+from tests.test_phase2_live_logcat_gate import (
+    FakeProcess,
+    FakeQtTaskSupervisor,
+    StreamingProcess,
+    hold_logcat_worker,
+    start_confirmed_logcat,
+)
 from tests.ui_geometry_helpers import wait_until
 
 pytestmark = pytest.mark.ui
@@ -29,6 +38,206 @@ class PaintCounter(QObject):
         if event.type() == QEvent.Type.Paint:
             self.count += 1
         return False
+
+
+@pytest.mark.parametrize("failure", [
+    "android_missing", "ios_missing", "ios_wrong_target", "android_offline", "android_pid",
+])
+def test_restart_failure_keeps_history_and_filter_until_a_real_log_arrives(
+    qt_application, monkeypatch, failure,
+):
+    ios = failure.startswith("ios")
+    target = "a" * 40 if ios else None
+    old = "Dec 7 10:00:01 Old[7] <Info>: kept"
+    new = "Dec 7 10:00:02 New[9] <Info>: kept" if ios else "08-25 12:00:00.000 9 9 I Tag: kept"
+    page = LiveLogcatPage(device_ip="demo", ios_udid=target, task_supervisor=FakeQtTaskSupervisor())
+    stream = page._stream_controller
+    monkeypatch.setattr(IOSLogWorker, "_capture_command", lambda worker: ["synthetic"])
+    original_start = threading.Thread.start
+
+    def fail_pid_start(thread):
+        if thread.name.startswith("live-logcat-pid-"):
+            raise RuntimeError("synthetic")
+        original_start(thread)
+
+    def failed_process(*args, **kwargs):
+        if failure.endswith("missing"):
+            raise FileNotFoundError
+        lines = {
+            "ios_wrong_target": [f"[connected:{'b' * 40}]", new],
+            "android_offline": ["adb: error: device offline", "tool E/Tag: detail"],
+            "android_pid": [new],
+        }
+        return FakeProcess(lines[failure], returncode=1)
+
+    try:
+        page.activate()
+        page._on_line(old, "I", 7)
+        page._on_line("Dec 7 10:00:02 Other[8] <Info>: context", "I", 8)
+        page._flush_pending_lines()
+        if ios:
+            page._apply_package_filter("Old")
+            page.pkg_input.setText("New")
+        page.keyword_input.setText("kept")
+        before = page.output.toPlainText()
+        assert stream.visible_lines() == (old,) and page.search.total == 1
+        with monkeypatch.context() as patch:
+            patch.setattr(ProcessRunner, "start", failed_process)
+            if failure == "android_pid":
+                patch.setattr(threading.Thread, "start", fail_pid_start)
+            page._start()
+            wait_until(qt_application, lambda: page.worker is None)
+        assert page.task_snapshot().state == "failed"
+        assert not page._task_supervisor.supervisor.active_count
+        assert len(page.entries) == 2 and page.output.toPlainText() == before
+        assert page.search.total == 1 and stream.visible_lines() == (old,)
+        assert page.export_action.isEnabled() and page.start_action.isEnabled()
+        if ios:
+            assert stream._ios_process == "Old"
+            assert tuple(stream._ios_senders) == ("Old", "Other")
+
+        lines = ["unknown"] * 201 + [new, "continued"]
+        monkeypatch.setattr(ProcessRunner, "start", lambda *a, **kw: FakeProcess(lines))
+        page.deactivate()
+        page._start()
+        wait_until(qt_application, lambda: page.worker is None)
+        assert page.search.total == 1 and stream.visible_lines() == (new,)
+        if ios:
+            assert stream._ios_process == "New" and tuple(stream._ios_senders) == ("New", "New")
+        page.activate()
+        wait_until(qt_application, lambda: not page._line_flush_timer.isActive())
+        assert page.output.toPlainText().splitlines() == [
+            new, "Dec 7 10:00:02 New[9] <Info>: continued" if ios else "continued",
+        ]
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("stop", ["page", "request", "force"])
+@pytest.mark.parametrize("clear", [False, True])
+def test_unconfirmed_capture_acknowledges_late_batch_after_stop(
+    qt_application, monkeypatch, clear, stop,
+):
+    process = StreamingProcess()
+    ready = threading.Event()
+
+    def start(runner, key, *args, **kwargs):
+        runner._procs[key] = process
+        return process
+
+    monkeypatch.setattr(ProcessRunner, "start", start)
+    page = LiveLogcatPage(device_ip="demo", task_supervisor=FakeQtTaskSupervisor())
+    page._on_line("previous", "I", 7)
+    page._flush_pending_lines()
+    page._start()
+    worker = page.worker
+    try:
+        worker.lines_ready.connect(lambda _: ready.set(), Qt.ConnectionType.DirectConnection)
+        wait_until(qt_application, lambda: page.task_snapshot().state == "running")
+        assert page.output.toPlainText() == "previous"
+        if clear:
+            page._clear()
+        process.stdout.feed("08-25 12:00:00.000 9 9 I Tag: late")
+        assert ready.wait(1) and worker._inflight_batches == 1
+        if stop == "page":
+            page._stop()
+            assert page._task_supervisor.stop_requests == [page._supervisor_task_id]
+            qt_application.processEvents()
+            assert not worker._inflight_batches
+        if stop == "force":
+            worker.force_stop(0.2)
+        else:
+            worker.request_stop()
+        wait_until(qt_application, lambda: page.worker is None)
+        assert not worker._inflight_batches
+        assert page._stream_controller.visible_lines() == (() if clear else ("previous",))
+        assert page.task_snapshot().state == "cancelled" and page.start_action.isEnabled()
+    finally:
+        if page.worker is not None:
+            worker.request_stop()
+            wait_until(qt_application, lambda: page.worker is None)
+        page.close()
+
+
+def test_capture_raised_after_thread_started_keeps_ownership_until_release(
+    qt_application, monkeypatch,
+):
+    def started_then_failed(worker):
+        hold_logcat_worker(worker)
+        raise RuntimeError("synthetic")
+
+    adapter = FakeQtTaskSupervisor()
+    page = LiveLogcatPage(device_ip="demo", task_supervisor=adapter)
+    monkeypatch.setattr(LogcatWorker, "start", started_then_failed)
+    page._on_line("previous", "I")
+    page._start()
+    worker = page.worker
+    try:
+        task = page.task_snapshot()
+        assert task.state == "failed" and task.resource_owned
+        assert adapter.stop_requests == [task.revision] and adapter.supervisor.active_count == 1
+        assert not page.start_action.isEnabled()
+        worker._inflight_batches = 1
+        page._on_lines(worker, LogcatBatch((("W/Tag: late", "W", 0),), first_record=0))
+        assert not worker._inflight_batches
+        assert page._stream_controller.visible_lines() == ("previous",)
+        page._on_task_stopped(TaskStopResult(
+            task.revision, page._supervisor_owner_id, StopDisposition.GRACEFUL,
+        ))
+        worker._finished_event.set()
+        worker.finished.emit()
+        wait_until(qt_application, lambda: page.worker is None)
+        assert page.task_snapshot().state == "failed" and not adapter.supervisor.active_count
+        assert page.start_action.isEnabled() and page.status_bar.compactText() == "启动失败"
+    finally:
+        if page.worker is not None:
+            worker._finished_event.set()
+            page._on_worker_finished(worker)
+        page.close()
+
+
+def test_ios_pending_filter_change_preserves_original_view_and_export_snapshot(
+    qt_application, monkeypatch, tmp_path,
+):
+    page = LiveLogcatPage(
+        device_ip="demo", ios_udid="a" * 40, task_supervisor=FakeQtTaskSupervisor(),
+    )
+    stream = page._stream_controller
+    monkeypatch.setattr(IOSLogWorker, "start", hold_logcat_worker)
+    first = "Dec 7 10:00:01 Old[7] <Info>: target"
+    second = "Dec 7 10:00:02 New[9] <Info>: target"
+    destination = tmp_path / "snapshot.txt"
+    page._on_line(first, "I", 7)
+    page._on_line(second, "I", 9)
+    page._apply_package_filter("Old")
+    page.keyword_input.setText("target")
+    page.pkg_input.setText("Another")
+    page._start()
+    worker = page.worker
+
+    def choose(*_args):
+        assert stream.visible_lines() == (first,)
+        page._apply_package_filter("New")
+        assert stream._ios_process == "Old" and worker.package == "New"
+        worker._inflight_batches = 2
+        row = ((second, "I", 9),)
+        page._on_lines(worker, LogcatBatch(row, generation=0, first_record=0))
+        assert stream.visible_lines() == (first,) and worker._inflight_batches == 1
+        page._on_lines(worker, LogcatBatch(row, generation=1, first_record=0))
+        assert stream.visible_lines() == (second,) and not worker._inflight_batches
+        assert stream._ios_process == "New" and len(page.entries) == 1
+        return str(destination), ""
+
+    monkeypatch.setattr("gui.features.logcat.stream.QFileDialog.getSaveFileName", choose)
+    try:
+        page._export()
+        wait_until(qt_application, lambda: stream._export_worker is None and destination.exists())
+        assert destination.read_text(encoding="utf-8").splitlines() == [first]
+        assert stream.visible_lines() == (second,) and page.export_action.isEnabled()
+    finally:
+        worker._finished_event.set()
+        page._on_worker_finished(worker)
+        page.close()
 
 
 def test_start_feedback_precedes_worker_dispatch(qt_application, monkeypatch):
@@ -54,9 +263,9 @@ def test_stopping_feedback_survives_queued_capture_messages(
     qt_application, monkeypatch, notification,
 ):
     page = LiveLogcatPage(device_ip="demo", task_supervisor=FakeQtTaskSupervisor())
-    monkeypatch.setattr(LogcatWorker, "start", lambda _worker: None)
     try:
-        page._start()
+        start_confirmed_logcat(page, monkeypatch)
+        page._clear()
         worker = page.worker
         page._stop()
         if notification == "status":
@@ -83,7 +292,7 @@ def test_stopping_feedback_survives_queued_capture_messages(
 def test_late_termination_keeps_explicit_stop_result(qt_application, monkeypatch, disposition):
     adapter = FakeQtTaskSupervisor()
     page = LiveLogcatPage(device_ip="demo", task_supervisor=adapter)
-    monkeypatch.setattr(LogcatWorker, "start", lambda _worker: None)
+    monkeypatch.setattr(LogcatWorker, "start", hold_logcat_worker)
     try:
         page._start()
         worker = page.worker
@@ -109,7 +318,7 @@ def test_failed_stop_can_retry_only_the_same_capture(qt_application, monkeypatch
     """明确清理失败允许原任务重试，不能重复提交或重新开始采集。"""
     adapter = FakeQtTaskSupervisor()
     page = LiveLogcatPage(device_ip="demo", task_supervisor=adapter)
-    monkeypatch.setattr(LogcatWorker, "start", lambda _worker: None)
+    monkeypatch.setattr(LogcatWorker, "start", hold_logcat_worker)
     try:
         page._start()
         task = page.task_snapshot()
@@ -148,7 +357,7 @@ def release_page(qt_application, monkeypatch):
     from gui.features.logcat.worker import CurrentPackageWorker
 
     monkeypatch.setattr(CurrentPackageWorker, "start", lambda _worker: None)
-    monkeypatch.setattr(LogcatWorker, "start", lambda _worker: None)
+    monkeypatch.setattr(LogcatWorker, "start", hold_logcat_worker)
     page = LiveLogcatPage(
         device_ip="demo", ios_udid="a" * 40, task_supervisor=FakeQtTaskSupervisor(),
     )

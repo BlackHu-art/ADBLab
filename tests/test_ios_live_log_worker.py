@@ -1,6 +1,7 @@
 """iOS 实时日志使用合成记录验证 USB 目标、过滤边界和子进程回收。"""
 
 import sys
+from queue import Queue
 from types import SimpleNamespace
 
 import pytest
@@ -46,6 +47,10 @@ def test_live_filter_keeps_process_and_severity_across_continuations_and_restart
     assert worker.update_package("")
     entry = worker._filtered_line(SECOND + " " + UDID, 2)
     assert entry and entry[0].endswith("[UDID]")
+    compact = UDID.replace("-", "").upper()
+    assert worker._filtered_line(f"{SECOND} 标识 {compact} / {UDID}", 2) == (
+        f"{SECOND} 标识 [UDID] / [UDID]", "I", 7,
+    )
     assert worker._filtered_line(f"[disconnected:{UDID}]", 2) is None
     assert worker._filtered_line("Exiting...", 2) is None
     assert not worker.update_package("invalid\nprocess")
@@ -97,12 +102,91 @@ def test_ios_history_reuses_masked_senders_until_their_entries_leave(qt_applicat
         page.close()
 
 
-def test_wrong_device_in_same_read_does_not_drop_the_verified_prefix(qt_application, monkeypatch):
-    import queue
+def test_usb_parser_drains_only_available_rows_and_respects_filter_generation(monkeypatch):
+    worker = IOSLogWorker(UDID)
+    raw = Queue()
+    incoming = [(0, FIRST), (1, "old continuation"), (1, SECOND), (1, "new continuation")]
+    for item in incoming:
+        raw.put(item)
+    get = raw.get
+    waits = []
+
+    def tracked(block=True, timeout=None):
+        if block:
+            waits.append(timeout)
+        return get(block, timeout)
+
+    monkeypatch.setattr(raw, "get", tracked)
+    queued = worker._read_batch(raw, 0.01, worker.BATCH_SIZE)
+    assert queued == incoming and waits == [0.01]
+    worker.update_package("Other")
+    batches = list(worker._filtered_batches(queued))
+    assert [row for batch in batches for row in batch.lines] == [
+        (SECOND, "I", 7), ("Dec 7 10:00:01 Other[7] <Info>: new continuation", "I", 7),
+    ]
+    assert [b.generation for b in batches if b.lines] == [1]
+    assert [b.ios_processes for b in batches if b.lines] == [("Other", "Other")]
+
+
+def test_usb_long_first_paint_yields_before_tail_without_splitting_lines(qt_application):
+    from gui.features.logcat import LiveLogcatPage
+    from tests.ui_geometry_helpers import wait_until
+
+    page = LiveLogcatPage(device_ip="ios:test", ios_udid=UDID)
+    try:
+        page.resize(1080, 640)
+        page.activate()
+        rows = [FIRST + str(i) + "行" * 960 for i in range(100)]
+        for row in rows:
+            page._on_line(row, "E", 13)
+        page._stream_controller._flush_pending_lines()
+        visible = page.output.toPlainText().splitlines()
+        assert 0 < len(visible) < len(rows) and visible == rows[:len(visible)]
+        assert page._stream_controller.visible_lines() == tuple(rows)
+        wait_until(qt_application, lambda: not page._pending_visible_entries)
+        assert page.output.toPlainText().splitlines() == rows
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("state", ["streaming", "eof", "cancelled", "timeout"])
+def test_usb_one_paint_can_release_saturated_transport(monkeypatch, state):
+    worker = IOSLogWorker(UDID)
+    worker._inflight_batches = worker.MAX_INFLIGHT_BATCHES
+    batches, waits = [], []
+    worker.lines_ready.connect(batches.append)
+
+    def delayed_ack(timeout):
+        waits.append(timeout)
+        # 模拟长日志在 40 毫秒后画完。不在单测里依赖系统定时器精度。
+        if state != "timeout" and timeout >= .040:
+            worker.acknowledge_batch()
+
+    monkeypatch.setattr(worker._batch_lock, "wait", delayed_ack)
+    if state == "eof":
+        worker._stop_event.set()
+    elif state == "cancelled":
+        worker.request_stop()
+    worker._emit_batch([(FIRST, "E", 13)], ios_processes=("测试 App",))
+    if state in ("timeout", "cancelled"):
+        worker._emit_batch([(SECOND, "I", 7)], ios_processes=("Other",))
+        assert not batches and worker._dropped_lines == 2
+    else:
+        assert [batch.lines for batch in batches] == [((FIRST, "E", 13),)]
+        assert worker._dropped_lines == 0
+    assert len(waits) == (0 if state == "cancelled" else 1)
+    assert all(0 < limit <= worker.BATCH_INTERVAL_SECONDS for limit in waits)
+    assert worker._inflight_batches == worker.MAX_INFLIGHT_BATCHES
+
+
+@pytest.mark.parametrize("prefix", [1, 99, 101])
+def test_wrong_device_in_same_read_does_not_drop_the_verified_prefix(
+    qt_application, monkeypatch, prefix,
+):
 
     worker = IOSLogWorker(UDID)
-    raw = queue.Queue()
-    for text in (FIRST, f"[connected:{'c' * 40}]", SECOND):
+    raw = Queue()
+    for text in (*[FIRST] * prefix, f"[connected:{'c' * 40}]", SECOND):
         raw.put((0, text))
     monkeypatch.setattr("gui.features.logcat.worker.Queue", lambda **kw: raw)
     monkeypatch.setattr(worker, "_capture_command", lambda: [sys.executable, "-c", "pass"])
@@ -111,8 +195,43 @@ def test_wrong_device_in_same_read_does_not_drop_the_verified_prefix(qt_applicat
     worker.terminated.connect(ended.append)
     worker.run()
     assert ended[0].error_type == "ConnectionError"
-    assert [entry for batch in batches for entry in batch.lines] == [(FIRST, "E", 13)]
+    assert [entry for batch in batches for entry in batch.lines] == [(FIRST, "E", 13)] * prefix
+    assert [len(batch.lines) for batch in batches] == ([100, 1] if prefix == 101 else [prefix])
     assert not worker.is_active()
+
+
+@pytest.mark.parametrize(("control", "terminal"), [
+    (f"[disconnected:{UDID.replace('-', '').upper()}]", True),
+    ("Exiting...", True),
+    (f"[connected:{UDID}]", False),
+    (f"[disconnected:{'c' * 40}]", False),
+])
+def test_usb_control_stops_only_the_current_stream_at_its_verified_prefix(
+    qt_application, monkeypatch, control, terminal,
+):
+    from tests.test_phase2_live_logcat_gate import FakeProcess
+
+    worker = IOSLogWorker(UDID)
+    first = FIRST + " Exiting... [disconnected:other]"
+    process = FakeProcess([first, control, "orphan", SECOND, "continued"])
+    monkeypatch.setattr(worker, "_capture_command", lambda: ["synthetic"])
+    monkeypatch.setattr(worker._process_runner, "start", lambda *a, **kw: process)
+    batches, ended = [], []
+    worker.lines_ready.connect(batches.append)
+    worker.terminated.connect(ended.append)
+    worker.run()
+    expected = [(first, "E", 13)]
+    if not terminal:
+        expected.extend([(SECOND, "I", 7), ("Dec 7 10:00:01 Other[7] <Info>: continued", "I", 7)])
+    assert [row for batch in batches for row in batch.lines] == expected
+    assert [sender for batch in batches for sender in batch.ios_processes] == (
+        ["测试 App"] if terminal else ["测试 App", "Other", "Other"]
+    )
+    assert len(ended) == 1 and ended[0].kind is LogcatTerminationKind.UNEXPECTED_EXIT
+    assert not worker.is_active() and not worker._reader_thread.is_alive()
+    if terminal:
+        assert worker._filtered_line(f"[connected:{UDID}]", 0) is None
+        assert worker._filtered_line(SECOND, 0) is None
 
 
 @pytest.mark.parametrize("reason", ["missing", "timeout", "untrusted", "usb-disconnect"])

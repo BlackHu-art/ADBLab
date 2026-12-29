@@ -38,6 +38,21 @@ class LiveLogcatLifecycle:
         ):
             return
         self._frame._logcat_stop_result = result
+        # 启动抛错时仍可能需要异步停止。清理成功只解除资源占用，不能覆盖原来的启动失败。
+        state = self._frame._stream_controller._empty_capture_state
+        if not result.stopped or state != "start_failed":
+            self._show_stop_result(result)
+        worker = self._frame.worker
+        if worker is None:
+            self._frame._set_running_actions(False)
+            self._frame._stream_controller._capture_released()
+        elif self._capture_join_pending and self._release_logcat_worker(worker):
+            self._frame._set_running_actions(False)
+        elif self._frame._can_retry_stop():
+            # 保持停止屏障，拒绝晚到的采集状态和应用查询，只恢复停止入口。
+            self._frame._set_running_actions(True, stopping=True)
+
+    def _show_stop_result(self, result: TaskStopResult) -> None:
         self._frame._stream_controller._set_empty_capture_state(
             "cleanup_pending"
             if result.disposition in (StopDisposition.TIMED_OUT, StopDisposition.FAILED)
@@ -56,15 +71,6 @@ class LiveLogcatLifecycle:
         else:
             # 重试提示归停止按钮，避免线程自行退出后仍要求用户执行不可用的操作。
             self._frame.status_bar.setText(tr("清理失败"))
-        worker = self._frame.worker
-        if worker is None:
-            self._frame._set_running_actions(False)
-            self._frame._stream_controller._capture_released()
-        elif self._capture_join_pending and self._release_logcat_worker(worker):
-            self._frame._set_running_actions(False)
-        elif self._frame._can_retry_stop():
-            # 保持停止屏障，拒绝晚到的采集状态和应用查询，只恢复停止入口。
-            self._frame._set_running_actions(True, stopping=True)
 
     def _on_current_pkg(self, package: str):
         if not self._frame._can_operate_device():

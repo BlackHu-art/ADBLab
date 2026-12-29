@@ -1,3 +1,5 @@
+"""使用合成日志与可控进程验证采集、批次回执和页面释放。"""
+
 import json
 import os
 import queue
@@ -57,6 +59,22 @@ class FakeQtTaskSupervisor(QObject):
 
     def stop_owner_async(self, owner_id, **_kwargs):
         self.owner_stop_requests.append(owner_id)
+
+
+def hold_logcat_worker(worker):
+    """用现有结束事件模拟已启动的采集线程，区别于启动无效的空调用。"""
+    finished = worker._finished_event
+    worker.isRunning = lambda: not finished.is_set()
+
+
+def start_confirmed_logcat(page, monkeypatch):
+    """模拟首条已确认的日志，后续用例才可验证运行中的切包和停止。"""
+    monkeypatch.setattr(LogcatWorker, "start", hold_logcat_worker)
+    page._start()
+    first = ("08-25 12:00:00.000 8 9 I Tag: started", "I", 8)
+    page._on_lines(page.worker, LogcatBatch((first,), first_record=0))
+    assert tuple(page.entries) == (first,)
+    return first[0]
 
 
 class FakePageWorker(QObject):
@@ -965,7 +983,9 @@ def test_logcat_sparse_tail_flushes_while_process_is_still_running():
 def test_logcat_helper_start_failure_still_finishes_and_reaps_started_reader():
     worker = LogcatWorker("target")
     process = StreamingProcess()
+    process.stdout.feed("08-25 12:00:00.000 8 9 I Tag: queued")
     terminations = []
+    statuses, batches = [], []
     real_thread_start = threading.Thread.start
 
     def start_process(key, *_args, **_kwargs):
@@ -979,6 +999,8 @@ def test_logcat_helper_start_failure_still_finishes_and_reaps_started_reader():
 
     worker._process_runner.start = Mock(side_effect=start_process)
     worker.terminated.connect(terminations.append, Qt.ConnectionType.DirectConnection)
+    worker.status_changed.connect(statuses.append, Qt.ConnectionType.DirectConnection)
+    worker.lines_ready.connect(batches.append, Qt.ConnectionType.DirectConnection)
     with patch(
         "gui.dialogs.live_logcat_worker.threading.Thread.start",
         new=fail_pid_helper_start,
@@ -989,7 +1011,9 @@ def test_logcat_helper_start_failure_still_finishes_and_reaps_started_reader():
     assert worker._reader_thread is not None
     assert not worker._reader_thread.is_alive()
     assert process.poll() == 0
-    assert terminations[0].kind is LogcatTerminationKind.UNEXPECTED_EXIT
+    assert not worker.is_active() and not worker._process_runner.active_keys
+    assert not batches and not any(status.startswith("正在采集") for status in statuses)
+    assert len(terminations) == 1 and terminations[0].kind is LogcatTerminationKind.START_FAILED
     assert terminations[0].error_type == "RuntimeError"
 
 
@@ -1305,6 +1329,30 @@ def test_burst_gives_pending_ack_one_bounded_chance_per_saturation(monkeypatch, 
     assert worker._inflight_batches <= worker.MAX_INFLIGHT_BATCHES
     assert worker._dropped_lines == (2 if during_wait == "timeout" else 0)
     assert batches[-1].lines[0][0] == ("tail" if during_wait == "ack" else "old")
+
+
+@pytest.mark.parametrize("length", [80, 1024])
+def test_saturated_long_logcat_batch_can_wait_for_a_busy_view(monkeypatch, length):
+    worker = LogcatWorker("target")
+    worker._inflight_batches = worker.MAX_INFLIGHT_BATCHES
+    received, waits = [], []
+    worker.lines_ready.connect(received.append)
+
+    def painting(timeout):
+        waits.append(timeout)
+        if timeout >= .040:
+            worker.acknowledge_batch()
+
+    monkeypatch.setattr(worker._batch_lock, "wait", painting)
+    rows = [("行" * length, "I", 17)] * worker.BATCH_SIZE
+    worker._emit_batch(rows)
+    if length == 80:
+        assert waits == [.008] and not received and worker._dropped_lines == len(rows)
+    else:
+        assert waits == [worker.BATCH_INTERVAL_SECONDS]
+        assert [batch.lines for batch in received] == [tuple(rows)]
+        assert not worker._dropped_lines
+    assert worker._inflight_batches == worker.MAX_INFLIGHT_BATCHES
 
 
 def test_logcat_transport_drops_instead_of_growing_unbounded():

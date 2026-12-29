@@ -11,7 +11,11 @@ from PySide6.QtTest import QTest
 
 from gui.dialogs.live_logcat import CurrentPackageWorker, LiveLogcatPage, LogcatBatch, LogcatWorker
 from gui.dialogs.live_logcat_worker import LogcatTermination, LogcatTerminationKind
-from tests.test_phase2_live_logcat_gate import FakeQtTaskSupervisor
+from tests.test_phase2_live_logcat_gate import (
+    FakeQtTaskSupervisor,
+    hold_logcat_worker,
+    start_confirmed_logcat,
+)
 from tests.ui_geometry_helpers import wait_for_stable_geometry, wait_until
 
 pytestmark = pytest.mark.ui
@@ -276,9 +280,9 @@ def test_mixed_log_block_can_pause_at_fold_and_resume_without_duplicate_hits(
 
 def test_large_query_drops_old_package_tail_between_slices(page, qt_application, monkeypatch):
     """切应用时已绘制历史和新应用记录可命中，旧应用未绘制的整段必须撤回。"""
-    monkeypatch.setattr(LogcatWorker, "start", lambda _worker: None)
     page.set_logcat_max_lines(20000)
-    page._start()
+    start_confirmed_logcat(page, monkeypatch)
+    page._clear()
     page._on_line("目标 previous", "I")
     page._flush_pending_lines()
     page.deactivate()
@@ -424,8 +428,8 @@ def test_selection_takes_priority_over_first_future_match(page):
 
 def test_package_switch_keeps_current_match_when_discarding_pending_tail(page, monkeypatch):
     """旧应用撤回未绘制的批次时，不重定位仍保留的历史命中。"""
-    monkeypatch.setattr(LogcatWorker, "start", lambda _worker: None)
-    page._start()
+    start_confirmed_logcat(page, monkeypatch)
+    page._clear()
     for i in range(240):
         page._on_line("target" if i in (5, 120, 225) else str(i), "I")
     page._flush_pending_lines()
@@ -921,13 +925,12 @@ def test_close_cancels_continuation_and_ignores_late_lines(page, qt_application)
 def test_restart_cancels_previous_render_and_stop_keeps_last_batch(
     page, qt_application, monkeypatch,
 ):
-    monkeypatch.setattr(LogcatWorker, "start", lambda _worker: None)
     _feed(page, 1800, prefix="previous run")
     page._flush_pending_lines()
     assert page._line_flush_timer.isActive()
-    page._start()
+    first = start_confirmed_logcat(page, monkeypatch)
     worker = page.worker
-    lines = _feed(page, 1800, prefix="current run")
+    lines = [first, *_feed(page, 1800, prefix="current run")]
     page._flush_pending_lines()
     page._stop()
     page._on_lines(worker, LogcatBatch((("last batch", "E", 0),)))
@@ -1116,7 +1119,7 @@ def test_eviction_slice_does_not_claim_pending_matching_content_is_empty(page, q
 @pytest.mark.parametrize("source", ["keyboard", "activation"])
 def test_late_frontmost_query_cannot_replace_new_package(page, qt_application, monkeypatch, source):
     """旧应用查询即使已排队，也不能改写新输入、回切过滤或丢弃待显示记录。"""
-    monkeypatch.setattr(LogcatWorker, "start", lambda _worker: None)
+    monkeypatch.setattr(LogcatWorker, "start", hold_logcat_worker)
     replies = iter(("com.example.old", "com.example.fresh"))
     monkeypatch.setattr(
         CurrentPackageWorker, "run", lambda worker: worker.package_ready.emit(next(replies)),
@@ -1147,8 +1150,8 @@ def test_late_frontmost_query_cannot_replace_new_package(page, qt_application, m
 
 
 def test_package_switch_cancels_only_unrendered_old_generation(page, qt_application, monkeypatch):
-    monkeypatch.setattr(LogcatWorker, "start", lambda _worker: None)
-    page._start()
+    start_confirmed_logcat(page, monkeypatch)
+    page._clear()
     _feed(page, 1800, prefix="old package")
     page._flush_pending_lines()
     displayed = page.output.toPlainText().splitlines()
@@ -1167,8 +1170,8 @@ def test_package_switch_cancels_only_unrendered_old_generation(page, qt_applicat
 def test_package_switch_during_level_rebuild_keeps_history_but_drops_pending_duplicate(
     page, qt_application, monkeypatch,
 ):
-    monkeypatch.setattr(LogcatWorker, "start", lambda _worker: None)
-    page._start()
+    start_confirmed_logcat(page, monkeypatch)
+    page._clear()
     history = _feed(page, 600, prefix="history")
     _finish(page, qt_application)
     page.keyword_input.setText("history")
