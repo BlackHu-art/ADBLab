@@ -139,6 +139,8 @@ class LogcatSearch(QObject):
     _MIN_BLOCK_ROWS = 64
     _BLOCK_ROWS = 512
     _BLOCK_CHARS = 128 * 1024
+    _REFINE_HITS = 64
+    _REFINE_CHARS = 16 * 1024
 
     def __init__(self, page: LiveLogcatPage):
         super().__init__(page)
@@ -209,12 +211,46 @@ class LogcatSearch(QObject):
         query = text.strip().casefold()
         if self.query == query or self._page._closing:
             return
+        narrowed = self._narrowed_prefix(query)
         self.query = query
-        self.reindex()
+        if narrowed is None:
+            self.reindex()
+        else:
+            self._locate = True
+            self._reset_index(narrowed)
+            if self.total:
+                self._select(1)
         self._page._stream_controller._update_content_actions()
         if not query and self._resume_horizontal is not None:
             self._page.follow_action.setChecked(True)
             self._page._stream_controller._toggle_follow()
+
+    def _narrowed_prefix(self, query: str) -> list[int] | None:
+        """新词包含旧词时仅复核少量候选行。换筛选、未完成的索引和长行仍走分片。"""
+        if (not self.query or self.query not in query or self.indexing
+                or self.total > self._REFINE_HITS):
+            return None
+        rendered = self._page._rendered_visible_entries
+        pending = self._page._pending_visible_entries
+        size = len(rendered) + len(pending)
+        if size < self._BLOCK_ROWS or len(self._prefix) - self._first != size + 1:
+            return None
+        # 旧命中可能重叠或来自同一字符的大小写展开，只用它定位行，不沿用起点。
+        budget = self._REFINE_CHARS
+        end = self._first
+        prefix = [0]
+        while self._prefix[end] < self._prefix[-1]:
+            end = bisect_left(self._prefix, self._prefix[end] + 1, end + 1)
+            row = end - self._first - 1
+            entry = rendered[row] if row < len(rendered) else pending[row - len(rendered)]
+            text = entry[0]
+            budget -= len(text)
+            if budget < 0:
+                return None
+            prefix.extend(repeat(prefix[-1], row + 1 - len(prefix)))
+            prefix.append(prefix[-1] + _match_count(text, text.casefold(), query))
+        prefix.extend(repeat(prefix[-1], size + 1 - len(prefix)))
+        return prefix
 
     @property
     def indexing(self) -> bool:
@@ -233,6 +269,14 @@ class LogcatSearch(QObject):
         self._native_retry_at = 0.0
         self._steps = 0
 
+    def _reset_index(self, prefix: list[int]) -> None:
+        """新关键词和筛选重建都应撤销上一轮导航及高亮。"""
+        self.stop()
+        self._prefix = prefix
+        self._first = self.current = 0
+        self._painted = None
+        self._page.output.setExtraSelections([])
+
     def reindex(self, *, filtered: Sequence[_Entry] | None = None) -> None:
         """改查找词时定位第一处。改等级或进程时保留命中身份，让正文恢复用户的阅读位置。"""
         page = self._page
@@ -246,11 +290,7 @@ class LogcatSearch(QObject):
             previous = (rendered[self._row] if self._row < len(rendered)
                         else pending[self._row - len(rendered)])
             keep = (previous, self._occurrence)
-        self.stop()
-        self._prefix = [0]
-        self._first = self.current = 0
-        self._painted = None
-        page.output.setExtraSelections([])
+        self._reset_index([0])
         if not self.query:
             return
         self._keep, self._steps = keep, steps

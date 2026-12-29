@@ -259,6 +259,75 @@ def test_large_query_coalesces_keystrokes_and_preserves_pending_order(
     assert page.output.textCursor().positionInBlock() == 3
 
 
+def test_extending_sparse_log_query_rechecks_entire_rows_after_eviction(page, qt_application):
+    """已绘制和待绘制行共用累计值，淘汰前缀后延长关键词不再等待整批重扫。"""
+    page.set_logcat_max_lines(20000)
+    stream, field, search = page._stream_controller, page.keyword_input, page.search
+    stream._append_lines([("drop aa", "I", 1), ("🔋xaaab", "I", 1), ("AAB aab", "I", 1)])
+    _finish(page, qt_application)
+    page.deactivate()
+    stream._append_lines([("record", "I", 1)] * 19997)
+    field.setText("aa")
+    wait_until(qt_application, lambda: not search.indexing)
+    page._on_line("tail AAB", "I")
+    assert page._pending_evicted_visible == 1
+    field.setText("AaB")
+    assert not search.indexing and page.export_action.isEnabled()
+    assert (search.current, search.total) == (1, 4)
+    assert stream.visible_lines() == ("🔋xaaab", "AAB aab", "tail AAB")
+    # 第一行 aa 与 aab 的起点不同，表情在 Qt 中占两个字符单元。
+    cursor = page.output.textCursor()
+    assert (cursor.blockNumber(), cursor.positionInBlock()) == (1, 4)
+    search.find_previous()
+    assert (search.current, search._row) == (4, 19999)
+    field.setText("aab!")
+    field.setText("aab!!")
+    assert not search.indexing and not page.export_action.isEnabled()
+    page._on_line("future aab!!", "I")
+    assert search.current == search.total == 1
+    assert stream.visible_lines() == ("future aab!!",)
+
+
+def test_extending_query_must_not_narrow_an_unfinished_index(page, qt_application, monkeypatch):
+    """只搜索前几行时不能据此排除尚未到达的尾部命中。"""
+    page.set_logcat_max_lines(20000)
+    page.deactivate()
+    page._stream_controller._append_lines([("other", "I", 1)] * 13000)
+    page._on_line("Straße", "I")
+    page.keyword_input.setText("s")
+    monkeypatch.setattr(page.search, "_SLICE_SECONDS", 0)
+    page.search._index_batch()
+    assert page.search.indexing and not page.search.total
+    page.keyword_input.setText("ss")
+    wait_until(qt_application, lambda: not page.search.indexing)
+    assert page.search.total == 1 and page.search.matching_lines() == ("Straße",)
+
+
+@pytest.mark.parametrize("line", ["x" * 64 + "xy", "xy" + "." * 16383])
+def test_extending_expensive_query_keeps_the_sliced_index(page, qt_application, line):
+    page.set_logcat_max_lines(20000)
+    page.deactivate()
+    page._stream_controller._append_lines([("other", "I", 1)] * 13000)
+    page._on_line(line, "I")
+    page.keyword_input.setText("x")
+    wait_until(qt_application, lambda: not page.search.indexing)
+    page.keyword_input.setText("xy")
+    assert page.search.indexing and not page.export_action.isEnabled()
+    wait_until(qt_application, lambda: not page.search.indexing)
+    assert page.search.total == 1 and page.search.matching_lines() == (line,)
+
+
+def test_extending_at_the_same_cursor_replaces_the_old_highlight(page, qt_application):
+    page._on_line("🔋xy", "I")
+    _feed(page, 512, width=0)
+    _finish(page, qt_application)
+    for query in ("x", "xy"):
+        page.keyword_input.setText(query)
+        wait_until(qt_application, lambda: not page.search.indexing)
+        assert page.search.total == 1 and page.output.textCursor().positionInBlock() == 2
+        assert [m.cursor.selectedText() for m in page.output.extraSelections()] == [query]
+
+
 def test_wide_search_limits_blocks_and_keeps_outliers_in_order(page, monkeypatch):
     """长行不反复拼满再对半拆分，遇到更宽的下一行仍严格限制实际字符数。"""
     from gui.features.logcat import search
