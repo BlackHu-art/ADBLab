@@ -123,6 +123,11 @@ fn log_prefix(
     py.detach(|| adblab_core::search::prefix(text, query, rows, total))
 }
 
+#[pyfunction]
+fn result_find(py: Python<'_>, text: &str, query: &str) -> Option<isize> {
+    py.detach(|| adblab_core::search::result_find(text, query))
+}
+
 type DirectoryColumns<'a> = (
     Vec<&'a str>,
     Vec<i64>,
@@ -165,7 +170,8 @@ fn threadtime_headers(
 
 #[pymodule]
 fn _adblab_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add("API_VERSION", 6)?;
+    module.add("API_VERSION", 7)?;
+    module.add_function(wrap_pyfunction!(result_find, module)?)?;
     module.add_function(wrap_pyfunction!(directory_order, module)?)?;
     module.add_function(wrap_pyfunction!(directory_listing, module)?)?;
     module.add_function(wrap_pyfunction!(threadtime_headers, module)?)?;

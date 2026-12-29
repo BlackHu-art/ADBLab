@@ -583,6 +583,26 @@ def test_long_text_copy_export_search_and_artifacts_keep_complete_payload(qt_app
         view.close()
 
 
+@pytest.mark.parametrize("prefix", ["🔋a\r\n", "a\r", "Header\r\n" * 10000,
+                                    "x" * 65000 + "\r\n" + "a" * 2047],
+                         ids=["emoji", "single-cr", "long", "split-crlf"])
+def test_find_uses_original_offsets_but_qt_line_breaks(qt_application, prefix):
+    view = ActionResultView()
+    raw = prefix + "Marker🔋\r\nNext"
+    try:
+        view._detail = raw
+        view.output.setPlainText(raw[:64000])
+        view.search.setText("marker🔋")
+        view._find()
+        assert view.output.textCursor().selectedText() == "Marker🔋"
+        assert view._search_offset == len(prefix + "Marker🔋") and view._detail == raw
+        view.search.setText("next")
+        view._find()
+        assert view.output.textCursor().selectedText() == "Next"
+    finally:
+        view.close()
+
+
 @pytest.mark.parametrize("query", ["result", " "])
 def test_result_search_button_and_enter_find_once_and_clear_preserves_output(qt_application, query):
     """正文搜索每次点击或回车只前进一处，清空搜索不清除操作结果。"""

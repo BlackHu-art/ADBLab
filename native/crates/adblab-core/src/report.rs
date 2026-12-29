@@ -1,5 +1,6 @@
 //! 分批生成 Excel 工作表数据和完整曲线缓存。文件及工作簿生命周期由调用方管理。
 
+use std::collections::HashMap;
 use std::fmt::Write;
 
 const MAX_ROWS: usize = 1_048_576;
@@ -101,6 +102,38 @@ pub fn encode_csv<T: AsRef<str>>(
         width,
         names,
     }))
+}
+
+/// 同一行块内的低波动 MB 指标会重复出现，缓存已舍入的最终文本，不保留输入切片。
+#[derive(Default)]
+struct DecimalCache {
+    values: HashMap<u64, String>,
+    hits: usize,
+}
+
+impl DecimalCache {
+    fn format(&mut self, value: f64, output: &mut String) {
+        const LIMIT: usize = 128;
+        // 两种输入路径都经过这里。未实测的目标沿用原编码，整数不查询字典。
+        if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            || value.fract() == 0.0
+            || (self.values.len() == LIMIT && self.hits < 8)
+        {
+            format_number(value, output);
+            return;
+        }
+        let key = value.to_bits();
+        if let Some(text) = self.values.get(&key) {
+            self.hits += 1;
+            output.clear();
+            output.push_str(text);
+            return;
+        }
+        format_number(value, output);
+        if self.values.len() < LIMIT {
+            self.values.insert(key, output.clone());
+        }
+    }
 }
 
 /// 与工作簿的 %.16g 一致。先按 16 位有效数字舍入，再按舍入后的指数选择表示法。
@@ -225,6 +258,7 @@ pub fn encode<T: AsRef<str>>(
         ..Batch::default()
     };
     let mut number = String::new();
+    let mut decimals = DecimalCache::default();
     // 一行共用相同的坐标和图表索引，避免每个单元格都重新格式化行号。
     let mut coordinate = String::new();
     let mut point = String::new();
@@ -258,7 +292,7 @@ pub fn encode<T: AsRef<str>>(
             batch.rows.push('"');
             let parsed = raw.trim().parse::<f64>().ok();
             let token = if let Some(value) = parsed.filter(|n| n.is_finite()) {
-                format_number(value, &mut number);
+                decimals.format(value, &mut number);
                 batch.rows.push_str("><v>");
                 batch.rows.push_str(&number);
                 batch.rows.push_str("</v></c>");

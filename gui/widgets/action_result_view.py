@@ -58,6 +58,7 @@ from services.tasks.action_results import (
     expired_action_results,
     task_artifact_name,
 )
+from services.tasks.result_search import find_result
 
 STATE_LABELS = {
     "running": "执行中",
@@ -867,8 +868,7 @@ class ActionResultView(QWidget):
         if query != self._search_query:
             self._search_query = query
             self._search_offset = 0
-        pattern = re.compile(re.escape(query), re.IGNORECASE)
-        match = pattern.search(self._detail, self._search_offset) or pattern.search(self._detail)
+        match = find_result(self._detail, query, self._search_offset)
         if match is None:
             self.preview_notice.setText(tr("未找到匹配内容"))
             self.preview_notice.show()
@@ -877,12 +877,18 @@ class ActionResultView(QWidget):
         start = 0
         if len(self._detail) > 64000:
             start = max(0, match.start() - 2048)
+            if start and self._detail[start - 1:start + 1] == "\r\n":
+                start -= 1
             self.output.setPlainText(self._detail[start : start + 64000])
             self._fit_hosted_output()
         cursor = self.output.textCursor()
-        # QTextCursor 使用 UTF-16 位置；Python 字符索引遇到 emoji 时不能直接传入。
-        begin = len(self._detail[start : match.start()].encode("utf-16-le")) // 2
-        end = begin + len(match.group().encode("utf-16-le")) // 2
+        # 原文偏移供回绕和导出使用。Qt 的段落分隔只占一个 UTF-16 单位。
+        prefix = self._detail[start:match.start()]
+        if prefix.endswith("\r") and self._detail[match.start()] == "\n":
+            prefix = prefix[:-1]
+        begin = len(prefix.encode("utf-16-le", "surrogatepass")) // 2 - prefix.count("\r\n")
+        text = match.group()
+        end = begin + len(text.encode("utf-16-le", "surrogatepass")) // 2 - text.count("\r\n")
         cursor.setPosition(begin)
         cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
         self.output.setTextCursor(cursor)

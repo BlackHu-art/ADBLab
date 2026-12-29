@@ -30,6 +30,7 @@ class NativeBackend:
     directory_listing: Callable[[bytes], DirectoryColumns | None]
     directory_order: Callable[[bytes, bool, list[int] | None, str | None], list[int] | None]
     threadtime_headers: Callable[[str, int], list[tuple[str, int] | None] | None]
+    result_find: Callable[[str, str], int | None]
     use_csv_blocks: bool
 
 
@@ -48,12 +49,13 @@ def _resolve(mode: str) -> NativeBackend | None:
         import _adblab_native as native
 
         reader = getattr(native, "MetricReader", None)
-        if (getattr(native, "API_VERSION", None) != 6 or not callable(reader)
+        if (getattr(native, "API_VERSION", None) != 7 or not callable(reader)
                 or not callable(getattr(reader, "feed", None))
                 or not callable(getattr(reader, "add_sample", None))
                 or not callable(getattr(reader, "take", None))
                 or not callable(getattr(native, "log_prefix", None))
                 or not callable(getattr(native, "log_counts", None))
+                or not callable(getattr(native, "result_find", None))
                 or not callable(getattr(native, "report_batch", None))
                 or not callable(getattr(native, "report_csv_batch", None))
                 or not callable(getattr(native, "directory_listing", None))
@@ -63,7 +65,7 @@ def _resolve(mode: str) -> NativeBackend | None:
         return NativeBackend(
             native.MetricReader, native.log_prefix, native.log_counts, native.report_batch,
             native.report_csv_batch, native.directory_listing, native.directory_order,
-            native.threadtime_headers,
+            native.threadtime_headers, native.result_find,
             # 仅在已实测的源码环境默认采用普通行块。强制模式供其他目标制品离线验收。
             use_csv_blocks=mode == "rust" or (
                 sys.platform == "darwin" and not getattr(sys, "frozen", False)
@@ -81,7 +83,7 @@ def _resolve(mode: str) -> NativeBackend | None:
 
 
 def check_backend() -> str:
-    """实际执行曲线、日志、报告和目录计算，避免冻结包仅能导入模块。"""
+    """实际执行曲线、日志、报告、目录和正文查找，避免冻结包仅能导入模块。"""
     backend = native_backend()
     if backend is None:
         return "python"
@@ -101,6 +103,8 @@ def check_backend() -> str:
             or listing != (["a"], [7], ["2026-01-01 01:02:03"], [False], ["b"])
             or order != [1, 2, 0]
             or headers != [("E", 18), None]
+            or backend.result_find("中🔋\0Error", "ERROR") != 3
+            or backend.result_find("K", "K") is not None
             or csv_sheet != (sheet, 1, 2, [(0, 1, "t&")])
             or sheet is None or '<c r="B2"><v>7</v></c>' not in sheet[0]
             or "t&amp;" not in sheet[1][0] or sheet[2:] != ((1, 0, 1, 1), True, True)

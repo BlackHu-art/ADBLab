@@ -1,0 +1,73 @@
+"""任务和诊断的原文字面查找，保留 Python 正则忽略大小写和原文字符坐标。"""
+
+import re
+
+from core.native_backend import native_backend
+
+_NEAR = 2048
+_BLOCK = 131072
+_MAX_QUERY = 256
+
+
+def _search(
+    text: str, query: str, start: int, pattern: re.Pattern[str],
+) -> re.Match[str] | None:
+    if not query.isascii() or len(query) > _MAX_QUERY or len(text) - start <= 4096:
+        return pattern.search(text, start)
+    # 近端连按不加载扩展。每块额外覆盖一个查找词的尾部，跨边界匹配只归属起点所在块。
+    overlap = len(query) - 1
+    pos = start + _NEAR
+    hit = pattern.search(text, start, pos + overlap)
+    if hit:
+        return hit
+
+    ascii_text = text.isascii()
+    backend = None
+    if not ascii_text:
+        # 数字和标点不受忽略大小写影响。稀疏时可以跳读，密集时限制候选复核次数。
+        anchor = next((i for i, char in enumerate(query) if not char.isalpha()), -1)
+        if anchor >= 0:
+            for _ in range(16):
+                at = text.find(query[anchor], pos + anchor)
+                if at < 0:
+                    return None
+                pos = at - anchor
+                hit = pattern.match(text, pos)
+                if hit:
+                    return hit
+                pos += 1
+        backend = native_backend()
+        if backend is None:
+            return pattern.search(text, pos)
+
+    lower = query.lower()
+    while pos < len(text):
+        part = text[pos:pos + _BLOCK + overlap]
+        if backend is None:
+            offset = part.lower().find(lower)
+        else:
+            try:
+                offset = backend.result_find(part, lower)
+            except UnicodeEncodeError:
+                # 孤立代理码无法转换为 UTF-8，保留原文从本块开始复核。
+                offset = None
+        if offset == -1:
+            pos += _BLOCK
+            continue
+        if offset is not None and 0 <= offset < _BLOCK:
+            hit = pattern.match(text, pos + offset)
+            if hit:
+                return hit
+        return pattern.search(text, pos)
+    return None
+
+
+def find_result(text: str, query: str, offset: int) -> re.Match[str] | None:
+    """从上次命中尾部向后查找，非零起点未命中时才回绕。"""
+    if not query:
+        return None
+    pattern = re.compile(re.escape(query), re.IGNORECASE)
+    match = _search(text, query, offset, pattern)
+    if match is None and offset:
+        return _search(text, query, 0, pattern)
+    return match

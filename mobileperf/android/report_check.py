@@ -14,20 +14,32 @@ def _verify_sheet(directory: Path, backend: str) -> None:
     """核对实际写入器、有效零值和缺样位置，防止仅由可导入性推断运行后端。"""
     from mobileperf.android.report import Report
 
-    (directory / "thread_num.csv").write_bytes(
-        b"datatime,thread_num\r\n10:00:01,\r\n10:00:02,0\r\n10:00:03,7\r\n"
+    numbers = ("", "0", "7", "-0.0", "100.11", "0.00001", "0.0001", "1e16", "100.11")
+    (directory / "thread_num.csv").write_text(
+        "datatime,thread_num\r\n"
+        + "".join(f"10:00:{i:02},{number}\r\n" for i, number in enumerate(numbers, 1)),
+        encoding="utf-8", newline="",
     )
     Report(str(directory))
     book, = directory.glob("summary_*.xlsx")
     with zipfile.ZipFile(book) as archive:
+        if archive.testzip() is not None:
+            raise RuntimeError("报告 ZIP 校验失败")
         sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
         chart = ET.fromstring(archive.read("xl/charts/chart1.xml"))
     label = sheet.find(".//{*}c[@r='A1']")
     if label is None or label.get("t") != ("inlineStr" if backend == "rust" else "s"):
         raise RuntimeError("报告写入器与计算后端不一致")
     points = chart.findall(".//{*}val/{*}numRef/{*}numCache/{*}pt")
-    if [(p.get("idx"), p.findtext("{*}v")) for p in points] != [("1", "0"), ("2", "7")]:
+    expected = [(str(i), format(float(x), ".16g")) for i, x in enumerate(numbers) if x]
+    if [(p.get("idx"), p.findtext("{*}v")) for p in points] != expected:
         raise RuntimeError("报告曲线与样本不一致")
+    cells = {
+        c.get("r"): c.findtext("{*}v") for c in sheet.findall(".//{*}c")
+        if c.get("r", "").startswith("B") and c.get("r") != "B1"
+    }
+    if cells != {f"B{int(i) + 2}": value for i, value in expected}:
+        raise RuntimeError("报告数字精度或缺样位置不一致")
 
 
 def check_worker_report() -> int:

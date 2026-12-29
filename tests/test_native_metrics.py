@@ -2,6 +2,7 @@
 
 import csv
 import importlib.util
+import math
 import os
 import sys
 import xml.etree.ElementTree as ET
@@ -38,6 +39,35 @@ def test_incompatible_extension_falls_back_only_in_auto_mode(monkeypatch):
             native_backend.native_backend()
     finally:
         native_backend._resolve.cache_clear()
+
+
+def test_result_find_returns_character_offsets_and_rejects_ambiguous_folding(rust):
+    assert rust.result_find("🔋中\0AbC", "aBc") == 3
+    assert rust.result_find("🔋中", "x") == -1
+    for text in ("ß", "İ", "ı", "ſ", "K", "ﬃ"):
+        assert rust.result_find(text + "signal", "signal") is None
+    for query in ("", "中文", "x" * 257):
+        assert rust.result_find("sample", query) is None
+
+
+@pytest.mark.parametrize("backend", ["python", "rust"])
+def test_result_search_preserves_regex_positions_at_chunk_edges(request, backend, monkeypatch):
+    from services.tasks.result_search import find_result
+
+    if backend == "rust":
+        request.getfixturevalue("rust")
+    monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", backend)
+    for query, token in [
+        ("a.b", "A.B"), ("signal", "SiGNal"), ("s", "ſ"), ("i", "ı"), ("k", "K"),
+        ("test", "Teſt"), ("A\0", "a\0"), (" 1", " 1"), ("汉字", "汉字"), ("A", "\ud800A"),
+    ]:
+        for offset in (2047, 2048, 2048 + 131072 - 1, 2048 + 131072):
+            text = "🔋" * offset + token + "中" * 5000
+            start = offset + int(token.startswith("\ud800"))
+            for pos in (0, start + 1):
+                match = find_result(text, query, pos)
+                assert match is not None and match.span() == (start, start + len(query))
+    assert find_result("中" * 5000 + "ß", "ss", 0) is None
 
 
 @pytest.mark.parametrize("descending", [False, True])
@@ -285,6 +315,25 @@ def test_csv_xml_batches_preserve_shape_budget_and_package_positions(rust):
         result = rust.report_csv_batch(1, [line] * 1025, [], [], [], limits)
         assert result[1] == count
     assert rust.report_csv_batch(1, ["x,1", "y,=1+2"], [], [], [], limits) is None
+
+
+def test_report_numeric_blocks_match_16g_cells_and_chart_points(rust):
+    """两种输入共用数字编码，重复值、不同符号和临界指数不能借用彼此的文本。"""
+    values = [0.0, -0.0, 1 / 7, -1 / 7, 100.11, 100.11, 5e-324, 1.7976931348623157e308]
+    for edge in (0.0001, 0.00001, 0.9999999999999999, 1e15, 1e16):
+        values.extend([math.nextafter(edge, 0), edge, math.nextafter(edge, math.inf)])
+    limits = (1048576, 16384, 32767, csv.field_size_limit())
+    for numbers in (values * 32, [i / 97 for i in range(500)] + values * 10):
+        fields = [[str(x)] for x in numbers]
+        batch = rust.report_batch(1, fields, [True], [0])
+        parsed = rust.report_csv_batch(1, [str(x) + "\n" for x in numbers], [True], [0], [], limits)
+        assert parsed and parsed[0] == batch and parsed[1] == len(numbers)
+        assert batch
+        sheet = ET.fromstring(f"<sheet>{batch[0]}</sheet>")
+        chart = ET.fromstring(f'<chart xmlns:c="chart">{batch[1][0]}</chart>')
+        expected = [format(x, ".16g") for x in numbers]
+        assert [v.text for v in sheet.findall(".//v")] == expected
+        assert [v.text for v in chart.findall(".//{*}v")] == expected
 
 
 @pytest.mark.parametrize("tail", ['"跨\n行,进程"', '"中文""进程"', "普通进程"])

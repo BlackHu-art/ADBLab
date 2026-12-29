@@ -11,6 +11,7 @@ import json
 import math
 import os
 import platform
+import random
 import statistics
 import sys
 import tempfile
@@ -99,12 +100,15 @@ def _wide_fixtures(
                               *first, "", "", "", *second, "", "", "", ""])
 
 
-def _report_fixtures(directory: Path, count: int, *, sampled_memory: bool = False) -> list[str]:
+def _report_fixtures(
+    directory: Path, count: int, *, sampled_memory: bool = False, values: str = "integer",
+) -> list[str]:
     """补齐线程数、PID 变更和两个进程的 PSS 明细，FPS、流量仍只供界面读取。"""
     from mobileperf.android.process_target import process_file_segment
 
     _wide_fixtures(directory, count, sampled_memory=sampled_memory)
     packages = ["org.example.app", "org.example.app:worker"]
+    rng = random.Random(20261229)
     with ExitStack() as stack:
         def writer(name, header):
             output = stack.enter_context((directory / name).open("w", encoding="utf-8", newline=""))
@@ -122,55 +126,72 @@ def _report_fixtures(directory: Path, count: int, *, sampled_memory: bool = Fals
         start = datetime(2026, 7, 1, 23, 30)
         for row in range(count):
             stamp = (start + timedelta(seconds=row)).strftime("%Y-%m-%d %H-%M-%S")
-            threads.writerow([stamp, packages[0], 101, 12 + row % 7])
+            package = "进程\n跨行" if values == "multiline" and row == count - 1 else packages[0]
+            last_formula = values == "formula" and row == count - 1
+            threads.writerow([stamp, package, 101, "=2+2" if last_formula else 12 + row % 7])
             if row % 600 == 0:
                 pids.writerow([stamp, packages[0], 101 + row // 600, packages[1], 102 + row // 600])
             for i, output in enumerate(pss):
-                output.writerow([
-                    stamp, packages[i], 101 + i, 200 + row % 21, 100, 43, 57 + row % 21,
-                ])
+                metrics: list[int | float | str] = [200 + row % 21, 100, 43, 57 + row % 21]
+                if values in ("steady", "varied", "gaps"):
+                    span = 32000 if values == "varied" else 64
+                    a, b, c = (k + rng.randrange(span) for k in (100117, 44113, 58319))
+                    metrics = [round(x / 1024, 2) for x in (a + b + c, a, b, c)]
+                    if values == "gaps" and row % 2 == i:
+                        metrics[1:3] = ["", 0]
+                output.writerow([stamp, packages[i], 101 + i, *metrics])
     return packages
 
 
 def _report(
     directory: Path, count: int, rounds: int, *, sampled_memory: bool = False,
+    values: str = "integer",
 ) -> dict[str, object]:
     """完整测量从 Report 构造到最终发布。生成输入、校验归档和回收样本均在计时区间外。"""
     from mobileperf.android.report import Report
 
-    packages = _report_fixtures(directory, count, sampled_memory=sampled_memory)
+    packages = _report_fixtures(directory, count, sampled_memory=sampled_memory, values=values)
     times = []
+    cpu_times = []
     charts = []
     sheet_hashes = []
     size = 0
     for turn in range(rounds + 1):
         gc.collect()
+        cpu_start = process_time()
         start = perf_counter()
         Report(str(directory), packages)
         times.append(1000 * (perf_counter() - start))
+        cpu_times.append(1000 * (process_time() - cpu_start))
         path, = directory.glob("summary_*.xlsx")
         if any(directory.glob(".summary-*")):
             raise RuntimeError("报告暂存目录未回收")
-        if not turn:
-            size = path.stat().st_size
-            with zipfile.ZipFile(path) as book:
-                sheets = [n for n in book.namelist() if n.startswith("xl/worksheets/sheet")]
-                if len(sheets) != 6 or book.testzip():
-                    raise RuntimeError("报告工作表数量或 ZIP 校验异常")
-                for name in book.namelist():
-                    if name in sheets or name.startswith("xl/charts/chart"):
-                        digest = hashlib.sha256()
-                        with book.open(name) as source:
-                            while data := source.read(256 * 1024):
-                                digest.update(data)
-                        (sheet_hashes if name in sheets else charts).append(digest.hexdigest())
-                # 至少两条记录才生成趋势图。按采集节奏取样的内存表在第十轮才有第二条。
-                memory_chart = count >= 10 if sampled_memory else count > 1
-                if len(charts) != (4 if count > 1 else 0) + memory_chart + (count > 600):
-                    raise RuntimeError("趋势图数量异常")
+        size = path.stat().st_size
+        current_sheets, current_charts = [], []
+        with zipfile.ZipFile(path) as book:
+            sheets = [n for n in book.namelist() if n.startswith("xl/worksheets/sheet")]
+            if len(sheets) != 6 or book.testzip():
+                raise RuntimeError("报告工作表数量或 ZIP 校验异常")
+            for name in book.namelist():
+                if name in sheets or name.startswith("xl/charts/chart"):
+                    digest = hashlib.sha256()
+                    with book.open(name) as source:
+                        while chunk := source.read(1024 * 1024):
+                            digest.update(chunk)
+                    hashes = current_sheets if name in sheets else current_charts
+                    hashes.append(digest.hexdigest())
+            # 至少两条记录才生成趋势图。按采集节奏取样的内存表在第十轮才有第二条。
+            memory_chart = count >= 10 if sampled_memory else count > 1
+            if len(current_charts) != (4 if count > 1 else 0) + memory_chart + (count > 600):
+                raise RuntimeError("趋势图数量异常")
+        if turn and (sheet_hashes != current_sheets or charts != current_charts):
+            raise RuntimeError("多轮报告内容不一致")
+        sheet_hashes, charts = current_sheets, current_charts
         path.unlink()
     return {
         "report_ms": _samples(times) if rounds else {"first": round(times[0], 3)},
+        "report_cpu_ms": _samples(cpu_times) if rounds else {"first": round(cpu_times[0], 3)},
+        "report_values": values,
         "xlsx_mib": round(size / 1024**2, 2), "xlsx_bytes": size, "sampled_memory": sampled_memory,
         "charts_sha256": sorted(charts), "sheets_sha256": sheet_hashes,
     }
@@ -431,6 +452,9 @@ def main():
     parser.add_argument("--wide-csv", action="store_true", help="使用双进程 MobilePerf 宽表")
     parser.add_argument("--sampled-memory", action="store_true",
                         help="report 按首轮和每十轮一次生成整机内存记录")
+    parser.add_argument("--report-values", choices=(
+        "integer", "steady", "varied", "gaps", "multiline", "formula",
+    ), help="报告样本使用整数、低波动小数、高变化小数、交错缺样、跨行或末行公式")
     parser.add_argument("--quoted-windows", choices=("none", "sparse", "adjacent", "all"),
                         help="宽表中带逗号的 FPS 窗口名分布")
     parser.add_argument("--log-mix", choices=("plain", "arrow", "fold", "dense"),
@@ -460,6 +484,8 @@ def main():
         parser.error("--quoted-windows 需要 --wide-csv")
     if args.sampled_memory and args.case != "report":
         parser.error("--sampled-memory 只用于 report")
+    if args.report_values and args.case != "report":
+        parser.error("--report-values 只用于 report")
     if args.log_mix and args.case != "logs":
         parser.error("--log-mix 只用于 logs")
     if args.every is not None and args.case != "ios-filter":
@@ -502,7 +528,8 @@ def main():
             report = _metrics(directory, args.rounds)
         elif args.case == "report":
             os.environ.pop("MOBILEPERF_LOG_DIR", None)
-            report = _report(directory, rows, args.rounds, sampled_memory=args.sampled_memory)
+            report = _report(directory, rows, args.rounds, sampled_memory=args.sampled_memory,
+                             values=args.report_values or "integer")
         else:
             from PySide6.QtWidgets import QApplication
 
