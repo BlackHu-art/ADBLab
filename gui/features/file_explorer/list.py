@@ -314,6 +314,8 @@ class FileExplorerList:
     def cancel_refresh(self, *, restore: bool = True) -> None:
         """撤销请求与后续 GUI 批次；失去操作资格后仅恢复已提交的缓存。"""
         self._stop_work()
+        if restore and self._frame._pending_navigation is not None:
+            self._frame.path_field.setText(self._frame.current_path)
         self._frame._active_refresh = None
         self._frame._pending_navigation = None
         worker = getattr(self._frame, "_active_refresh_worker", None)
@@ -405,6 +407,9 @@ class FileExplorerList:
         self._stop_work()
         self.cancel_link_requests()
         if navigation_action == "refresh":
+            if requested_path != self._frame.current_path:
+                # 兼容只传路径的刷新入口，成功时连同列表提交目标，不增加历史记录。
+                navigation_action = "replace"
             self._frame._view_controller.invalidate_cache()
         self._frame._refresh_request_id += 1
         request_id = self._frame._refresh_request_id
@@ -427,6 +432,9 @@ class FileExplorerList:
         self._frame.search_field.clear()
         self._frame.status_bar.setText(tr('Opening {value0}…').format(value0=requested_path))
         self._set_loading(True)
+        if navigation_action == "refresh" and self._frame.path_field.text() != requested_path:
+            # 先锁定快照再撤销路径草稿，避免 textChanged 在刷新期间短暂开放旧选区。
+            self._frame.path_field.setText(requested_path)
 
         worker = self._frame._track_worker(DirectoryListWorker(
             self._frame.device_ip, requested_path, self._frame.root_cb.isChecked(),
@@ -470,6 +478,7 @@ class FileExplorerList:
             if request_id is not None:
                 self._frame._active_refresh = None
                 self._frame._pending_navigation = None
+            self._frame.path_field.setText(self._frame.current_path)
             if self._uncommitted:
                 self._start_population(
                     self._committed_listing, self._frame.current_path, None, restoring=True,
@@ -478,7 +487,6 @@ class FileExplorerList:
                 self._set_loading(False)
                 # 刷新可能中断了空查询的分批取消隐藏，失败后仍需完成缓存筛选。
                 self._filter(self._frame.search_field.text())
-            self._frame.path_field.setText(self._frame.current_path)
             self._frame.status_bar.setText(
                 tr("Unable to open {value0}").format(value0=requested_path)
             )
@@ -741,7 +749,6 @@ class FileExplorerList:
             self._frame.forward_stack.pop()
             self._frame.history.append(current)
         self._frame.current_path = target
-        self._frame.path_field.setText(target)
         sync_controls = getattr(self._frame, "_sync_directory_controls", None)
         if callable(sync_controls):
             sync_controls()

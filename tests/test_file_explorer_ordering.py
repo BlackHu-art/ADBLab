@@ -2,6 +2,7 @@
 
 import pytest
 from PySide6.QtCore import QItemSelectionModel, Qt
+from PySide6.QtTest import QSignalSpy, QTest
 
 from gui.features.file_explorer import FileExplorerPage
 from gui.features.file_explorer.list import FileTypeItem
@@ -157,6 +158,109 @@ def test_stale_navigation_result_does_not_clear_newer_refresh_selection(
     assert page._file_name_at(page.table.currentRow()) == "bravo.txt"
     assert page.history == []
     assert page.table.isEnabled()
+
+
+@pytest.mark.parametrize("interrupt", ["refresh", "offline", "deselect", "failed"])
+def test_interrupted_path_entry_restores_committed_target(
+    refresh_page, qt_application, interrupt,
+):
+    """旧选区重新可操作时，路径栏和复制目标必须已指向同一目录。"""
+    page, started = refresh_page
+    origin = page.current_path
+    page._on_ls_result(_listing("shared.txt"), False)
+    _select_names(page, {"shared.txt"}, current="shared.txt")
+    page.path_field.setText("/other")
+    page.path_field.returnPressed.emit()
+    assert not page.delete_action.isEnabled()
+    reopened = []
+
+    def observe(_available):
+        if page.delete_action.isEnabled():
+            reopened.append(page.path_field.text())
+
+    page.operation_availability_changed.connect(observe)
+    if interrupt == "failed":
+        started[0].result_ready.emit("permission denied", True)
+    else:
+        if interrupt == "refresh":
+            page.refresh_action.trigger()
+            assert started[1].path == origin
+            started[1].result_ready.emit(_listing("shared.txt"), False)
+        else:
+            change = (
+                page.set_device_connected if interrupt == "offline" else page.set_device_selected
+            )
+            change(False)
+            change(True)
+        started[0].result_ready.emit(_listing("unrelated.txt"), False)
+    qt_application.processEvents()
+    page.operation_availability_changed.disconnect(observe)
+
+    assert page.path_field.text() == page.current_path == origin
+    assert reopened and set(reopened) == {origin}
+    assert page.history == [] and page.forward_stack == []
+    page._copy_items(True)
+    assert page.clipboard == [f"{origin}/shared.txt"]
+
+
+def test_submitting_empty_or_unchanged_path_restores_actions(refresh_page):
+    """空输入和原路径无需重新读取设备。"""
+    page, started = refresh_page
+    for draft in ("", f" {page.current_path} "):
+        page.path_field.setText(draft)
+        assert not page.delete_action.isEnabled()
+        QTest.keyClick(page.path_field, Qt.Key.Key_Return)
+        assert page.path_field.text() == page.current_path
+        assert page.delete_action.isEnabled() and not started
+    page.current_path = "/folder "
+    QTest.keyClick(page.path_field, Qt.Key.Key_Return)
+    assert page.path_field.text() == "/folder " and not started
+
+
+def test_refresh_of_explicit_new_path_commits_target_without_history(refresh_page, qt_application):
+    """兼容调用方只传目标路径时，不能把新目录的行解释为旧目录的文件。"""
+    page, started = refresh_page
+    page._refresh(requested_path="/other")
+    started[0].result_ready.emit(_listing("shared.txt"), False)
+    qt_application.processEvents()
+    assert page.current_path == page.path_field.text() == "/other"
+    assert page.history == [] and page.forward_stack == []
+    _select_names(page, {"shared.txt"}, current="shared.txt")
+    page._copy_items(True)
+    assert page.clipboard == ["/other/shared.txt"]
+
+
+@pytest.mark.parametrize("keyboard", [True, False])
+def test_unsubmitted_path_blocks_old_selection_until_refresh(
+    refresh_page, qt_application, keyboard,
+):
+    """编辑路径时保留输入，用户明确刷新后按当前目录恢复选区。"""
+    page, started = refresh_page
+    origin = page.current_path
+    page._on_ls_result(_listing("shared.txt"), False)
+    _select_names(page, {"shared.txt"}, current="shared.txt")
+    if keyboard:
+        page.path_field.selectAll()
+        QTest.keyClicks(page.path_field, "/other")
+    else:
+        page.path_field.setText("/other")
+    page.search_field.setText("shared")
+    qt_application.processEvents()
+    assert page.path_field.text() == "/other" and not started
+    assert not page.delete_action.isEnabled() and page.refresh_action.isEnabled()
+    page._copy_items(True)
+    assert not page.clipboard
+
+    changes = QSignalSpy(page.delete_action.enabledChanged)
+    page.refresh_action.trigger()
+    assert changes.count() == 0
+    assert started[0].path == origin
+    started[0].result_ready.emit(_listing("shared.txt"), False)
+    qt_application.processEvents()
+    assert page.path_field.text() == page.current_path == origin
+    assert page.delete_action.isEnabled()
+    page._copy_items(True)
+    assert page.clipboard == [f"{origin}/shared.txt"]
 
 
 @pytest.mark.parametrize("action", ["delete", "copy", "pull"])

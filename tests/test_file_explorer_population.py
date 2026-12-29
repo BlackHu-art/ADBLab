@@ -426,6 +426,7 @@ def test_failed_replacement_restores_large_committed_snapshot_in_batches(page, q
 def test_context_loss_cancels_partial_rows_without_exposing_them(page, qt_application, change):
     page._on_ls_result(listing(2, "old"), False)
     select(page, "old-00001.txt")
+    page.path_field.setText("/partial")
     respond(page, listing(2048, "partial"), path="/partial")
     assert page._directory_loading
     if change == "offline":
@@ -440,6 +441,7 @@ def test_context_loss_cancels_partial_rows_without_exposing_them(page, qt_applic
     assert page.history == [] and page._active_refresh is None
     assert not page._can_use_directory_snapshot()
     if change != "close":
+        assert page.path_field.text() == page.current_path
         assert visible(page) == {"..", "old-00000.txt", "old-00001.txt"}
         assert selected(page) == {"old-00001.txt"}
         assert page.table.isEnabled()

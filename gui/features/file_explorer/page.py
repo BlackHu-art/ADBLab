@@ -154,7 +154,7 @@ class FileExplorerPage(QWidget):
         self.device_ip = device_ip
         self._device_connected = bool(device_ip)
         self._device_selected = bool(device_ip)
-        self.current_path = "/storage/emulated/0"
+        self._current_path = "/storage/emulated/0"
         self.history = []
         self.forward_stack = []
         self.clipboard = []
@@ -198,6 +198,17 @@ class FileExplorerPage(QWidget):
         self._apply_theme()
         BaseStyles.theme_changed.connect(self._apply_theme)
         BaseStyles.fonts_changed.connect(self._apply_theme)
+
+    @property
+    def current_path(self) -> str:
+        """已提交的目录。路径栏可暂时显示尚未提交的输入。"""
+        return self._current_path
+
+    @current_path.setter
+    def current_path(self, path: str) -> None:
+        self._current_path = path
+        if hasattr(self, "path_field"):
+            self.path_field.setText(path)
 
     def prepare_for_workspace(self) -> None:
         """由工作区隐藏重复标题，保留宿主统一的设备会话信息。"""
@@ -270,9 +281,8 @@ class FileExplorerPage(QWidget):
         self.path_field.setText(self.current_path)
         self._path_label.setBuddy(self.path_field)
         self.path_field.setAccessibleName(tr("Remote path"))
-        self.path_field.returnPressed.connect(
-            lambda: self._navigate(self.path_field.text().strip())
-        )
+        self.path_field.returnPressed.connect(self._submit_path)
+        self.path_field.textChanged.connect(self._sync_directory_actions)
         self.search_field = SearchLineEdit()
         self.search_field.setPlaceholderText(tr("Search..."))
         self.search_field.setAccessibleName(tr("File search"))
@@ -945,6 +955,17 @@ class FileExplorerPage(QWidget):
     def _dpath(self, *parts) -> str:
         return self._list_controller._dpath(*parts)
 
+    def _submit_path(self) -> None:
+        """只清理新输入的外层空白，保留已有远端路径末尾的真实空格。"""
+        text = self.path_field.text()
+        if text == self.current_path:
+            return
+        path = text.strip()
+        if not path or path == self.current_path:
+            self.path_field.setText(self.current_path)
+            return
+        self._navigate(path)
+
     def _navigate(self, path: str, push: bool = True):
         return self._list_controller._navigate(path, push)
 
@@ -1122,8 +1143,8 @@ class FileExplorerPage(QWidget):
         return self._directory_action(self._ops_controller._delete_selected)
 
     def _copy_items(self, copy_mode: bool):
-        # 复制缓存不要求设备在线，但不能把未提交快照中的行拼接到旧目录路径。
-        if self._list_controller.populating:
+        # 离线也可复制缓存，但路径和列表必须指向同一份已提交快照。
+        if not self._directory_snapshot_ready():
             return
         return self._ops_controller._copy_items(copy_mode)
 
@@ -1381,9 +1402,15 @@ class FileExplorerPage(QWidget):
             and not self._closing and not self._disposing
         )
 
+    def _directory_snapshot_ready(self) -> bool:
+        """输入另一条路径时保留草稿，直到提交、还原或刷新才允许使用原选区。"""
+        field = getattr(self, "path_field", None)
+        return not self._list_controller.populating and (
+            field is None or field.text() == self.current_path
+        )
+
     def _can_use_directory_snapshot(self) -> bool:
-        """文件命令还要求当前目录快照已完整提交，防止半列表与旧路径组合。"""
-        return self._can_operate() and not self._list_controller.populating
+        return self._can_operate() and self._directory_snapshot_ready()
 
     def _refresh_status_badge(self) -> None:
         """连接、选择和主题更新共用同一状态展示，在线不等于已获操作资格。"""
