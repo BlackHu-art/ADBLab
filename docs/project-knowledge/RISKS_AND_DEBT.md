@@ -46,6 +46,13 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 
 ## 性能数据完整性
 
+### 进程内存明细
+
+**Open。** [进程采集器](../../mobileperf/android/meminfos.py)的 `MemInfoPackage` 在 TOTAL 有效、
+某个明细字段缺失时仍会写零，空字段也可能取到下一行的数字。影响 `pss_*.csv` 及其 Excel 图表。
+[两种后端读回](../memory/2026-12-29/rust-stage-5-review-memory-2026-12-29.md#三组反例)均复现。
+应在采集端独立判断各字段，保留真实零，不改历史文件。
+
 ### 已处理的数据问题
 
 为保留历史引用，下列入口指向现行规则与回归。
@@ -66,8 +73,8 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 
 ## 交互、功能与架构复核
 
-2026-12-27 按风险排序。下列是静态核对得到的触发条件和验收建议。所列测试是后续补测入口，
-本次滚动验证没有执行这些业务操作。先保护可能丢失的数据，再处理归属、退出和等待问题。
+2026-12-27 按风险排序，2026-12-29 补充日志反例。除注明已复现的场景外，下列是静态核对得到的
+触发条件和验收建议。所列测试是后续补测入口。先保护可能丢失的数据，再处理归属、退出和等待问题。
 
 ### 优先保护用户数据
 
@@ -77,7 +84,8 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 | 粘贴同名文件或目录 | [粘贴](../../gui/features/file_explorer/ops.py)跳过源、目标相同的项，其余交给[复制或移动](../../services/file_explorer.py)。已有同名目标时可能覆盖文件或多嵌一层目录，与重命名的保护不同 | 建议默认跳过冲突并保留未完成项。设备侧写入前再核对，覆盖同名目录、混合批次和中途新增目标。[回归入口](../../tests/test_file_explorer_mutations.py) | Open |
 | 搜索后批量卸载 | [列表](../../gui/features/app_manager/views.py)有意保留隐藏项的选择，[批量操作](../../gui/features/app_manager/batch.py)提交全部勾选项。[现行流程](BUSINESS_FLOW.md)没有二次确认，用户很难核对屏外目标 | 保留跨搜索选择，提交前显示隐藏数量、应用名和目标用户。先确定高影响操作的确认方式，再验证勾选 A、搜索 B、追加 B、取消及提交的实际范围。[选择约定](../../tests/test_app_manager_visual.py) | 待确认 |
 | 图库删除同名新文件 | [图库](../../gui/features/media/__init__.py)能识别应用内部换代，[删除线程](../../gui/features/media/tasks.py)仍按路径删除。预览后若外部替换同名文件，用户看到的旧图可能与删除对象不同 | 在读取时记录[文件身份](../../services/screenshot.py)，删除前复核，变化则跳过并提示。补测外部替换、已移走与批次取消，记录最后一次复核与删除间的并发边界。[回归入口](../../tests/test_screenshot_io.py) | Partial |
-| 日志重新启动失败 | [采集入口](../../gui/features/logcat/stream.py)在登记任务和 [Android 包名校验](../../gui/features/logcat/worker.py)前清空原有日志。无效输入或登记失败可能导致未导出的上一轮记录消失 | 先校验输入与登记，成功接管后再换缓冲区，保证旧记录仍可导出。[启动失败用例](../../tests/test_live_logcat_empty_state.py)加上原有内容、重试和空缓冲三种状态 | Open |
+| 日志重新启动失败 | [采集入口](../../gui/features/logcat/stream.py)在登记任务和 [Android 包名校验](../../gui/features/logcat/worker.py)前清空原有日志。登记失败、工具缺失和包名无效导致旧记录无法导出，已在[合成回放](../memory/2026-12-29/rust-stage-5-review-memory-2026-12-29.md#三组反例)复现 | 核实新会话成功接管后再换缓冲区，启动失败可重试。补[有无旧日志两种情况](../../tests/test_live_logcat_empty_state.py)和只输出离线诊断即退出 | Open |
+| iOS 日志终态 | [USB 解析器](../../gui/features/logcat/ios_worker.py)读到断连或退出标记后仍可交付后续完整头部 | 核实控制行归属，保留已验证前缀，停止接收终态之后的行。见[反例](../memory/2026-12-29/rust-stage-5-review-memory-2026-12-29.md#交叉评审补充的反例) | Open |
 
 ### 任务归属和响应速度
 

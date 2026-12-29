@@ -22,7 +22,7 @@
 | 项目专有术语 | [glossary](project-knowledge/glossary.md) |
 | 环境、运行、翻译资源、打包与版本 | [BUILD_AND_RUN](guides/BUILD_AND_RUN.md) |
 | Rust 加速、Python 回退和离线性能对照 | [扩展安装](guides/BUILD_AND_RUN.md#可选-rust-计算扩展) · [对照验证](guides/TESTING_GUIDE.md#计算后端与性能对照) |
-| Rust 接入范围和阶段结果 | [当前计算边界](project-knowledge/ARCHITECTURE.md#可选原生计算边界) · [第四阶段实测](memory/2026-12-29/rust-order-report-log-memory-2026-12-29.md) · [评审与采用条件](reviews/2026-12-29-rust-stage-4.md) |
+| Rust 接入范围和阶段结果 | [当前计算边界](project-knowledge/ARCHITECTURE.md#可选原生计算边界) · [第四阶段实测](memory/2026-12-29/rust-order-report-log-memory-2026-12-29.md) · [第五阶段提案](reviews/2026-12-29-rust-stage-5.md) |
 | ADB 执行环境自动适配与独立快速命令 | [ADB_FAST](guides/ADB_FAST.md) |
 | 实时日志、保存筛选结果和提取设备报告 | [实时日志的保存与设备操作](guides/LOG_EXPORT.md) |
 | iPhone、iPad 的 USB 识别、逐台镜像与实时日志 | [iOS 设备使用指南](guides/IOS_USB_MIRROR.md) |
