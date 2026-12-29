@@ -52,6 +52,69 @@ def test_live_filter_keeps_process_and_severity_across_continuations_and_restart
     assert worker.filter_generation == 2
 
 
+def test_continuation_cannot_borrow_a_header_from_an_old_filter():
+    worker = IOSLogWorker(UDID)
+    assert worker._filtered_line(FIRST, 0)
+    assert worker.update_package("测试 App")
+    assert worker._filtered_line("old continuation", 1) is None
+    assert worker._filtered_line(FIRST, 1)
+    assert worker._filtered_line("new continuation", 1)[0].endswith("new continuation")
+
+
+def test_ios_history_reuses_masked_senders_until_their_entries_leave(qt_application, monkeypatch):
+    from gui.features.logcat import LiveLogcatPage
+
+    worker = IOSLogWorker(UDID)
+    content = "\n".join((FIRST, FIRST, "continued", SECOND, SECOND.replace("Other", UDID)))
+    monkeypatch.setattr(worker, "_capture_command",
+                        lambda: [sys.executable, "-u", "-c", f"print({ascii(content)})"])
+    batches = []
+    worker.lines_ready.connect(batches.append)
+    worker.run()
+    assert sum(len(batch.lines) for batch in batches) == 5
+    assert UDID not in repr(batches)
+    page = LiveLogcatPage(device_ip="ios:test", ios_udid=UDID)
+    stream = page._stream_controller
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr("gui.features.logcat.stream.ios_log_process",
+                          lambda _: pytest.fail("已识别的进程不应在界面线程重新解析"))
+            page.worker = worker
+            for batch in batches:
+                page._on_lines(worker, batch)
+            page.worker = None
+            stream.resize_buffer(4)
+            stream._apply_ios_process_filter("测试 App")
+            assert stream.visible_lines() == (FIRST, FIRST.split("synthetic")[0] + "continued")
+            stream._apply_ios_process_filter("Other")
+            assert stream.visible_lines() == (SECOND,)
+            stream._clear()
+        page._on_line(SECOND, "I", 7)
+        stream._apply_ios_process_filter("测试 App")
+        assert stream.visible_lines() == ()
+    finally:
+        page.worker = None
+        page.close()
+
+
+def test_wrong_device_in_same_read_does_not_drop_the_verified_prefix(qt_application, monkeypatch):
+    import queue
+
+    worker = IOSLogWorker(UDID)
+    raw = queue.Queue()
+    for text in (FIRST, f"[connected:{'c' * 40}]", SECOND):
+        raw.put((0, text))
+    monkeypatch.setattr("gui.features.logcat.worker.Queue", lambda **kw: raw)
+    monkeypatch.setattr(worker, "_capture_command", lambda: [sys.executable, "-c", "pass"])
+    batches, ended = [], []
+    worker.lines_ready.connect(batches.append)
+    worker.terminated.connect(ended.append)
+    worker.run()
+    assert ended[0].error_type == "ConnectionError"
+    assert [entry for batch in batches for entry in batch.lines] == [(FIRST, "E", 13)]
+    assert not worker.is_active()
+
+
 @pytest.mark.parametrize("reason", ["missing", "timeout", "untrusted", "usb-disconnect"])
 def test_usb_failures_set_terminal_state_and_release_reader(qt_application, monkeypatch, reason):
     worker = IOSLogWorker(UDID)

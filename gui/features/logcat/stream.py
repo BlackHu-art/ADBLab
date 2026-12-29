@@ -7,6 +7,7 @@ import weakref
 from collections import deque
 from datetime import datetime
 from math import ceil
+from time import perf_counter
 
 from PySide6.QtCore import QObject, Qt, QTimer, Slot
 from PySide6.QtGui import QTextCursor
@@ -47,6 +48,7 @@ class LiveLogcatStream(QObject):
 
     RENDER_BATCH_LINES = 256
     RENDER_BATCH_CHARS = 256 * 1024
+    _HISTORY_FAST_SECONDS = .004
 
     def __init__(self, frame):
         # 将筛选和阅读控件的信号绑定到页面拥有的 Qt 接收者，销毁时由 Qt 断开。
@@ -56,12 +58,15 @@ class LiveLogcatStream(QObject):
         self._empty_capture_state = "idle"
         self._startup_hint = ""
         self._ios_process = ""
+        # 与本页 iOS 原始记录严格同进同出，不按正文做键，重复日志仍有独立身份。
+        self._ios_senders: deque[str] = deque()
         self._empty_filter_wait = ""
         self._empty_cleared = False
         self._render_generation = 0
         self._render_paused = False
         self._rebuild_reading = None
         self._rebuild_remaining = 0
+        self._fast_history = False
         self._export_worker: DeviceLogExportWorker | None = None
         self._export_in_progress = False
         self._export_path = ""
@@ -95,9 +100,20 @@ class LiveLogcatStream(QObject):
             return
         reading = self._rebuild_reading or self._capture_rebuild_reading()
         minimum = self._min_level()
-        visible_entries = [
-            entry for entry in self._frame.entries if self._matches(entry[1], entry[0], minimum)
-        ]
+        entries = self._frame.entries
+        process = self._ios_process
+        if process:
+            visible_entries = [
+                entry for entry, sender in zip(entries, self._ios_senders, strict=True)
+                if sender == process
+                and (minimum is None or LEVEL_ORDER.get(entry[1], -1) >= minimum)
+            ]
+        elif minimum is None:
+            visible_entries = list(entries)
+        else:
+            visible_entries = [
+                entry for entry in entries if LEVEL_ORDER.get(entry[1], -1) >= minimum
+            ]
         # 仅保存阅读点和选区两端的位置，避免每绘制一片就重新扫描此前的全部记录。
         targets = {
             id(reading[key][0]) for key in ("top", "cursor", "anchor") if reading[key] is not None
@@ -135,6 +151,11 @@ class LiveLogcatStream(QObject):
             frame._pending_visible_lines.pop()
         if discarded:
             # 同一行文本可以多次出现，按记录身份同步清理原始缓存，防止筛选时复现。
+            if self._ios_senders:
+                self._ios_senders = deque(
+                    sender for row, sender in zip(frame.entries, self._ios_senders, strict=True)
+                    if id(row) not in discarded
+                )
             frame.entries = deque(
                 (entry for entry in frame.entries if id(entry) not in discarded),
                 maxlen=frame.MAX_BUFFER,
@@ -154,6 +175,7 @@ class LiveLogcatStream(QObject):
         self._frame._pending_visible_entries.clear()
         self._rebuild_reading = None
         self._rebuild_remaining = 0
+        self._fast_history = False
 
     def _capture_rebuild_reading(self):
         """以记录身份保存筛选前的阅读点；相同文本的日志仍是不同记录。"""
@@ -575,6 +597,7 @@ class LiveLogcatStream(QObject):
             worker = _live_logcat.LogcatWorker(self._frame.device_ip, package=pkg)
         self._cancel_render()
         self._frame.entries.clear()
+        self._ios_senders.clear()
         self._frame._rendered_visible_entries.clear()
         self._frame._pending_evicted_visible = 0
         self._frame.output.clear()
@@ -640,6 +663,7 @@ class LiveLogcatStream(QObject):
     def _clear(self):
         self._cancel_render()
         self._frame.entries.clear()
+        self._ios_senders.clear()
         self._frame._rendered_visible_entries.clear()
         self._frame._pending_evicted_visible = 0
         self._frame.output.clear()
@@ -882,6 +906,8 @@ class LiveLogcatStream(QObject):
         """按记录身份同步移除缓存、可见队列和查找索引中的同一条记录。"""
         frame = self._frame
         oldest = frame.entries.popleft()
+        if self._ios_senders:
+            self._ios_senders.popleft()
         rendered = frame._rendered_visible_entries
         pending = frame._pending_visible_entries
         if rendered and rendered[0] is oldest:
@@ -941,31 +967,45 @@ class LiveLogcatStream(QObject):
         self._update_content_actions()
 
     def _on_line(self, text: str, level: str, pid: int = 0):
-        if self._frame._closing:
+        self._append_lines(((text, level, pid),))
+
+    def _append_lines(self, lines, senders=()):
+        """同一信号批次共用等级与动作状态，逐条保留淘汰、查找和选区所需的记录身份。"""
+        frame = self._frame
+        if frame._closing or not lines:
             return
-        if not isinstance(self._frame.entries, deque):
-            self._frame.entries = deque(self._frame.entries, maxlen=self._frame.MAX_BUFFER)
-        search = self._frame.search
-        had_hits = bool(search.total)
-        if len(self._frame.entries) == self._frame.MAX_BUFFER:
-            self._evict_oldest()
-        entry = (text, level, pid)
+        if not isinstance(frame.entries, deque):
+            frame.entries = deque(frame.entries, maxlen=frame.MAX_BUFFER)
+        entries, limit = frame.entries, frame.MAX_BUFFER
+        pending, texts = frame._pending_visible_entries, frame._pending_visible_lines
+        search = frame.search
+        minimum, process = self._min_level(), self._ios_process
+        ios = frame.ios_udid is not None
         self._empty_cleared = False
-        self._frame.entries.append(entry)
-        if self._passes(level, text):
-            self._frame._pending_visible_entries.append(entry)
-            self._frame._pending_visible_lines.append(text)
-            search.append(entry)
-            if not search.query and len(self._frame._pending_visible_entries) == 1:
-                self._frame.export_action.setEnabled(not self._export_in_progress)
-        # 首次命中或最后一处命中被淘汰时，导出状态无需等待下一批绘制。
-        if not search.indexing and had_hits != bool(search.total):
-            self._frame.export_action.setEnabled(
-                bool(search.total) and not self._export_in_progress
-            )
-        if getattr(self._frame, "_view_active", True):
+        for index, (text, level, pid) in enumerate(lines):
+            if len(entries) == limit:
+                self._evict_oldest()
+            entry = (text, level, pid)
+            entries.append(entry)
+            if ios:
+                sender = senders[index] if senders else ios_log_process(text)
+                self._ios_senders.append(sender)
+                if process and sender != process:
+                    continue
+            if minimum is not None and LEVEL_ORDER.get(level, -1) < minimum:
+                continue
+            pending.append(entry)
+            texts.append(text)
+            if search.query:
+                search.append(entry)
+        # 隐藏页面也必须在回执前反映最后一次淘汰，不能依靠下一次绘制修正导出状态。
+        frame.export_action.setEnabled(
+            bool(pending or frame._rendered_visible_entries) and not self._export_in_progress
+            and not search.indexing and (not search.query or search.total > 0)
+        )
+        if getattr(frame, "_view_active", True):
             self._schedule_line_flush()
-        self._frame.clear_action.setEnabled(True)
+        frame.clear_action.setEnabled(True)
 
     def _on_lines(self, worker: LogcatWorker, batch: LogcatBatch):
         try:
@@ -980,8 +1020,7 @@ class LiveLogcatStream(QObject):
                     ),
                     tr("已丢弃 {value0} 行").format(value0=batch.dropped_before),
                 )
-            for text, level, pid in batch.lines:
-                self._on_line(text, level, pid)
+            self._append_lines(batch.lines, batch.ios_processes)
         finally:
             worker.acknowledge_batch()
 
@@ -994,8 +1033,15 @@ class LiveLogcatStream(QObject):
             )
 
     def _schedule_line_flush(self):
-        if not self._frame._line_flush_timer.isActive():
-            self._frame._line_flush_timer.start(75)
+        frame = self._frame
+        timer = frame._line_flush_timer
+        pending = len(frame._pending_visible_entries)
+        # 首屏或已攒够一片时不再等完整合批周期。保留异步绘制，先让采集线程收到回执。
+        if pending and (not frame._rendered_visible_entries or pending >= self.RENDER_BATCH_LINES):
+            if timer.remainingTime() != 0:
+                timer.start(0)
+        elif not timer.isActive():
+            timer.start(75)
 
     def _flush_pending_lines(self):
         self._frame._line_flush_timer.stop()
@@ -1006,6 +1052,11 @@ class LiveLogcatStream(QObject):
             self._update_content_actions()
             return
         generation = self._render_generation
+        started = perf_counter()
+        # 保持首屏和实时批量不变。只有上一片用时较短时才扩大历史重绘，仍受字符上限约束。
+        limit = self.RENDER_BATCH_LINES
+        if self._fast_history and self._rebuild_remaining >= 2 * limit:
+            limit *= 2
         lines = []
         new_lines = 0
         char_count = 0
@@ -1021,8 +1072,7 @@ class LiveLogcatStream(QObject):
             block = block.next()
         self._frame._pending_evicted_visible -= evicted
         if not self._frame._pending_evicted_visible:
-            while (self._frame._pending_visible_lines
-                   and len(lines) + evicted < self.RENDER_BATCH_LINES):
+            while self._frame._pending_visible_lines and len(lines) + evicted < limit:
                 size = len(self._frame._pending_visible_lines[0]) + 1
                 if (lines or evicted) and char_count + size > self.RENDER_BATCH_CHARS:
                     break
@@ -1082,8 +1132,11 @@ class LiveLogcatStream(QObject):
                 self._frame.MAX_BUFFER, self._frame._unseen_lines + new_lines
             )
         self._update_content_actions()
+        self._fast_history = (
+            self._rebuild_remaining > 0 and perf_counter() - started < self._HISTORY_FAST_SECONDS
+        )
         if self._frame._pending_visible_lines or self._frame._pending_evicted_visible:
-            self._frame._line_flush_timer.start(1)
+            self._frame._line_flush_timer.start(0 if self._rebuild_remaining else 1)
         else:
             self._rebuild_reading = None
 

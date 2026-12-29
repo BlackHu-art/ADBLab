@@ -90,7 +90,7 @@ class LiveLogcatPage(QWidget):
         self._session_task_key = f"session:logcat:{uuid.uuid4().hex}"
         self._session_task_revision = ""
         self._session_task_failed = False
-        self.worker = None
+        self.worker: LogcatWorker | None = None
         self._pkg_worker = None
         self._app_picker = None
         self.MAX_BUFFER = AppSettings.instance().get("logcat_max_lines", self.MAX_BUFFER)

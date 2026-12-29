@@ -8,7 +8,7 @@ from services.devices.ios_apps import IOSAppQueryError, current_ios_app, list_io
 from services.devices.ios_discovery import resolve_ios_tool
 from services.devices.ios_identity import normalize_udid
 
-from .worker import CurrentPackageWorker, LogcatWorker
+from .worker import CurrentPackageWorker, LogcatBatch, LogcatWorker
 
 # libimobiledevice 的新旧日志服务均输出 进程(可选映像)[PID] <等级>: 正文。
 _HEADER = re.compile(
@@ -58,13 +58,15 @@ class IOSLogWorker(LogcatWorker):
     """按原始 USB 标识选择唯一设备，进程过滤使用每条记录的进程名，无需查询前台 App。"""
 
     USES_PID_PROBE = False
+    # USB 控制行可能中止采集。按顺序确认每行，保留异常前已验证的尾批，仍按百行投递。
+    PARSE_BATCH_SIZE = 1
     CONNECT_TIMEOUT = 10.0
     INVALID_FILTER_MESSAGE = "进程名无效，请输入进程名称后按 Enter"
 
     def __init__(self, udid: str, package: str = ""):
         super().__init__(udid, package)
         # 多行消息由工具分多行写出；保存本条记录的头部，使每行均可独立筛选与导出。
-        self._source: tuple[str, str, int, str] | None = None
+        self._source: tuple[int, str, str, int, str] | None = None
         self._reported_generation = -1
         identity = normalize_udid(udid)
         pattern = identity[:8] + "-?" + identity[8:] if len(identity) == 24 else identity
@@ -115,10 +117,10 @@ class IOSLogWorker(LogcatWorker):
             process = match["sender"].partition("(")[0]
             level, pid = _LEVELS.get(match["level"], "U"), int(match["pid"])
             prefix = match.group().rstrip() + " "
-            self._source = process, level, pid, prefix
+            self._source = queued_generation, process, level, pid, prefix
             self._capture_connected = True
-        elif self._source is not None:
-            process, level, pid, prefix = self._source
+        elif self._source is not None and self._source[0] == queued_generation:
+            _, process, level, pid, prefix = self._source
             text = prefix + text
         else:
             return None
@@ -131,3 +133,12 @@ class IOSLogWorker(LogcatWorker):
         if self._target_marker:
             text = self._target_marker.sub("[UDID]", text)
         return text, level, pid
+
+    def _filtered_batch(self, queued: list[tuple[int, str]]) -> LogcatBatch:
+        """续行按读取顺序处理。正文或发送方含标识时只从脱敏后的结果取得元数据。"""
+        (generation, text), = queued
+        row = self._filtered_line(text, generation)
+        if row is None or self._source is None:
+            return LogcatBatch((), generation=generation)
+        sender = ios_log_process(row[0]) if "[UDID]" in row[0] else self._source[1]
+        return LogcatBatch((row,), generation=generation, ios_processes=(sender,))

@@ -1106,6 +1106,50 @@ def test_logcat_package_filter_switches_atomically_and_tracks_all_current_pids()
     assert package_failed in pid_probes
 
 
+def test_mixed_logcat_batch_preserves_fallback_order_and_checks_pid_per_row(monkeypatch):
+    worker = LogcatWorker("target")
+    prefix = "09-01 10:00:01.002  "
+    own = prefix + "113 115 I Tag: text"
+    other = prefix + "114 115 E Tag: text"
+    unicode_pid = prefix + "１１３ 115 D Tag: text"
+    fallback = "W/Tag: text"
+    # 大于原生解析门槛。旧代次、异形时间头和普通行交错，不能借用前一行的归属。
+    rows = [(0, own), (0, fallback), (0, other), (0, unicode_pid), (-1, own)] * 16
+    assert worker._filtered_batch(rows).lines == (
+        (own, "I", 113), (fallback, "W", 0), (other, "E", 114), (unicode_pid, "D", 113),
+    ) * 16
+    assert worker.update_package("com.example.app")
+    package, generation, _ = worker._package_snapshot()
+    assert worker._commit_filter_pids(package, generation, {113})
+    rows = [(generation, own), (generation, fallback), (generation, other),
+            (generation, unicode_pid), (0, own)] * 16
+    expected = ((own, "I", 113), (unicode_pid, "D", 113)) * 16
+    assert worker._filtered_batch(rows).lines == expected
+    for unusual in ("\x00", "\ud800"):
+        assert worker._filtered_batch(rows + [(generation, own + unusual)]).lines == (
+            *expected, (own + unusual, "I", 113),
+        )
+    monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", "python")
+    assert worker._filtered_batch(rows).lines == expected
+
+
+def test_unreadable_pid_cannot_break_capture_or_enter_an_app_filter(monkeypatch):
+    worker = LogcatWorker("target")
+    extended = "09-01 10:00:01.002 42949672910 115 F Tag: text"
+    batch = worker._filtered_batch([(0, extended)] * 16)
+    assert batch.lines == ((extended, "F", 42949672910),) * 16
+    oversized = "9" * 5000
+    line = f"09-01 10:00:01.002 {oversized} 115 E Tag: text"
+    good = "09-01 10:00:01.002 113 115 I Tag: text"
+    assert worker._filtered_line(line, 0) == (line, "E", 0)
+    assert worker.update_package("com.example.app")
+    monkeypatch.setattr("gui.features.logcat.worker.CommandRunner.run",
+                        lambda *a, **kw: CommandResult(True, output=f"² {oversized} 113"))
+    worker._refresh_filter_pids("com.example.app", 1)
+    assert worker._package_snapshot()[2] == frozenset({113})
+    assert worker._filtered_batch([(1, line), (1, good)] * 10).lines == ((good, "I", 113),) * 10
+
+
 def test_logcat_package_switch_drops_unattributed_lines_and_stale_batches():
     worker = LogcatWorker("target", package="com.example.alpha")
     package, generation, _pids = worker._package_snapshot()
@@ -1232,6 +1276,35 @@ def test_cross_thread_burst_keeps_transport_bounded():
     assert observed_inflight
     assert max(observed_inflight) <= worker.MAX_INFLIGHT_BATCHES
     assert worker._dropped_lines == 0
+
+
+@pytest.mark.parametrize("during_wait", ["ack", "timeout", "switch"])
+def test_burst_gives_pending_ack_one_bounded_chance_per_saturation(monkeypatch, during_wait):
+    worker = LogcatWorker("target")
+    batches = []
+    worker.lines_ready.connect(batches.append)
+    waits = []
+
+    def waiting(timeout):
+        waits.append(timeout)
+        if during_wait == "switch":
+            assert worker.update_package("com.example.new")
+        if during_wait != "timeout":
+            worker.acknowledge_batch()
+
+    ready = threading.Condition()
+    monkeypatch.setattr(ready, "wait", waiting)
+    monkeypatch.setattr(worker, "_batch_lock", ready)
+    for _ in range(worker.MAX_INFLIGHT_BATCHES):
+        worker._emit_batch([("old", "I", 1)])
+    assert not waits
+    worker._emit_batch([("tail", "I", 1)], generation=0)
+    if during_wait == "timeout":
+        worker._emit_batch([("still full", "I", 1)])
+    assert len(waits) == 1 and 0 < waits[0] < worker.BATCH_INTERVAL_SECONDS
+    assert worker._inflight_batches <= worker.MAX_INFLIGHT_BATCHES
+    assert worker._dropped_lines == (2 if during_wait == "timeout" else 0)
+    assert batches[-1].lines[0][0] == ("tail" if during_wait == "ack" else "old")
 
 
 def test_logcat_transport_drops_instead_of_growing_unbounded():

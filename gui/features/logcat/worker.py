@@ -14,6 +14,7 @@ from PySide6.QtCore import QThread, Signal
 
 from core.adb_query import query_timeout
 from core.exec import CommandResult, CommandRunner, ProcessRunner
+from core.native_backend import native_backend
 from models.base.focus_detector import detect_current_package
 from utils.adb_values import normalize_android_package
 
@@ -53,6 +54,7 @@ class LogcatBatch:
     lines: tuple[tuple[str, str, int], ...]
     dropped_before: int = 0
     generation: int = 0
+    ios_processes: tuple[str, ...] = ()
 
 
 class LogcatWorker(QThread):
@@ -61,8 +63,10 @@ class LogcatWorker(QThread):
     USES_PID_PROBE = True
     CONNECT_TIMEOUT: float | None = None
     BATCH_SIZE = 100
+    PARSE_BATCH_SIZE = BATCH_SIZE
     BATCH_INTERVAL_SECONDS = 0.075
     MAX_INFLIGHT_BATCHES = 8
+    ACK_GRACE_SECONDS = 0.008
     PID_REFRESH_SECONDS = 1.0
     PID_PROBE_TIMEOUT_SECONDS = 5
     RAW_QUEUE_SIZE = 2048
@@ -91,7 +95,7 @@ class LogcatWorker(QThread):
         self._proc = None
         self._stop_event = threading.Event()
         self._finished_event = threading.Event()
-        self._batch_lock = threading.Lock()
+        self._batch_lock = threading.Condition()
         self._package_lock = threading.Lock()
         self._package_changed_event = threading.Event()
         self._package_generation = 0
@@ -175,7 +179,10 @@ class LogcatWorker(QThread):
     def acknowledge_batch(self) -> None:
         """GUI 消费或丢弃批次后归还配额；漏调会持续触发背压并丢弃后续日志。"""
         with self._batch_lock:
+            full = self._inflight_batches >= self.MAX_INFLIGHT_BATCHES
             self._inflight_batches = max(0, self._inflight_batches - 1)
+            if full:
+                self._batch_lock.notify()
 
     def _package_snapshot(self) -> tuple[str, int, frozenset[int]]:
         with self._package_lock:
@@ -243,9 +250,9 @@ class LogcatWorker(QThread):
             return
         pids = (
             frozenset(
-                int(value)
+                pid
                 for value in result.output.split()
-                if value.isdigit() and int(value) > 0
+                if value.isdecimal() and (pid := self._pid(value)) > 0
             )
             if result is not None and result.success
             else frozenset()
@@ -314,23 +321,73 @@ class LogcatWorker(QThread):
         finally:
             reader_done.set()
 
+    @staticmethod
+    def _pid(decimal: str) -> int:
+        """保留原有十进制语义。超过解释器转换上限时按无归属处理，继续采集后续行。"""
+        try:
+            return int(decimal)
+        except ValueError:
+            return 0
+
     def _filtered_line(
         self,
         text: str,
         queued_generation: int,
     ) -> tuple[str, str, int] | None:
-        match = THREADTIME_RE.search(text)
-        pid = int(match.group("pid")) if match else 0
-        level = match.group("level") if match else self._parse_level(text)
+        lines = self._filtered_batch([(queued_generation, text)]).lines
+        return lines[0] if lines else None
+
+    def _filtered_batch(self, queued: list[tuple[int, str]]) -> LogcatBatch:
+        """只处理同一筛选代次，跨线程投递前与送达后仍须再次核对代次。"""
+        headers = None
+        backend = native_backend() if len(queued) >= 16 else None
+        if backend is not None:
+            # 临时拼接行首，避免在长期保留的 Unicode 日志上常驻 UTF-8 副本。
+            # 长头、特殊空白和分隔符冲突由原正则复核，不改变进入页面的原始文本。
+            try:
+                headers = backend.threadtime_headers(
+                    "\0".join(text[:64] for _, text in queued), len(queued),
+                )
+            except UnicodeEncodeError:
+                headers = None
         package, generation, pids = self._package_snapshot()
-        if queued_generation != generation:
-            return None
-        if not package:
-            return text, level, pid
-        # 包过滤必须能把每一行明确归属到 PID；不推测无前缀文本，避免泄漏其他进程输出。
-        if match is None or pid not in pids:
-            return None
-        return text, level, pid
+        lines = []
+        for index, (version, text) in enumerate(queued):
+            if version != generation:
+                continue
+            header = headers[index] if headers is not None else None
+            if header is not None:
+                level, pid = header
+                if not package or pid in pids:
+                    lines.append((text, level, pid))
+                continue
+            match = THREADTIME_RE.match(text)
+            if match:
+                pid = self._pid(match["pid"])
+                if not package or pid in pids:
+                    lines.append((text, match["level"], pid))
+            elif not package:
+                # 无 PID 的文本只能出现在全设备视图，不推测其进程归属。
+                fallback = FALLBACK_RE.search(text)
+                lines.append((text, fallback[1] if fallback else "U", 0))
+        return LogcatBatch(tuple(lines), generation=generation)
+
+    def _read_batch(self, raw_lines: Queue[tuple[int, str]], timeout: float, limit: int):
+        """只为首行等待，随后只取已到达的数据。超长行独立处理，不能等待凑满一批。"""
+        ready = []
+        chars = 0
+        for index in range(min(limit, self.PARSE_BATCH_SIZE)):
+            try:
+                version, line = raw_lines.get_nowait() if index else raw_lines.get(timeout=timeout)
+            except Empty:
+                break
+            text = line.rstrip("\r\n")
+            if text:
+                ready.append((version, text))
+                chars += len(text)
+            if chars >= 256 * 1024 or self._stop_event.is_set():
+                break
+        return ready
 
     def _capture_command(self) -> list[str]:
         return ["adb", "-s", self.device_ip, "logcat", "-T", "1", "-v", "threadtime"]
@@ -338,8 +395,20 @@ class LogcatWorker(QThread):
     def run(self):
         termination = None
         batch: list[tuple[str, str, int]] = []
+        senders: list[str] = []
         batch_started_at: float | None = None
         batch_generation: int | None = None
+
+        def flush_batch():
+            nonlocal batch_started_at, batch_generation
+            if senders:
+                self._emit_batch(batch, generation=batch_generation, ios_processes=tuple(senders))
+            else:
+                self._emit_batch(batch, generation=batch_generation)
+            batch.clear()
+            senders.clear()
+            batch_started_at = batch_generation = None
+
         started_helpers: list[threading.Thread] = []
         raw_lines: Queue[tuple[int, str]] = Queue(maxsize=self.RAW_QUEUE_SIZE)
         reader_done = threading.Event()
@@ -414,10 +483,7 @@ class LogcatWorker(QThread):
                 if batch_started_at is not None and (
                     now - batch_started_at >= self.BATCH_INTERVAL_SECONDS
                 ):
-                    self._emit_batch(batch, generation=batch_generation)
-                    batch = []
-                    batch_started_at = None
-                    batch_generation = None
+                    flush_batch()
                 if reader_done.is_set() and raw_lines.empty():
                     if self._reader_error is not None:
                         raise self._reader_error
@@ -431,29 +497,22 @@ class LogcatWorker(QThread):
                             self.BATCH_INTERVAL_SECONDS - (now - batch_started_at),
                         ),
                     )
-                try:
-                    queued_generation, line = raw_lines.get(timeout=timeout)
-                except Empty:
+                queued = self._read_batch(raw_lines, timeout, self.BATCH_SIZE - len(batch))
+                if not queued:
                     continue
-                text = line.rstrip("\r\n")
-                if not text:
+                accepted = self._filtered_batch(queued)
+                if not accepted.lines:
                     continue
-                accepted_line = self._filtered_line(text, queued_generation)
-                if accepted_line is None:
-                    continue
-                if batch and batch_generation != queued_generation:
-                    batch = []
-                    batch_started_at = None
-                    batch_generation = None
+                if batch and batch_generation != accepted.generation:
+                    batch.clear()
+                    senders.clear()
                 if not batch:
                     batch_started_at = time.monotonic()
-                    batch_generation = queued_generation
-                batch.append(accepted_line)
+                    batch_generation = accepted.generation
+                batch.extend(accepted.lines)
+                senders.extend(accepted.ios_processes)
                 if len(batch) >= self.BATCH_SIZE:
-                    self._emit_batch(batch, generation=batch_generation)
-                    batch = []
-                    batch_started_at = None
-                    batch_generation = None
+                    flush_batch()
             if self._stop_event.is_set():
                 termination = LogcatTermination(LogcatTerminationKind.CANCELLED)
             else:
@@ -488,7 +547,7 @@ class LogcatWorker(QThread):
                 self._stop_event.set()
                 self._package_changed_event.set()
                 if batch:
-                    self._emit_batch(batch, generation=batch_generation)
+                    flush_batch()
                 self._emit_remaining_drop_count()
                 try:
                     process_exited = self._proc is None or self._proc.poll() is not None
@@ -523,19 +582,28 @@ class LogcatWorker(QThread):
         lines: list[tuple[str, str, int]],
         *,
         generation: int | None = None,
+        ios_processes: tuple[str, ...] = (),
     ) -> None:
         current_generation = self.filter_generation
         emission_generation = current_generation if generation is None else generation
         if emission_generation != current_generation:
             return
         with self._batch_lock:
+            if (self._inflight_batches >= self.MAX_INFLIGHT_BATCHES
+                    and not self._dropped_lines and not self._stop_event.is_set()):
+                # 仅首次满载时让出协调线程，给已排队的回执一次机会。超时后持续丢弃至恢复，
+                # 不让卡住的页面导致每批都等待，也不改变原始队列与投递配额。
+                self._batch_lock.wait(self.ACK_GRACE_SECONDS)
+                if emission_generation != self.filter_generation:
+                    return
             if self._inflight_batches >= self.MAX_INFLIGHT_BATCHES:
                 self._dropped_lines += len(lines)
                 return
             dropped = self._dropped_lines
             self._dropped_lines = 0
             self._inflight_batches += 1
-        self.lines_ready.emit(LogcatBatch(tuple(lines), dropped, emission_generation))
+        message = LogcatBatch(tuple(lines), dropped, emission_generation, ios_processes)
+        self.lines_ready.emit(message)
 
     def _emit_remaining_drop_count(self) -> None:
         with self._batch_lock:

@@ -42,6 +42,50 @@ def _finish(page, app):
     wait_until(app, lambda: not page._line_flush_timer.isActive())
 
 
+def test_first_visible_batch_renders_next_turn_then_coalesces_until_clear(page, qt_application):
+    worker = LogcatWorker("synthetic")
+    page.worker = worker
+    page._on_lines(worker, LogcatBatch((("first", "I", 8),)))
+    assert not page.output.toPlainText()
+    timer = page._line_flush_timer
+    assert timer.isActive() and timer.interval() == 0
+    wait_until(qt_application, lambda: page.output.toPlainText() == "first")
+    page._on_lines(worker, LogcatBatch((("second", "I", 8),)))
+    assert timer.isActive() and timer.interval() > 0
+    for _ in range(3):
+        page._on_lines(worker, LogcatBatch((("more", "I", 8),) * 100))
+    assert timer.isActive() and timer.interval() == 0
+    page.clear_action.trigger()
+    page._on_lines(worker, LogcatBatch((("new", "I", 8),)))
+    assert timer.isActive() and timer.interval() == 0
+    wait_until(qt_application, lambda: page.output.toPlainText() == "new")
+
+
+def test_received_batch_reads_level_once_and_eviction_updates_export(page, monkeypatch):
+    controller = page._stream_controller
+    controller.resize_buffer(3)
+    worker = LogcatWorker("synthetic")
+    page.worker = worker
+    page.deactivate()
+    page.keyword_input.setText("target")
+    levels = []
+
+    def minimum():
+        levels.append(True)
+        return 3
+
+    with monkeypatch.context() as patch:
+        patch.setattr(controller, "_min_level", minimum)
+        page._on_lines(worker, LogcatBatch((("target", "E", 2), ("target", "I", 2))))
+        assert controller.visible_lines() == ("target",)
+        assert page.export_action.isEnabled()
+        page._on_lines(worker, LogcatBatch((("other", "W", 3), ("other", "W", 3))))
+        assert not controller.visible_lines() and not page.export_action.isEnabled()
+        assert page.clear_action.isEnabled() and len(page.entries) == 3
+        assert page.entries[-2] is not page.entries[-1]
+        assert len(levels) == 2
+
+
 def test_embedded_logcat_first_paint_uses_final_filter_rows(page, qt_application):
     """首次拿到宿主宽度就布局，不能让下一轮定时器把输入框和正文挪到另一行。"""
     page.set_workspace_embedded(True)
@@ -691,6 +735,30 @@ def test_level_rebuild_yields_and_replaces_cancelled_filter_work(page, qt_applic
     newer = _feed(page, 3, prefix="after filter", level="W")
     _finish(page, qt_application)
     assert page.output.toPlainText().splitlines() == info + errors + newer
+
+
+def test_history_render_adapts_to_slow_frames_without_changing_order(page, monkeypatch):
+    from gui.features.logcat import stream
+
+    lines = _feed(page, 3000, level="E", width=8)
+    elapsed = [0.]
+    step = [.001]
+
+    def clock():
+        elapsed[0] += step[0]
+        return elapsed[0]
+
+    monkeypatch.setattr(stream, "perf_counter", clock, raising=False)
+    page.level_combo.setCurrentIndex(page.level_combo.findData("E"))
+    first = len(page._rendered_visible_entries)
+    step[0] = .020
+    page._flush_pending_lines()
+    second = len(page._rendered_visible_entries) - first
+    page._flush_pending_lines()
+    third = len(page._rendered_visible_entries) - first - second
+    assert 0 < first < second and 0 < third < second
+    assert page._line_flush_timer.isActive()
+    assert page._stream_controller.visible_lines() == tuple(lines)
 
 
 def test_clear_cancels_backlog_without_late_old_content(page, qt_application):
