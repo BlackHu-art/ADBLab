@@ -125,6 +125,8 @@ ADBLAB_NATIVE_BACKEND=rust .venv/bin/python -m pytest -q tests/test_native_metri
 ADBLAB_NATIVE_BACKEND=python .venv/bin/python -m pytest -q tests/test_perf_chart_data.py tests/test_performance_result_loading.py tests/test_live_logcat_render_batches.py
 for mode in python rust; do
   ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m pytest -q tests/test_mobileperf_output_integrity.py tests/test_model_mobileperf.py::test_mobileperf_excel_truncates_long_csv_sheet_names_for_report
+  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m pytest -q tests/test_file_listing_security.py tests/test_file_explorer_population.py
+  QT_QPA_PLATFORM=cocoa ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m pytest -q tests/test_phase2_live_logcat_gate.py tests/test_ios_live_log_worker.py tests/test_live_logcat_render_batches.py
 done
 ```
 
@@ -133,7 +135,9 @@ done
 图表检查同时关注缺列、混合时间、跨行字段、中途 I/O 错误、取消和归档。日志检查覆盖
 高亮与导出、查询期间追加和淘汰、重复命中、扩展大小写折叠和关闭。Excel 对照检查
 单元格的值和类型、宽度、图表缓存及位置，另测特殊单元格重读、缺失图表、CRC 异常、
-磁盘写满、封装取消、共享冲突和旧报告保留。
+磁盘写满、封装取消、共享冲突和旧报告保留。按[输入上限](../project-knowledge/DATA_FLOW.md#excel-汇总报告)
+分别测等于与超出边界，行数可以缩小上限模拟。多目标 CPU 须区分缺样、零和有效值，覆盖反序及子进程短行。
+目录对照先按[基础约定](#基础约定)准备本地命令，检查无效尾部、同名、链接和特殊字符的整份拒绝或保留。
 
 [离线基准](../../scripts/benchmark_hotpaths.py)用合成数据和临时配置目录。每个场景独立启动，
 固定同一平台、解释器、Qt 插件及窗口尺寸。默认离屏运行，不启动设备会话。
@@ -154,6 +158,17 @@ for mode in python rust; do
   done
   ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths logs --log-mix fold --rows 50000 --rounds 20
   ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths report --rows 7200 --rounds 20
+  for rows in 128 129 4096 10000 50000; do
+    ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths directory --rows "$rows" --rounds 20
+  done
+  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths android-intake --rows 50000 --rounds 20
+  for rate in 20000 100000 0; do
+    ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths android-replay --rows 8000 --rate "$rate" --rounds 20
+    ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths android-replay --rows 8000 --rate "$rate" --render --rounds 20
+  done
+  for every in 100 2; do
+    ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths ios-filter --rows 50000 --every "$every" --rounds 20
+  done
 done
 ```
 
@@ -167,6 +182,19 @@ done
 - `logs` 在末尾安排 32 条命中，交替查找中文和英文，分别验证连续回车与 F3 的逐行定位和回绕。
   `--log-mix arrow` 和 `fold` 每 401 行插入一个箭头或 ß，`dense` 使每一行都有 ß，默认 `plain`。
   大缓存的首次定位包含输入合并等待。`backend` 指可用后端，短日志仍走同步 Python 路径。
+- [目录和实时日志回放](../../scripts/benchmark_live_views.py)在同一台机器交换两组运行顺序，每组
+  首轮单列，再测 20 轮。`gap_ms` 是各轮 1 毫秒 Qt 定时器观察到的最长间隔，包含调度开销。
+  `backend` 表示扩展可用性，是否调用见[输入边界](../project-knowledge/ARCHITECTURE.md#可选原生计算边界)。
+  - `directory` 交替两组文件名，走目录线程、临时文件、结束标记和原始页面。分别记录解析、
+    新首行首次收到绘制事件、允许操作和抓图完成的时间。设备端命令和 USB 传输不计入。
+  - `android-intake` 将已解码行分为每批 100 行，分别计时日志头解析和隐藏页接收。
+    `android-replay` 使用真实读取线程、协调线程、Qt 投递和回执，`--rate 0` 表示不限速突发。
+    每轮核对接收次序及数量。`submitted`、`received`、`dropped` 合计包含首轮。
+    默认隐藏页面以分离投递成本。`--render` 启用可见页面，记录首批内容的绘制事件，
+    等待文档排空并逐字核对保留的全部原文。两种场景的 `ready_ms` 终点不同。
+    定速回放应对照首批延迟、丢弃数和进程 CPU 时间，墙钟时间受输入速率约束。
+  - `ios-filter` 交替按回车切换进程，`--every 100` 和 `--every 2` 分别命中 1% 和 50%。
+    分开记录按键处理返回和可见文档构建完成的耗时。该项不含 USB 读取或关键词搜索。
 - `report` 使用双进程六张表，每 600 条采样产生一次 PID 变更。`report_ms` 从进入 `Report`
   到工作簿校验、原子发布和暂存清理完成，排除输入准备、基准脚本的额外核验和 Qt 结果查看。首轮检查 ZIP、
   表数和图数，两种实现的 `charts_sha256` 应相等。另用相同查看器检查打开、图例和绘图位置。
@@ -193,6 +221,16 @@ try {
         if ($LASTEXITCODE) { throw "$backend logs failed" }
         .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths report --rows 7200 --rounds 20
         if ($LASTEXITCODE) { throw "$backend report failed" }
+        foreach ($task in 'directory', 'android-intake', 'ios-filter') {
+            .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths $task --rows 50000 --rounds 20
+            if ($LASTEXITCODE) { throw "$backend $task failed" }
+        }
+        foreach ($rate in 20000, 100000, 0) {
+            .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths android-replay --rows 8000 --rate $rate --rounds 20
+            if ($LASTEXITCODE) { throw "$backend replay failed" }
+            .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths android-replay --rows 8000 --rate $rate --render --rounds 20
+            if ($LASTEXITCODE) { throw "$backend render failed" }
+        }
     }
 } finally {
     $env:ADBLAB_NATIVE_BACKEND = $savedBackend

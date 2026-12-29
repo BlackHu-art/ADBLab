@@ -1,0 +1,347 @@
+"""回放离线设备快照，经原有线程和视图计时，不启动 ADB、设备日志或应用查询。"""
+
+from __future__ import annotations
+
+import re
+from contextlib import ExitStack
+from pathlib import Path
+from time import perf_counter, process_time, sleep
+from unittest.mock import patch
+
+from PySide6.QtCore import QEvent, QEventLoop, QObject, Qt, QTimer, Slot
+
+from scripts.benchmark_hotpaths import _samples
+
+
+def _no_device(*args, **kwargs):
+    raise AssertionError("离线回放不应启动设备操作")
+
+
+def _wait_ready(start, ready):
+    """用原生事件循环等待，避免按一次处理事件睡眠一次而放大分批计时。"""
+    loop = QEventLoop()
+    tick = QTimer()
+    tick.setTimerType(Qt.TimerType.PreciseTimer)
+    gap, previous = 0., start
+
+    def probe():
+        nonlocal previous, gap
+        now = perf_counter()
+        gap, previous = max(gap, now - previous), now
+        if ready() or now - start > 30:
+            loop.quit()
+
+    tick.timeout.connect(probe)
+    tick.start(1)
+    loop.exec()
+    tick.stop()
+    if not ready():
+        raise TimeoutError("离线回放未完成")
+    return 1000 * gap
+
+
+def _directory_record(prefix, index):
+    return (f"{prefix}-{index:06d}.txt\0-rw-r--r--|1024|2026-10-15 12:00:00.123456789 +0800\n\0\0"
+            .encode())
+
+
+def max_directory_rows() -> int:
+    """按当前协议和定长样本计算最大行数，超限在分配样本前拒绝。"""
+    from services import file_explorer as files
+
+    capacity = files.DIRECTORY_LIST_LIMIT - len(files.DIRECTORY_LIST_PREFIX)
+    return capacity // len(_directory_record("目录A", 0))
+
+
+def directory(app, rows, rounds) -> dict[str, object]:
+    """只替换设备向临时文件的写入，交替返回不同文件名，防止旧画面误计为新首屏。"""
+    from core.exec import CommandResult, CommandRunner
+    from gui.features.file_explorer import FileExplorerPage
+    from gui.workers.file_explorer import ADBWorker, TransferWorker
+    from services import file_explorer as files
+
+    prefixes = ("目录A", "目录B")
+    inputs = [
+        files.DIRECTORY_LIST_PREFIX + b"".join(
+            _directory_record(prefix, i) for i in reversed(range(rows))
+        ) for prefix in prefixes
+    ]
+    parse, paint, ready, gap, complete = [], [], [], [], []
+    original = files.parse_directory_listing
+
+    def capture(command, output_path, **kwargs):
+        marker = re.search(r"ADBLAB_LIST_END_[a-f0-9]+", command[-1])[0].encode()
+        Path(output_path).write_bytes(payload + marker)
+        return CommandResult(success=True)
+
+    def measured(raw):
+        before = perf_counter()
+        snapshot = original(raw)
+        parse.append(1000 * (perf_counter() - before))
+        return snapshot
+
+    class PaintProbe(QObject):
+        def eventFilter(self, obj, event):
+            if (event.type() == QEvent.Type.Paint and len(paint) == turn
+                    and page._file_name_at(1) == first):
+                paint.append(1000 * (perf_counter() - start))
+            return False
+
+    def settled():
+        if len(ready) == turn and page._can_use_directory_snapshot():
+            ready.append(1000 * (perf_counter() - start))
+        return len(ready) > turn and len(paint) > turn
+
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(CommandRunner, "run_to_file", capture))
+        stack.enter_context(patch.object(files, "parse_directory_listing", measured))
+        # DirectoryListWorker 继承 ADBWorker.start，目录从原线程正常投递。
+        stack.enter_context(patch.object(ADBWorker, "run", _no_device))
+        stack.enter_context(patch.object(TransferWorker, "start", _no_device))
+        page = FileExplorerPage(device_ip="synthetic")
+        page._loaded_once = True
+        page.resize(1080, 640)
+        page.show()
+        app.processEvents()
+        probe = PaintProbe()
+        page.table.viewport().installEventFilter(probe)
+        try:
+            for turn in range(rounds + 1):
+                prefix, payload = prefixes[turn % 2], inputs[turn % 2]
+                first = f"{prefix}-000000.txt"
+                start = perf_counter()
+                page._refresh()
+                gap.append(_wait_ready(start, settled))
+                assert len(parse) == turn + 1 and page._file_name_at(1) == first
+                assert page._file_name_at(rows) == f"{prefix}-{rows - 1:06d}.txt"
+                assert not page.grab().isNull()
+                complete.append(1000 * (perf_counter() - start))
+        finally:
+            page.table.viewport().removeEventFilter(probe)
+            page.request_dispose("benchmark")
+            page.close()
+            app.processEvents()
+    return {"bytes": len(inputs[0]), "parse_ms": _samples(parse), "paint_ms": _samples(paint),
+            "ready_ms": _samples(ready), "complete_ms": _samples(complete),
+            "gap_ms": _samples(gap)}
+
+
+def ios_filter(app, rows, rounds, every) -> dict[str, object]:
+    """交替按回车切换两个进程。计时覆盖首片提交和最后一片，不把正文中的名字当作命中。"""
+    from PySide6.QtTest import QTest
+
+    from gui.features.logcat import LiveLogcatPage
+    from gui.features.logcat.ios_worker import IOSAppQueryWorker, IOSLogWorker
+
+    names = ("Target App", "MusicPlayer")
+    hits = {name: [] for name in names}
+    first, ready, gap = [], [], []
+    with patch.object(IOSLogWorker, "start", _no_device), patch.object(
+        IOSAppQueryWorker, "start", _no_device,
+    ):
+        page = LiveLogcatPage(device_ip="ios:test", ios_udid="a" * 40)
+        try:
+            page.resize(1080, 640)
+            page.set_workspace_embedded(True)
+            page.show()
+            page.activate()
+            page.set_logcat_max_lines(rows)
+            field, stream = page.pkg_input, page._stream_controller
+            stream._apply_ios_process_filter("no matches")
+            for i in range(rows):
+                sender = names[i % every] if i % every < 2 else "Other"
+                line = (f"Dec 07 10:00:{i % 60:02d}.523 {sender}(lib)[{30 + i % every}]"
+                        f" <Notice>: 日志 line {i} Target App")
+                if sender in hits:
+                    hits[sender].append(line)
+                page._on_line(line, "I", 30 + i % every)
+            assert len(page.entries) == rows and not page.worker
+            field.setFocus()
+            app.processEvents()
+            for turn in range(rounds + 1):
+                name = names[turn % 2]
+                field.setText(name)
+                start = perf_counter()
+                QTest.keyClick(field, Qt.Key.Key_Return)
+                first.append(1000 * (perf_counter() - start))
+                assert page._rendered_visible_entries[0][0] == hits[name][0]
+                gap.append(_wait_ready(start, lambda: not page._pending_visible_entries))
+                ready.append(1000 * (perf_counter() - start))
+                assert tuple(hits[name]) == stream.visible_lines()
+                assert page.output.document().blockCount() == len(hits[name])
+        finally:
+            page.close()
+            app.processEvents()
+    return {"matches": len(hits[names[0]]), "first_batch_ms": _samples(first),
+            "ready_ms": _samples(ready), "gap_ms": _samples(gap)}
+
+
+def android_intake(app, rows, rounds) -> dict[str, object]:
+    """分开计时头部解析及隐藏页面接收。跨线程及背压另由定速回放测量。"""
+    from gui.features.logcat import LiveLogcatPage
+    from gui.features.logcat.worker import LogcatBatch, LogcatWorker
+
+    page = LiveLogcatPage(device_ip="synthetic")
+    page.set_logcat_max_lines(rows)
+    page.deactivate()
+    worker = LogcatWorker("synthetic")
+    stream = page._stream_controller
+    lines = _android_lines(rows)
+    parsed, received = [], []
+    # 旧版逐行处理，同样预先准备好已解码、已去换行符的记录。
+    queued = [(0, line) for line in lines]
+    groups = [queued[i:i + worker.BATCH_SIZE] for i in range(0, rows, worker.BATCH_SIZE)]
+    try:
+        page.worker = worker
+        for _ in range(rounds + 1):
+            stream._clear()
+            start = perf_counter()
+            if hasattr(worker, "_filtered_batch"):
+                batches = [worker._filtered_batch(group) for group in groups]
+            else:
+                batches = [LogcatBatch(tuple(
+                    entry for g, s in group if (entry := worker._filtered_line(s, g)) is not None
+                )) for group in groups]
+            parsed.append(1000 * (perf_counter() - start))
+            assert batches[0].lines[0] == (lines[0], "I", 201)
+            assert batches[-1].lines[-1] == (lines[-1], "I", 201)
+            start = perf_counter()
+            for batch in batches:
+                stream._on_lines(worker, batch)
+            received.append(1000 * (perf_counter() - start))
+            assert stream.visible_lines() == tuple(lines)
+            assert len(page.entries) == rows == len(page._pending_visible_entries)
+    finally:
+        page.worker = None
+        page.close()
+        app.processEvents()
+    return {"parsed_ms": _samples(parsed), "received_ms": _samples(received)}
+
+
+def _android_lines(rows):
+    return [f"12-29 05:07:13.002  201  202 I Render: 合成日志 {i:05d} " + "x" * 80
+            for i in range(rows)]
+
+
+def android_replay(app, rows, rounds, rate, *, render=False) -> dict[str, object]:
+    """经真实读取线程、协调线程、Qt 信号与回执逐轮核账，可选等待首屏绘制和全部行就绪。"""
+    from gui.features.logcat import LiveLogcatPage
+    from gui.features.logcat.worker import LogcatWorker
+
+    raw = _android_lines(rows)
+
+    class Replay:
+        def __init__(self):
+            self.position = 0
+            self.start = None
+            self.closed = False
+            self.stdout = self
+
+        def readline(self):
+            if self.position >= rows:
+                return ""
+            if self.start is None:
+                self.start = perf_counter()
+            if rate and self.position and not self.position % 20:
+                delay = self.start + self.position / rate - perf_counter()
+                if delay > 0:
+                    sleep(delay)
+            line = raw[self.position]
+            self.position += 1
+            return line + "\r\n"
+
+        def close(self):
+            self.closed = True
+
+        def poll(self):
+            return 0 if self.position == rows else None
+
+    class Receiver(QObject):
+        first = 0.
+        paint = 0.
+        dropped = 0
+        ended = False
+
+        def eventFilter(self, obj, event):
+            if (not self.paint and event.type() == QEvent.Type.Paint
+                    and page._rendered_visible_entries):
+                self.paint = perf_counter()
+            return False
+
+        @Slot(object)
+        def receive(self, batch):
+            if not self.first:
+                self.first = perf_counter()
+            self.dropped += batch.dropped_before
+            page._on_lines(worker, batch)
+
+        @Slot(int)
+        def drop(self, count):
+            self.dropped += count
+
+        @Slot(object)
+        def terminate(self, result):
+            self.ended = True
+
+    def settled():
+        if not receiver.ended or not worker.isFinished():
+            return False
+        return not render or (receiver.paint and not page._pending_visible_entries)
+
+    page = LiveLogcatPage(device_ip="synthetic")
+    page.set_logcat_max_lines(rows)
+    if render:
+        page.resize(1080, 640)
+        page.set_workspace_embedded(True)
+        page.activate()
+        app.processEvents()
+    else:
+        page.deactivate()
+    first, paint, elapsed, gap, dropped, cpu = [], [], [], [], [], []
+    try:
+        for _ in range(rounds + 1):
+            page._stream_controller._clear()
+            pipe = Replay()
+            worker = LogcatWorker("synthetic")
+            receiver = Receiver()
+            page.worker = worker
+            if render:
+                page.output.viewport().installEventFilter(receiver)
+            worker.lines_ready.connect(receiver.receive)
+            worker.dropped_ready.connect(receiver.drop)
+            worker.terminated.connect(receiver.terminate)
+            with patch.object(worker._process_runner, "start", lambda *a, **kw: pipe), \
+                 patch.object(worker, "_refresh_filter_pids", _no_device):
+                cpu_start = process_time()
+                start = perf_counter()
+                worker.start()
+                gap.append(_wait_ready(start, settled))
+                elapsed.append(1000 * (perf_counter() - start))
+                cpu.append(1000 * (process_time() - cpu_start))
+                assert worker.wait(1000) and pipe.closed and not worker._inflight_batches
+            assert pipe.position == rows and receiver.first
+            assert len(page.entries) + receiver.dropped == rows
+            # 被丢弃的区间不一定在队尾，验证幸存记录仍按完整原文顺序到达。
+            source = iter(raw)
+            received = page._stream_controller.visible_lines()
+            assert len(received) == len(page.entries) and all(line in source for line in received)
+            if render:
+                page.output.viewport().removeEventFilter(receiver)
+                paint.append(1000 * (receiver.paint - start))
+                assert page.output.toPlainText() == "\n".join(received)
+            dropped.append(receiver.dropped)
+            first.append(1000 * (receiver.first - start))
+            page.worker = None
+    finally:
+        if page.worker is not None and page.worker.isRunning():
+            page.worker.request_stop()
+            page.worker.wait(2000)
+        page.worker = None
+        page.close()
+        app.processEvents()
+    submitted = rows * (rounds + 1)
+    return {"rate": rate, "render": render, **({"paint_ms": _samples(paint)} if render else {}),
+            "first_batch_ms": _samples(first), "ready_ms": _samples(elapsed),
+            "gap_ms": _samples(gap), "cpu_ms": _samples(cpu), "submitted": submitted,
+            "received": submitted - sum(dropped), "dropped": sum(dropped),
+            "first_dropped": dropped[0], "max_dropped": max(dropped)}

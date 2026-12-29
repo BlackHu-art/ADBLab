@@ -13,7 +13,7 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 
 | 等级 | 未闭环事项 | 当前保护与剩余工作 | 状态 |
 | --- | --- | --- | --- |
-| Medium | 可选 Rust 扩展缺少全平台冻结验收 | [强制自检](../guides/BUILD_AND_RUN.md#可选-rust-计算扩展)会实际校验曲线、查找、工作簿数据编码和随包许可。发布工作流尚未构建扩展。启用前需逐架构安装、在完整冻结程序运行强制自检，并在 Windows 复核性能、Excel 打开与清理、原生工具启动路径。交叉检查和 Rosetta 不能替代目标系统验收 | Partial |
+| Medium | 可选 Rust 扩展缺少全平台冻结验收 | [强制自检](../guides/BUILD_AND_RUN.md#可选-rust-计算扩展)会运行[计算样本](ARCHITECTURE.md#可选原生计算边界)并检查随包许可。发布工作流尚未构建扩展。启用前需逐架构安装、在完整冻结程序运行强制自检，并在 Windows 复核性能、Excel 打开与清理、原生工具启动路径。交叉检查和 Rosetta 不能替代目标系统验收 | Partial |
 | Medium | 外部进程在已有文件最终复核与替换之间改写同一目标 | [下载](../../services/file_download.py)和[应用备份](../../services/apps/archives.py)已检查名称、文件身份并防止进程内并发写。已有文件仍未跨进程互斥。新文件独占发布，POSIX 目标卷不支持硬链接时明确提示另选位置。录屏和 APK 校验长度无法识别等长内容损坏 | Partial |
 | Medium | Windows 开发环境的进程文件读取视图不一致阻塞 APK 与 onedir 验收 | 已确认同一 APK 和 `base_library.zip` 在开发解释器与冻结进程中长度、文件头和摘要不同，资源中的 `encodings` 成员完整且可由开发解释器导入；需要环境管理员核对原生工具、主程序和 helper 的文件访问授权，再复验指定 APK 与实际产物。处理边界见 [构建指南](../guides/BUILD_AND_RUN.md#文件访问策略与解析失败) | 待确认 |
 | Medium | 内置 AAPT2 尚缺 Ubuntu 实际解析验收 | Linux x86_64 官方归档、ELF 依赖与执行权限链已静态核对；仍需目标 Ubuntu 的版本命令、APK 解析及实际冻结产物验证，不能把 AAPT2 的 glibc 符号要求当作整个应用的最低系统版本。兼容范围见 [Linux 本地开发](../guides/BUILD_AND_RUN.md#linux-本地开发) | 待确认 |
@@ -46,32 +46,16 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 
 ## 性能数据完整性
 
-以下两项在合成输入中复现，原路径也存在。它们不代表实际设备出现这些输入的频率。
+[阶段评审](../reviews/2026-12-29-rust-next-stage.md)的两项数据问题已移出活动账本。
+为保留历史引用，下列入口指向现行规则与回归。
 
 ### 多进程 CPU 缺列串值
 
-**High · Open**　[进程解析](../../mobileperf/android/cpu_top.py)在遍历不同目标时复用
-`self.pck_cpu_rate`。以 `PID USER CPU% ARGS` 为表头，依次给出
-`123 u0_a1 17% com.example.app` 和 `456 com.example.app:worker`。
-`PckCpuinfo` 按主、子进程顺序得到合计 34，交换请求顺序得到 17。
-`CpuCollector._collect_package_cpu_thread` 使用这些结果写入 `cpuinfo.csv`，后续下游无法恢复缺失值。
-
-先用[解析回归](../../tests/test_mobileperf_parsers.py)扩展双目标正序、反序与整行缺样场景。
-每个目标独立初始化字段，按表头解析，保留完整进程名和请求列顺序。缺列保持空白，
-两种顺序的有效样本总计均应为 17。另核对实际 CSV 和汇总报告。
+见[独立记录与缺样合计](DATA_FLOW.md#性能指标口径)和[多进程反例](../../tests/test_mobileperf_parsers.py)。
 
 ### Excel 超限时仍可能发布不完整数据
 
-**High · Open**　[兼容写入路径](../../mobileperf/android/excel.py)忽略
-[内置写入器](../../mobileperf/extlib/xlsxwriter/worksheet.py)的返回码。含有效样本的合成
-`cpuinfo.csv` 里，普通文本列传入 32,768 个字符，两个后端生成的文件均只保留 32,767 个字符，
-ZIP 校验仍通过。写入器对截断返回 `-2`，对从零起算的行号 1,048,576 或列号 16,384 返回 `-1`。
-后两项只在写入器层复核。原始 CSV 未被修改。
-
-建议在公共写入入口区分超限和可重读输入，处理非零返回码。超限应明确报告失败，
-保留旧工作簿和原始 CSV，避免长表在最后一批退回整表内存模式。
-复验[发布失败用例](../../tests/test_mobileperf_output_integrity.py)与
-[两种后端对照](../../tests/test_native_metrics.py)，覆盖恰好等于上限、增加一项和混合表。
+见[工作簿输入限制](DATA_FLOW.md#excel-汇总报告)和[发布完整性回归](../../tests/test_mobileperf_output_integrity.py)。
 
 ## 交互、功能与架构复核
 

@@ -69,7 +69,7 @@ py -3.11 -m venv .venv
 | `models/` | ADB 模型、设备存储及原 worker 兼容入口 |
 | `services/` | 应用用例、业务操作状态、文件、Remote、MobilePerf 等服务 |
 | `core/` | 命令、进程、设置、日志和任务资源监督基础设施 |
-| `native/` | [Rust 计算内核与 PyO3 绑定](docs/project-knowledge/ARCHITECTURE.md#可选原生计算边界)，负责性能曲线解析、日志批量计数及 Excel 数据行和图表缓存编码 |
+| `native/` | [Rust 计算内核与 PyO3 绑定](docs/project-knowledge/ARCHITECTURE.md#可选原生计算边界)，负责性能曲线、Excel 编码、大目录解析、Android 日志头解析和关键词计数 |
 | `mobileperf/` | 随项目移植的 MobilePerf 内核 |
 | `resources/` | 运行所需配置、图标及辅助工具 |
 | `tests/` | 单元、UI、集成及生命周期回归测试 |

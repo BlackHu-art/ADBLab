@@ -1,4 +1,4 @@
-"""离线复现性能曲线、Excel 报告、日志和 Windows 隔离启动，区分首轮与稳态。"""
+"""离线复现性能曲线、Excel、目录、实时日志和 Windows 隔离启动，区分首轮与稳态。"""
 
 from __future__ import annotations
 
@@ -369,7 +369,8 @@ def _launcher(executable: Path, rounds: int) -> dict[str, object]:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    cases = ("metrics", "chart", "logs", "result", "report", "launcher")
+    live = ("directory", "android-intake", "android-replay", "ios-filter")
+    cases = ("metrics", "chart", "logs", "result", "report", "launcher", *live)
     parser.add_argument("case", choices=cases)
     parser.add_argument("--app", type=Path, help="仅 launcher 使用，指定本机的 ADBLab.exe")
     parser.add_argument("--rows", type=int)
@@ -379,8 +380,12 @@ def main():
                         help="宽表中带逗号的 FPS 窗口名分布")
     parser.add_argument("--log-mix", choices=("plain", "arrow", "fold", "dense"),
                         help="普通日志、每 401 行含箭头或 ß、每行含 ß")
+    parser.add_argument("--rate", type=int, help="android-replay 每秒行数，默认 20000，0 为突发")
+    parser.add_argument("--render", action="store_true", help="android-replay 计入首屏和文档绘制")
+    parser.add_argument("--every", type=int, choices=(2, 100), help="ios-filter 每 N 行命中一次")
     args = parser.parse_args()
-    rows = args.rows if args.rows is not None else (50000 if args.case == "logs" else 7200)
+    default_rows = 50000 if args.case in ("logs", *live) else 7200
+    rows = args.rows if args.rows is not None else default_rows
     if args.rounds < (0 if args.case == "report" else 1) or rows < 1:
         parser.error("行数和轮次须为正整数，仅 report 支持 --rounds 0 单次压力测量")
     if args.wide_csv and args.case not in ("metrics", "chart", "result"):
@@ -389,7 +394,14 @@ def main():
         parser.error("--quoted-windows 需要 --wide-csv")
     if args.log_mix and args.case != "logs":
         parser.error("--log-mix 只用于 logs")
-    if args.case == "logs" and rows not in (8000, 12000, 20000, 30000, 50000):
+    if args.every is not None and args.case != "ios-filter":
+        parser.error("--every 只用于 ios-filter")
+    if args.render and args.case != "android-replay":
+        parser.error("--render 只用于 android-replay")
+    if args.rate is not None and (args.case != "android-replay" or args.rate < 0
+                                  or 0 < args.rate < rows / 25):
+        parser.error("--rate 只用于 android-replay，定速回放须能在 25 秒内送完一轮")
+    if args.case in ("logs", *live[1:]) and rows not in (8000, 12000, 20000, 30000, 50000):
         parser.error("请选择日志缓存支持的行数")
     if args.case == "launcher":
         if (sys.platform != "win32" or not args.app or args.app.name.lower() != "adblab.exe"
@@ -417,7 +429,21 @@ def main():
             from PySide6.QtWidgets import QApplication
 
             app = QApplication([])
-            if args.case == "logs":
+            if args.case in live:
+                from scripts import benchmark_live_views as views
+
+                if args.case == "directory":
+                    if rows > views.max_directory_rows():
+                        parser.error("目录回放超过协议容量")
+                    report = views.directory(app, rows, args.rounds)
+                elif args.case == "android-replay":
+                    rate = 20000 if args.rate is None else args.rate
+                    report = views.android_replay(app, rows, args.rounds, rate, render=args.render)
+                elif args.case == "android-intake":
+                    report = views.android_intake(app, rows, args.rounds)
+                else:
+                    report = views.ios_filter(app, rows, args.rounds, args.every or 100)
+            elif args.case == "logs":
                 report = _logs(app, rows, args.rounds, args.log_mix or "plain")
                 report["log_mix"] = args.log_mix or "plain"
             elif args.case == "result":
