@@ -25,7 +25,7 @@ from services.apps import queries
 
 from .batch import AppManagerBatch
 from .details import AppDetailsPage
-from .form import AppManagerForm
+from .form import AppManagerForm, AppManagerStatusLabel
 from .icons import AppManagerIcons
 from .views import AppManagerViews, app_list_status
 
@@ -111,7 +111,7 @@ class AppManagerPage(QWidget):
     detail_opened = Signal(str)
     detail_closed = Signal()
 
-    status_bar: CaptionLabel
+    status_bar: AppManagerStatusLabel
     load_error_label: CaptionLabel
     load_error_panel: QWidget
     _master_panel: QWidget
@@ -487,13 +487,15 @@ class AppManagerPage(QWidget):
             return
         self._load_apps()
 
-    def _set_load_state(self, state: str, message: str) -> None:
+    def _set_load_state(
+        self, state: str, message: str, *, compact: tuple[str, ...] = (),
+    ) -> None:
         self.load_state = state
         self.setProperty("loadState", state)
         is_error = state == "error"
         self.load_error_label.setText(message or tr("无法加载应用列表。"))
         self.load_error_panel.setVisible(is_error)
-        self.status_bar.setText(message)
+        self.status_bar.setText(message, compact=compact)
         self._update_selection_ui()
         self.load_state_changed.emit(state, message)
 
@@ -522,13 +524,15 @@ class AppManagerPage(QWidget):
         if request_id != self._active_load_request or self._closing:
             return
         self._load_result_received = True
+        compact = ()
         if self._device_connected and not self._device_selected:
             message = tr("请在顶部设备栏勾选当前设备后执行应用操作；已加载内容仍可查看。")
         elif self._device_connected:
             message = app_list_status(count)
+            compact = self._views_controller.detail_caption(count)
         else:
             message = tr('设备已离线，显示 {value0} 个缓存应用。').format(value0=count)
-        self._set_load_state("ready", message)
+        self._set_load_state("ready", message, compact=compact)
 
     def _on_load_worker_finished(self, request_id: int) -> None:
         if request_id != self._active_load_request:

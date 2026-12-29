@@ -380,11 +380,12 @@ class AppManagerViews:
         self._frame.tree.setSortingEnabled(True)
         self._frame._form_controller._update_view_geometry()
         record_success = getattr(self._frame, "_record_load_success", None)
-        self._progress_text = app_list_status(len(self._frame._apps_data))
+        count = len(self._frame._apps_data)
+        self._progress_text = app_list_status(count)
         if callable(record_success) and self._population_request is not None:
-            record_success(self._population_request, len(self._frame._apps_data))
+            record_success(self._population_request, count)
         else:
-            self._frame.status_bar.setText(self._progress_text)
+            self._frame.status_bar.setText(self._progress_text, compact=self.detail_caption(count))
         details_page = getattr(self._frame, "details_page", None)
         if (
             getattr(self._frame, "_details_open", False)
@@ -486,6 +487,9 @@ class AppManagerViews:
         # 已完成批次让出一次事件循环后继续，不再为后台读取反复等待滚动防抖。
         self._frame._icons_controller.schedule(immediate=True)
         if more:
+            # 图文视图可能先取图，不能一直停在上批进度。表格仍随下一批文字派发更新。
+            if self._frame._view_mode and not cancelled:
+                self._update_detail_progress()
             self._frame._schedule_visible_detail_load(delay_ms=0)
             return
         # 滚动或切视图可能已排队定时器；没有剩余工作时仍必须发布本批终态。
@@ -495,7 +499,7 @@ class AppManagerViews:
             return
         self.update_loaded_summary()
 
-    def _set_progress(self, message: str, *, compact: str = "") -> None:
+    def _set_progress(self, message: str, *, compact: str | tuple[str, ...] = ()) -> None:
         """只替换自己发布的进度，迟到的详情和图标不能覆盖操作结果或离线提示。"""
         label = self._frame.status_bar
         current = label.text()
@@ -507,6 +511,14 @@ class AppManagerViews:
                 label.setText(message, compact=compact)
             else:
                 label.setText(message)
+
+    def detail_caption(self, count: int) -> tuple[str, ...]:
+        """窄栏仍显示本次确认的详情数，避免省略后只剩应用列表已加载。"""
+        if not count:
+            return ()
+        done = len(self._frame._loaded_detail_packages)
+        ratio = f"{done}/{count}"
+        return f'{tr("详情")} {ratio}', ratio, f"{done * 100 // count}%"
 
     def update_loaded_summary(self, *, loading_icons: bool = False) -> None:
         """图标按需读取，只为已经完成文字补全的列表更新摘要。"""
@@ -663,12 +675,18 @@ class AppManagerViews:
             packages = self._frame._next_unloaded_detail_packages()
         if not packages:
             return
+        self._update_detail_progress()
+        self._start_detail_batch(packages, background=not visible)
+
+    def _update_detail_progress(self) -> None:
+        """进度只计算本轮已确认的详情，保留外部操作和设备状态文案。"""
+        count = len(self._frame._apps_data)
         self._set_progress(
             tr("正在读取详情 {value0}/{value1}").format(
-                value0=len(self._frame._loaded_detail_packages), value1=len(self._frame._apps_data)
-            )
+                value0=len(self._frame._loaded_detail_packages), value1=count,
+            ),
+            compact=self.detail_caption(count),
         )
-        self._start_detail_batch(packages, background=not visible)
 
     def _start_detail_batch(self, packages: list[str], *, background: bool) -> None:
         """首屏和后续文字批次共用设备身份、取消标记和未启动收尾。"""

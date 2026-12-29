@@ -141,10 +141,12 @@ class AppManagerItemDelegate(TreeItemDelegate):
 class AppManagerStatusLabel(CaptionLabel):
     """状态只占筛选栏一行，省略仅作用于绘制，完整信息保留供悬停和辅助技术读取。"""
 
-    _compact_text = ""
+    _compact_texts: tuple[str, ...] = ()
 
-    def setText(self, text: str, *, compact: str = "") -> None:
-        self._compact_text = compact
+    def setText(self, text: str, *, compact: str | tuple[str, ...] = ()) -> None:
+        if isinstance(compact, str):
+            compact = (compact,) if compact else ()
+        self._compact_texts = compact
         super().setText(text)
         self.setToolTip(text)
         self.setAccessibleDescription(text)
@@ -163,8 +165,11 @@ class AppManagerStatusLabel(CaptionLabel):
         width = self.contentsRect().width()
         metrics = self.fontMetrics()
         text = self.text().replace("\n", " ")
-        if self._compact_text and metrics.horizontalAdvance(text) > width:
-            text = self._compact_text
+        # 字体回退时排版结果可能比 horizontalAdvance 更宽，按最终绘制结果决定是否换短文案。
+        for shorter in self._compact_texts:
+            if metrics.elidedText(text, Qt.TextElideMode.ElideRight, width) == text:
+                return text
+            text = shorter
         return metrics.elidedText(text, Qt.TextElideMode.ElideRight, width)
 
     def paintEvent(self, event) -> None:

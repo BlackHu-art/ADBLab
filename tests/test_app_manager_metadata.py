@@ -181,6 +181,44 @@ def test_last_metadata_and_icons_leave_action_result_visible(
     assert page.status_bar.text() == "批量操作完成"
 
 
+def test_narrow_summary_shows_pending_details_before_and_after_first_batch(
+    metadata_page, qt_application,
+):
+    from gui.i18n import tr
+
+    page, workers = metadata_page
+    status = page.status_bar
+    status.setFixedWidth(status.fontMetrics().horizontalAdvance(f'{tr("详情")} 120/120') + 4)
+    seen = []
+
+    def record(state, message):
+        if state == "ready":
+            seen.append((status.display_text(), status.toolTip(), status.accessibleDescription()))
+
+    page.load_state_changed.connect(record)
+    refresh(page, workers, apps(120))
+    wait_until(qt_application, lambda: len(workers) == 2)
+    full = tr("已加载 {value0} 个应用，正在读取详情…").format(value0=120)
+    assert seen == [(f'{tr("详情")} 0/120', full, full)]
+    metadata(workers[1])
+    wait_until(qt_application, lambda: len(workers) == 3)
+    done = len(workers[1].packages)
+    assert status.display_text() == f'{tr("详情")} {done}/120'
+    images(workers[2])
+    wait_until(qt_application, lambda: len(workers) == 4)
+    assert status.display_text() == f'{tr("详情")} {done}/120'
+    assert status.text() == tr("正在读取详情 {value0}/{value1}").format(value0=done, value1=120)
+    status.setFixedWidth(status.fontMetrics().horizontalAdvance(f"{done}/120") + 4)
+    assert status.display_text() == f"{done}/120"
+    percent = f"{done * 100 // 120}%"
+    status.setFixedWidth(status.fontMetrics().horizontalAdvance(percent) + 4)
+    assert status.display_text() == percent
+    assert status.toolTip() == status.accessibleDescription() == status.text()
+    page.set_device_connected(False)
+    assert status.toolTip() == tr("设备已离线，仍可查看缓存的应用列表。")
+    assert status.display_text() != percent
+
+
 def test_empty_snapshot_finishes_without_requesting_details_or_icons(metadata_page, qt_application):
     from gui.i18n import tr
 
