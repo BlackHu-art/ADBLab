@@ -25,9 +25,13 @@
 
 ## 最近更新
 
+[Rust 第五阶段实施与实测](2026-12-29/rust-stage-5-implementation-memory-2026-12-29.md)记录
+采集和自检修复、目录筛选与全选、API 6 报告行块、iOS 长日志交付和平台验证边界。
+旧扩展在自动模式会退回 Python，切换后按[构建指南](../guides/BUILD_AND_RUN.md#可选-rust-计算扩展)重建。
+
 [第四阶段交付复核与第五阶段评审证据](2026-12-29/rust-stage-5-review-memory-2026-12-29.md)记录
 进程内存、日志重启、自检和 iOS 控制行反例，以及目录、CSV 和日志分段测量。
-[第五阶段方案](../reviews/2026-12-29-rust-stage-5.md)待确认，试验未接入应用。
+[第五阶段方案](../reviews/2026-12-29-rust-stage-5.md)保留评审时的采用条件。
 
 [Rust 第四阶段实施与实测](2026-12-29/rust-order-report-log-memory-2026-12-29.md)记录内存缺样修正、
 API 5 目录重排、Excel 封装、实时查找、前台绘制和平台验证范围。切换分支后按[构建指南](../guides/BUILD_AND_RUN.md#可选-rust-计算扩展)核对扩展。

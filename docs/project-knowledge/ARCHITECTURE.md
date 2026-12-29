@@ -63,8 +63,8 @@ flowchart LR
 ## 可选原生计算边界
 
 [适配器](../../core/native_backend.py)按进程、按模式缓存解析结果。`_resolve()` 检查
-[接口版本](glossary.md#项目专有概念)为 5 并核对所需方法是否可调用。`check_backend()`
-在扩展可用时执行曲线、查找、工作簿、目录解析、目录排序与日志头样本。自动模式按需加载。显式指定 Rust 或非法配置时，
+[接口版本](glossary.md#项目专有概念)为 6 并核对所需方法是否可调用。`check_backend()`
+在扩展可用时执行曲线、查找、工作簿两种输入、目录解析、目录排序与日志头样本。自动模式按需加载。显式指定 Rust 或非法配置时，
 [GUI 入口](../../main.py)在创建 Qt 应用前调用自检。MobilePerf 在隔离进程中独立加载，
 不会与主窗口共享解析器或内存。开关和制品验证见[构建指南](../guides/BUILD_AND_RUN.md#可选-rust-计算扩展)。
 
@@ -76,7 +76,7 @@ flowchart LR
 | --- | --- | --- |
 | [结果线程](../../services/perf_chart_data.py) | `MetricReader.feed` 返回已消费的物理行数，`add_sample` 接收兼容记录，`take` 交付坐标 | 打开文件、解析表头、取消、错误标注、归档与界面交付 |
 | [日志页面](../../gui/features/logcat/search.py) | `log_counts` 返回与原行一一对应的计数，`None` 表示需要逐行复核 | 筛选、索引、原文定位、绘制和导出快照 |
-| [采集子进程](../../mobileperf/android/excel_stream.py) | `report_batch` 返回行和图表片段、区域、采样及时间轴标记，`None` 表示本表须兼容重读 | CSV 拆行、工作表登记、文件句柄、样式、封装、校验和发布 |
+| [采集子进程](../../mobileperf/android/excel_stream.py) | `report_batch` 接收字段，`report_csv_batch` 接收普通物理行。两者返回行与图表片段，后者还返回消费行数、最大列数和进程名位置 | 表头、复杂 CSV 解析、工作表登记、文件句柄、样式、封装、校验和发布 |
 | [目录服务](../../services/file_explorer.py) | `directory_listing` 接收完整字节串，按列返回文件名、尺寸、修改时间、目录标志和链接目标 | 读取事务、协议错误提示、条目对象、取消与失效处理 |
 | [目录排序线程](../../gui/workers/file_explorer.py) | `directory_order` 接收分组、方向和一列大小或日期，返回稳定排序的原行号 | 保管快照、校验行号、处理不兼容输入、提交到当前列表和恢复选区 |
 | [Android 日志协调线程](../../gui/features/logcat/worker.py) | `threadtime_headers` 按原顺序返回各行的等级和 PID，未识别的位置留空 | 采集、原文、筛选代次与 PID 集、兼容识别、配额和停止 |
@@ -97,9 +97,11 @@ flowchart LR
   隐藏页收到的日志也可使用同一函数，在本次接收结束前完成计数，不等待后续信号。
   索引及原文 UTF-16 位置归 [LogcatSearch](../../gui/features/logcat/search.py) 管理。
   释放 GIL 不会让 GUI 线程自动让出事件循环，仍须遵守[分片预算](UI_IMPLEMENTATION.md)。
-- MobilePerf 子进程用标准 CSV 读取器处理完整记录，按批交给[报告内核](../../native/crates/adblab-core/src/report.rs)
-  编码数据行和图表点。[工作簿适配](../../mobileperf/android/excel_stream.py)负责临时文件及装配，
-  保留现有工作表布局和发布流程。报告数据范围、回退与文件归属见[数据流](DATA_FLOW.md#excel-汇总报告)。
+- MobilePerf 子进程用标准 CSV 读取器确定表头。普通行块可在[报告内核](../../native/crates/adblab-core/src/report.rs)
+  直接拆分、校验并编码。引号所在记录从未消费的位置交回标准读取器，后续字段继续用原生编码。
+  自动模式下仅 macOS arm64 非冻结进程采用行块。其余宿主安装匹配扩展后沿用字段接口，
+  通过强制 Rust 模式独立验证行块。两种接口返回 `None` 时仅当前工作表改走兼容写入器。
+  工作簿边界和文件归属见[数据流](DATA_FLOW.md#excel-汇总报告)。
 - [目录解析器](../../native/crates/adblab-core/src/directory.rs)只接收已去掉本次完成标记、大小在
   32 KiB 至 8 MiB 之间的完整快照，按 UTF-8 检查 NUL 三元组、重名、元数据和链接。
   小快照或无法确认的格式使用同一份字节走严格 Python 解析。异常整份拒绝，不重发命令。
@@ -112,7 +114,8 @@ flowchart LR
 - [日志头解析器](../../native/crates/adblab-core/src/logcat.rs)只处理已到达的至少 16 行，
   每行取前 64 个字符。非标准或截断的 `threadtime` 头逐行交回 Python，分隔符冲突或无法编码时
   整批使用 Python。两种路径共用原文和过滤条件。iOS 的控制行、续行与进程识别仍在
-  [USB 日志线程](../../gui/features/logcat/ios_worker.py)按顺序处理。
+  [USB 日志线程](../../gui/features/logcat/ios_worker.py)按已到达的小批顺序处理，
+  在控制行和筛选代次处分段。交接、终态及回执见[实时日志](BUSINESS_FLOW.md#5-实时日志)。
 
 设计取舍见 [ADR-0008](../architecture/adr/0008-native-compute-boundary.md) 和
 [ADR-0009](../architecture/adr/0009-report-xml-streaming.md)。

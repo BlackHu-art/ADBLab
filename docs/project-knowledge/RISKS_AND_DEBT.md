@@ -46,16 +46,15 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 
 ## 性能数据完整性
 
-### 进程内存明细
-
-**Open。** [进程采集器](../../mobileperf/android/meminfos.py)的 `MemInfoPackage` 在 TOTAL 有效、
-某个明细字段缺失时仍会写零，空字段也可能取到下一行的数字。影响 `pss_*.csv` 及其 Excel 图表。
-[两种后端读回](../memory/2026-12-29/rust-stage-5-review-memory-2026-12-29.md#三组反例)均复现。
-应在采集端独立判断各字段，保留真实零，不改历史文件。
-
 ### 已处理的数据问题
 
 为保留历史引用，下列入口指向现行规则与回归。
+
+#### 进程内存明细
+
+[进程采集器](../../mobileperf/android/meminfos.py)按行读取 Java Heap、Native Heap 和 System，
+缺失写空，真实零保留。[采集和图表读回](../../tests/test_mobileperf_output_integrity.py)覆盖全缺及交错缺项。
+旧文件中误写的零无法与真实采样区分，不追溯修改。
 
 #### 整机内存缺样写成零
 
@@ -84,10 +83,14 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 | 粘贴同名文件或目录 | [粘贴](../../gui/features/file_explorer/ops.py)跳过源、目标相同的项，其余交给[复制或移动](../../services/file_explorer.py)。已有同名目标时可能覆盖文件或多嵌一层目录，与重命名的保护不同 | 建议默认跳过冲突并保留未完成项。设备侧写入前再核对，覆盖同名目录、混合批次和中途新增目标。[回归入口](../../tests/test_file_explorer_mutations.py) | Open |
 | 搜索后批量卸载 | [列表](../../gui/features/app_manager/views.py)有意保留隐藏项的选择，[批量操作](../../gui/features/app_manager/batch.py)提交全部勾选项。[现行流程](BUSINESS_FLOW.md)没有二次确认，用户很难核对屏外目标 | 保留跨搜索选择，提交前显示隐藏数量、应用名和目标用户。先确定高影响操作的确认方式，再验证勾选 A、搜索 B、追加 B、取消及提交的实际范围。[选择约定](../../tests/test_app_manager_visual.py) | 待确认 |
 | 图库删除同名新文件 | [图库](../../gui/features/media/__init__.py)能识别应用内部换代，[删除线程](../../gui/features/media/tasks.py)仍按路径删除。预览后若外部替换同名文件，用户看到的旧图可能与删除对象不同 | 在读取时记录[文件身份](../../services/screenshot.py)，删除前复核，变化则跳过并提示。补测外部替换、已移走与批次取消，记录最后一次复核与删除间的并发边界。[回归入口](../../tests/test_screenshot_io.py) | Partial |
-| 日志重新启动失败 | [采集入口](../../gui/features/logcat/stream.py)在登记任务和 [Android 包名校验](../../gui/features/logcat/worker.py)前清空原有日志。登记失败、工具缺失和包名无效导致旧记录无法导出，已在[合成回放](../memory/2026-12-29/rust-stage-5-review-memory-2026-12-29.md#三组反例)复现 | 核实新会话成功接管后再换缓冲区，启动失败可重试。补[有无旧日志两种情况](../../tests/test_live_logcat_empty_state.py)和只输出离线诊断即退出 | Open |
-| iOS 日志终态 | [USB 解析器](../../gui/features/logcat/ios_worker.py)读到断连或退出标记后仍可交付后续完整头部 | 核实控制行归属，保留已验证前缀，停止接收终态之后的行。见[反例](../memory/2026-12-29/rust-stage-5-review-memory-2026-12-29.md#交叉评审补充的反例) | Open |
+| 日志重新启动失败 | [交接流程](BUSINESS_FLOW.md#5-实时日志)等当前代次首条有效记录后才替换旧内容 | [失败与重试](../../tests/test_live_logcat_feedback.py)、[空态](../../tests/test_live_logcat_empty_state.py) | 已修复 |
+| iOS 日志终态 | [USB 解析器](../../gui/features/logcat/ios_worker.py)先交付已确认记录，拒绝终态后的内容 | [同批错误目标、断连、回执和关闭](../../tests/test_ios_live_log_worker.py)已离线验证。真机与不同版本工具输出仍待复核 | 已修复 |
 
 ### 任务归属和响应速度
+
+macOS 上反复灌入并清空大批长日志时，分配器保留的空闲大块会增加会话期间的物理内存占用。
+[41 轮合成回放](../memory/2026-12-29/rust-stage-5-implementation-memory-2026-12-29.md#ios-实时日志)
+中页面关闭后占用回落。后续在目标机区分存活对象、空闲大块和文档绘制，保持现有日志容量及按行导出。
 
 | 场景 | 当前路径与影响 | 建议与验收 | 状态 |
 | --- | --- | --- | --- |
@@ -106,10 +109,9 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 - **配色和语言，Open。** [主题色圆点](../../gui/widgets/theme_presets.py)检查设置模式，
   跟随系统深色时应对照[实际主题](../../gui/styles/theme.py)。[日志状态](../../gui/features/logcat/stream.py)
   的完整提示包含动态进程数，建议翻译模板后填值，核对英文和繁体的悬停文字及辅助描述。
-- **启动与自检，Open。** [构建指南](../guides/BUILD_AND_RUN.md#macos-工具发现)中将 macOS
-  源码启动与完整打包分开，说明 Windows 自检对独立更新助手的依赖。[自检入口](../../main.py)
-  使用固定名称 `.self_check` 写入后删除，还会打印本机目录。建议使用独占临时文件并缩减输出，
-  验证同名旧文件保留、两个自检并行以及只读目录失败。
+- **启动文档，待确认。** 复核[构建指南](../guides/BUILD_AND_RUN.md#macos-工具发现)对 macOS
+  源码启动、完整打包和 Windows 独立更新助手的说明。目录自检已覆盖
+  [同名文件、并发与失败清理](../../tests/test_gui_bootstrap.py)。
 - **代理验证范围，Open。** [增量验证策略](../guides/TESTING_GUIDE.md#增量验证策略)把文档与
   普通注释放在同一行。[注释检查器](../../scripts/check_comment_language.py)会把显式文件当作
   Python 解析，无参数则检查默认目录。建议分开列出纯文档与 Python 注释的命令，避免文档改动扩大测试。

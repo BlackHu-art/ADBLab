@@ -113,7 +113,9 @@ iOS 应用查询与镜像共用 `services/devices/ios_usbmux.py` 和 `ios_develo
 ADBLab 不提供 HTTP/REST/WebSocket/RPC 服务。桌面 GUI 由 `main.py` 启动。
 `main.py --self-check packaging` 检查依赖、资源及运行时工具，
 `main.py --self-check gui` 启动最小窗口检查 Qt 显示后端和事件循环。
-`--mobileperf-worker --config <path>` 运行性能采集子进程，`--startup-splash <server_name>`
+`--mobileperf-worker --config <path>` 运行性能采集子进程。单独使用 `--mobileperf-worker --self-check-report`
+在临时目录离线验证报告写入器及图表数据，见[制品检查](../guides/BUILD_AND_RUN.md#可选-rust-计算扩展)。
+`--startup-splash <server_name>`
 运行启动画面子进程，通过 `QLocalServer`/`QLocalSocket` 与主进程通信。
 `--ios-mirror-worker` 进入 `gui.workers.ios_mirror_preview.run_worker()`，与主窗口通过标准流交换控制和状态。
 在 macOS 上，打包检查通过同一子进程入口追加 `--self-check`，仅创建并验证画面回调对象，

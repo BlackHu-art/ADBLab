@@ -161,7 +161,8 @@ for mode in python rust; do
   done
   ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths logs --log-mix fold --rows 50000 --rounds 20
   ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths report --sampled-memory --rows 43200 --rounds 20
-  for order in unique repeated mixed size; do
+  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths directory --directory-filter --rows 50000 --rounds 20
+  for order in unique repeated mixed size size-all; do
     ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths directory --order "$order" --rows 50000 --rounds 20
   done
   ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths android-intake --keyword-case long --rows 8000 --rounds 20
@@ -177,6 +178,11 @@ for mode in python rust; do
   done
   for every in 100 2; do
     ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths ios-filter --rows 50000 --every "$every" --rounds 20
+  done
+  for rate in 0 4000; do
+    for sample in short long; do
+      ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths ios-replay --ios-sample "$sample" --rows 8000 --rate "$rate" --render --rounds 20
+    done
   done
 done
 ```
@@ -198,7 +204,9 @@ done
     新首行首次收到绘制事件、允许操作和抓图完成的时间。设备端命令和 USB 传输不计入。
     加 `--order unique`、`repeated`、`mixed` 或 `size` 时改测互异日期、重复日期、混合格式或大小。
     复用 1080×640 页面，每轮恢复同一乱序快照，交替升降序。`ready_ms` 从表头处理开始到重新允许
-    文件操作，包含选择恢复。校验完整顺序、上级入口、选中项和当前单元格。建议取 128、129、4,096 和 50,000 项。
+    文件操作，包含选择恢复。`size-all` 在全选状态下按大小重排。校验完整顺序、上级入口、选中项和当前单元格。
+    `--directory-filter` 单独计时精确筛选、切词、清空三次操作，检查隐藏选择和滚动范围。
+    建议覆盖 128、129、2,048、4,096 和 50,000 项。
   - `android-intake` 将已解码行分为每批 100 行，分别计时日志头解析和隐藏页接收。
     `android-replay` 使用真实读取线程、协调线程、Qt 投递和回执，并向页面交付采集终态。
     对照旧版时应同步使用相同的两份回放脚本。`--rate 0` 表示不限速突发。
@@ -212,6 +220,11 @@ done
     `max_batch_ms` 记录最慢的单次同步接收。`android-replay` 仍按指定行数经过读取线程，单独测事件间隔。
   - `ios-filter` 交替按回车切换进程，`--every 100` 和 `--every 2` 分别命中 1% 和 50%。
     分开记录按键处理返回和可见文档构建完成的耗时。该项不含 USB 读取或关键词搜索。
+  - `ios-replay` 经 USB 日志线程和 Qt 页面回放合成管道，逐条核对内容、进程、PID、等级、续行和脱敏。
+    `--ios-sample short` 和 `long` 分别使用短行和千字长行，加 `-legacy` 改为旧式 40 位标识。
+    `--rate 0` 测突发，指定正值按行限速。`--render` 包含可见文档绘制，去掉则只消费和回执。
+    先核对 `received` 与 `dropped` 再比较耗时。丢行时整页处理量不同，应比较保留率和首屏，
+    不能用少绘制的耗时计算整页加速比。
 - `report` 使用双进程六张表，每 600 条采样产生一次 PID 变更。`report_ms` 从进入 `Report`
   到工作簿校验、原子发布和暂存清理完成，排除输入准备、基准脚本的额外核验和 Qt 结果查看。首轮检查 ZIP、
   表数和图数，两种实现的 `charts_sha256` 应相等。另用相同查看器检查打开、图例和绘图位置。
@@ -267,14 +280,19 @@ try {
 }
 ```
 
-Windows 启动器需要本机受信任的已构建程序。
+Windows 启动器只测本机已确认来源的程序。安装版须通过安装身份检查，测量期间持有运行锁。
+便携版使用当前版本的 ZIP 解压目录，入口旁须有普通 `_internal` 目录。
+下列原生测量待 Windows 主机确认，将 `.\portable` 换为实际解压位置。
 
 ```powershell
-.\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths launcher --app .\dist\ADBLab\ADBLab.exe --rounds 20
+$tag = .\.venv\Scripts\python.exe -c "from utils.app_metadata import APP_RELEASE_TAG; print(APP_RELEASE_TAG)"
+.\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths launcher --app "$env:LOCALAPPDATA\Programs\ADBLab\ADBLab.exe" --rounds 20
+.\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths launcher --app ".\portable\ADBLab-win-x64-$tag.exe" --rounds 20
 ```
 
 此场景交替直启和经 `--adblab-native-launch` 启动同一基础解释器，验证标准输出、标准错误
-及退出码 7，报告每轮配对差值。首轮不表示系统冷缓存。只有命令耗时符合预期时才进一步核对
+及退出码 7，在 `launcher_target` 标明 `installed` 或 `portable`，报告每轮配对差值。
+首轮不表示系统冷缓存。只有命令耗时符合预期时才进一步核对
 `test_native_launcher.py`、`test_native_process.py` 中 Windows 专属的取消和属主退出行为、
 安装维护锁、升级交接及 [ADB 执行策略](ADB_FAST.md)。该基准不测试设备或修改启动策略。
 

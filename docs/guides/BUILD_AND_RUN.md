@@ -80,7 +80,7 @@ try {
 }
 ```
 
-检查成功输出 `rust`。本分支要求扩展接口第 5 版。第 4 版及更早版本缺少 `directory_order`，
+检查成功输出 `rust`。本分支要求扩展接口第 6 版。第 5 版及更早版本缺少 `report_csv_batch`，
 自动模式会将所有计算切回 Python。修改 Rust 源文件、从旧分支切入或切回时，
 重新构建并重启正在使用该解释器的程序。扩展通过本地路径安装，构建读取 `native/Cargo.lock`。
 不要从其他架构复制 `.so` 或 `.pyd`。macOS 沿用工作区的 `strip = "none"`，避免重复剥离后
@@ -92,7 +92,9 @@ try {
 | `python` | 不导入扩展，用于对照和回退 |
 | `rust` | 要求可用的扩展。GUI 在 Qt 初始化前校验，打包自检失败会返回非零退出码 |
 
-强制模式验证整套接口可用。小目录、短批次和特殊输入仍按
+强制模式验证整套接口可用，并可在目标平台验收 Excel 普通行块。安装匹配扩展后，
+`auto` 在 macOS arm64 源码运行时采用该路径，其他平台与冻结环境仍用原生字段接口。
+小目录、短批次和特殊输入仍按
 [兼容边界](../project-knowledge/ARCHITECTURE.md#可选原生计算边界)交由 Python 处理。
 MobilePerf 子进程继承该设置。源码运行无需另装 Excel 或工作簿依赖。
 
@@ -111,14 +113,22 @@ MobilePerf 子进程继承该设置。源码运行无需另装 Excel 或工作�
 尚未自动构建扩展。[资源清单](../../scripts/packaging_manifest.py)始终收集许可文本，
 仅发现该文件无法判断程序是否支持 Rust。
 
-验收已包含扩展的制品时，在启动检查器前设置 `ADBLAB_NATIVE_BACKEND=rust`，用
-[冻结检查器](../../scripts/check_build_artifacts.py)的 `frozen` 子命令指向实际可执行文件。
-按[Windows](#主应用构建)或 [macOS](#macos-工具发现) 示例运行，要求 packaging 和两项
-worker 检查均通过。再设置 `python` 复测，最后恢复原环境。Windows 窗口程序可以没有标准输出，
-由检查器等待退出和核对退出码。若直接运行 `--self-check packaging` 且有输出，强制 Rust 时还应看到
-`OK runtime:compute-rust` 和 `OK resource:native-license`。出现 `compute-python` 表明该次使用了 Python。
-这些探针不会实际完成一次采集和报告生成。平台验证范围见[风险账本](../project-knowledge/RISKS_AND_DEBT.md)，
-行为与性能见[对照验证](TESTING_GUIDE.md#计算后端与性能对照)。
+验收含扩展的制品时，按 [Windows](#主应用构建)或 [macOS](#macos-工具发现) 示例填写实际入口。
+在无源码与开发虚拟环境的隔离目录分别运行两次，完整制品待目标系统确认。
+
+```text
+python scripts/check_build_artifacts.py frozen --executable <实际入口> --timeout 60 --report-backend rust
+python scripts/check_build_artifacts.py frozen --executable <实际入口> --timeout 60 --report-backend python
+```
+
+[检查器](../../scripts/check_build_artifacts.py)只为本组子进程设置指定后端。基础三项验证资源、
+工作进程帮助和错误参数的 UTF-8 输出。加 `--report-backend` 后，第四项通过
+`--mobileperf-worker --self-check-report` 在临时目录生成[合成报告](../../mobileperf/android/report_check.py)，
+核对扩展归属、实际写入器和缺样、零值、正常样本的图表缓存。整个过程无需设备。
+Windows 无控制台入口按退出码判断，工作进程还须通过管道返回匹配的后端。
+`--self-check packaging` 以独占临时文件测试目录可写性，关闭后只清理本次文件。
+若有输出，强制 Rust 时应见 `OK runtime:compute-rust` 和 `OK resource:native-license`。
+范围见[风险账本](../project-knowledge/RISKS_AND_DEBT.md)和[对照验证](TESTING_GUIDE.md#计算后端与性能对照)。
 
 ### PyCharm 导入与解释器
 
