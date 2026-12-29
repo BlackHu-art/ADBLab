@@ -1,11 +1,14 @@
-"""验证冻结入口和发布产物；发布检查仅依赖标准库且不解压产物。"""
+"""验证原生扩展、冻结入口和发布产物。发布检查仅依赖标准库且不解压产物。"""
 
 from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
+import json
 import math
 import os
+import platform
 import re
 import signal
 import stat
@@ -126,6 +129,50 @@ def run_frozen_check(
             raise CheckError(f"{name} is not valid UTF-8") from error
         if expected not in decoded:
             raise CheckError(f"{name} is missing the expected argument token")
+
+
+def check_native(wheel: Path) -> None:
+    """对照构建时的 wheel 和当前解释器实际加载的扩展，避免同版本旧文件混入验收。"""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from core.native_backend import check_backend
+
+    try:
+        if check_backend() != "rust":
+            raise CheckError("Rust backend is not active")
+    except (ValueError, RuntimeError, TypeError) as error:
+        raise CheckError(f"Rust backend check failed: {error}") from error
+    # PyO3 包入口是 __init__.py，须核对其加载的动态库。
+    native = sys.modules.get("_adblab_native._adblab_native")
+    if native is None or not native.__file__:
+        raise CheckError("Rust extension module is missing")
+    module = Path(native.__file__)
+
+    def sha256(path: Path) -> str:
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+
+    binary_hash = sha256(module)
+    try:
+        with zipfile.ZipFile(wheel) as archive:
+            members = [entry for entry in archive.infolist()
+                       if entry.filename == f"_adblab_native/{module.name}"]
+            if len(members) != 1 or members[0].file_size != module.stat().st_size:
+                raise CheckError("wheel does not contain the loaded extension")
+            with archive.open(members[0]) as stream:
+                digest = hashlib.sha256()
+                while chunk := stream.read(256 * 1024):
+                    digest.update(chunk)
+                if digest.hexdigest() != binary_hash:
+                    raise CheckError("loaded extension differs from wheel")
+    except (zipfile.BadZipFile, RuntimeError, EOFError, zlib.error) as error:
+        raise CheckError("cannot read native wheel") from error
+    print(json.dumps({
+        "host": platform.system(), "arch": platform.machine(), "python": platform.python_version(),
+        "api": native.API_VERSION, "module": module.name, "module_sha256": binary_hash,
+        "wheel": wheel.name, "wheel_sha256": sha256(wheel),
+        "lock_sha256": sha256(ROOT / "native" / "Cargo.lock"),
+    }))
 
 
 def check_frozen(executable: Path, timeout: float) -> None:
@@ -339,6 +386,8 @@ def main(argv: list[str] | None = None) -> int:
     """执行构建门禁；参数错误返回 2，产物或进程契约失败返回 1。"""
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    native = commands.add_parser("native", help="verify the loaded Rust extension against a wheel")
+    native.add_argument("--wheel", required=True, type=Path)
     frozen = commands.add_parser("frozen", help="wait for frozen executable smoke checks")
     frozen.add_argument("--executable", required=True, type=Path)
     frozen.add_argument("--timeout", required=True, type=_timeout)
@@ -347,7 +396,9 @@ def main(argv: list[str] | None = None) -> int:
     release.add_argument("--version", required=True)
     args = parser.parse_args(argv)
     try:
-        if args.command == "frozen":
+        if args.command == "native":
+            check_native(args.wheel)
+        elif args.command == "frozen":
             check_frozen(args.executable, args.timeout)
         else:
             check_release(args.directory, args.version)

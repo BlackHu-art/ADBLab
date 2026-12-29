@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import tarfile
 import time
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import psutil
 import pytest
@@ -192,6 +194,30 @@ def test_release_rejects_invalid_main_entry(tmp_path, entry_kind):
 
 def _checks():
     return importlib.import_module("scripts.check_build_artifacts")
+
+
+@pytest.mark.parametrize("name", ["_adblab_native.abi3.so", "_adblab_native.pyd"])
+def test_native_check_compares_loaded_binary_with_wheel(tmp_path, monkeypatch, capsys, name):
+    checks = _checks()
+    module = tmp_path / name
+    module.write_bytes(b"current")
+    monkeypatch.setitem(sys.modules, "_adblab_native._adblab_native",
+                        SimpleNamespace(__file__=str(module), API_VERSION=42))
+    monkeypatch.setattr("core.native_backend.check_backend", lambda: "rust")
+    wheel = tmp_path / "adblab_native.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr("_adblab_native/" + name, b"current")
+    args = ["native", "--wheel", str(wheel)]
+    assert checks.main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["api"] == 42 and result["module"] == name
+    assert len(result["wheel_sha256"]) == len(result["lock_sha256"]) == 64
+    module.write_bytes(b"changed")
+    assert checks.main(args) == 1
+    assert "wheel" in capsys.readouterr().err
+    monkeypatch.setattr("core.native_backend.check_backend", lambda: "python")
+    assert checks.main(args) == 1
+    assert "Rust" in capsys.readouterr().err
 
 
 def test_frozen_command_waits_for_exit_and_accepts_silent_packaging():
