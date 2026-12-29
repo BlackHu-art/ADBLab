@@ -277,10 +277,52 @@ class LogcatSearch(QObject):
         self._painted = None
         self._page.output.setExtraSelections([])
 
+    def _filtered_prefix(
+        self, filtered: Sequence[_Entry], deadline: float,
+    ) -> tuple[list[int], int] | None:
+        """中等缓存收窄范围时，仅复用按原顺序保留的同一批记录。"""
+        if not self.query or self.indexing:
+            return None
+        rendered = self._page._rendered_visible_entries
+        pending = self._page._pending_visible_entries
+        size = len(rendered) + len(pending)
+        target = len(filtered)
+        if (not self._BLOCK_ROWS <= target <= size <= self._IMMEDIATE_ROWS
+                or len(self._prefix) - self._first != size + 1):
+            return None
+        prefix = [0]
+        current = 1
+        skips = size - target
+        for row, entry in enumerate(chain(rendered, pending)):
+            if row % self._BLOCK_ROWS == 0 and perf_counter() >= deadline:
+                return None
+            if entry is not filtered[len(prefix) - 1]:
+                # 余下旧行不够容纳新范围。等长的不同进程在首个差异处直接回退。
+                if not skips:
+                    return None
+                skips -= 1
+                continue
+            if self.current and row == self._row:
+                current = prefix[-1] + self._occurrence + 1
+            pos = self._first + row
+            prefix.append(prefix[-1] + (self._prefix[pos + 1] - self._prefix[pos]))
+            if len(prefix) == target + 1:
+                return prefix, current
+        return None
+
     def reindex(self, *, filtered: Sequence[_Entry] | None = None) -> None:
         """改查找词时定位第一处。改等级或进程时保留命中身份，让正文恢复用户的阅读位置。"""
         page = self._page
         rendered, pending = page._rendered_visible_entries, page._pending_visible_entries
+        deadline = perf_counter() + self._IMMEDIATE_SECONDS
+        if filtered is not None:
+            reuse = self._filtered_prefix(filtered, deadline)
+            if reuse is not None:
+                prefix, current = reuse
+                self._reset_index(prefix)
+                if self.total:
+                    self._select(current)
+                return
         keep = self._keep
         steps = self._steps
         if filtered is None:
@@ -301,9 +343,8 @@ class LogcatSearch(QObject):
             self._remaining = deque(entries)
             self._index_timer.start(35)
             return
-        deadline = perf_counter() + self._IMMEDIATE_SECONDS
-        if filtered is None and size >= self._BLOCK_ROWS:
-            # 新关键词无需保留旧行身份。中等缓存沿用大缓存的分块计数，首片立即执行。
+        if size >= self._BLOCK_ROWS:
+            # 中等缓存沿用大缓存的分块计数，首片立即执行。身份在提交前缀时核对。
             self._remaining = deque(entries)
             self._count_remaining(self._remaining, deadline)
             return
@@ -328,12 +369,10 @@ class LogcatSearch(QObject):
 
     def _count_remaining(self, remaining: deque[_Entry], deadline: float) -> None:
         """本轮完成则结算跳转。到期时保留剩余队列，允许追加、裁剪或替换关键词。"""
-        backend = (native_backend() if self._keep is None and len(remaining) >= self._MIN_BLOCK_ROWS
-                   else None)
+        backend = native_backend() if len(remaining) >= self._MIN_BLOCK_ROWS else None
         while remaining:
-            # 筛选后需要逐条核对待恢复的记录身份。超长单行不再拼接或跨语言复制。
-            if (self._keep is not None or len(remaining) < self._MIN_BLOCK_ROWS
-                    or len(remaining[0][0]) > self._BLOCK_CHARS):
+            # 超长单行不再拼接或跨语言复制。
+            if len(remaining) < self._MIN_BLOCK_ROWS or len(remaining[0][0]) > self._BLOCK_CHARS:
                 self._count_entry(remaining.popleft())
             else:
                 backend = self._count_block(remaining, deadline, backend)
@@ -384,10 +423,18 @@ class LogcatSearch(QObject):
                     break
         totals = accumulate(cast(list[int], counts), initial=previous)
         self._prefix.extend(islice(totals, 1, None))
-        for _ in counts:
-            remaining.popleft()
         if previous == self._prefix[self._first] and self.total:
             self._select(1)
+        if self._keep is None:
+            for _ in counts:
+                remaining.popleft()
+        else:
+            # 只消费已确认的行。原目标可能在首批内，须在默认首项选定后再恢复。
+            target, occurrence = self._keep
+            end = len(self._prefix) - 1
+            for start in range(end - len(counts), end):
+                if remaining.popleft() is target and self._keep is not None:
+                    self._restore_occurrence(start, occurrence)
         return backend
 
     def _finish_index(self) -> None:
@@ -434,11 +481,15 @@ class LogcatSearch(QObject):
             self._occurrence = 0
         self._prefix.append(previous + count if count else previous)
         if self._keep is not None and self._keep[0] is entry:
-            self._row = len(self._prefix) - self._first - 2
-            self._occurrence = self._keep[1]
-            self.current = previous - self._prefix[self._first] + self._occurrence + 1
-            self._keep = None
+            self._restore_occurrence(len(self._prefix) - 2, self._keep[1])
         return expanded or len(text) > 256
+
+    def _restore_occurrence(self, start: int, occurrence: int) -> None:
+        """按同一记录之前的累计数换算命中编号，扣除已淘汰的前缀。"""
+        self._row = start - self._first
+        self._occurrence = occurrence
+        self.current = self._prefix[start] - self._prefix[self._first] + occurrence + 1
+        self._keep = None
 
     def matching_lines(self) -> tuple[str, ...]:
         """导出复用已完成的逐行计数。分批期间主动读取仍返回当前查找词的完整快照。"""

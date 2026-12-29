@@ -581,6 +581,111 @@ def test_changing_level_keeps_selected_text_and_current_occurrence(
     assert page.output.textCursor().positionInBlock() == len(f"entry {next_row} ")
 
 
+def test_identical_ios_continuations_do_not_reuse_another_process_selection(
+    qt_application, monkeypatch,
+):
+    """两个 iOS 进程的同文续行仍是不同记录。切换后应回到第一处。"""
+    page = LiveLogcatPage(device_ip="synthetic", ios_udid="a" * 40)
+    try:
+        page.activate()
+        stream = page._stream_controller
+        stream._apply_ios_process_filter("First")
+        for sender in ("First", "Second"):
+            stream._append_lines([("hit hit", "I", 0)] * 512, [sender] * 512)
+        _query_in_first_slice(page, "hit", monkeypatch)
+        page.search.find_previous()
+        assert page.search.current == 1024
+        stream._apply_ios_process_filter("Second")
+        wait_until(qt_application, lambda: not page.search.indexing)
+        assert page.search.total == 1024 and page.search.current == 1
+        assert page.search._row == page.search._occurrence == 0
+    finally:
+        page.close()
+
+
+def test_filter_reuses_only_ordered_retained_rows_across_pending_and_rendered(
+    page, qt_application, monkeypatch,
+):
+    """缩小范围可以沿用完整命中计数，恢复此前隐藏的记录时必须补算。"""
+    from gui.features.logcat import search
+
+    stream = page._stream_controller
+    stream.resize_buffer(1000)
+    stream._append_lines([("old hit", "I", 1)] * 150)
+    _query_in_first_slice(page, "hit", monkeypatch)
+    stream._append_lines([
+        ("hit hit" if i in (4, 7, 902) else "record", "I" if i % 4 == 0 else "W", 1)
+        for i in range(1000)
+    ])
+    page._flush_pending_lines()
+    page.search.find_previous()
+    assert page.search.current == page.search.total == 6
+    assert page._rendered_visible_entries and page._pending_visible_entries
+    calls = []
+
+    def counts(lines, query):
+        calls.append(len(lines))
+        return [line.count(query) for line in lines]
+
+    monkeypatch.setattr(search, "native_backend", lambda: SimpleNamespace(log_counts=counts))
+    with monkeypatch.context() as clock:
+        clock.setattr(search, "perf_counter", lambda: 1.0)
+        page.level_combo.setCurrentIndex(page.level_combo.findData("W"))
+        assert not calls and page.search.current == page.search.total == 4
+        assert page.search._row == 676 and page.search._occurrence == 1
+        page.level_combo.setCurrentIndex(0)
+    _finish(page, qt_application)
+    assert calls and page.search.current == page.search.total == 6
+    assert page.search._row == 902 and page.search._occurrence == 1
+
+
+@pytest.mark.parametrize("target,steps,expected", [(110, 5, 4), (500, 8, 5), (None, 10, 1)])
+def test_level_change_indexes_in_batches_and_keeps_the_same_occurrence(
+    page, qt_application, monkeypatch, target, steps, expected,
+):
+    """旧目标可能在首批、下一批或已被过滤。相同文本不能替代原记录。"""
+    from gui.features.logcat import search
+
+    calls = []
+
+    def counts(lines, query):
+        calls.append(len(lines))
+        return [line.lower().count(query) if line.isascii() else None for line in lines]
+
+    for i in range(1100):
+        text = "hit hit" if i in (0, 10, 110, 500, 1099) else "record"
+        if i == 480:
+            text = "ß HIT"
+        page._on_line(text, "I" if i in (0, 1099) else "W")
+    _finish(page, qt_application)
+    _query_in_first_slice(page, "hit", monkeypatch)
+    for _ in range(steps):
+        page.search.find_next()
+    original = page._rendered_visible_entries[page.search._row]
+    assert page.search._occurrence == 1
+    monkeypatch.setattr(search, "native_backend", lambda: SimpleNamespace(log_counts=counts))
+    monkeypatch.setattr(page.search, "_IMMEDIATE_SECONDS", 0)
+    page.level_combo.setCurrentIndex(page.level_combo.findData("W"))
+    assert page.search.indexing and not page.export_action.isEnabled()
+    assert calls == [512]
+    # 大小写展开让本批提前交回，未确认的行和新日志仍需参与同一轮计数。
+    assert page.search.total == 5
+    if target == 500:
+        # 目标已预取但还没计数。淘汰原第 10 行时，它的两个命中不能算进新编号。
+        page._stream_controller.resize_buffer(1000)
+    page._on_line("new hit", "W")
+    wait_until(qt_application, lambda: not page.search.indexing)
+    _finish(page, qt_application)
+    assert len(calls) >= 2 and page.search.total == (6 if target == 500 else 8)
+    assert page.search.current == expected
+    assert page.search._occurrence == int(target is not None)
+    if target is not None:
+        assert page._rendered_visible_entries[page.search._row] is original
+    else:
+        assert page.search._row == 9
+    assert page.export_action.isEnabled()
+
+
 def test_only_offscreen_append_can_reuse_the_same_highlights(page, qt_application, monkeypatch):
     page.show()
     page._stream_controller.resize_buffer(81)
