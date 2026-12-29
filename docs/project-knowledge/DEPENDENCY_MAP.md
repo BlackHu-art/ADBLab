@@ -64,7 +64,7 @@ PySide6、执行基础设施及业务服务；gui/workers 和 gui/adapters 包�
 | psutil | TCP 端口占用查找、进程终止，以及 PID/创建时间组成的进程身份核验 | `core/process_utils.py`、`core/native_process.py`、`core/owned_process.py` |
 | PySide6-Fluent-Widgets (qfluentwidgets) | 窗口、导航、控件、主题和消息 | `requirements.txt`、`gui/`；许可记录见 [THIRD_PARTY_NOTICES](../../THIRD_PARTY_NOTICES.md) |
 | PySideSix-Frameless-Window (qframelesswindow) | 项目直接使用的无边框对话框 | `requirements.txt`、`gui/dialogs/fluent_dialog.py`；显式声明，避免依赖 Fluent 的传递安装行为 |
-| XlsxWriter 移植副本 | MobilePerf CSV 转 XLSX | `mobileperf/extlib/xlsxwriter/`、`mobileperf/android/excel.py` |
+| XlsxWriter 移植副本 | MobilePerf CSV 转 XLSX，工作簿可指定折线图类以接收 [Rust 生成的缓存](DATA_FLOW.md#excel-汇总报告) | [工作簿](../../mobileperf/extlib/xlsxwriter/workbook.py)、[适配](../../mobileperf/android/excel_stream.py) |
 
 更新检查匿名读取 GitHub 公共 Releases API，仓库与 URL 统一来自 `utils/app_metadata.py`；
 复用现有 PySide6.QtNetwork 和平台 TLS 后端，不引入独立 HTTP 依赖或客户端令牌。

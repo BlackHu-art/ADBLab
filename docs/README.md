@@ -57,6 +57,7 @@
 - [0006 设置 schema](architecture/adr/0006-appsettings-schema.md)
 - [0007 按职责统一目录](architecture/adr/0007-responsibility-directory-consolidation.md)
 - [0008 保留 Qt 与任务归属，分批调用 Rust 计算](architecture/adr/0008-native-compute-boundary.md)
+- [0009 用 Rust 分批生成 Excel 行和图表缓存](architecture/adr/0009-report-xml-streaming.md)
 
 历史阶段与验收索引见 [archive/README](archive/README.md)。
 

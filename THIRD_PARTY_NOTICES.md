@@ -65,6 +65,7 @@ MobilePerf 使用 MIT License；完整文本见 [`mobileperf/LICENSE`](mobileper
 报告。上游项目为 [XlsxWriter](https://github.com/jmcnamara/XlsxWriter)，采用 BSD 2-Clause
 License；该版本许可文本见
 [`mobileperf/extlib/xlsxwriter/LICENSE.txt`](mobileperf/extlib/xlsxwriter/LICENSE.txt)。
+本项目在随附副本的 `Workbook` 中增加了可替换的折线图类，默认仍使用原有 `ChartLine`。
 
 ## Phosphor Icons
 

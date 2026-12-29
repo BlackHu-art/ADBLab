@@ -6,6 +6,8 @@ import os
 import re
 import traceback
 
+from core.native_backend import native_backend
+from mobileperf.android.excel_stream import ReportWorkbook, StreamSheet, write_sheet
 from mobileperf.common.log import logger
 from mobileperf.extlib import xlsxwriter
 
@@ -14,13 +16,59 @@ _WORKSHEET_NAME_LIMIT = 31
 _MAX_COLUMN_WIDTH = 60
 
 
+class _CsvTable:
+    """两种写入器共用的列选择、有效指标判定和进程名称定位。"""
+
+    def __init__(self, stream, fields):
+        self._reader = csv.reader(stream)
+        self.headings = next(self._reader, [])
+        self.indices = [
+            i for field in fields for i, name in enumerate(self.headings) if name == field
+        ]
+        self.metrics = [
+            i > 0 and (name not in ("package", "packagename", "pid") or name in fields)
+            for i, name in enumerate(self.headings)
+        ]
+        self.rows = 0
+        self.columns = len(self.headings)
+        self.packages: dict[int, tuple[int, str]] = {}
+
+    def __iter__(self):
+        if not self._reader.line_num:
+            return
+        self.rows = 1
+        yield self.headings
+        missing = {i for i, name in enumerate(self.headings) if name in ("package", "packagename")}
+        for line in self._reader:
+            if missing:
+                # 各进程首次出现的行可能不同，不能借用相邻进程的名字。
+                for col in tuple(missing):
+                    if col < len(line) and line[col].strip() and line[col] != self.headings[col]:
+                        self.packages[col] = (self.rows, line[col])
+                        missing.remove(col)
+            self.rows += 1
+            self.columns = max(self.columns, len(line))
+            yield line
+
+    def set_widths(self, worksheet):
+        for column, heading in enumerate(self.headings):
+            # 时间戳固定为 19 个字符，避免被后面的指标列截断。
+            width = max(21 if column == 0 else 10, len(heading) + 2)
+            if column in self.packages:
+                width = max(14, len(self.packages[column][1]) + 2)
+            worksheet.set_column(column, column, min(width, _MAX_COLUMN_WIDTH))
+
+
 class Excel:
     """封装工作簿、工作表名称归一化和趋势图生成。"""
 
     def __init__(self, excel_file, *, temp_directory=None):
         """由调用方持有输出流及可选临时目录，报告失败时仍能统一回收文件。"""
         self.excel_file = excel_file
-        self.workbook = xlsxwriter.Workbook(excel_file, {"tmpdir": temp_directory})
+        # 仅报告入口提供有明确清理责任的暂存目录，独立调用仍可直接写入文件。
+        self._backend = native_backend() if temp_directory is not None else None
+        workbook = ReportWorkbook if self._backend else xlsxwriter.Workbook
+        self.workbook = workbook(excel_file, {"tmpdir": temp_directory})
         self.color_list = ["blue", "green", "red", "yellow", "purple"]
         self._worksheet_names = set()
         self.has_samples = False
@@ -51,6 +99,13 @@ class Excel:
         try:
             self.workbook.close()
         except Exception as error:
+            # 写 XML 中断时这些对象仍由工作簿持有，Windows 不能删除尚未关闭的文件。
+            for member in (self.workbook, *self.workbook.worksheets(), *self.workbook.charts):
+                if member.internal_fh and member.fh is not None and not member.fh.closed:
+                    try:
+                        member._xml_close()
+                    except OSError as close_error:
+                        error.add_note(f"关闭报告 XML 失败：{close_error}")
             # 旧版写入器异常栈持有未关闭的 ZIP；先释放退出栈中的局部引用，
             # 使句柄在调用方关闭输出流、清理临时目录前归还，仍保留原始异常与栈位置。
             traceback.clear_frames(error.__traceback__)
@@ -65,78 +120,70 @@ class Excel:
         filename = os.path.splitext(os.path.basename(csv_file))[0]
         logger.debug("filename:" + filename)
         worksheet_name = self._safe_sheet_name(filename)
-        worksheet = self.workbook.add_worksheet(worksheet_name)
-        with open(csv_file, encoding="utf-8-sig", newline="") as f:
-            read = csv.reader(f)
-            row = 0
-            headings = []
-            columns = 0
-            package_rows: dict[int, int] = {}
-            missing_names: set[int] = set()
-            for line in read:
-                columns = max(columns, len(line))
-                if row == 0:
-                    headings = line
-                    for column, heading in enumerate(headings):
-                        if heading in ("package", "packagename"):
-                            missing_names.add(column)
-                        # 时间戳固定为 19 个字符，避免被后面的指标列截断。
-                        width = max(21 if column == 0 else 10, len(heading) + 2)
-                        worksheet.set_column(column, column, min(width, _MAX_COLUMN_WIDTH))
-                elif missing_names:
-                    # 各进程首次出现的行可能不同。只查找尚未取得名称的列，无需再读 CSV。
-                    for column in tuple(missing_names):
-                        if column >= len(line):
-                            continue
-                        if not line[column].strip() or line[column] == headings[column]:
-                            continue
-                        package_rows[column] = row
-                        missing_names.remove(column)
-                        width = min(max(14, len(line[column]) + 2), _MAX_COLUMN_WIDTH)
-                        worksheet.set_column(column, column, width)
-                for column, value in enumerate(line):
-                    if not self.is_number(value):
-                        worksheet.write(row, column, value)
-                        continue
+        with open(csv_file, encoding="utf-8-sig", newline="") as stream:
+            worksheet, table = self._write_table(stream, worksheet_name, y_fields)
+        table.set_widths(worksheet)
+        if table.columns <= 1 or table.rows <= 2 or not table.indices:
+            return
+        chart = self.workbook.add_chart({"type": "line"})
+        if chart is None:
+            raise RuntimeError("性能报告图表创建失败。")
+        for ordinal, index in enumerate(table.indices, start=1):
+            label = table.headings[index]
+            name = [worksheet_name, 0, index]
+            if label in ("pid", "pid_cpu%", "pid_pss(MB)"):
+                package = index - 1
+                if package > 0 and table.headings[package] == "pid":
+                    package -= 1
+                if package in table.packages:
+                    row, label = table.packages[package]
+                    name = [worksheet_name, row, package]
+                else:
+                    name = f"{label} #{ordinal}"
+            options = {
+                "name": name,
+                "categories": [worksheet_name, 1, 0, table.rows - 1, 0],
+                "values": [worksheet_name, 1, index, table.rows - 1, index],
+                "line": {"color": self.color_list[index % len(self.color_list)]},
+            }
+            if isinstance(worksheet, StreamSheet):
+                options["categories_data"] = worksheet.caches[0]
+                options["values_data"] = worksheet.caches[index]
+                if isinstance(name, list):
+                    options["name_data"] = [
+                        f"{float(label):.16g}" if self.is_number(label) else label
+                    ]
+            chart.add_series(options)
+        chart.set_title({"name": sheet_name})
+        chart.set_x_axis({"name": x_axis})
+        chart.set_y_axis({"name": y_axis})
+        # 窄表沿用 L3，宽表在最后一列之外留一格空隙。
+        worksheet.insert_chart(2, max(11, table.columns + 1), chart, {"x_scale": 2, "y_scale": 2})
+
+    def _write_table(self, stream, name, fields):
+        table = _CsvTable(stream, fields)
+        if self._backend and isinstance(self.workbook, ReportWorkbook):
+            result = write_sheet(
+                self._backend, self.workbook, name, table, table.metrics, table.indices,
+            )
+            if result is not None:
+                worksheet, samples = result
+                self.has_samples |= samples
+                return worksheet, table
+            # 未向工作簿注册任何内容，用同一个输入句柄从表头重读特殊单元格。
+            stream.seek(0)
+            table = _CsvTable(stream, fields)
+
+        worksheet = self.workbook.add_worksheet(name)
+        for row, line in enumerate(table):
+            for column, value in enumerate(line):
+                if self.is_number(value):
                     worksheet.write(row, column, float(value))
-                    if row and 0 < column < len(headings):
-                        # 只有实际指标才证明采样成功。进程号仅在 PID 变更表中本身就是指标。
-                        heading = headings[column]
-                        if heading not in ("package", "packagename", "pid") or heading in y_fields:
-                            self.has_samples = True
-                row = row + 1
-        # 根据表头定位需要绘制的字段及系列名称。
-        indices = [
-            i for field in y_fields for i, heading in enumerate(headings) if heading == field
-        ]
-        if columns > 1 and row > 2 and indices:
-            chart = self.workbook.add_chart({"type": "line"})
-            if chart is None:
-                raise RuntimeError("性能报告图表创建失败。")
-            for ordinal, index in enumerate(indices, start=1):
-                name = [worksheet_name, 0, index]
-                if headings[index] in ("pid", "pid_cpu%", "pid_pss(MB)"):
-                    # 相邻的 package、可选 pid 与指标为一组，缺列时不能借用下一个进程的名称。
-                    package = index - 1
-                    if package > 0 and headings[package] == "pid":
-                        package -= 1
-                    if package in package_rows:
-                        name = [worksheet_name, package_rows[package], package]
-                    else:
-                        name = f"{headings[index]} #{ordinal}"
-                chart.add_series(
-                    {
-                        "name": name,
-                        "categories": [worksheet_name, 1, 0, row - 1, 0],
-                        "values": [worksheet_name, 1, index, row - 1, index],
-                        "line": {"color": self.color_list[index % len(self.color_list)]},
-                    }
-                )
-            chart.set_title({"name": sheet_name})
-            chart.set_x_axis({"name": x_axis})
-            chart.set_y_axis({"name": y_axis})
-            # 窄表沿用 L3，宽表在最后一列之外留一格空隙。
-            worksheet.insert_chart(2, max(11, columns + 1), chart, {"x_scale": 2, "y_scale": 2})
+                    if row and column < len(table.metrics) and table.metrics[column]:
+                        self.has_samples = True
+                else:
+                    worksheet.write(row, column, value)
+        return worksheet, table
 
     def is_number(self, s):
         """只允许写入器支持的有限数值，保留原始缺样标记。"""

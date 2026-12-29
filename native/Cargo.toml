@@ -8,5 +8,6 @@ rust-version = "1.85"
 publish = false
 
 [profile.release]
-strip = "debuginfo"
+# macOS 对部分间接符号表执行额外剥离会破坏 LINKEDIT 对齐，导致编译成功却无法导入。
+strip = "none"
 lto = "thin"

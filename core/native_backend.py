@@ -10,15 +10,17 @@ from functools import lru_cache
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from _adblab_native import MetricReader
+    from _adblab_native import MetricReader, ReportBatch
 
 
 @dataclass(frozen=True, slots=True)
 class NativeBackend:
-    """只有整套接口匹配时，才允许同一进程的图表和日志使用原生路径。"""
+    """只有整套接口匹配时，才允许同一进程的曲线、日志和报告使用原生路径。"""
 
     metric_reader: type[MetricReader]
     log_prefix: Callable[[str, str, int, int], list[int] | None]
+    log_counts: Callable[[list[str], str], list[int | None]]
+    report_batch: Callable[[int, list[list[str]], list[bool], list[int]], ReportBatch | None]
 
 
 def native_backend() -> NativeBackend | None:
@@ -36,13 +38,17 @@ def _resolve(mode: str) -> NativeBackend | None:
         import _adblab_native as native
 
         reader = getattr(native, "MetricReader", None)
-        if (getattr(native, "API_VERSION", None) != 2 or not callable(reader)
+        if (getattr(native, "API_VERSION", None) != 3 or not callable(reader)
                 or not callable(getattr(reader, "feed", None))
                 or not callable(getattr(reader, "add_sample", None))
                 or not callable(getattr(reader, "take", None))
-                or not callable(getattr(native, "log_prefix", None))):
+                or not callable(getattr(native, "log_prefix", None))
+                or not callable(getattr(native, "log_counts", None))
+                or not callable(getattr(native, "report_batch", None))):
             raise ImportError("原生计算接口版本不匹配")
-        return NativeBackend(native.MetricReader, native.log_prefix)
+        return NativeBackend(
+            native.MetricReader, native.log_prefix, native.log_counts, native.report_batch,
+        )
     except (ImportError, OSError) as exc:
         if mode == "rust":
             raise RuntimeError("无法加载指定的 Rust 计算模块") from exc
@@ -54,14 +60,17 @@ def _resolve(mode: str) -> NativeBackend | None:
 
 
 def check_backend() -> str:
-    """打包自检须实际运行两条原生路径，不能仅靠模块能够导入。"""
+    """实际执行曲线、日志和报告计算，避免冻结包仅能导入模块。"""
     backend = native_backend()
     if backend is None:
         return "python"
     parser = backend.metric_reader(0, [1], 4, 1024)
     consumed = parser.feed("1970_01_01_00_00_01,7\n")
     parser.add_sample(2.0, [8.0])
+    sheet = backend.report_batch(1, [["t&", "7"]], [False, True], [0, 1])
     if (consumed != 1 or parser.take(True) != [[(1.0, 7.0), (2.0, 8.0)]]
-            or backend.log_prefix("A\0中：aA", "a", 2, 0) != [1, 3]):
+            or sheet is None or '<c r="B2"><v>7</v></c>' not in sheet[0]
+            or "t&amp;" not in sheet[1][0] or sheet[2:] != ((1, 0, 1, 1), True, True)
+            or backend.log_counts(["A", "ß", "中→a\0A"], "a") != [1, None, 2]):
         raise RuntimeError("原生计算模块结果异常")
     return "rust"

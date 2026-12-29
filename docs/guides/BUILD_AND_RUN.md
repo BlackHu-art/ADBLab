@@ -50,7 +50,7 @@ PyCharm 等 IDE 执行 `pip install -r requirements.txt` 时会报 `No module na
 
 ### 可选 Rust 计算扩展
 
-按上面的 Python 依赖即可运行。要在性能图表和大批日志查找中使用 Rust，请在项目根目录为
+按上面的 Python 依赖即可运行。要在性能曲线、日志查找和 Excel 汇总中使用 Rust，请在项目根目录为
 **当前 PyCharm 解释器**单独安装本地扩展。构建使用 Rust 2024 edition，工作区声明最低
 Rust 1.85，本次构建使用 1.91.1。需要与解释器架构匹配的链接工具。Mac 使用 Xcode
 Command Line Tools，Windows x64 使用 MSVC C++ 工具和 Windows SDK。
@@ -74,8 +74,10 @@ $env:ADBLAB_NATIVE_BACKEND = "rust"
 Remove-Item Env:ADBLAB_NATIVE_BACKEND
 ```
 
-检查成功输出 `rust`。修改 Rust 源文件或切换分支后重新构建并重启正在使用该解释器的程序。
-扩展通过本地路径安装，构建读取 `native/Cargo.lock`。不要从其他架构复制 `.so` 或 `.pyd`。
+检查成功输出 `rust`。本轮扩展接口已更新到第 3 版。修改 Rust 源文件、从旧分支切入或切回时，
+重新构建并重启正在使用该解释器的程序。扩展通过本地路径安装，构建读取 `native/Cargo.lock`。
+不要从其他架构复制 `.so` 或 `.pyd`。macOS 沿用工作区的 `strip = "none"`，避免重复剥离后
+动态库的 LINKEDIT 字符串表对齐错误。构建后应实际导入并运行上述检查。
 
 | 当前进程的 `ADBLAB_NATIVE_BACKEND` | 用途 |
 | --- | --- |
@@ -83,8 +85,9 @@ Remove-Item Env:ADBLAB_NATIVE_BACKEND
 | `python` | 不导入扩展，用于对照和回退 |
 | `rust` | 要求可用的扩展。GUI 在 Qt 初始化前校验，打包自检失败会返回非零退出码 |
 
-即使强制 Rust，复杂 CSV 语法及特殊字符仍按[原有语义](../project-knowledge/ARCHITECTURE.md#可选原生计算边界)
-交由 Python 处理。后端选择与输入兼容是两件事。
+即使强制 Rust，复杂 CSV 记录、需要特殊大小写处理的日志行和含特殊单元格的工作表
+仍按[兼容边界](../project-knowledge/ARCHITECTURE.md#可选原生计算边界)交由 Python 处理。
+MobilePerf 子进程继承该设置。源码运行无需另装 Excel 或工作簿依赖。
 
 在同一解释器安装扩展后，现有 PyInstaller 入口可以通过显式导入收集扩展。
 验收含扩展的制品时，给**冻结程序**设置 `ADBLAB_NATIVE_BACKEND=rust` 后执行

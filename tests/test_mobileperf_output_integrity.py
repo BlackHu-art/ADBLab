@@ -5,6 +5,7 @@ import csv
 import errno
 import xml.etree.ElementTree as ET
 import zipfile
+from concurrent.futures import CancelledError
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -74,6 +75,50 @@ def test_report_success_publishes_complete_workbook(tmp_path):
         assert archive.testzip() is None
         assert {"[Content_Types].xml", "xl/workbook.xml"} <= set(archive.namelist())
     assert len(list(tmp_path.iterdir())) == 2
+
+
+@pytest.mark.parametrize("failure", ["missing-chart", "bad-crc", "cancelled", "sharing-violation"])
+def test_report_validation_or_publication_failure_never_replaces_previous_result(
+    tmp_path, monkeypatch, failure,
+):
+    """模拟缺图、校验失败、封装时取消和 Windows 占用目标文件，均不能二次执行或覆盖。"""
+    from mobileperf.android import report
+
+    _write_cpu_csv(tmp_path)
+    monkeypatch.setattr(report.TimeUtils, "getCurrentTimeUnderline", lambda: "old")
+    previous = tmp_path / "summary_old.xlsx"
+    previous.write_bytes(b"complete")
+    attempts = []
+
+    class InterruptedBook(zipfile.ZipFile):
+        def write(self, filename, arcname=None, *args, **kwargs):
+            if arcname == "xl/charts/chart1.xml":
+                attempts.append(arcname)
+                if failure == "missing-chart":
+                    return
+                if failure == "cancelled":
+                    raise CancelledError
+            super().write(filename, arcname, *args, **kwargs)
+            if failure == "bad-crc" and arcname == "xl/worksheets/sheet1.xml":
+                self.getinfo(arcname).CRC ^= 1
+
+    monkeypatch.setattr(workbook, "ZipFile", InterruptedBook)
+    expected = CancelledError if failure == "cancelled" else report.ReportError
+    if failure == "sharing-violation":
+        expected = PermissionError
+
+        def occupied(source, target):
+            assert Path(target) == previous
+            with zipfile.ZipFile(source) as book:
+                assert book.testzip() is None
+            raise PermissionError("synthetic sharing violation")
+
+        monkeypatch.setattr(report.os, "replace", occupied)
+    with pytest.raises(expected):
+        Report(str(tmp_path))
+    assert attempts == ["xl/charts/chart1.xml"]
+    assert previous.read_bytes() == b"complete"
+    assert set(tmp_path.iterdir()) == {previous, tmp_path / "cpuinfo.csv"}
 
 
 @pytest.mark.parametrize(("source", "prefix", "metric", "total"), [

@@ -1,9 +1,10 @@
-"""离线复现性能曲线、实时日志和 Windows 隔离启动，分开输出首轮、稳态和最慢样本。"""
+"""离线复现性能曲线、Excel 报告、日志和 Windows 隔离启动，区分首轮与稳态。"""
 
 from __future__ import annotations
 
 import argparse
 import csv
+import gc
 import hashlib
 import importlib.util
 import json
@@ -13,6 +14,7 @@ import platform
 import statistics
 import sys
 import tempfile
+import zipfile
 from contextlib import ExitStack, redirect_stdout
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -59,7 +61,7 @@ def _fixtures(directory: Path, count: int) -> None:
                 output.write(f"{stamp},{','.join(values)}\r\n")
 
 
-def _wide_fixtures(directory: Path, count: int) -> None:
+def _wide_fixtures(directory: Path, count: int, quoted: str = "sparse") -> None:
     """按 MobilePerf 双进程表头生成独立样本，包含重复列、进程流量空值与偶发带逗号的窗口名。"""
     start = datetime(2026, 7, 1, 23, 30)
     with ExitStack() as stack:
@@ -84,10 +86,85 @@ def _wide_fixtures(directory: Path, count: int) -> None:
             load = 10.25 + row % 84
             cpu.writerow([stamp, load, load - 3, 3, 100 - load, *first, 4, *second, 2, 6])
             mem.writerow([stamp, 8192, 4096.5 - row % 1000, *first, 205, *second, 15, 220])
-            name = "窗口,预览" if row % 10000 == 0 else "org.example.app/.MainActivity"
+            name = "org.example.app/.MainActivity"
+            if quoted == "sparse" and row % 10000 == 0:
+                name = "窗口,预览"
+            elif quoted == "all" or (quoted == "adjacent" and row < 2):
+                name = "window, title"
             fps.writerow([stamp, name, 60 - row % 9, int(row % 137 == 0)])
             traffic.writerow([stamp, row * 2.5, row * 2, row * 0.5,
                               *first, "", "", "", *second, "", "", "", ""])
+
+
+def _report_fixtures(directory: Path, count: int) -> list[str]:
+    """补齐线程数、PID 变更和两个进程的 PSS 明细，FPS、流量仍只供界面读取。"""
+    from mobileperf.android.process_target import process_file_segment
+
+    _wide_fixtures(directory, count)
+    packages = ["org.example.app", "org.example.app:worker"]
+    with ExitStack() as stack:
+        def writer(name, header):
+            output = stack.enter_context((directory / name).open("w", encoding="utf-8", newline=""))
+            result = csv.writer(output)
+            result.writerow(["datatime", *header])
+            return result
+
+        threads = writer("thread_num.csv", ["packagename", "pid", "thread_num"])
+        pids = writer("pid_change.csv", ["package", "pid"] * 2)
+        pss = [
+            writer(f"pss_{process_file_segment(package)}.csv",
+                   ["package", "pid", "pss", "java_heap", "native_heap", "system"])
+            for package in packages
+        ]
+        start = datetime(2026, 7, 1, 23, 30)
+        for row in range(count):
+            stamp = (start + timedelta(seconds=row)).strftime("%Y-%m-%d %H-%M-%S")
+            threads.writerow([stamp, packages[0], 101, 12 + row % 7])
+            if row % 600 == 0:
+                pids.writerow([stamp, packages[0], 101 + row // 600, packages[1], 102 + row // 600])
+            for i, output in enumerate(pss):
+                output.writerow([
+                    stamp, packages[i], 101 + i, 200 + row % 21, 100, 43, 57 + row % 21,
+                ])
+    return packages
+
+
+def _report(directory: Path, count: int, rounds: int) -> dict[str, object]:
+    """完整测量从 Report 构造到最终发布。生成输入、校验归档和回收样本均在计时区间外。"""
+    from mobileperf.android.report import Report
+
+    packages = _report_fixtures(directory, count)
+    times = []
+    charts = []
+    size = 0
+    for turn in range(rounds + 1):
+        gc.collect()
+        start = perf_counter()
+        Report(str(directory), packages)
+        times.append(1000 * (perf_counter() - start))
+        path, = directory.glob("summary_*.xlsx")
+        if any(directory.glob(".summary-*")):
+            raise RuntimeError("报告暂存目录未回收")
+        if not turn:
+            size = path.stat().st_size
+            with zipfile.ZipFile(path) as book:
+                sheets = [n for n in book.namelist() if n.startswith("xl/worksheets/sheet")]
+                if len(sheets) != 6 or book.testzip():
+                    raise RuntimeError("报告工作表数量或 ZIP 校验异常")
+                for name in book.namelist():
+                    if name.startswith("xl/charts/chart"):
+                        digest = hashlib.sha256()
+                        with book.open(name) as source:
+                            while data := source.read(256 * 1024):
+                                digest.update(data)
+                        charts.append(digest.hexdigest())
+                if len(charts) != (5 if count > 1 else 0) + (count > 600):
+                    raise RuntimeError("趋势图数量异常")
+        path.unlink()
+    return {
+        "report_ms": _samples(times) if rounds else {"first": round(times[0], 3)},
+        "xlsx_mib": round(size / 1024**2, 2), "charts_sha256": sorted(charts),
+    }
 
 
 def _wait(app, ready, *, timeout=30):
@@ -194,7 +271,7 @@ def _result(app, directory, rounds) -> dict[str, object]:
             "submit_cpu_ms": _samples(cpu)}
 
 
-def _logs(app, rows, rounds) -> dict[str, object]:
+def _logs(app, rows, rounds, mix="plain") -> dict[str, object]:
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
 
@@ -209,7 +286,12 @@ def _logs(app, rows, rounds) -> dict[str, object]:
         for row in range(rows):
             # 只在尾部密集命中，反复跨行前进与回绕，覆盖非 ASCII 偏移。
             tail = " 目标 target" if row >= rows - 32 else ""
-            page._on_line(f"{row:05d} I/Render: 合成日志 " + "x" * 80 + tail, "I")
+            marker = "x"
+            if mix == "dense" or (mix == "fold" and row % 401 == 0):
+                marker = "ß"
+            elif mix == "arrow" and row % 401 == 0:
+                marker = "→"
+            page._on_line(f"{row:05d} I/Render: 合成日志 " + marker + "x" * 79 + tail, "I")
         page.show()
         page.activate()
         _wait(app, lambda: len(page._rendered_visible_entries) == rows)
@@ -287,17 +369,26 @@ def _launcher(executable: Path, rounds: int) -> dict[str, object]:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=("metrics", "chart", "logs", "result", "launcher"))
+    cases = ("metrics", "chart", "logs", "result", "report", "launcher")
+    parser.add_argument("case", choices=cases)
     parser.add_argument("--app", type=Path, help="仅 launcher 使用，指定本机的 ADBLab.exe")
     parser.add_argument("--rows", type=int)
     parser.add_argument("--rounds", type=int, default=20)
     parser.add_argument("--wide-csv", action="store_true", help="使用双进程 MobilePerf 宽表")
+    parser.add_argument("--quoted-windows", choices=("none", "sparse", "adjacent", "all"),
+                        help="宽表中带逗号的 FPS 窗口名分布")
+    parser.add_argument("--log-mix", choices=("plain", "arrow", "fold", "dense"),
+                        help="普通日志、每 401 行含箭头或 ß、每行含 ß")
     args = parser.parse_args()
     rows = args.rows if args.rows is not None else (50000 if args.case == "logs" else 7200)
-    if args.rounds < 1 or rows < 1:
-        parser.error("行数和轮次须为正整数")
-    if args.wide_csv and args.case in ("logs", "launcher"):
+    if args.rounds < (0 if args.case == "report" else 1) or rows < 1:
+        parser.error("行数和轮次须为正整数，仅 report 支持 --rounds 0 单次压力测量")
+    if args.wide_csv and args.case not in ("metrics", "chart", "result"):
         parser.error("--wide-csv 只用于 metrics、chart 和 result")
+    if args.quoted_windows and not args.wide_csv:
+        parser.error("--quoted-windows 需要 --wide-csv")
+    if args.log_mix and args.case != "logs":
+        parser.error("--log-mix 只用于 logs")
     if args.case == "logs" and rows not in (8000, 12000, 20000, 30000, 50000):
         parser.error("请选择日志缓存支持的行数")
     if args.case == "launcher":
@@ -310,20 +401,25 @@ def main():
         os.environ.update(XDG_CONFIG_HOME=folder, LOCALAPPDATA=folder)
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         directory = Path(folder)
-        if args.case not in ("logs", "launcher"):
-            generator = _wide_fixtures if args.wide_csv else _fixtures
-            generator(directory, rows)
+        if args.wide_csv:
+            _wide_fixtures(directory, rows, args.quoted_windows or "sparse")
+        elif args.case in ("metrics", "result", "chart"):
+            _fixtures(directory, rows)
         if args.case == "launcher":
             assert args.app is not None
             report = _launcher(args.app, args.rounds)
         elif args.case == "metrics":
             report = _metrics(directory, args.rounds)
+        elif args.case == "report":
+            os.environ.pop("MOBILEPERF_LOG_DIR", None)
+            report = _report(directory, rows, args.rounds)
         else:
             from PySide6.QtWidgets import QApplication
 
             app = QApplication([])
             if args.case == "logs":
-                report = _logs(app, rows, args.rounds)
+                report = _logs(app, rows, args.rounds, args.log_mix or "plain")
+                report["log_mix"] = args.log_mix or "plain"
             elif args.case == "result":
                 report = _result(app, directory, args.rounds)
             else:
@@ -334,6 +430,7 @@ def main():
             report["rows"] = rows
             if args.wide_csv:
                 report["wide_csv"] = True
+                report["quoted_windows"] = args.quoted_windows or "sparse"
             if importlib.util.find_spec("core.native_backend") is None:
                 report["backend"] = "python"
             else:

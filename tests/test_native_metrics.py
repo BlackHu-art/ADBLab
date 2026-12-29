@@ -1,8 +1,11 @@
 """核对可选原生扩展的读取、回退和取消契约。强制 Rust 模式下缺少扩展即失败。"""
 
+import csv
 import importlib.util
 import os
 import sys
+import xml.etree.ElementTree as ET
+import zipfile
 from threading import Event
 from types import SimpleNamespace
 
@@ -105,6 +108,156 @@ def test_native_log_prefix_does_not_approximate_casefold_or_split_original_lines
     assert rust.log_prefix("电量：95％，正在充电（USB）！", "usb", 1, 0) == [1]
     for text in ("Straße", "İ", "ﬃ", "Σ", "line\0break", "ＵＳＢ"):
         assert rust.log_prefix(text, "s", 1, 0) is None
+
+
+def test_only_ambiguous_log_rows_need_python_casefold(rust):
+    assert rust.log_counts(["→App: SS", "Straße", "ss\0ss", "K", "Ａ", "\ud800", "SSSS"], "ss") == [
+        1, None, 2, None, None, None, 2,
+    ]
+
+
+def test_native_reader_accepts_adjacent_quoted_windows_without_shifting_metrics(rust):
+    reader = rust.metric_reader(0, [2, 3], 2000, 131072)
+    assert reader.feed(
+        '1,"app,preview",59,1\r\n2,"窗口 ""A"",B",58,2\n3,"",60,0\n'
+    ) == 3
+    assert reader.take(True) == [[(1, 59), (2, 58), (3, 60)], [(1, 1), (2, 2), (3, 0)]]
+
+
+def _xlsx_contents(path):
+    """共享字符串和内联字符串按实际内容对比。曲线缓存及绘图位置逐字节比对。"""
+    with zipfile.ZipFile(path) as archive:
+        assert archive.testzip() is None
+        shared = []
+        if "xl/sharedStrings.xml" in archive.namelist():
+            shared = [node.text for node in ET.fromstring(
+                archive.read("xl/sharedStrings.xml")
+            ).iterfind(".//{*}t")]
+        sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        cells = {}
+        for cell in sheet.iterfind(".//{*}c"):
+            kind = cell.get("t", "n")
+            value = cell.findtext("{*}v")
+            if kind == "s":
+                value = shared[int(value)]
+            elif kind == "inlineStr":
+                value = cell.findtext("{*}is/{*}t")
+            cells[cell.get("r")] = (kind == "n", value, cell.findtext("{*}f"))
+        return (
+            cells, sheet.find("{*}dimension").attrib, ET.tostring(sheet.find("{*}cols")),
+            archive.read("xl/charts/chart1.xml"), archive.read("xl/drawings/drawing1.xml"),
+        )
+
+
+def test_native_xlsx_preserves_cells_missing_samples_and_complete_chart_caches(
+    rust, tmp_path, monkeypatch,
+):
+    """跨批次保留名称首行、空洞、精度、重复指标列和内联文本，不复用界面抽稀数据。"""
+    from mobileperf.android.report import Report
+
+    results = {}
+    for mode in ("python", "rust"):
+        directory = tmp_path / f"报告 空格 {mode}"
+        directory.mkdir()
+        monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", mode)
+        with (directory / "cpuinfo.csv").open("w", encoding="utf-8-sig", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(["datetime", "package", "pid", "pid_cpu%"] + [
+                "package", "pid", "pid_cpu%", "total_pid_cpu%",
+            ])
+            values = ["", "NaN", "inf", "未知", "1e-8", "-0.0", "1.23456789012345678"]
+            for i in range(2051):
+                if i == 1100:
+                    writer.writerow([])
+                    continue
+                writer.writerow([
+                    f"时刻 {i}", '进程 "<&>",一', 9, values[i % len(values)],
+                    " worker " if i > 1200 else "", 10, i / 7, 2.5,
+                ])
+        Report(str(directory))
+        path, = directory.glob("*.xlsx")
+        with zipfile.ZipFile(path) as archive:
+            if mode == "rust":
+                assert b'inlineStr' in archive.read("xl/worksheets/sheet1.xml")
+        results[mode] = _xlsx_contents(path)
+        assert not list(directory.glob(".summary-*"))
+    assert results["rust"] == results["python"]
+    assert results["rust"][0]["G2052"] == (True, f"{2050 / 7:.16g}", None)
+
+
+def test_native_xlsx_late_special_cell_replays_only_that_sheet(rust, tmp_path):
+    from mobileperf.android.report import Report
+
+    (tmp_path / "cpuinfo.csv").write_text(
+        "datetime,package,pid_cpu%\n" + "now,app,5\n" * 1200 + "end,app,=1+2\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "thread_num.csv").write_text(
+        "datatime,thread_num\n1,4\n2,5\n", encoding="utf-8",
+    )
+    Report(str(tmp_path))
+    with zipfile.ZipFile(next(tmp_path.glob("*.xlsx"))) as archive:
+        sheets = [archive.read(f"xl/worksheets/sheet{i}.xml") for i in (1, 2)]
+        formula_sheet, = (sheet for sheet in sheets if b"<f>1+2</f>" in sheet)
+        assert formula_sheet.count(b"<row ") == 1202
+        assert sum(b"inlineStr" in sheet for sheet in sheets) == 1
+        assert archive.testzip() is None
+    assert not list(tmp_path.glob(".summary-*"))
+
+
+@pytest.mark.parametrize("part", ["rows.xml", "column-1.xml"])
+def test_native_xlsx_write_error_closes_xml_before_directory_cleanup(
+    rust, tmp_path, monkeypatch, part,
+):
+    """保留对文件的引用，防止仅靠解释器析构在非 Windows 主机上碰巧清理成功。"""
+    from mobileperf.android import excel_stream, report
+
+    previous = tmp_path / "summary_before.xlsx"
+    previous.write_bytes(b"complete")
+    csv_path = tmp_path / "thread_num.csv"
+    csv_path.write_text("datatime,thread_num\n1,4\n2,5\n", encoding="utf-8")
+    monkeypatch.setattr(report.TimeUtils, "getCurrentTimeUnderline", lambda: "before")
+    handles = []
+    copy_xml = excel_stream._copy_xml
+
+    def fail_one(path, target):
+        if path.name == part:
+            handles.append(target)
+            raise OSError("synthetic disk full")
+        copy_xml(path, target)
+
+    monkeypatch.setattr(excel_stream, "_copy_xml", fail_one)
+    with pytest.raises(OSError, match="disk full"):
+        report.Report(str(tmp_path))
+    assert len(handles) == 1 and handles[0].closed
+    assert previous.read_bytes() == b"complete"
+    assert set(tmp_path.iterdir()) == {csv_path, previous}
+
+
+def test_repeated_multiline_records_resume_next_batch(rust, tmp_path, monkeypatch):
+    path = tmp_path / "fps.csv"
+    path.write_bytes(
+        b"datetime,activity window,fps,jank\n"
+        + b'1,"first,\nwindow",59,1\n2,"second\nwindow",58,2\n'
+        + b"3,plain,60,0\n" * 4100
+    )
+    expected = charts.load_result_metrics(str(tmp_path), cancelled=lambda: False)
+    monkeypatch.setattr(charts, "_CHUNK_CHARS", 64)
+    batches = []
+
+    def observed(*args):
+        reader = rust.metric_reader(*args)
+
+        def feed(lines):
+            parsed = reader.feed(lines)
+            batches.append(parsed)
+            return parsed
+
+        return SimpleNamespace(feed=feed, add_sample=reader.add_sample, take=reader.take)
+
+    monkeypatch.setattr(charts, "native_backend", lambda: SimpleNamespace(metric_reader=observed))
+    assert charts.load_result_metrics(str(tmp_path), cancelled=Event()) == expected
+    assert sum(batches) >= 4096
 
 
 def test_one_multiline_record_does_not_disable_remaining_native_batches(

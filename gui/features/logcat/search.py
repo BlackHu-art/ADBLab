@@ -6,17 +6,17 @@ import weakref
 from bisect import bisect_left
 from collections import deque
 from collections.abc import Sequence
-from itertools import chain, compress, islice
+from itertools import accumulate, chain, compress, islice, repeat
 from operator import itemgetter, ne
 from time import perf_counter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Slot
 from PySide6.QtGui import QColor, QKeySequence, QShortcut, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import QTextEdit
 from qfluentwidgets import Action, CaptionLabel, FluentIcon
 
-from core.native_backend import native_backend
+from core.native_backend import NativeBackend, native_backend
 from gui.i18n import tr
 from gui.styles import BaseStyles, FontRole
 
@@ -238,13 +238,14 @@ class LogcatSearch(QObject):
         if remaining is None or self._page._closing:
             return
         deadline = perf_counter() + self._SLICE_SECONDS
+        backend = native_backend() if self._keep is None and len(remaining) >= 64 else None
         while remaining:
             # 筛选后需要逐条核对待恢复的记录身份。超长单行不再拼接或跨语言复制。
             if (self._keep is not None or len(remaining) < 64
                     or len(remaining[0][0]) > self._BLOCK_CHARS):
                 self._count_entry(remaining.popleft())
             else:
-                self._count_block(remaining, deadline)
+                backend = self._count_block(remaining, deadline, backend)
             if perf_counter() >= deadline and remaining:
                 self._index_timer.start(0)
                 return
@@ -252,36 +253,44 @@ class LogcatSearch(QObject):
         self._finish_index()
         self._page._stream_controller._update_content_actions()
 
-    def _count_block(self, remaining: deque[_Entry], deadline: float) -> None:
-        """每次只传递有界的文本块；特殊折叠、内嵌分隔符等仍按原行计数。"""
+    def _count_block(
+        self, remaining: deque[_Entry], deadline: float, backend: NativeBackend | None,
+    ) -> NativeBackend | None:
+        """仅复核无法无损折叠的行，返回本时间片后续批次可用的后端。"""
         lines = list(map(itemgetter(0), islice(remaining, self._BLOCK_ROWS)))
         while sum(map(len, lines)) > self._BLOCK_CHARS:
             del lines[len(lines) // 2:]
         previous = self._prefix[-1]
-        backend = native_backend()
         counts = None
         if backend is not None:
             try:
-                counts = backend.log_prefix("\0".join(lines), self.query, len(lines), previous)
+                counts = backend.log_counts(lines, self.query)
             except UnicodeEncodeError:
-                # Python 字符串可以保留孤立代理项，不能交给 UTF-8 接口。
-                counts = None
+                # 查找词本身含有孤立代理项时，整批仍须匹配原始 Python 字符串。
+                backend = None
         if counts is None:
-            # 扩展折叠可能需要逐字符核对，兼容路径也必须服从本片时间预算。
-            total = previous
-            for text in lines:
+            counts = list[int | None](repeat(None, len(lines)))
+        elif counts[0] is None and counts.count(None) == len(lines):
+            # 整批都需要复核时，当前时间片避免重复编码。下一片重新判断，不影响后续普通日志。
+            backend = None
+        if None in counts:
+            for index, count in enumerate(counts):
+                if count is not None:
+                    continue
+                text = lines[index]
                 folded = text.casefold()
-                total += _match_count(text, folded, self.query)
-                self._prefix.append(total)
-                remaining.popleft()
+                counts[index] = _match_count(text, folded, self.query)
                 if (len(text) > 256 or len(text) != len(folded)) and perf_counter() >= deadline:
+                    # 只提交本片已确认的前缀。未处理的行仍在队列中，允许切词、关闭或淘汰。
+                    del counts[index + 1:]
                     break
-        else:
-            self._prefix.extend(counts)
-            for _ in lines:
-                remaining.popleft()
+        totals = accumulate(cast(list[int], counts), initial=previous)
+        self._prefix.extend(islice(totals, 1, None))
+        for _ in counts:
+            remaining.popleft()
         if previous == self._prefix[self._first] and self.total:
             self._select(1)
+        return backend
 
     def _finish_index(self) -> None:
         self._keep = None

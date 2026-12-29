@@ -114,6 +114,33 @@ def test_large_query_coalesces_keystrokes_and_preserves_pending_order(
     assert page.output.textCursor().positionInBlock() == 3
 
 
+def test_mixed_log_block_can_pause_at_fold_and_resume_without_duplicate_hits(
+    page, qt_application, monkeypatch,
+):
+    """展开折叠字符刚好用完时间片时，保留同一批中尚未提交的普通行。"""
+    page.set_logcat_max_lines(20000)
+    page.deactivate()
+    hits = ("→SS", "🔋 ß", "ss SS")
+    for line in hits:
+        page._on_line(line, "I")
+    _feed(page, 13000, width=0)
+    page.keyword_input.setText("ss")
+    with monkeypatch.context() as patch:
+        patch.setattr(page.search, "_SLICE_SECONDS", 0)
+        page.search._index_batch()
+    assert page.search.indexing and page.search.total == 2
+    page._on_line("尾部 ss", "I")
+    QTest.keyClick(page.keyword_input, Qt.Key.Key_Return)
+    wait_until(qt_application, lambda: page.search.counter.text() == "2/5")
+    assert page._stream_controller.visible_lines() == (*hits, "尾部 ss")
+    page.activate()
+    _finish(page, qt_application)
+    cursor = page.output.textCursor()
+    assert (cursor.blockNumber(), cursor.positionInBlock()) == (1, 3)
+    page.search.next.trigger()
+    assert page.output.textCursor().blockNumber() == 2
+
+
 def test_large_query_drops_old_package_tail_between_slices(page, qt_application, monkeypatch):
     """切应用时已绘制历史和新应用记录可命中，旧应用未绘制的整段必须撤回。"""
     monkeypatch.setattr(LogcatWorker, "start", lambda _worker: None)

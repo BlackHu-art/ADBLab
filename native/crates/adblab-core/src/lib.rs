@@ -3,4 +3,5 @@
 #![forbid(unsafe_code)]
 
 pub mod metrics;
+pub mod report;
 pub mod search;

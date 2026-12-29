@@ -48,6 +48,8 @@ class Workbook(xmlwriter.XMLwriter):
     ###########################################################################
     chartsheet_class = Chartsheet
     worksheet_class = Worksheet
+    # 与工作表相同，允许报告工作簿单独提供流式折线图，不修改其他实例。
+    line_chart_class = ChartLine
 
     def __init__(self, filename=None, options=None):
         """
@@ -237,7 +239,7 @@ class Workbook(xmlwriter.XMLwriter):
         elif chart_type == 'doughnut':
             chart = ChartDoughnut(options)
         elif chart_type == 'line':
-            chart = ChartLine(options)
+            chart = self.line_chart_class(options)
         elif chart_type == 'pie':
             chart = ChartPie(options)
         elif chart_type == 'radar':

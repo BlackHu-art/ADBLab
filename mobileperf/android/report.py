@@ -2,6 +2,7 @@
 
 import os
 import tempfile
+import zipfile
 
 from mobileperf.android.excel import Excel
 from mobileperf.android.process_target import process_file_segment
@@ -11,6 +12,21 @@ from mobileperf.common.utils import TimeUtils
 
 class ReportError(RuntimeError):
     """表示采集数据已保留，但最终报告无法完整发布。"""
+
+
+def _verify_workbook(path: str, sheets: int, charts: int) -> None:
+    """替换旧报告前确认所有工作表和图表均已封装，分块校验 ZIP 成员，避免整表回读到内存。"""
+    required = {"[Content_Types].xml", "xl/workbook.xml", "xl/_rels/workbook.xml.rels"}
+    required.update(f"xl/worksheets/sheet{i}.xml" for i in range(1, sheets + 1))
+    for i in range(1, charts + 1):
+        required.update((f"xl/charts/chart{i}.xml", f"xl/drawings/drawing{i}.xml"))
+    try:
+        with zipfile.ZipFile(path) as book:
+            members = {part.filename for part in book.infolist() if part.file_size}
+            if not required.issubset(members) or book.testzip() is not None:
+                raise ReportError("性能报告内容不完整，已保留采集数据和原报告。")
+    except zipfile.BadZipFile as error:
+        raise ReportError("性能报告文件损坏，已保留采集数据和原报告。") from error
 
 
 class Report:
@@ -84,6 +100,7 @@ class Report:
                     # 临时工作簿仍须完整关闭，不能让空表被任务中心识别为本次采集成功。
                     logger.warning("未采集到可汇总的数据，保留原始 CSV。")
                     return
+                _verify_workbook(staged, len(file_names), len(excel.workbook.charts))
                 os.replace(staged, os.path.join(csv_dir, book_name))
 
     def filter_file_names(self, device):

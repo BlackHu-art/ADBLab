@@ -1,8 +1,13 @@
 """原生计算扩展的 Python 边界，源码环境允许缺少编译产物。"""
 
 API_VERSION: int
+ReportBatch = tuple[str, list[str], tuple[int, int, int, int] | None, bool, bool]
 
+def report_batch(
+    first_row: int, rows: list[list[str]], metrics: list[bool], cache_columns: list[int],
+) -> ReportBatch | None: ...
 def log_prefix(text: str, query: str, rows: int, total: int) -> list[int] | None: ...
+def log_counts(lines: list[str], query: str) -> list[int | None]: ...
 
 class MetricReader:
     def __init__(

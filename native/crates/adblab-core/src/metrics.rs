@@ -39,7 +39,7 @@ impl MetricReader {
         let mut consumed = 0;
         for line in chunk.split_terminator('\n') {
             let line = line.strip_suffix('\r').unwrap_or(line);
-            if line.len() > self.field_limit || line.contains(['"', '\r']) || !self.accept(line) {
+            if line.len() > self.field_limit || line.contains('\r') || !self.accept(line) {
                 break;
             }
             consumed += 1;
@@ -51,9 +51,18 @@ impl MetricReader {
         if line.is_empty() {
             return true;
         }
+        if line.contains('"') {
+            // 窗口名等非指标列只需识别边界。带引号的时间、指标或跨行记录由标准库解码。
+            return quoted_fields(line)
+                .is_some_and(|fields| self.accept_fields(fields.into_iter()));
+        }
+        self.accept_fields(line.split(','))
+    }
+
+    fn accept_fields<'a>(&mut self, fields: impl Iterator<Item = &'a str>) -> bool {
         let mut stamp = None;
         self.pending.fill(None);
-        for (i, cell) in line.split(',').enumerate() {
+        for (i, cell) in fields.enumerate() {
             let value = cell.trim();
             if i == self.time_index && !value.is_empty() {
                 let Some(ts) = timestamp(value) else {
@@ -115,6 +124,30 @@ impl MetricReader {
                 std::mem::take(points)
             })
             .collect()
+    }
+}
+
+/// 识别物理行内的完整字段，保留引号本身，避免把含逗号的窗口名拆成多个指标列。
+fn quoted_fields(mut rest: &str) -> Option<Vec<&str>> {
+    let mut fields = Vec::new();
+    loop {
+        let width = if rest.starts_with('"') {
+            let mut offset = 1;
+            loop {
+                offset += rest[offset..].find('"')? + 1;
+                if !rest[offset..].starts_with('"') {
+                    break offset;
+                }
+                offset += 1;
+            }
+        } else {
+            rest.find(',').unwrap_or(rest.len())
+        };
+        fields.push(&rest[..width]);
+        if width == rest.len() {
+            return Some(fields);
+        }
+        rest = rest[width..].strip_prefix(',')?;
     }
 }
 
@@ -200,6 +233,18 @@ mod tests {
         assert_eq!(
             reader.take(true),
             [vec![(3., 6.)], vec![(2., 4.), (3., 7.)]]
+        );
+    }
+
+    #[test]
+    fn adjacent_window_names_do_not_change_the_column_numbers() {
+        let mut reader = MetricReader::new(0, vec![2, 3], 2000, 256).unwrap();
+        assert_eq!(reader.feed("1,\"a,b\",55,2\r\n2,\"a\"\"b,c\",60,0\n"), 2);
+        assert_eq!(reader.feed("3,\"unterminated,3,4\n"), 0);
+        assert_eq!(reader.feed("4,\"end\"trailing,3,4\n"), 0);
+        assert_eq!(
+            reader.take(true),
+            [vec![(1., 55.), (2., 60.)], vec![(1., 2.), (2., 0.)]]
         );
     }
 

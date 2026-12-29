@@ -111,6 +111,33 @@ def _timestamp(value: str) -> float | None:
         return None
 
 
+def _feed_batch(
+    lines: list[str], stream: TextIO, feed: Callable[[str], int], cancelled: Callable[[], bool],
+) -> Iterable[list[str]]:
+    """按原顺序提交普通记录，只把未消费的特殊记录交还调用方。"""
+    consumed = 0
+    # 提示值不会截断单行。超长行避免拼接副本，直接由标准库检查字段上限。
+    if len(lines[-1]) <= _CHUNK_CHARS:
+        consumed = feed("".join(lines))
+        if consumed == len(lines) or cancelled():
+            return
+        # 首个特殊记录可能跨越批次边界，必须读完整条逻辑记录后再续用原解析器。
+        reader = csv.reader(chain(islice(lines, consumed, None), stream))
+        yield next(reader)
+        consumed += reader.line_num
+        if consumed >= len(lines) or cancelled():
+            return
+        consumed += feed("".join(lines[consumed:]))
+
+    # 每批最多重拼一次。密集特殊值只影响这一批，避免反复复制长后缀。
+    if consumed < len(lines) and not cancelled():
+        reader = csv.reader(chain(islice(lines, consumed, None), stream))
+        for row in _cooperative_rows(reader):
+            yield row
+            if consumed + reader.line_num >= len(lines):
+                break
+
+
 def _read_prefix(
     stream: TextIO, time_index: int, indices: dict[str, int], result: dict[str, MetricSeries],
     cancelled: Callable[[], bool],
@@ -121,39 +148,24 @@ def _read_prefix(
         return csv.reader(stream)
     positions = list(indices.values())
     parser = backend.metric_reader(time_index, positions, MAX_METRIC_POINTS, csv.field_size_limit())
-    tail = []
     try:
         while not cancelled():
             lines = stream.readlines(_CHUNK_CHARS)
             if not lines:
                 break
-            if len(lines[-1]) > _CHUNK_CHARS:
-                # readlines 的提示值不会截断单行。超长行由 csv.reader 直接检查字段上限。
-                tail = lines
-                break
-            consumed = parser.feed("".join(lines))
-            if consumed == len(lines) or cancelled():
-                continue
-            # 同一批最多重新交给 Rust 一次。偶发引号、坏值不拖慢整份报告，同时避免
-            # 在密集的特殊记录上反复拼接剩余文本。跨批次的引号由标准库继续读取。
-            reader = csv.reader(chain(islice(lines, consumed, None), stream))
-            row = next(reader)
-            if time_index < len(row) and (stamp := _timestamp(row[time_index])) is not None:
-                parser.add_sample(stamp, [
-                    _number(row[i]) if i < len(row) else None for i in positions
-                ])
-            consumed += reader.line_num
-            if consumed < len(lines) and not cancelled():
-                consumed += parser.feed("".join(lines[consumed:]))
-            if consumed < len(lines):
-                tail = lines[consumed:]
-                break
+            for row in _feed_batch(lines, stream, parser.feed, cancelled):
+                if cancelled():
+                    return ()
+                if time_index < len(row) and (stamp := _timestamp(row[time_index])) is not None:
+                    parser.add_sample(stamp, [
+                        _number(row[i]) if i < len(row) else None for i in positions
+                    ])
     finally:
         # I/O 错误由外层标注，已消费的批次与原读取器一样保留。主动取消不取回任何点。
         if not cancelled():
-            for name, points in zip(indices, parser.take(not tail), strict=True):
+            for name, points in zip(indices, parser.take(True), strict=True):
                 result[name].values = points
-    return csv.reader(chain(tail, stream)) if tail and not cancelled() else ()
+    return ()
 
 
 def _cooperative_rows(rows: Iterable[list[str]]) -> Iterable[list[str]]:

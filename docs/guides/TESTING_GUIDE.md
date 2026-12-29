@@ -123,12 +123,17 @@ cargo test --locked --manifest-path native/Cargo.toml -p adblab-core
 PYO3_PYTHON="$PWD/.venv/bin/python" cargo clippy --locked --manifest-path native/Cargo.toml --workspace --all-targets -- -D warnings
 ADBLAB_NATIVE_BACKEND=rust .venv/bin/python -m pytest -q tests/test_native_metrics.py tests/test_perf_chart_data.py tests/test_performance_result_loading.py tests/test_live_logcat_render_batches.py
 ADBLAB_NATIVE_BACKEND=python .venv/bin/python -m pytest -q tests/test_perf_chart_data.py tests/test_performance_result_loading.py tests/test_live_logcat_render_batches.py
+for mode in python rust; do
+  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m pytest -q tests/test_mobileperf_output_integrity.py tests/test_model_mobileperf.py::test_mobileperf_excel_truncates_long_csv_sheet_names_for_report
+done
 ```
 
 没有编译扩展的普通环境仍可执行 Python 行为用例。原生专用夹具在缺少扩展时跳过，
 显式要求 `rust` 时缺失即失败。要验证含原生模块的构建，不能只运行默认模式。
 图表检查同时关注缺列、混合时间、跨行字段、中途 I/O 错误、取消和归档。日志检查覆盖
-高亮与导出、查询期间追加和淘汰、重复命中、扩展大小写折叠和关闭。
+高亮与导出、查询期间追加和淘汰、重复命中、扩展大小写折叠和关闭。Excel 对照检查
+单元格的值和类型、宽度、图表缓存及位置，另测特殊单元格重读、缺失图表、CRC 异常、
+磁盘写满、封装取消、共享冲突和旧报告保留。
 
 [离线基准](../../scripts/benchmark_hotpaths.py)用合成数据和临时配置目录。每个场景独立启动，
 固定同一平台、解释器、Qt 插件及窗口尺寸。默认离屏运行，不启动设备会话。
@@ -144,17 +149,28 @@ for mode in python rust; do
   for rows in 8000 20000 50000; do
     ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths logs --rows "$rows" --rounds 20
   done
+  for task in metrics result; do
+    ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths "$task" --wide-csv --quoted-windows adjacent --rows 43200 --rounds 20
+  done
+  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths logs --log-mix fold --rows 50000 --rounds 20
+  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths report --rows 7200 --rounds 20
 done
 ```
 
 - `metrics` 逐轮检查四份 CSV 的八条曲线。两种后端相同规模的 `curves_sha256` 必须一致。
   `rows` 为每份文件的行数。`chart` 分别测量写入和控件抓图。
 - `metrics`、`chart` 和 `result` 可附加 `--wide-csv --rows 43200`。此组按双进程采集的列结构
-  生成合成数据，包含内存表的 `datatime`、重复列、流量空值和带逗号的窗口名。须与同组摘要比较。
+  生成合成数据，包含内存表的 `datatime`、重复列和流量空值。`--quoted-windows` 控制带逗号的窗口名，
+  `none`、`sparse`（默认）、`adjacent` 和 `all` 分别指没有、每万行一处、开头相邻两行和全部记录。
 - `result` 使用真实的结果线程、信号和 Qt 图表。耗时从提交结果查询到控件可抓图，
   目录发现用固定结果替代，排除设备采集、Excel 生成和显示器刷新。
 - `logs` 在末尾安排 32 条命中，交替查找中文和英文，分别验证连续回车与 F3 的逐行定位和回绕。
+  `--log-mix arrow` 和 `fold` 每 401 行插入一个箭头或 ß，`dense` 使每一行都有 ß，默认 `plain`。
   大缓存的首次定位包含输入合并等待。`backend` 指可用后端，短日志仍走同步 Python 路径。
+- `report` 使用双进程六张表，每 600 条采样产生一次 PID 变更。`report_ms` 从进入 `Report`
+  到工作簿校验、原子发布和暂存清理完成，排除输入准备、基准脚本的额外核验和 Qt 结果查看。首轮检查 ZIP、
+  表数和图数，两种实现的 `charts_sha256` 应相等。另用相同查看器检查打开、图例和绘图位置。
+  大样本可用 `report --rows 259200 --rounds 0`，只记录首轮，不计算稳态百分位。
 - `submit_cpu_ms` 和 `first_hit_cpu_ms` 分别记录报告加载至控件抓取、查找至首次定位的进程 CPU 时间。
   计入同一进程内的多个线程，排除等待，不能解释为系统 CPU 占用率。
 - `first` 为单独计时的第一轮，稳态从下一轮计算中位数、最近秩 P95 和最大值。
@@ -170,11 +186,13 @@ try {
     foreach ($backend in 'python', 'rust') {
         $env:ADBLAB_NATIVE_BACKEND = $backend
         foreach ($task in 'metrics', 'result') {
-            .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths $task --wide-csv --rows 43200 --rounds 20
+            .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths $task --wide-csv --quoted-windows adjacent --rows 43200 --rounds 20
             if ($LASTEXITCODE) { throw "$backend $task failed" }
         }
-        .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths logs --rows 50000 --rounds 20
+        .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths logs --log-mix fold --rows 50000 --rounds 20
         if ($LASTEXITCODE) { throw "$backend logs failed" }
+        .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths report --rows 7200 --rounds 20
+        if ($LASTEXITCODE) { throw "$backend report failed" }
     }
 } finally {
     $env:ADBLAB_NATIVE_BACKEND = $savedBackend
