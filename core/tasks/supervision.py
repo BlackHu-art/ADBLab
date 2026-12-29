@@ -150,7 +150,14 @@ class TaskSupervisor:
             if task_id in self._tasks:
                 raise ValueError(f"Duplicate supervised task id: {task_id}")
             self._tasks[task_id] = task
-        return SupervisedTaskSnapshot(task_id, owner_id, kind, bool(is_running()))
+        try:
+            return SupervisedTaskSnapshot(task_id, owner_id, kind, bool(is_running()))
+        except BaseException:
+            # 探针在锁外调用。失败时只撤销此次登记，不能移除期间重新绑定的同名任务。
+            with self._lock:
+                if self._tasks.get(task_id) is task:
+                    del self._tasks[task_id]
+            raise
 
     def unregister(self, task_id: str) -> bool:
         with self._lock:

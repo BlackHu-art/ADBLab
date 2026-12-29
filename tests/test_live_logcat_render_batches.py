@@ -502,6 +502,27 @@ def test_highlight_skips_indexed_misses_while_head_removal_is_pending(page, monk
     assert checked and set(checked) == {"target"}
 
 
+@pytest.mark.parametrize("hits", [1, 2, 32, 33, 300])
+def test_long_line_matches_preserve_qt_positions_and_non_overlapping_ranges(hits):
+    from gui.features.logcat.search import _spans
+
+    prefix = "文😀\ud800" * 200
+    text = prefix + "😀ErrOr💡" * hits
+    assert list(_spans(text, "error")) == [(802 + i * 9, 807 + i * 9) for i in range(hits)]
+    assert list(_spans(prefix + "ßＳß", "s")) == [(800, 801), (802, 803)]
+    assert list(_spans(prefix + "匹配🌙🌙", "🌙")) == [(802, 804), (804, 806)]
+
+
+def test_expanded_fold_uses_complete_source_chars_then_resumes_at_utf16_positions():
+    from gui.features.logcat.search import _spans
+
+    # 仅命中连字的末尾和 ß 的开头，也须完整选中两个原字符。
+    text = "😀ﬃß" + "文" * 600 + "🌙Is"
+    assert list(_spans(text, "is")) == [(2, 4), (606, 608)]
+    assert list(_spans("ßßß🌙ss", "s")) == [(0, 1), (1, 2), (2, 3), (5, 6), (6, 7)]
+    assert next(_spans("任意文本", ""), None) is None
+
+
 def test_logcat_search_counts_each_source_character_once(page):
     page._on_line("🔋 ß S", "I")
     page._flush_pending_lines()
@@ -740,25 +761,85 @@ def test_export_failure_retains_feedback_and_releases_owner(
     assert page._task_supervisor.supervisor.active_count == 0
 
 
-def test_export_start_failure_restores_action_and_owner(page, monkeypatch, tmp_path):
+@pytest.mark.parametrize("failure", [RuntimeError, OSError, None])
+def test_export_start_failure_restores_action_and_owner(
+    page, monkeypatch, tmp_path, qt_application, failure,
+):
     _feed(page, 1)
     page._flush_pending_lines()
     monkeypatch.setattr("gui.dialogs.live_logcat_stream.QFileDialog.getSaveFileName",
                         lambda *_args: (str(tmp_path / "export.txt"), ""))
 
+    path = tmp_path / "export.txt"
+    path.write_text("old", encoding="utf-8")
+
     def fail_start(_worker):
-        raise RuntimeError("synthetic thread start failure")
+        if failure:
+            raise failure("synthetic thread start failure")
 
     errors = []
     monkeypatch.setattr("gui.dialogs.live_logcat_stream.LogcatExportWorker.start", fail_start)
     monkeypatch.setattr("gui.dialogs.live_logcat_stream.FluentMessageBox.critical",
                         lambda *_args: errors.append(True))
     page._export()
+    qt_application.processEvents()
+    assert path.read_text(encoding="utf-8") == "old"
     assert errors == [True]
     assert page.status_bar.text() == "日志导出失败"
     assert page._stream_controller._export_worker is None
     assert page._task_supervisor.supervisor.active_count == 0
     assert page.export_action.isEnabled()
+
+
+@pytest.mark.parametrize("platform", ["android", "ios", "ios-list"])
+@pytest.mark.parametrize("failure", [OSError, None])
+def test_app_query_not_started_releases_owner_and_allows_retry(
+    qt_application, monkeypatch, platform, failure,
+):
+    from gui.features.logcat.ios_worker import IOSAppQueryWorker
+
+    ios = platform != "android"
+    owner = FakeQtTaskSupervisor()
+    view = LiveLogcatPage(device_ip="synthetic", ios_udid="a" * 40 if ios else None,
+                          task_supervisor=owner)
+    view.activate()
+    view._on_line("retained", "I")
+
+    def fail_start(_worker):
+        if failure:
+            raise failure("not started")
+
+    cls = IOSAppQueryWorker if ios else CurrentPackageWorker
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(cls, "start", fail_start)
+            view._stream_controller._query_apps(list_apps=platform == "ios-list")
+            qt_application.processEvents()
+            assert view._pkg_worker is None and owner.supervisor.active_count == 0
+            assert view.btn_get_pkg.isEnabled() and (not ios or view.choose_app_action.isEnabled())
+            assert view.status_bar.compactText() == "查询失败"
+            assert view._stream_controller.visible_lines() == ("retained",)
+        monkeypatch.setattr(cls, "run", lambda w: w.package_ready.emit("com.example.done"))
+        view._stream_controller._query_apps(list_apps=False)
+        wait_until(qt_application, lambda: view._pkg_worker is None)
+        assert view.pkg_input.text() == "com.example.done" and owner.supervisor.active_count == 0
+    finally:
+        view.close()
+
+
+def test_android_assert_level_survives_filter_search_and_export(page, qt_application):
+    stream = page._stream_controller
+    page.keyword_input.setText("match")
+    entries = [(f"match {level}", level, 10) for level in ("E", "F", "A", "U")]
+    stream._append_lines(entries)
+    page._flush_pending_lines()
+    page.level_combo.setCurrentIndex(page.level_combo.findData("F"))
+    qt_application.processEvents()
+    assert stream.visible_lines() == ("match F", "match A")
+    assert page.search.total == 2
+    stream._append_lines([("match A2", "A", 10)])
+    assert stream.visible_lines() == ("match F", "match A", "match A2")
+    assert page.search.total == 3
 
 
 def test_export_finished_retains_thread_until_join_confirmed(page, qt_application, monkeypatch):
@@ -779,8 +860,9 @@ def test_export_finished_retains_thread_until_join_confirmed(page, qt_applicatio
     assert stream._export_worker is None
 
 
+@pytest.mark.parametrize("raise_after_start", [False, True])
 def test_started_export_is_owned_until_single_page_dispose_joins(
-    qt_application, monkeypatch, tmp_path,
+    qt_application, monkeypatch, tmp_path, raise_after_start,
 ):
     from PySide6.QtCore import Signal
 
@@ -793,6 +875,11 @@ def test_started_export_is_owned_until_single_page_dispose_joins(
 
         def __init__(self, _text, _path, parent):
             super().__init__(parent)
+
+        def start(self):
+            super().start()
+            if raise_after_start:
+                raise OSError("synthetic failure after start")
 
         def run(self):
             release.wait(3)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import deque
+from itertools import islice
 
 
 def _sorted_private_values(values) -> tuple[str, ...]:
@@ -88,13 +89,23 @@ class DiagnosticJournal:
     def accept(self, batch: list[tuple[str, str, str]], *, include_info: bool = False) -> bool:
         """默认只接收异常；运行时诊断可显式纳入 INFO，返回是否需要通知和后台落盘。"""
 
+        levels = {"WARNING", "ERROR", "CRITICAL", "INFO"} if include_info else {
+            "WARNING", "ERROR", "CRITICAL",
+        }
+        limit = self.entries.maxlen
+        if limit is not None and len(batch) > limit:
+            # 先筛等级再截尾，避免大批普通输出挤掉靠前的警告。原始批次仍供其他订阅者使用。
+            retained = list(islice((row for row in reversed(batch) if row[1] in levels), limit))
+            retained.reverse()
+            batch = retained
         changed = False
         for timestamp, level, message in batch:
-            if level in {"WARNING", "ERROR", "CRITICAL"} or (include_info and level == "INFO"):
-                self.entries.append(
-                    (timestamp, level, _redact_with_sorted(message, self._sorted_private))
-                )
-                changed = True
+            if level not in levels:
+                continue
+            self.entries.append(
+                (timestamp, level, _redact_with_sorted(message, self._sorted_private))
+            )
+            changed = True
         return changed
 
     def text(self) -> str:

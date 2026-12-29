@@ -322,21 +322,24 @@ class LiveLogcatLifecycle:
 
     # ── 资源清理 ────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _disconnect_bindings(worker, bindings, *, keep_finished: bool) -> None:
+        if not keep_finished:
+            bindings.append(("_dialog_finished_handler", worker.finished))
+        for attribute, signal_ in bindings:
+            handler = getattr(worker, attribute, None)
+            if handler is not None:
+                safe_disconnect(signal_, handler)
+                setattr(worker, attribute, None)
+
     def _disconnect_worker(self, worker: LogcatWorker, *, keep_finished: bool = False):
-        bindings = (
+        bindings = [
             ("_dialog_lines_handler", worker.lines_ready),
             ("_dialog_dropped_handler", worker.dropped_ready),
             ("_dialog_status_handler", worker.status_changed),
             ("_dialog_ended_handler", worker.terminated),
-            ("_dialog_finished_handler", worker.finished),
-        )
-        for attribute, signal_ in bindings:
-            if keep_finished and attribute == "_dialog_finished_handler":
-                continue
-            handler = getattr(worker, attribute, None)
-            if handler is not None:
-                safe_disconnect(signal_, handler)
-            setattr(worker, attribute, None)
+        ]
+        self._disconnect_bindings(worker, bindings, keep_finished=keep_finished)
 
     def _disconnect_pkg_worker(
         self,
@@ -344,15 +347,10 @@ class LiveLogcatLifecycle:
         *,
         keep_finished: bool = False,
     ):
-        for signal_, handler in (
-            (worker.package_ready, self._frame._on_current_pkg),
-            (worker.status_changed, self._frame._on_app_query_status),
-        ):
-            if handler is not None:
-                safe_disconnect(signal_, handler)
+        bindings = [
+            ("_dialog_package_handler", worker.package_ready),
+            ("_dialog_status_handler", worker.status_changed),
+        ]
         if isinstance(worker, IOSAppQueryWorker):
-            safe_disconnect(worker.apps_ready, self._frame._on_ios_apps)
-        handler = getattr(worker, "_dialog_finished_handler", None)
-        if handler is not None and not keep_finished:
-            safe_disconnect(worker.finished, handler)
-            worker._dialog_finished_handler = None
+            bindings.append(("_dialog_apps_handler", worker.apps_ready))
+        self._disconnect_bindings(worker, bindings, keep_finished=keep_finished)

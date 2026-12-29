@@ -34,34 +34,50 @@ class _MatchSelection(QTextEdit.ExtraSelection):
 
 
 def _spans(text: str, keyword: str):
-    """返回非重叠命中的 UTF-16 范围，兼容表情和大小写折叠后长度变化的字符。"""
+    """按需换算非重叠命中的 UTF-16 区间，调用者越过视口后可停止遍历。"""
+    if not keyword:
+        return
     folded = text.casefold()
     start = folded.find(keyword)
     if start < 0:
         return
-    # 常规日志的索引可以直接复用。仅在折叠或非 BMP 字符改变位置时换算。
-    offsets = None
-    if len(folded) != len(text) or (
-        not text.isascii() and len(text.encode("utf-16-le", "surrogatepass")) != 2 * len(text)
+    extra = len(folded) - len(text)
+    if not extra and (
+        text.isascii() or len(text.encode("utf-16-le", "surrogatepass")) == 2 * len(text)
     ):
-        offsets = []
-        pos = 0
-        for char in text:
-            offsets.extend([pos] * len(char.casefold()))
-            pos += 1 + (ord(char) > 0xffff)
-        offsets.append(pos)
-    while start >= 0:
-        end = start + len(keyword)
-        if offsets is None:
+        # 没有折叠扩展和非 BMP 字符时可直接使用原位置。
+        while start >= 0:
+            end = start + len(keyword)
             yield start, end
-        else:
-            stop = end
-            while stop < len(folded) and offsets[stop] == offsets[stop - 1]:
-                stop += 1
-            yield offsets[start], offsets[stop]
-            # 一个原字符可能折叠为多个字符，例如 ß → ss，不重复定位同一字符。
-            end = stop
-        start = folded.find(keyword, end)
+            start = folded.find(keyword, end)
+        return
+
+    pos = offset = 0
+    if extra:
+        # 扩展字符可能只匹配其中一部分。跨过整个原字符再找下一处，避免 ß 被 s 命中两次。
+        index = begin = 0
+        for pos, char in enumerate(text, 1):
+            after = index + len(char.casefold())
+            if index <= start < after:
+                begin = offset
+            offset += 1 + (ord(char) > 0xffff)
+            index = after
+            if index >= start + len(keyword):
+                yield begin, offset
+                start = folded.find(keyword, index)
+                if start < 0:
+                    return
+            if index - pos == extra and index <= start:
+                break
+
+    # 剩余原文与折叠串逐字符对应，只换算相邻命中之间的区段，不创建整行坐标表。
+    while start >= 0:
+        left = start - extra
+        begin = offset + len(text[pos:left].encode("utf-16-le", "surrogatepass")) // 2
+        pos = left + len(keyword)
+        offset = begin + len(text[left:pos].encode("utf-16-le", "surrogatepass")) // 2
+        yield begin, offset
+        start = folded.find(keyword, pos + extra)
 
 
 def _count_expanded_matches(text: str, folded: str, keyword: str) -> int:

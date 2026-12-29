@@ -5,6 +5,25 @@ import pytest
 from core.tasks.supervision import StopDisposition, TaskSupervisor
 
 
+def test_failed_initial_probe_does_not_keep_a_rejected_task():
+    supervisor = TaskSupervisor()
+
+    def failed():
+        raise RuntimeError("probe failed")
+
+    with pytest.raises(RuntimeError, match="probe failed"):
+        supervisor.register(
+            "probe", owner_id="logcat", kind="query", request_stop=lambda: None,
+            wait=lambda timeout: True, is_running=failed,
+        )
+    assert supervisor.active_snapshot() == ()
+    supervisor.register(
+        "probe", owner_id="logcat", kind="query", request_stop=lambda: None,
+        wait=lambda timeout: True, is_running=lambda: False,
+    )
+    assert supervisor.unregister("probe")
+
+
 def _stop(supervisor, scope):
     if scope == "single":
         return supervisor.stop("cleanup", graceful_timeout=0.1, force_timeout=0.1)

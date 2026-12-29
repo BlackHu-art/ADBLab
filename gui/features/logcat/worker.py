@@ -25,7 +25,7 @@ THREADTIME_RE = re.compile(
 FALLBACK_RE = re.compile(r"\b([VDIWEAFS])/[^\s:]+")
 _BRIEF_HEADER = re.compile(r"[VDIWEAFS]/[^\s:]+(?:\s*\(\s*\d+\))?:")
 
-LEVEL_ORDER = {"V": 0, "D": 1, "I": 2, "W": 3, "E": 4, "F": 5, "S": 6}
+LEVEL_ORDER = {"V": 0, "D": 1, "I": 2, "W": 3, "E": 4, "F": 5, "A": 5, "S": 6}
 LEVEL_LABELS = {
     "V": "详细及以上",
     "D": "调试及以上",
@@ -693,6 +693,9 @@ class CurrentPackageWorker(QThread):
     status_changed = Signal(str)
 
     # 页面连接的回调句柄，由 LiveLogcatStream 写入，供断开时安全解绑。
+    _dialog_package_handler: Callable[..., Any] | None
+    _dialog_status_handler: Callable[..., Any] | None
+    _dialog_apps_handler: Callable[..., Any] | None
     _dialog_finished_handler: Callable[..., Any] | None
     _supervisor_task_id: str | None
     _package_filter_revision: int

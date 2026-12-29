@@ -1,5 +1,6 @@
 """提供 Logcat 过滤、内容更新、采集与日志摄入的流式控制器。"""
 
+import logging
 import os
 import re
 import uuid
@@ -14,6 +15,7 @@ from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QFileDialog, QPlainTextEdit
 from qfluentwidgets import Flyout, FlyoutAnimationType
 
+from gui.adapters.thread_lifecycle import start_checked
 from gui.dialogs.fluent_dialog import FluentMessageBox
 from gui.dialogs.lifecycle import is_qobject_alive, safe_disconnect
 from gui.i18n import tr
@@ -41,6 +43,77 @@ class LogcatExportWorker(DeviceLogExportWorker):
         if isinstance(text, str):
             text = (text,) if text else ()
         super().__init__(ExportRequest("visible", visible=text), path, parent)
+
+
+class _WorkerDelivery(QObject):
+    """每个任务独享一个 GUI 接收者。旧线程销毁会同时移除尚未投递的事件。
+
+    断开连接不能撤回已排队的调用。旧线程地址被复用时，页面的 sender() 甚至可能
+    返回新线程，所以这里只认创建时绑定的父对象，并在交付前检查页面的当前归属。
+    """
+
+    def __init__(self, worker, frame):
+        super().__init__(worker)
+        self._frame_ref = weakref.ref(frame)
+
+    def _current(self, *, query=False):
+        frame = self._frame_ref()
+        if frame is None or not is_qobject_alive(frame):
+            return None
+        worker = frame._pkg_worker if query else frame.worker
+        return frame if worker is not None and worker is self.parent() else None
+
+    @Slot(object)
+    def lines(self, batch):
+        if (frame := self._current()) is not None:
+            frame._on_lines(frame.worker, batch)
+
+    @Slot(int)
+    def dropped(self, count):
+        if (frame := self._current()) is not None:
+            frame._on_dropped(frame.worker, count)
+
+    @Slot(str)
+    def status(self, message):
+        if (frame := self._current()) is not None:
+            frame._on_worker_status(frame.worker, message)
+
+    @Slot(object)
+    def terminated(self, result):
+        if (frame := self._current()) is not None:
+            frame._on_worker_terminated(frame.worker, result)
+
+    @Slot()
+    def finished(self):
+        if (frame := self._current()) is not None:
+            frame._on_worker_finished(frame.worker)
+
+    @Slot()
+    def query_finished(self):
+        if (frame := self._current(query=True)) is not None:
+            frame._on_pkg_worker_finished(frame._pkg_worker)
+
+    def _query_target(self):
+        frame = self._current(query=True)
+        if (frame is not None and frame._can_operate_device()
+                and frame._pkg_worker._package_filter_revision == frame._package_filter_revision):
+            return frame
+        return None
+
+    @Slot(str)
+    def package(self, package):
+        if (frame := self._query_target()) is not None:
+            frame._on_current_pkg(package)
+
+    @Slot(str)
+    def query_status(self, message):
+        if (frame := self._query_target()) is not None:
+            frame._stream_controller._on_app_query_status(message)
+
+    @Slot(object)
+    def apps(self, apps):
+        if (frame := self._query_target()) is not None:
+            frame._stream_controller._show_ios_apps(apps)
 
 
 class LiveLogcatStream(QObject):
@@ -399,8 +472,11 @@ class LiveLogcatStream(QObject):
         package_worker = self._frame._pkg_worker
         if package_worker is not None and package_worker.isRunning():
             package_worker.requestInterruption()
-            # package_ready 可能已经进入 GUI 事件队列；主动断开可防止晚到结果覆盖手动输入。
-            safe_disconnect(package_worker.package_ready, self._frame._on_current_pkg)
+            # 断开后仍用提交代次拒绝已排队的结果，finished 必须保留到线程真正退出。
+            if isinstance(package_worker, CurrentPackageWorker):
+                self._frame._disconnect_pkg_worker(package_worker, keep_finished=True)
+            else:
+                safe_disconnect(package_worker.package_ready, self._frame._on_current_pkg)
         self._apply_package_filter(self._frame.pkg_input.text())
 
     def _apply_package_filter(self, package: str):
@@ -513,16 +589,20 @@ class LiveLogcatStream(QObject):
         self._frame.btn_get_pkg.setEnabled(False)
         if self._frame.ios_udid is not None:
             worker = IOSAppQueryWorker(self._frame.ios_udid, list_apps=list_apps)
-            worker.apps_ready.connect(self._frame._on_ios_apps)
             self._frame.choose_app_action.setEnabled(False)
         else:
             worker = CurrentPackageWorker(self._frame.device_ip)
+        delivery = _WorkerDelivery(worker, self._frame)
+        if isinstance(worker, IOSAppQueryWorker):
+            worker.apps_ready.connect(delivery.apps)
+            worker._dialog_apps_handler = delivery.apps
         worker._package_filter_revision = self._frame._package_filter_revision
-        worker.package_ready.connect(self._frame._on_current_pkg)
-        worker.status_changed.connect(self._frame._on_app_query_status)
-        finished_handler = self._frame._on_pkg_worker_finished_signal
-        worker._dialog_finished_handler = finished_handler
-        worker.finished.connect(finished_handler, Qt.ConnectionType.QueuedConnection)
+        worker._dialog_package_handler = delivery.package
+        worker._dialog_status_handler = delivery.query_status
+        worker._dialog_finished_handler = delivery.query_finished
+        worker.package_ready.connect(delivery.package)
+        worker.status_changed.connect(delivery.query_status)
+        worker.finished.connect(delivery.query_finished, Qt.ConnectionType.QueuedConnection)
         task_id = f"current-package-{uuid.uuid4()}"
         worker._supervisor_task_id = task_id
         try:
@@ -534,25 +614,25 @@ class LiveLogcatStream(QObject):
                 wait=lambda timeout, _worker=worker: _worker.wait(max(0, ceil(timeout * 1000))),
                 is_running=worker.isRunning,
             )
-        except Exception:
+        except (RuntimeError, OSError, ValueError, TypeError) as error:
+            logging.getLogger(__name__).warning("应用查询登记失败 error=%s", type(error).__name__)
             self._frame._disconnect_pkg_worker(worker)
             worker.deleteLater()
             self._frame._sync_device_actions()
             self._frame.status_bar.setText(tr("无法启动应用查询，请稍后重试"), tr("查询失败"))
             return
         self._frame._pkg_worker = worker
-        worker.start()
+        start_checked(self, worker, lambda: self._query_not_started(worker))
 
-    def _app_query_is_current(self) -> bool:
+    def _query_not_started(self, worker) -> None:
         frame = self._frame
-        source = frame.sender()
-        return bool(frame._can_operate_device() and source is not None
-                    and source is frame._pkg_worker
-                    and source._package_filter_revision == frame._package_filter_revision)
+        if frame._pkg_worker is not worker:
+            return
+        if not frame._closing and worker._package_filter_revision == frame._package_filter_revision:
+            frame.status_bar.setText(tr("无法启动应用查询，请稍后重试"), tr("查询失败"))
+        frame._on_pkg_worker_finished(worker)
 
     def _on_app_query_status(self, message: str) -> None:
-        if not self._app_query_is_current():
-            return
         if self._frame.ios_udid is None:
             self._on_status(message)
             return
@@ -565,7 +645,7 @@ class LiveLogcatStream(QObject):
 
     def _show_ios_apps(self, apps) -> None:
         frame = self._frame
-        if not self._app_query_is_current() or not frame.isVisible():
+        if not frame.isVisible():
             return
         if not apps:
             frame.status_bar.setText(tr("未找到可筛选的应用"), tr("未找到应用"))
@@ -616,11 +696,12 @@ class LiveLogcatStream(QObject):
                     return
             worker = _live_logcat.LogcatWorker(self._frame.device_ip, package=pkg)
         task_id = f"live-logcat-{uuid.uuid4()}"
-        lines_handler = self._frame._on_lines_signal
-        dropped_handler = self._frame._on_dropped_signal
-        status_handler = self._frame._on_worker_status_signal
-        ended_handler = self._frame._on_worker_terminated_signal
-        finished_handler = self._frame._on_worker_finished_signal
+        delivery = _WorkerDelivery(worker, self._frame)
+        lines_handler = delivery.lines
+        dropped_handler = delivery.dropped
+        status_handler = delivery.status
+        ended_handler = delivery.terminated
+        finished_handler = delivery.finished
         worker._dialog_lines_handler = lines_handler
         worker._dialog_dropped_handler = dropped_handler
         worker._dialog_status_handler = status_handler
@@ -796,11 +877,17 @@ class LiveLogcatStream(QObject):
                 owner_id=self._frame._supervisor_owner_id,
                 task_prefix=f"{self._frame._supervisor_owner_id}-{uuid.uuid4()}",
             )
-            worker.start()
-        except RuntimeError as exc:
-            self._release_export_worker()
-            self._update_content_actions()
-            self._on_export_completed(False, str(exc))
+        except (RuntimeError, OSError, ValueError, TypeError) as error:
+            logging.getLogger(__name__).warning("日志导出登记失败 error=%s", type(error).__name__)
+            self._export_not_started(worker)
+        else:
+            start_checked(self, worker, lambda: self._export_not_started(worker))
+
+    def _export_not_started(self, worker) -> None:
+        if self._export_worker is not worker:
+            return
+        self._on_export_finished()
+        self._on_export_completed(False, tr("无法启动日志任务，请稍后重试"))
 
     def _can_export(self) -> bool:
         """模态文件框前后均复核页面生命期，关闭后禁止新增本地任务。"""
@@ -883,12 +970,17 @@ class LiveLogcatStream(QObject):
         frame.status_bar.setText(title)
         FluentMessageBox.critical(frame, title, message)
 
-    def _on_export_finished(self) -> None:
+    def _on_export_finished(self, expected=None) -> None:
         frame = self._frame_ref()
         if frame is None or not is_qobject_alive(frame):
             return
+        worker = self._export_worker
+        if worker is None or (expected is not None and worker is not expected):
+            return
         if not self._release_export_worker():
-            QTimer.singleShot(frame.CLEANUP_RECHECK_MS, frame, frame._on_export_finished)
+            QTimer.singleShot(
+                frame.CLEANUP_RECHECK_MS, frame, lambda: self._on_export_finished(worker),
+            )
             return
         try:
             self._update_content_actions()
@@ -900,45 +992,6 @@ class LiveLogcatStream(QObject):
             return
         if getattr(frame, "_closing", False) and getattr(frame, "_close_pending", False):
             frame._try_finalize_close("logcat_export_finished")
-
-    # ── 信号槽 ──────────────────────────────────────────────────────────
-
-    def _on_lines_signal(self, batch: LogcatBatch):
-        """通过页面 QObject 槽接收批次，避免匿名回调越过页面生命周期。"""
-        worker = self._frame.sender()
-        if worker is not None:
-            self._on_lines(worker, batch)
-
-    def _on_dropped_signal(self, count: int):
-        """接收当前工作线程报告的背压丢弃数量。"""
-        worker = self._frame.sender()
-        if worker is not None:
-            self._on_dropped(worker, count)
-
-    def _on_worker_status_signal(self, message: str):
-        """接收当前工作线程的状态变更。"""
-        worker = self._frame.sender()
-        if worker is not None:
-            self._on_worker_status(worker, message)
-
-    def _on_worker_terminated_signal(self, result: LogcatTermination):
-        """接收当前工作线程的终止语义。"""
-        worker = self._frame.sender()
-        if worker is not None:
-            self._frame._on_worker_terminated(worker, result)
-
-    def _on_worker_finished_signal(self):
-        """在线程 finished 信号到达 GUI 线程后释放工作对象。"""
-        # 旧线程可能已在排队期间释放，缺失的发送者不能由新一轮采集代替。
-        worker = self._frame.sender()
-        if worker is not None and worker is self._frame.worker:
-            self._frame._on_worker_finished(worker)
-
-    def _on_pkg_worker_finished_signal(self):
-        """在包名查询线程 finished 信号到达 GUI 线程后释放工作对象。"""
-        worker = self._frame.sender()
-        if worker is not None and worker is self._frame._pkg_worker:
-            self._frame._on_pkg_worker_finished(worker)
 
     def _evict_oldest(self):
         """按记录身份同步移除缓存、可见队列和查找索引中的同一条记录。"""

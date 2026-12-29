@@ -51,6 +51,31 @@ def test_diagnostic_journal_is_bounded_and_excludes_normal_output():
     assert "229:" in text
 
 
+@pytest.mark.parametrize("include_info", [False, True])
+def test_journal_only_redacts_retained_eligible_records(include_info):
+    from core import diagnostics
+
+    journal = DiagnosticJournal()
+    journal.private_values = ("mock", "mock-device")
+    rows = [
+        (str(i), ("WARNING", "INFO", "DEBUG", "ERROR", "CRITICAL")[i % 5], "mock-device")
+        for i in range(1000)
+    ]
+    levels = {"WARNING", "ERROR", "CRITICAL"}
+    if include_info:
+        levels.add("INFO")
+    redact = diagnostics._redact_with_sorted
+    with patch.object(diagnostics, "_redact_with_sorted", wraps=redact) as f:
+        assert journal.accept(rows, include_info=include_info)
+    assert list(journal.entries) == [
+        (stamp, level, "<device>") for stamp, level, _ in rows if level in levels
+    ][-200:]
+    assert f.call_count == 200
+    assert not journal.accept([("0", "DEBUG", "ignored")] * 5000)
+    assert journal.accept([("0", "ERROR", "last")] + [("0", "DEBUG", "ignored")] * 5000)
+    assert len(journal.entries) == 200 and journal.entries[-1][2] == "last"
+
+
 def test_shutdown_delivers_last_application_error_to_journal(request):
     service = request.getfixturevalue("create_log_service")()
     notices = []

@@ -251,10 +251,6 @@ class LiveLogcatPage(QWidget):
         if self._app_picker is not None:
             self._app_picker.close()
 
-    @Slot(object)
-    def _on_ios_apps(self, apps) -> None:
-        self._stream_controller._show_ios_apps(apps)
-
     @Slot(str)
     def _on_ios_app_chosen(self, process: str) -> None:
         popup = self._app_picker
@@ -262,10 +258,6 @@ class LiveLogcatPage(QWidget):
             self.pkg_input.setText(process)
             self._apply_package_filter(process)
             popup.close()
-
-    @Slot(str)
-    def _on_app_query_status(self, message: str) -> None:
-        self._stream_controller._on_app_query_status(message)
 
     @Slot()
     def _on_app_picker_closed(self) -> None:
@@ -491,48 +483,17 @@ class LiveLogcatPage(QWidget):
     @Slot(bool, str)  # type: ignore  # PySide6 stub 将 Slot 装饰器限定为单参函数
     def _on_export_completed(self, success: bool, message: str) -> None:
         """在页面所属 GUI 线程消费导出结果。"""
+        worker = self.sender()
+        if worker is None or worker is not self._stream_controller._export_worker:
+            return
         self._stream_controller._on_export_completed(success, message)
 
     @Slot()
     def _on_export_finished(self) -> None:
         """在页面所属 GUI 线程复核导出 join 并释放其归属。"""
-        self._stream_controller._on_export_finished()
-
-    @Slot(object)  # type: ignore  # PySide6 stub 将 Slot 装饰器限定为单参函数
-    def _on_lines_signal(self, batch: LogcatBatch):
-        return (
-            getattr(self, "_stream_controller", None) or LiveLogcatStream(self)
-        )._on_lines_signal(batch)
-
-    @Slot(int)  # type: ignore  # PySide6 stub 将 Slot 装饰器限定为单参函数
-    def _on_dropped_signal(self, count: int):
-        return (
-            getattr(self, "_stream_controller", None) or LiveLogcatStream(self)
-        )._on_dropped_signal(count)
-
-    @Slot(str)  # type: ignore  # PySide6 stub 将 Slot 装饰器限定为单参函数
-    def _on_worker_status_signal(self, message: str):
-        return (
-            getattr(self, "_stream_controller", None) or LiveLogcatStream(self)
-        )._on_worker_status_signal(message)
-
-    @Slot(object)  # type: ignore  # PySide6 stub 将 Slot 装饰器限定为单参函数
-    def _on_worker_terminated_signal(self, result: LogcatTermination):
-        return (
-            getattr(self, "_stream_controller", None) or LiveLogcatStream(self)
-        )._on_worker_terminated_signal(result)
-
-    @Slot()
-    def _on_worker_finished_signal(self):
-        return (
-            getattr(self, "_stream_controller", None) or LiveLogcatStream(self)
-        )._on_worker_finished_signal()
-
-    @Slot()
-    def _on_pkg_worker_finished_signal(self):
-        return (
-            getattr(self, "_stream_controller", None) or LiveLogcatStream(self)
-        )._on_pkg_worker_finished_signal()
+        worker = self.sender()
+        if worker is not None:
+            self._stream_controller._on_export_finished(worker)
 
     def _on_line(self, text: str, level: str, pid: int = 0):
         return (getattr(self, "_stream_controller", None) or LiveLogcatStream(self))._on_line(

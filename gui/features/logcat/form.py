@@ -585,6 +585,7 @@ class LiveLogcatForm:
             "E": QColor(BS.color("LOG_ERROR")).darker(110).name()
             if BS.resolved_theme() == "Light" else BS.color("LOG_ERROR"),
             "F": BS.color("LOG_CRITICAL"),
+            "A": BS.color("LOG_CRITICAL"),
             "S": BS.color("TEXT_SECONDARY"),
             "U": BS.color("TEXT_PRIMARY"),
         }

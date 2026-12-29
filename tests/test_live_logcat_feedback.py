@@ -356,7 +356,13 @@ def release_page(qt_application, monkeypatch):
     """只替换设备线程的启动，保留真实排队信号和页面回收屏障。"""
     from gui.features.logcat.worker import CurrentPackageWorker
 
-    monkeypatch.setattr(CurrentPackageWorker, "start", lambda _worker: None)
+    def hold_query(worker):
+        # 明确模拟运行到 finished 的查询，不能把未启动的空调用当作占用中的线程。
+        done = threading.Event()
+        worker.isRunning = lambda: not done.is_set()
+        worker.finished.connect(done.set, Qt.ConnectionType.DirectConnection)
+
+    monkeypatch.setattr(CurrentPackageWorker, "start", hold_query)
     monkeypatch.setattr(LogcatWorker, "start", hold_logcat_worker)
     page = LiveLogcatPage(
         device_ip="demo", ios_udid="a" * 40, task_supervisor=FakeQtTaskSupervisor(),
@@ -365,6 +371,7 @@ def release_page(qt_application, monkeypatch):
     yield page, joined
     joined.return_value = True
     if page._pkg_worker is not None:
+        page._pkg_worker.finished.emit()
         page._on_pkg_worker_finished(page._pkg_worker)
     if page.worker is not None:
         page.worker._finished_event.set()
@@ -426,15 +433,19 @@ def test_capture_join_cannot_replace_worker_or_release_unfinished_query(
     wait_until(qt_application, lambda: page._pkg_worker is None)
 
 
-def test_late_finished_from_deleted_sender_cannot_consume_new_session(release_page, qt_application):
+@pytest.mark.parametrize("reused", [None, "capture", "query"])
+def test_late_finished_from_deleted_sender_cannot_consume_new_session(
+    release_page, qt_application, monkeypatch, reused,
+):
     page, _ = release_page
     page._start()
     page.btn_get_pkg.click()
     old_capture, old_query = page.worker, page._pkg_worker
+    old_capture.lines_ready.emit(LogcatBatch((("old", "I", 1),), first_record=0))
     old_capture._finished_event.set()
     old_capture.finished.emit()
     old_query.finished.emit()
-    # 延迟删除先于已排队的 finished 时，Qt 将把旧信号的 sender 置空。
+    # 已排队的调用可能晚于原发送者的析构。新对象还可能复用旧对象的原生地址。
     assert page._release_logcat_worker(old_capture)
     assert page._release_pkg_worker(old_query)
     for worker in (old_capture, old_query):
@@ -444,7 +455,11 @@ def test_late_finished_from_deleted_sender_cannot_consume_new_session(release_pa
     page.btn_get_pkg.click()
     capture, query = page.worker, page._pkg_worker
     assert capture is not None and query is not None
+    if reused:
+        replacement = capture if reused == "capture" else query
+        monkeypatch.setattr(page, "sender", lambda: replacement)
     qt_application.processEvents()
+    assert not page.entries
     assert page.worker is capture and page._pkg_worker is query
     assert not page._worker_release_timer.isActive()
 
