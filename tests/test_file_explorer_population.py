@@ -616,6 +616,22 @@ def test_filter_releases_header_before_yield_interruption_and_error(
         assert header.updatesEnabled() is enabled and table.viewport().updatesEnabled()
 
 
+def test_repeat_search_keeps_current_scan_and_ready_actions(page, qt_application):
+    respond(page, listing(2048))
+    drain(qt_application, page._can_use_directory_snapshot)
+    select(page, "file-00007.txt")
+    page.search_field.setText(" FILE-00007 ")
+    revision = page._list_controller.revision
+    assert not page.pull_action.isEnabled()
+    page.search_field.search()
+    assert page._list_controller.revision == revision
+    drain(qt_application, page._can_use_directory_snapshot)
+    page.search_field.search()
+    assert page.pull_action.isEnabled()
+    assert visible(page) == {"..", "file-00007.txt"}
+    assert selected(page) == {"file-00007.txt"}
+
+
 def test_large_filter_yields_and_latest_query_wins_after_sort(page, qt_application):
     respond(page, listing(2048))
     drain(qt_application, lambda: not page._directory_loading)

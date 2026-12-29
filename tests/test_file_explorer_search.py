@@ -66,6 +66,14 @@ def test_file_search_actions_keep_parent_row_and_clear_without_device_io(
             QTest.keyClick(search, Qt.Key.Key_Return)
         assert searched.count() == 1
         assert visible_names() == {"..", "notes.txt"}
+        # 同一个搜索按钮或回车仍发出信号，但已应用的查询不能再次作废选区及菜单。
+        revision = page._list_controller.revision
+        if trigger == "button":
+            QTest.mouseClick(search.searchButton, Qt.MouseButton.LeftButton)
+        else:
+            QTest.keyClick(search, Qt.Key.Key_Return)
+        assert searched.count() == 2
+        assert page._list_controller.revision == revision
         filtered.clear()
         QTest.mouseClick(search.clearButton, Qt.MouseButton.LeftButton)
         assert search.text() == ""

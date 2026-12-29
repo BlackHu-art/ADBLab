@@ -25,6 +25,9 @@
 
 ## 最近更新
 
+[第七阶段文件搜索](2026-12-30/rust-stage-7-directory-filter-memory-2026-12-30.md)记录
+回车和按钮重复扫描、操作状态及筛选复用条件。
+
 [第七阶段目录单元格交付](2026-12-30/rust-stage-7-directory-cells-memory-2026-12-30.md)记录
 首屏后等待的构成与 Qt 填表对照。
 

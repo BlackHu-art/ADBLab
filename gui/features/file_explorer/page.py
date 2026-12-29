@@ -289,7 +289,7 @@ class FileExplorerPage(QWidget):
         self.search_field.textChanged.connect(self._filter)
         self.search_field.returnPressed.connect(self.search_field.search)
         # 显式搜索沿用当前目录的本地筛选，不导航或重新读取设备目录。
-        self.search_field.searchSignal.connect(self._filter)
+        self.search_field.searchSignal.connect(self._list_controller.submit_search)
         layout.addLayout(self._path_layout)
 
         self._path_navigation = QWidget(self)

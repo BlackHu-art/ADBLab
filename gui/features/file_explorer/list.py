@@ -1007,6 +1007,11 @@ class FileExplorerList:
 
     # ── 排序与筛选 ──────────────────────────────────────────────────────
 
+    def submit_search(self, text: str) -> None:
+        """回车和按钮只补交尚未触发即时筛选的词，刷新与排序仍须重新应用筛选。"""
+        if text.strip().lower() != self._filter_text:
+            self._filter(text)
+
     def _filter(self, text):
         self._filter_text = text.strip().lower()
         self._revision += 1
