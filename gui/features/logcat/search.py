@@ -1,11 +1,13 @@
-"""实时日志的页内查找。按行记录命中数，只有视口内的命中需要 Qt 选区。"""
+"""实时日志的页内查找。按行累计命中数，只有视口内的命中需要 Qt 选区。"""
 
 from __future__ import annotations
 
 import weakref
+from bisect import bisect_left
 from collections import deque
 from collections.abc import Sequence
-from itertools import chain, compress
+from itertools import chain, compress, islice
+from operator import itemgetter, ne
 from time import perf_counter
 from typing import TYPE_CHECKING
 
@@ -14,6 +16,7 @@ from PySide6.QtGui import QColor, QKeySequence, QShortcut, QTextCharFormat, QTex
 from PySide6.QtWidgets import QTextEdit
 from qfluentwidgets import Action, CaptionLabel, FluentIcon
 
+from core.native_backend import native_backend
 from gui.i18n import tr
 from gui.styles import BaseStyles, FontRole
 
@@ -82,6 +85,13 @@ def _count_expanded_matches(text: str, folded: str, keyword: str) -> int:
     return count
 
 
+def _match_count(text: str, folded: str, keyword: str) -> int:
+    count = folded.count(keyword)
+    if count > 1 and len(folded) != len(text):
+        return _count_expanded_matches(text, folded, keyword)
+    return count
+
+
 class LogcatSearch(QObject):
     """查找范围与当前等级、进程一致，包括已接收但尚未绘制的批次。"""
 
@@ -89,13 +99,17 @@ class LogcatSearch(QObject):
     _IMMEDIATE_ROWS = 12000
     _IMMEDIATE_SECONDS = 0.008
     _SLICE_SECONDS = 0.003
+    _BLOCK_ROWS = 512
+    _BLOCK_CHARS = 128 * 1024
 
     def __init__(self, page: LiveLogcatPage):
         super().__init__(page)
         self._page = weakref.proxy(page)
         self.query = ""
-        self.total = self.current = 0
-        self._counts: deque[int] = deque()
+        self.current = 0
+        # 相邻累计值之差即该行命中数。只移动起点即可淘汰旧行，无须重算后续位置。
+        self._prefix = [0]
+        self._first = 0
         self._remaining: deque[_Entry] | None = None
         self._keep: tuple[_Entry, int] | None = None
         self._steps = 0
@@ -167,6 +181,10 @@ class LogcatSearch(QObject):
     def indexing(self) -> bool:
         return self._remaining is not None
 
+    @property
+    def total(self) -> int:
+        return self._prefix[-1] - self._prefix[self._first]
+
     def stop(self) -> None:
         """切词和关闭时撤销同一计时器，旧批次不持有页面、记录或待执行的回调。"""
         self._index_timer.stop()
@@ -189,8 +207,8 @@ class LogcatSearch(QObject):
                         else pending[self._row - len(rendered)])
             keep = (previous, self._occurrence)
         self.stop()
-        self._counts.clear()
-        self.total = self.current = 0
+        self._prefix = [0]
+        self._first = self.current = 0
         self._painted = None
         page.output.setExtraSelections([])
         if not self.query:
@@ -207,7 +225,7 @@ class LogcatSearch(QObject):
         iterator = iter(entries)
         for entry in iterator:
             costly = self._count_entry(entry)
-            if costly and len(self._counts) < size and perf_counter() >= deadline:
+            if costly and len(self._prefix) <= size and perf_counter() >= deadline:
                 # 不再额外等待输入合并窗口，保留前缀并冻结余下记录，防止下一批追加改变顺序。
                 self._remaining = deque(iterator)
                 self._index_timer.start(0)
@@ -221,13 +239,49 @@ class LogcatSearch(QObject):
             return
         deadline = perf_counter() + self._SLICE_SECONDS
         while remaining:
-            self._count_entry(remaining.popleft())
+            # 筛选后需要逐条核对待恢复的记录身份。超长单行不再拼接或跨语言复制。
+            if (self._keep is not None or len(remaining) < 64
+                    or len(remaining[0][0]) > self._BLOCK_CHARS):
+                self._count_entry(remaining.popleft())
+            else:
+                self._count_block(remaining, deadline)
             if perf_counter() >= deadline and remaining:
                 self._index_timer.start(0)
                 return
         self._remaining = None
         self._finish_index()
         self._page._stream_controller._update_content_actions()
+
+    def _count_block(self, remaining: deque[_Entry], deadline: float) -> None:
+        """每次只传递有界的文本块；特殊折叠、内嵌分隔符等仍按原行计数。"""
+        lines = list(map(itemgetter(0), islice(remaining, self._BLOCK_ROWS)))
+        while sum(map(len, lines)) > self._BLOCK_CHARS:
+            del lines[len(lines) // 2:]
+        previous = self._prefix[-1]
+        backend = native_backend()
+        counts = None
+        if backend is not None:
+            try:
+                counts = backend.log_prefix("\0".join(lines), self.query, len(lines), previous)
+            except UnicodeEncodeError:
+                # Python 字符串可以保留孤立代理项，不能交给 UTF-8 接口。
+                counts = None
+        if counts is None:
+            # 扩展折叠可能需要逐字符核对，兼容路径也必须服从本片时间预算。
+            total = previous
+            for text in lines:
+                folded = text.casefold()
+                total += _match_count(text, folded, self.query)
+                self._prefix.append(total)
+                remaining.popleft()
+                if (len(text) > 256 or len(text) != len(folded)) and perf_counter() >= deadline:
+                    break
+        else:
+            self._prefix.extend(counts)
+            for _ in lines:
+                remaining.popleft()
+        if previous == self._prefix[self._first] and self.total:
+            self._select(1)
 
     def _finish_index(self) -> None:
         self._keep = None
@@ -249,18 +303,17 @@ class LogcatSearch(QObject):
         text = entry[0]
         folded = text.casefold()
         expanded = len(folded) != len(text)
-        count = folded.count(self.query)
-        if expanded and count > 1:
-            count = _count_expanded_matches(text, folded, self.query)
-        if count and not self.total:
+        count = _match_count(text, folded, self.query)
+        previous = self._prefix[-1]
+        if count and previous == self._prefix[self._first]:
             self.current = 1
-            self._row = len(self._counts)
+            self._row = len(self._prefix) - self._first - 1
             self._occurrence = 0
-        self._counts.append(count)
-        self.total += count
+        self._prefix.append(previous + count if count else previous)
         if self._keep is not None and self._keep[0] is entry:
-            self._row, self._occurrence = len(self._counts) - 1, self._keep[1]
-            self.current = self.total - count + self._occurrence + 1
+            self._row = len(self._prefix) - self._first - 2
+            self._occurrence = self._keep[1]
+            self.current = previous - self._prefix[self._first] + self._occurrence + 1
             self._keep = None
         return expanded or len(text) > 256
 
@@ -274,7 +327,9 @@ class LogcatSearch(QObject):
             return tuple(entry[0] for entry in entries if self.query in entry[0].casefold())
         if not self.total:
             return ()
-        return tuple(entry[0] for entry in compress(entries, self._counts))
+        starts = islice(self._prefix, self._first, None)
+        ends = islice(self._prefix, self._first + 1, None)
+        return tuple(entry[0] for entry in compress(entries, map(ne, starts, ends)))
 
     def discard_tail(self, rows: int) -> None:
         """切换应用只撤回队尾待绘制记录，保留此前的命中及用户阅读位置。"""
@@ -285,8 +340,8 @@ class LogcatSearch(QObject):
             for _ in range(pending):
                 self._remaining.pop()
             rows -= pending
-        for _ in range(rows):
-            self.total -= self._counts.pop()
+        if rows:
+            del self._prefix[-rows:]
         if self.current > self.total:
             if self.total:
                 self._select(self.total)
@@ -297,11 +352,15 @@ class LogcatSearch(QObject):
         """与逻辑可见队列同步淘汰，优先维持原命中，不随日志滚动切换目标。"""
         if not self.query:
             return
-        if not self._counts and self._remaining is not None:
+        if self._first + 1 == len(self._prefix) and self._remaining is not None:
             self._remaining.popleft()
             return
-        removed = self._counts.popleft()
-        self.total -= removed
+        self._first += 1
+        removed = self._prefix[self._first] - self._prefix[self._first - 1]
+        # 小批次逐行移位会阻塞主线程；旧区间占一半时一次收回，空间随缓存上限有界。
+        if self._first >= 4096 and 2 * self._first >= len(self._prefix):
+            del self._prefix[:self._first]
+            self._first = 0
         if self.current:
             if self._row:
                 self.current -= removed
@@ -312,12 +371,12 @@ class LogcatSearch(QObject):
                     self._select(1)
 
     def _select(self, index: int):
+        """查找首个累计数达到目标的行；同一行多个命中按原文出现顺序导航。"""
         self.current = index
-        for row, count in enumerate(self._counts):
-            if index <= count:
-                self._row, self._occurrence = row, index - 1
-                return
-            index -= count
+        target = self._prefix[self._first] + index
+        end = bisect_left(self._prefix, target, self._first + 1)
+        self._row = end - self._first - 1
+        self._occurrence = target - self._prefix[end - 1] - 1
 
     @Slot()
     def find_previous(self):

@@ -437,6 +437,26 @@ def test_logcat_limit_trims_paused_session_and_keeps_live_search_in_sync(page, q
     assert page.output.firstVisibleBlock().text() == top
 
 
+def test_search_wraps_after_multiple_buffer_rotations_and_duplicate_hits(page, qt_application):
+    """连续换出整轮缓存后，重复行和单行多次命中仍能反向定位、回绕并按行导出。"""
+    page.set_logcat_max_lines(8000)
+    page.deactivate()
+    page.keyword_input.setText("target")
+    for n in range(24001):
+        page._on_line("target target" if n % 4000 == 0 else "other", "I")
+    page.activate()
+    _finish(page, qt_application)
+    assert page._stream_controller.visible_lines() == ("target target",) * 2
+    assert page.search.counter.text() == "1/4"
+    for action, row, offset in (
+        (page.search.previous, 7999, 7), (page.search.next, 3999, 0),
+        (page.search.next, 3999, 7), (page.search.next, 7999, 0),
+    ):
+        action.trigger()
+        cursor = page.output.textCursor()
+        assert (cursor.blockNumber(), cursor.positionInBlock()) == (row, offset)
+
+
 def test_trimming_rendered_logs_keeps_reading_selection_and_pending_export(page, qt_application):
     """缩小缓存时已绘制和待绘制日志共享上限，读到的旧行和选区跟随原记录。"""
     page.set_logcat_max_lines(12000)
