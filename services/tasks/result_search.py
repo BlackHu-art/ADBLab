@@ -9,10 +9,43 @@ _BLOCK = 131072
 _MAX_QUERY = 256
 
 
+def _mixed_search(
+    text: str, query: str, start: int, pattern: re.Pattern[str],
+) -> re.Match[str] | None:
+    """混排词先找连续的无大小写片段，在同一表达式中复核前后文，保留重叠候选。"""
+    if not query[0].isascii() or not query[0].isalpha():
+        return pattern.search(text, start)
+    anchor = next((
+        i for i, ch in enumerate(query) if not ch.isascii() and ch.lower() == ch.upper()
+    ), None)
+    if anchor is None:
+        return pattern.search(text, start)
+    cut = next((
+        i for i in range(anchor + 1, len(query)) if query[i].lower() != query[i].upper()
+    ), len(query))
+    # 例如查找 App设备ID，从“设备”开始，立即回看 App设备，再比对 ID。
+    # 先核对前缀，避免反复扫描长后缀。三段都是转义后的字面量，大小写规则仍由正则决定。
+    probe = re.compile(
+        re.escape(query[anchor:cut]) + f"(?<={re.escape(query[:cut])})" + re.escape(query[cut:]),
+        pattern.flags,
+    )
+    while start < len(text):
+        end = start + _BLOCK + len(query) - 1
+        sample = start + min(len(text) - start, _BLOCK) // 2
+        if text.count(query[anchor], sample, sample + _NEAR) >= _NEAR // 4:
+            # 块中部取样。高密度重复字符逐个回看反而慢，本块使用完整词。
+            if hit := pattern.search(text, start, end):
+                return hit
+        elif match := probe.search(text, start + anchor, end):
+            return pattern.match(text, match.start() - anchor)
+        start += _BLOCK
+    return None
+
+
 def _search(
     text: str, query: str, start: int, pattern: re.Pattern[str],
 ) -> re.Match[str] | None:
-    if not query.isascii() or len(query) > _MAX_QUERY or len(text) - start <= 4096:
+    if len(query) > _MAX_QUERY or len(text) - start <= 4096:
         return pattern.search(text, start)
     # 近端连按不加载扩展。每块额外覆盖一个查找词的尾部，跨边界匹配只归属起点所在块。
     overlap = len(query) - 1
@@ -20,6 +53,8 @@ def _search(
     hit = pattern.search(text, start, pos + overlap)
     if hit:
         return hit
+    if not query.isascii():
+        return _mixed_search(text, query, pos, pattern)
 
     ascii_text = text.isascii()
     backend = None

@@ -75,6 +75,7 @@ def test_result_search_preserves_regex_positions_at_chunk_edges(request, backend
     for query, token in [
         ("a.b", "A.B"), ("signal", "SiGNal"), ("s", "ſ"), ("i", "ı"), ("k", "K"),
         ("test", "Teſt"), ("A\0", "a\0"), (" 1", " 1"), ("汉字", "汉字"), ("A", "\ud800A"),
+        ("k中", "K中"), ("S(诊断)[x]", "ſ(诊断)[X]"), ("i温度🔋", "ı温度🔋"),
     ]:
         for offset in (2047, 2048, 2048 + 131072 - 1, 2048 + 131072):
             text = "🔋" * offset + token + "中" * 5000
@@ -83,6 +84,25 @@ def test_result_search_preserves_regex_positions_at_chunk_edges(request, backend
                 match = find_result(text, query, pos)
                 assert match is not None and match.span() == (start, start + len(query))
     assert find_result("中" * 5000 + "ß", "ss", 0) is None
+
+
+def test_mixed_result_search_keeps_overlapping_suffixes_and_wraps_at_original_start():
+    from services.tasks.result_search import find_result
+
+    prefix = "无匹配。\r\n" * 8192 + "q中"
+    text = prefix + "x中x中x" + "尾部" * 3000
+    # 第一个候选后缀无法与前缀组成完整词，下一候选与它重叠。
+    for offset in (0, len(prefix) + 1):
+        hit = find_result(text, "X中X中X", offset)
+        assert hit is not None and hit.span() == (len(prefix), len(prefix) + 5)
+    assert find_result(prefix + "ß中", "ss中", 0) is None
+    # 高密度重复块和普通块各验证一次长词，只有补齐前缀后才能命中。
+    for step in ("中a", "中abcde"):
+        term = "Z" + step * (254 // len(step)) + "b"
+        body = "x" * 4096 + step * (24576 // len(step))
+        assert find_result(body, term, 0) is None
+        hit = find_result(body + term.lower(), term, 0)
+        assert hit is not None and hit.start() == len(body)
 
 
 @pytest.mark.parametrize("unsupported,expected_calls", [
