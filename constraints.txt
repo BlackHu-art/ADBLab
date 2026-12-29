@@ -1,6 +1,6 @@
 # 基于 Python 3.11 / Windows 开发环境的活动依赖闭包；Qt 四个绑定包跨平台统一为 6.9.1。
 # requirements*.txt 决定安装范围；本文件只固定解析版本，不额外安装包。
-# 这不是跨平台完整锁文件：macOS 独有依赖及制品哈希未在此环境验证。
+# 这不是跨平台完整锁文件；仅为 Intel Mac 额外约束现有的 PyObjC 依赖。
 altgraph==0.17.5
 cfgv==3.5.0
 colorama==0.4.6
@@ -24,6 +24,8 @@ psutil==7.2.2
 pygments==2.21.0
 pyinstaller==6.22.2
 pyinstaller-hooks-contrib==2026.7
+# 13.x 的 Intel CoreMedia 扩展引用了 macOS 15 无法加载的 Swift 库。
+pyobjc==12.2.2; sys_platform == "darwin" and platform_machine == "x86_64"
 pyright==1.1.411
 pyside6==6.9.1
 pyside6-addons==6.9.1

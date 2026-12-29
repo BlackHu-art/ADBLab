@@ -34,7 +34,7 @@ py -3.11 -m venv .venv
   Qt 的四个绑定包按运行清单统一固定，以包含 macOS 辅助功能表格缓存的上游修复；对应平台
   验收以实际测试与构建记录为准，不将旧环境验证泛化到升级版本。
   更新依赖时同步更新约束并验证对应安装入口、`pip check` 与受影响测试。该快照不包含制品哈希，
-  也未锁定 macOS 独有依赖，不将它称为所有平台的完整锁文件。
+  仅为 Intel Mac 额外约束 PyObjC，未锁定所有平台的完整依赖。
 
 Fluent Widgets 使用同版本的 `[full]` 依赖，提供覆盖导航菜单的 Acrylic 模糊能力；NumPy、
 SciPy、Pillow 与 ColorThief 的版本由 `constraints.txt` 固定。安装基础包时上游仍可导入，
@@ -295,8 +295,9 @@ GUI 启动命令来自 README，并由 `main.py` 入口确认：
 `--self-check packaging` 同时检查 QtNetwork 可导入及 TLS 后端可用，保持离线执行；它不能
 证明实际 HTTPS 握手、代理或目标网络可达。验收产物时还需从设置页显式检查，并验证检查中关闭。
 macOS 自检还会启动独立的 iOS 预览子进程并创建画面接收类，验证 PyObjC 的协议注册。
-在 Intel Mac 上，自检和正式预览只为该子进程的 `DYLD_LIBRARY_PATH` 补充 `/usr/lib/swift`，
-供 CoreMedia 加载系统 Swift 库。无需调整主机环境。自检不会枚举设备或开启采集，
+Intel Mac 使用 PyObjC 12.2.2，直接链接系统 CoreMedia。若在旧环境遇到
+`libswiftCoreMedia.dylib` 加载失败，请在项目虚拟环境按上述清单重新安装依赖。
+无需调整系统动态库搜索路径。自检不会枚举设备或开启采集，
 真机投屏的授权、首帧和停止仍要在连接设备后验证。
 
 同一自检的 `ui:acrylic` 项检查覆盖磨砂的图像依赖是否可用，缺失时返回失败；自检不截取屏幕。

@@ -30,3 +30,11 @@ arm64 源码打包自检及镜像进程、打包相关的 34 项回归通过。�
 在设置回退路径后仍未收到回执。改为仅给同一子进程设置直接搜索路径，
 保留既有路径。自检失败时只输出固定诊断和退出码，避免暴露原始异常中的本机路径。
 Rosetta 下再次验证两条入口，arm64 源码自检和 35 项相关用例通过。
+
+[直接路径验证](https://github.com/BlackHu-art/ADBLab/actions/runs/52438682801)
+明确返回 `libswiftCoreMedia.dylib` 加载失败。在本机对比 Intel 架构的官方 wheel，
+13.0 和 13.1 引用该 Swift 动态库，12.2.2 直接链接系统 CoreMedia。
+因此撤去上述两种环境变量处理，在 [constraints.txt](../../../constraints.txt) 仅对
+Intel Mac 固定现有的 PyObjC 依赖，保留脱敏诊断。回归改为核对四个平台的版本约束与原生加载。
+在隔离的 12.2.2 框架环境下，x86_64 Python 通过采集框架导入、预览入口和独立进程自检，
+没有修改动态库路径。arm64 源码自检、关联回归 35 项、Ruff 与改动模块 Pyright 通过。

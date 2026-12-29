@@ -1093,6 +1093,22 @@ def test_build_workflow_delegates_resources_to_shared_cli_and_keys_constraints()
     assert "constraints.txt" in cache["with"]["key"]
 
 
+def test_coremedia_compatibility_constraint_only_applies_to_intel_mac():
+    """Intel 构建需使用直接链接系统 CoreMedia 的绑定，其他平台不受此约束。"""
+    from packaging.requirements import Requirement
+
+    lines = _read(Path("constraints.txt")).splitlines()
+    pins = [Requirement(line) for line in lines if line.startswith("pyobjc==")]
+    assert len(pins) == 1
+    pin = pins[0]
+    assert str(pin.specifier) == "==12.2.2"
+    assert pin.marker is not None
+    targets = [("darwin", "x86_64"), ("darwin", "arm64"), ("linux", "x86_64"), ("win32", "AMD64")]
+    for system, machine in targets:
+        applies = pin.marker.evaluate({"sys_platform": system, "platform_machine": machine})
+        assert applies == (system == "darwin" and machine == "x86_64")
+
+
 def test_source_integrity_guard_runs_before_build_and_other_local_hooks():
     steps = yaml.safe_load(_read(BUILD_WORKFLOW))["jobs"]["build"]["steps"]
     commands = [step.get("run", "") for step in steps]
