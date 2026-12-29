@@ -272,6 +272,7 @@ def _app_manager_for_unit_tests():
     dialog.tree.rootIndex.return_value = Mock()
     dialog.tree.viewport.return_value.rect.return_value = Mock()
     dialog.proxy = Mock()
+    dialog.proxy.applied_filters = ("", "All")
     dialog.proxy.rowCount.return_value = 0
     dialog.icon_list = Mock()
     dialog.icon_list.clear = Mock()

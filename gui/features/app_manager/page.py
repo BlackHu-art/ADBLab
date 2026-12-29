@@ -41,9 +41,14 @@ class AppSortProxy(QSortFilterProxyModel):
         self._search_text = ""
         self._app_type = "All"
 
+    @property
+    def applied_filters(self) -> tuple[str, str]:
+        """图标批次与表格共用已经生效的条件，不读取还在等待合并的输入。"""
+        return self._search_text, self._app_type
+
     def set_filters(self, search_text: str, app_type: str) -> None:
         search_text = search_text.strip().lower()
-        if (search_text, app_type) == (self._search_text, self._app_type):
+        if (search_text, app_type) == self.applied_filters:
             return
         self._search_text = search_text
         self._app_type = app_type

@@ -316,7 +316,7 @@ class AppManagerViews:
     def _row_settings(self):
         """同一建行批次共用筛选和色值，返回事件循环后重新读取。"""
         return (
-            self._frame.search_input.text().strip().lower(), self._frame.type_filter.currentData(),
+            *self._frame.proxy.applied_filters,
             BaseStyles.get_color("TEXT_PRIMARY"), BaseStyles.get_color("TEXT_DISABLED"),
         )
 
@@ -776,8 +776,9 @@ class AppManagerViews:
         query = self._frame.search_input.text()
         text = query.strip().lower()
         ft = self._frame.type_filter.currentData()
-        if details_only and query == self._last_filter_text:
-            # 表格代理已响应源模型的单行变化。无搜索词时改名不影响图标行的可见性。
+        self._last_filter_text = query
+        if (text, ft) == self._frame.proxy.applied_filters:
+            # 重复提交也要结算尚未交付的改名。无搜索词时改名不影响图标行的可见性。
             if text:
                 for package in self._renamed_packages:
                     item = self._frame._detail_icon_by_pkg.get(package)
@@ -785,7 +786,6 @@ class AppManagerViews:
                         self._filter_icon(item, text, ft)
         else:
             # 输入仍在防抖等待时也须应用完整条件，否则两种视图会展示不同结果。
-            self._last_filter_text = query
             self._frame.proxy.set_filters(text, ft)
             for i in range(self._frame.icon_list.topLevelItemCount()):
                 item = self._frame.icon_list.topLevelItem(i)
@@ -797,10 +797,9 @@ class AppManagerViews:
             icons.schedule()
 
     def _filter_icon(self, item, text=None, app_type=None):
-        """新交付的行直接采用最新筛选条件，无需每个批次重新扫描旧行。"""
+        """新交付的行沿用表格生效条件，无需每个批次重新扫描旧行。"""
         if text is None:
-            text = self._frame.search_input.text().strip().lower()
-            app_type = self._frame.type_filter.currentData()
+            text, app_type = self._frame.proxy.applied_filters
         type_match = (
             app_type == "All"
             or (app_type == "User Apps" and item.data(0, Qt.ItemDataRole.UserRole + 1) == "User")

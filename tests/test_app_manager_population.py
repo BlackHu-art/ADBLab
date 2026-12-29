@@ -57,6 +57,66 @@ def test_app_population_keeps_busy_until_rows_finish_and_preserves_selection(
         page.close()
 
 
+def test_app_population_backspace_keeps_both_views_on_the_committed_filter(qt_application):
+    """尾沿输入退回已生效条件时，交付中的图标行不能永久采用临时条件。"""
+    page = AppManagerPage()
+    try:
+        page._populate(_apps(260))
+        views = page._views_controller
+        editor = page.search_input
+        editor.setText("App")
+        editor.setText("App X")
+        first = page.icon_list.topLevelItemCount()
+        views._continue_population()
+        assert first < page.icon_list.topLevelItemCount() < 260
+        item = page.icon_list.topLevelItem(first)
+        item.setSelected(True)
+        selected = item.data(0, Qt.ItemDataRole.UserRole)
+        editor.setText("App")
+        _wait(qt_application, lambda: not views.populating and not views._filter_timer.isActive())
+        visible = {pkg for pkg, row in page._detail_icon_by_pkg.items() if not row.isHidden()}
+        table = {page.proxy.index(row, 2).data() for row in range(page.proxy.rowCount())}
+        assert len(table) == 260
+        assert visible == table
+        assert page.selected_packages == {selected} and item.isSelected()
+    finally:
+        page.close()
+
+
+def test_repeated_app_search_applies_pending_rename_without_rescanning(qt_application, monkeypatch):
+    page = AppManagerPage()
+    try:
+        page._populate(_apps(100))
+        editor = page.search_input
+        editor.setText("Demo")
+        views = page._views_controller
+        original = views._filter_icon
+        visited = []
+
+        def record(item, *args):
+            visited.append(item.text(1))
+            original(item, *args)
+
+        monkeypatch.setattr(views, "_filter_icon", record)
+        page._on_detail("example.app00010", "Demo App", "1.0", "")
+        editor.searchButton.click()
+        editor.setText(" demo ")
+        editor.search()
+        assert visited == ["Demo App"]
+        item = page._detail_icon_by_pkg["example.app00010"]
+        assert page.proxy.rowCount() == 1 and not item.isHidden()
+        item.setSelected(True)
+        page.type_filter.setCurrentIndex(page.type_filter.findData("System Apps"))
+        assert page.proxy.rowCount() == 0 and item.isHidden()
+        editor.clear()
+        assert page.proxy.rowCount() == 0 and item.isHidden()
+        assert page.selected_packages == {"example.app00010"}
+        page.type_filter.setCurrentIndex(page.type_filter.findData("All"))
+        assert page.proxy.rowCount() == 100 and item.isSelected() and not item.isHidden()
+    finally:
+        page.close()
+
+
 def test_app_population_pauses_off_page_and_resumes_same_snapshot(qt_application, monkeypatch):
     page = AppManagerPage(device_ip="batch-device")
     monkeypatch.setattr(page, "_schedule_visible_detail_load", lambda *args, **kwargs: None)
