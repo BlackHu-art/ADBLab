@@ -275,6 +275,9 @@ class AppManagerPage(QWidget):
         if self._can_operate():
             self._icons_controller.schedule()
             self._retry_available_load()
+            # 工作区先同步选中再同步在线。离线期间已收尾的文字批次要在这里续读。
+            if changed and not self._detail_worker_running and self._has_unloaded_details():
+                self._schedule_visible_detail_load(delay_ms=0)
         else:
             self._icons_controller.pause()
         self._update_selection_ui()

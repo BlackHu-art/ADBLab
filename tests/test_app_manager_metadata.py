@@ -265,6 +265,39 @@ def test_deselected_list_keeps_selection_hint_and_can_resume(metadata_page, qt_a
     assert page.status_bar.text() == tr("共 {value0} 个应用 · 图标按需加载").format(value0=2)
 
 
+@pytest.mark.parametrize("table", [False, True])
+def test_reconnect_resumes_remaining_names_once(metadata_page, qt_application, table):
+    page, workers = metadata_page
+    if table:
+        page._toggle_view()
+    page._populate(apps(80))
+    wait_until(qt_application, lambda: bool(workers))
+    if not table:
+        metadata(workers[0])
+        wait_until(qt_application, lambda: len(workers) == 2)
+        images(workers[1])
+        wait_until(qt_application, lambda: len(workers) == 3)
+    batch = workers[-1]
+    assert batch.operation == "load_metadata_batch"
+    page.set_device_selected(False)
+    page.set_device_connected(False)
+    metadata(batch)
+    wait_until(qt_application, lambda: not page._detail_worker_running)
+    completed = set(page._loaded_detail_packages)
+    assert 0 < len(completed) < 80 and workers[-1] is batch
+
+    # 工作区先同步选中状态，再同步在线状态；前一个回调仍处于离线状态。
+    page.set_device_selected(True)
+    assert not page._detail_timer.isActive()
+    page.set_device_connected(True)
+    page.set_device_connected(True)
+    wait_until(qt_application, lambda: workers[-1] is not batch)
+    resumed = workers[-1]
+    assert resumed.operation == "load_metadata_batch" and resumed.user_id == 0
+    assert resumed.packages and completed.isdisjoint(resumed.packages)
+    assert sum(worker.running for worker in workers) == 1
+
+
 def test_scroll_into_prefetch_reuses_batch_and_reports_real_demand(metadata_page, qt_application):
     from gui.i18n import tr
 
