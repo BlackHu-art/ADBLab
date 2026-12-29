@@ -166,8 +166,6 @@ class AppManagerViews:
             self._schedule_population()
 
     def _load_apps(self):
-        from . import page as _app_manager
-
         if self._frame._closing:
             return False
         if not self._frame._can_operate():
@@ -201,7 +199,11 @@ class AppManagerViews:
         set_state = getattr(self._frame, "_set_load_state", None)
         if callable(set_state):
             set_state("loading", tr("正在加载已安装应用…"))
-        w = _app_manager.AppManagerWorker(self._frame.device_ip, "load_apps")
+        w = self._frame._create_read_worker("load_apps")
+        if w is None:
+            self._frame._on_load_failure(request_id, tr("无法启动应用查询，请稍后重试"))
+            self._frame._on_load_worker_finished(request_id)
+            return False
         dialog_ref = weakref.ref(self._frame)
         pending_user = None
 
@@ -567,8 +569,6 @@ class AppManagerViews:
         return packages
 
     def _load_visible_details(self):
-        from . import page as _app_manager
-
         if (
             self._frame._closing
             or not getattr(self._frame, "_active", True)
@@ -611,14 +611,17 @@ class AppManagerViews:
                 value0=len(self._frame._loaded_detail_packages), value1=len(self._frame._apps_data)
             )
         )
-        w = _app_manager.AppManagerWorker(
-            self._frame.device_ip, "load_metadata_batch", packages=packages,
+        request_id = getattr(self._frame, "_active_load_request", 0)
+        w = self._frame._create_read_worker(
+            "load_metadata_batch", packages=packages,
             user_id=self._frame._android_user_id,
         )
+        if w is None:
+            self._on_detail_worker_finished(packages, request_id)
+            return
         self._frame._detail_worker = w
         setattr(w, "_app_detail_cancelled", False)
         setattr(w, "_app_background_details", not bool(visible))
-        request_id = getattr(self._frame, "_active_load_request", 0)
         setattr(w, "_app_load_request_id", request_id)
         w.app_detail_batch.connect(self._frame._on_detail)
         w.app_metadata_loaded.connect(self._frame._on_metadata)

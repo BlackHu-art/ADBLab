@@ -197,9 +197,42 @@ def test_device_selection_can_retry_after_worker_never_started(qt_application, m
         page.close()
 
 
-def test_rejected_metadata_and_icon_batches_release_device(qt_application, monkeypatch):
+def test_load_worker_construction_failure_can_retry(qt_application, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise OSError("synthetic worker preparation failure")
+
+    def publish(worker):
+        worker.user_context_loaded.emit(10)
+        worker.apps_loaded.emit([])
+
+    page = AppManagerPage(device_ip="activation-demo")
+    monkeypatch.setattr(AppManagerWorker, "run", publish)
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr("gui.features.app_manager.page.AppManagerWorker", refuse)
+            page.activate()
+        assert page.load_state == "error" and not page._load_in_progress
+        assert not page._workers and not page._can_modify_apps()
+        page.retry_load()
+        wait_until(qt_application, lambda: not page._load_in_progress and not page._workers)
+        assert page.load_state == "ready" and page._android_user_id == 10
+    finally:
+        page.request_dispose()
+        page.close()
+
+
+@pytest.mark.parametrize("phase", ["start", "metadata", "icons"])
+def test_rejected_metadata_and_icon_batches_release_device(qt_application, monkeypatch, phase):
     """详情和图标都没有线程完成信号时应结束忙碌，不能循环重试同一包。"""
     attempts = []
+
+    def create(*args, **kwargs):
+        if (phase, args[1]) in {("metadata", "load_metadata_batch"), ("icons", "load_icon_batch")}:
+            attempts.append(args[1])
+            raise RuntimeError("synthetic worker preparation failure")
+        return AppManagerWorker(*args, **kwargs)
+
+    monkeypatch.setattr("gui.features.app_manager.page.AppManagerWorker", create)
     monkeypatch.setattr(AppManagerWorker, "start", lambda worker: attempts.append(worker.operation))
     page = AppManagerPage(device_ip="activation-demo")
     try:

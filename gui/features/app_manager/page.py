@@ -1,5 +1,6 @@
 """应用管理页面，列出、筛选、管理、备份和恢复设备应用。"""
 
+import logging
 from collections.abc import Callable
 from typing import cast
 
@@ -19,9 +20,7 @@ from gui.i18n import tr
 from gui.notifications import ToastLevel
 from gui.styles import BaseStyles
 from gui.styles.tokens import WORKSPACE_INSET
-from gui.workers.app_manager import (
-    AppManagerWorker,  # noqa: F401  供测试通过本模块命名空间补丁。
-)
+from gui.workers.app_manager import AppManagerWorker
 from services.apps import queries
 
 from .batch import AppManagerBatch
@@ -795,6 +794,16 @@ class AppManagerPage(QWidget):
 
     def _track_worker(self, w):
         return (getattr(self, "_batch_controller", None) or AppManagerBatch(self))._track_worker(w)
+
+    def _create_read_worker(self, operation: str, **options) -> AppManagerWorker | None:
+        """构造失败时还没有可跟踪的线程，各读取入口需直接结算本批。"""
+        try:
+            return AppManagerWorker(self.device_ip, operation, **options)
+        except (OSError, RuntimeError, TypeError, ValueError, MemoryError) as exc:
+            logging.getLogger(__name__).warning(
+                "应用读取任务准备失败 operation=%s error=%s", operation, type(exc).__name__,
+            )
+            return None
 
     def _start_read_worker(self, worker: AppManagerWorker, failed: Callable[[], None]) -> None:
         """线程未启动时不会收到 finished，手动归还该批次占位与页面持有的引用。"""

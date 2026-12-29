@@ -249,6 +249,7 @@ def _app_manager_for_unit_tests():
     dialog.status_bar = Mock()
     dialog.log = Mock()
     dialog._track_worker = Mock()
+    dialog._create_read_worker = AppManagerPage._create_read_worker.__get__(dialog)
     dialog._start_read_worker = AppManagerPage._start_read_worker.__get__(dialog)
     dialog._detail_timer = Mock()
     dialog._detail_timer.isActive.return_value = False

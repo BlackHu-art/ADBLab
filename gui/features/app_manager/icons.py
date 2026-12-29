@@ -310,21 +310,22 @@ class AppManagerIcons(QObject):
             self._start_batch(packages, prefetch=True)
 
     def _start_batch(self, packages: list[str], *, prefetch: bool) -> None:
-        from .page import AppManagerWorker
-
         expected = {
             package: self._fingerprints[package]
             for package in packages if package in self._fingerprints
         }
-        worker = AppManagerWorker(
-            self.page.device_ip, "load_icon_batch", packages=packages,
+        worker = self.page._create_read_worker(
+            "load_icon_batch", packages=packages,
             expected_fingerprints=expected, user_id=self.page._android_user_id,
         )
-        worker.setProperty("iconEpoch", self._epoch)
-        self._worker = worker
         self._prefetching = prefetch
         self._cancelled = False
         self._pending = set(packages)
+        if worker is None:
+            self._settle_batch(replaced=False)
+            return
+        worker.setProperty("iconEpoch", self._epoch)
+        self._worker = worker
         worker.app_icon_loaded.connect(self._receive, Qt.ConnectionType.QueuedConnection)
         worker.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
         record_ui_phase("apps.icons", count=len(packages))
@@ -367,7 +368,11 @@ class AppManagerIcons(QObject):
         if worker is None or worker is not self._worker:
             return
         record_ui_phase("apps.icons.finished", count=len(self._pending))
-        current = not self._cancelled and worker.property("iconEpoch") == self._epoch
+        self._settle_batch(replaced=worker.property("iconEpoch") != self._epoch)
+
+    def _settle_batch(self, *, replaced: bool) -> None:
+        """未创建、未启动和已结束的读取共用收尾，预读失败留到可见时重试。"""
+        current = not self._cancelled and not replaced
         if not self.page._closing and current:
             if self._prefetching:
                 self._prefetch_misses.update(self._pending)
@@ -377,7 +382,7 @@ class AppManagerIcons(QObject):
                     self.decorate(package)
         self._pending.clear()
         self._worker = None
-        if not self.page._closing and worker.property("iconEpoch") == self._epoch:
+        if not self.page._closing and not replaced:
             self.page._views_controller.update_loaded_summary()
         self._prefetching = False
         self.schedule(immediate=current)
