@@ -484,6 +484,40 @@ def test_changing_level_keeps_selected_text_and_current_occurrence(
     assert page.output.textCursor().positionInBlock() == len(f"entry {next_row} ")
 
 
+def test_only_offscreen_append_can_reuse_the_same_highlights(page, qt_application, monkeypatch):
+    page.show()
+    page._stream_controller.resize_buffer(81)
+    for text in ["target", "next target", *(str(i) for i in range(78))]:
+        page._on_line(text, "I")
+    _finish(page, qt_application)
+    page.keyword_input.setText("target")
+    qt_application.processEvents()
+    assert page.search.counter.text() == "1/2"
+    calls = []
+    paint = page.output.setExtraSelections
+
+    def track(marks):
+        calls.append(len(marks))
+        paint(marks)
+
+    monkeypatch.setattr(page.output, "setExtraSelections", track)
+    page._on_line("tail target", "I")
+    page._flush_pending_lines()
+    assert page.search.counter.text() == "1/3"
+    assert not calls
+    assert [m.cursor.selectedText() for m in page.output.extraSelections()] == ["target"] * 2
+
+    # 头部淘汰时，当前项仍是第 0 块第 0 个命中，但底色需要移到新首行的第 5 列。
+    page._on_line("another line", "I")
+    page._flush_pending_lines()
+    assert calls and page.search.counter.text() == "1/2"
+    mark, = page.output.extraSelections()
+    assert mark.cursor.selectionStart() == 5 and mark.format == page.search._active
+    page.search.next.trigger()
+    assert page.output.textCursor().positionInBlock() == 5
+    assert page.output.textCursor().block().text() == "tail target"
+
+
 def test_highlight_skips_indexed_misses_while_head_removal_is_pending(page, monkeypatch):
     """文档尚未删除的旧块不属于当前索引，不能把下一行的命中数套给它。"""
     from gui.features.logcat import search
@@ -531,6 +565,30 @@ def test_expanded_fold_uses_complete_source_chars_then_resumes_at_utf16_position
     assert list(_spans(text, "is")) == [(2, 4), (606, 608)]
     assert list(_spans("ßßß🌙ss", "s")) == [(0, 1), (1, 2), (2, 3), (5, 6), (6, 7)]
     assert next(_spans("任意文本", ""), None) is None
+
+
+def test_adjacent_highlights_paint_in_runs_but_move_one_match_at_a_time(page):
+    text = "🔋 ßSSS sS"
+    page._on_line(text, "I")
+    page._flush_pending_lines()
+    page.keyword_input.setText("s")
+
+    def marks():
+        return [
+            (mark.cursor.selectedText(), mark.format == page.search._active)
+            for mark in page.output.extraSelections()
+        ]
+
+    assert page.search.counter.text() == "1/6"
+    assert marks() == [("ß", True), ("SSS", False), ("sS", False)]
+    page.search.next.trigger()
+    page.search.next.trigger()
+    assert page.search.counter.text() == "3/6"
+    assert page.output.textCursor().positionInBlock() == 5
+    assert marks() == [("ßS", False), ("S", True), ("S", False), ("sS", False)]
+    page.search.previous.trigger()
+    assert page.output.textCursor().positionInBlock() == 4
+    assert page._stream_controller.visible_lines() == (text,)
 
 
 def test_logcat_search_counts_each_source_character_once(page):
@@ -649,6 +707,26 @@ def test_pasted_query_uses_same_original_line_for_highlighting_and_export(page, 
     assert page.output.textCursor().positionInBlock() == 3
     assert [s.cursor.blockNumber() for s in page.output.extraSelections()] == [row]
     assert page._stream_controller.visible_lines() == (lines[row],)
+
+
+def test_zoom_updates_highlighted_columns_in_a_single_wrapped_row(page, qt_application):
+    page.show()
+    font = page.output.font()
+    font.setPointSize(14)
+    page.output.setFont(font)
+    if not page.wrap_btn.isChecked():
+        page.wrap_action.trigger()
+    page._on_line(("target " + "x" * 40 + " ") * 320, "I")
+    page._on_line("end", "I")
+    _finish(page, qt_application)
+    page.keyword_input.setText("target")
+    qt_application.processEvents()
+    before = len(page.output.extraSelections())
+    page.output.zoomOut(4)
+    qt_application.processEvents()
+    page.search._highlight()
+    assert len(page.output.extraSelections()) > before > 0
+    assert page.search.counter.text() == "1/320"
 
 
 def test_search_renders_next_occurrence_after_disabling_wrap(page, qt_application):

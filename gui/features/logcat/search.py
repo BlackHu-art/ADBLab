@@ -80,6 +80,27 @@ def _spans(text: str, keyword: str):
         start = folded.find(keyword, pos + extra)
 
 
+def _highlight_runs(text: str, keyword: str, active: int, left: int, right: int):
+    """只合并同一行紧邻的普通底色。命中序号取自裁剪前的原文，当前项始终单独绘制。"""
+    start = end = -1
+    for index, (begin, stop) in enumerate(_spans(text, keyword)):
+        if begin > right:
+            break
+        if stop <= left:
+            continue
+        if start >= 0 and (end != begin or index == active):
+            yield start, end, False
+            start = -1
+        if index == active:
+            yield begin, stop, True
+        else:
+            if start < 0:
+                start = begin
+            end = stop
+    if start >= 0:
+        yield start, end, False
+
+
 def _count_expanded_matches(text: str, folded: str, keyword: str) -> int:
     """与高亮一样跳至原字符末尾，但计数无须为整行创建 UTF-16 坐标表。"""
     expansion = len(folded) - len(text)
@@ -408,6 +429,8 @@ class LogcatSearch(QObject):
         """与逻辑可见队列同步淘汰，优先维持原命中，不随日志滚动切换目标。"""
         if not self.query:
             return
+        # 同一块号可能已对应另一条记录，不能沿用旧选区。
+        self._painted = None
         if self._first + 1 == len(self._prefix) and self._remaining is not None:
             self._remaining.popleft()
             return
@@ -549,8 +572,15 @@ class LogcatSearch(QObject):
             page._pending_evicted_visible + len(rendered) - 1,
         )
         active = self._row + page._pending_evicted_visible if self.current else -1
+        # 日志仅在尾部追加。末块在视口下方时，追加不会移动已显示的选区；
+        # 重建、淘汰和主题切换都主动失效，头部尚未移除时仍按文档版本绘制。
+        document = output.document()
+        check_revision = page._pending_evicted_visible or bottom >= output.blockCount() - 1
+        revision = document.revision() if check_revision else None
         key = (
-            block.blockNumber(), bottom, output.document().revision(), active, self._occurrence,
+            block.blockNumber(), bottom, revision, active, self._occurrence,
+            # 控件原生缩放可以改变可见列，同时不改变块号和文档版本。
+            output.lineWrapMode(), document.defaultFont(),
             output.horizontalScrollBar().value(), output.verticalScrollBar().value(), rect,
         )
         if self._painted == key:
@@ -573,16 +603,12 @@ class LogcatSearch(QObject):
                 left = output.cursorForPosition(top).positionInBlock()
                 right = output.cursorForPosition(end_point).positionInBlock()
             text = rendered[row][0]
-            for n, (start, end) in enumerate(_spans(text, self.query)):
-                if start > right:
-                    break
-                if end <= left:
-                    continue
+            occurrence = self._occurrence if block.blockNumber() == active else -1
+            for start, end, current in _highlight_runs(text, self.query, occurrence, left, right):
                 mark = _MatchSelection()
                 mark.cursor = QTextCursor(block)
                 mark.cursor.setPosition(block.position() + start)
                 mark.cursor.setPosition(block.position() + end, QTextCursor.MoveMode.KeepAnchor)
-                current = block.blockNumber() == active and n == self._occurrence
                 mark.format = self._active if current else self._normal
                 selections.append(mark)
             block = block.next()
