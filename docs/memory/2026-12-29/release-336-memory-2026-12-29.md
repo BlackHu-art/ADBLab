@@ -13,3 +13,15 @@
 Ruff、项目 Pyright 和源码打包自检通过。此处记录推送前的检查，未验证各平台实际安装。
 正式产物以 [Build 工作流](https://github.com/BlackHu-art/ADBLab/actions/workflows/Build-exe.yaml)
 与 [v3.3.6 Release](https://github.com/BlackHu-art/ADBLab/releases/tag/v3.3.6) 为准。
+
+## Intel Mac 发布阻塞
+
+[首次构建及失败任务重试](https://github.com/BlackHu-art/ADBLab/actions/runs/52436994646)
+都停在 Intel Mac 的 `runtime:ios-frame-delegate`，未生成版本标签。
+用 Rosetta 和 x86_64 Python 3.11 复现 PyObjC 13.1 的 CoreMedia 扩展缺少
+`@rpath/libswiftCoreMedia.dylib`。该扩展的 arm64 切片没有此依赖。
+
+[镜像进程](../../../gui/workers/ios_mirror.py)仅在 Intel Mac 的预览和离线自检子进程中补充
+系统 Swift 库回退路径，保留已有路径。原始命令退出码为 1，修复后两条路径均收到就绪回执。
+arm64 源码打包自检及镜像进程、打包相关的 34 项回归通过。未连接设备。
+完整应用回归基于首次推送的 `ab35c56b` 隔离快照，后续局部修复按关联用例复验。

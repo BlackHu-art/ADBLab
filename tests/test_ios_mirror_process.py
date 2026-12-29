@@ -1,5 +1,7 @@
 """通过真实双向管道验证逐台镜像的身份交付、首帧和资源回收。"""
 
+import os
+import platform
 import subprocess
 import sys
 from contextlib import nullcontext
@@ -135,14 +137,41 @@ def test_ios_internal_entry_prepares_windowed_stdio(monkeypatch):
 @pytest.mark.skipif(sys.platform != "darwin", reason="需要原生 AVFoundation 协议")
 def test_preview_self_check_creates_delegate_without_device_or_input():
     """走真实独立进程入口，不能等待设备标识、枚举手机或弹出窗口。"""
-    from gui.workers.ios_mirror import _worker_command
+    from gui.workers.ios_mirror import _worker_launch
 
-    result = subprocess.run(
-        [*_worker_command(), "--self-check"], input=b"", capture_output=True,
-        timeout=15, check=False,
-    )
+    with _worker_launch() as (command, env):
+        result = subprocess.run(
+            [*command, "--self-check"], env=env, input=b"", capture_output=True,
+            timeout=15, check=False,
+        )
     assert result.returncode == 0
     assert result.stdout == b"ios-frame-delegate: ready\n"
+
+
+@pytest.mark.parametrize("machine", ["x86_64", "arm64"])
+def test_mac_preview_and_probe_share_swift_fallback_without_changing_parent(monkeypatch, machine):
+    """Intel 的 CoreMedia 扩展依赖 Swift 库，正式预览和离线自检都要能加载。"""
+    from core.exec import CommandResult
+    from gui.workers import ios_mirror
+
+    key = "DYLD_FALLBACK_LIBRARY_PATH"
+    monkeypatch.setenv(key, "/existing")
+    mac = SimpleNamespace(platform="darwin", executable=sys.executable)
+    monkeypatch.setattr(ios_mirror, "sys", mac)
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    with ios_mirror._worker_launch() as (command, env):
+        expected = "/usr/lib/swift:/existing" if machine == "x86_64" else "/existing"
+        assert (os.environ if env is None else env)[key] == expected
+
+    def run(probe, **kwargs):
+        assert probe == [*command, "--self-check"]
+        child_env = kwargs.get("env")
+        assert (os.environ if child_env is None else child_env)[key] == expected
+        return CommandResult(success=True, output="ios-frame-delegate: ready\n")
+
+    monkeypatch.setattr(ios_mirror.CommandRunner, "run", run)
+    assert ios_mirror.check_preview_worker()
+    assert os.environ[key] == "/existing"
 
 
 @pytest.mark.parametrize("frozen", [True, False])
@@ -154,9 +183,12 @@ def test_preview_probe_requires_successful_child_and_confirmation(
     from gui.workers import ios_mirror
 
     calls = []
+    probe_env = {"ADBLAB_PROBE_TEST": "1"}
+    monkeypatch.setattr(ios_mirror, "_mac_preview_environment", lambda: probe_env)
 
     def run(command, **kwargs):
         calls.append(command)
+        assert kwargs.pop("env") is probe_env
         assert kwargs == {"native_only": True, "input_bytes": b"", "timeout": 15}
         if status in ("timeout", "missing"):
             return CommandResult(success=False, error=status)

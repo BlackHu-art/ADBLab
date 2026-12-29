@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import platform
 import queue
 import subprocess
 import sys
@@ -51,10 +52,24 @@ def _worker_command() -> list[str]:
     return [*command, "--ios-mirror-worker"]
 
 
+def _mac_preview_environment() -> dict[str, str] | None:
+    """只给 Intel Mac 预览子进程补充系统 Swift 库的查找路径。"""
+    if sys.platform != "darwin" or platform.machine() != "x86_64":
+        return None
+    # PyObjC 的 x86_64 CoreMedia 扩展引用 @rpath/libswiftCoreMedia.dylib，
+    # 部分 Python 入口没有 LC_RPATH。dyld 在进程启动时读取回退路径。
+    env = os.environ.copy()
+    key = "DYLD_FALLBACK_LIBRARY_PATH"
+    previous = env.get(key)
+    env[key] = "/usr/lib/swift" + (f":{previous}" if previous else "")
+    return env
+
+
 def check_preview_worker() -> bool:
     """仅供 macOS 离线打包自检，按实际预览入口验证子进程的框架与回调注册。"""
     result = CommandRunner.run(
         [*_worker_command(), "--self-check"], timeout=15, input_bytes=b"", native_only=True,
+        env=_mac_preview_environment(),
     )
     return result.success and result.output.strip() == "ios-frame-delegate: ready"
 
@@ -65,7 +80,7 @@ def _worker_launch():
         from services.remote.ios_windows_host import windows_worker_launch
 
         return windows_worker_launch()
-    return nullcontext((_worker_command(), None))
+    return nullcontext((_worker_command(), _mac_preview_environment()))
 
 
 def windows_usb_stop_budget_seconds(count: int) -> float:
