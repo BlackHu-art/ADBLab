@@ -3,6 +3,7 @@
 """
 
 import csv
+import math
 import os
 import re
 import threading
@@ -67,53 +68,55 @@ class PckCpuinfo:
         self._parse_package()
 
     def _parse_package(self):
-        """解析 top 输出中与目标包完全匹配的进程 CPU 信息。"""
-        if self.packages is None or self.packages == "":
+        """一次索引目标行，再按请求顺序生成记录。短行末尾的进程名不属于指标列。"""
+        self._cpu_index, self._uid_index = 2, 8
+        if not self.packages:
             logger.error("no process name input, please input")
             return
 
+        remaining = set(self.packages)
+        matches = {}
+        for line in self.source.split("\n"):
+            if not remaining:
+                break
+            if "PID" in line:
+                # 排序标记也可出现在首列或紧贴 PID，先按同一规则拆列再判断表头。
+                names = self._columns(line)
+                if next(names, None) == "PID":
+                    columns = {name: i for i, name in enumerate(names, 1)}
+                    self._cpu_index = columns.get("%CPU", columns.get("CPU%", -1))
+                    self._uid_index = columns.get("UID", columns.get("USER", -1))
+                    continue
+            fields = line.rsplit(None, 1)
+            if len(fields) != 2 or fields[1] not in remaining:
+                continue
+            values = fields[0].split()
+            pid = values[0]
+            if not pid.isascii() or not pid.isdecimal() or not pid.strip("0"):
+                continue
+            package = fields[1]
+            remaining.remove(package)
+            matches[package] = values
+
         for package in self.packages:
-            package_dic = {"package": package, "pid": "", "pid_cpu": ""}
-            sp_lines = self.source.split("\n")
-            for line in sp_lines:
-                if package in line:  # 先筛选可能包含目标进程 CPU 信息的行。
-                    tmp = line.split()
-                    self.pid = tmp[0]
-                    target_pck = tmp[-1]  # top 输出的最后一列是进程名。
-                    self.datetime = TimeUtils.getCurrentTime()
-                    logger.debug(
-                        "cpuinfos, _parse top target_pck is : "
-                        + str(target_pck)
-                        + " , self.pacakgename : "
-                        + package
-                    )
-                    if package == target_pck:  # 只统计进程名与包名完全相同的记录。
-                        if int(self.pid) > 0:
-                            logger.debug(
-                                "cpuinfos, into _parse_pck packege is target package, pid is :"
-                                + str(self.pid)
-                            )
-                            cpu_index = self.get_cpucol_index()
-                            uid_index = self.get_uidcol_index()
-                            if len(tmp) > cpu_index:
-                                self.pck_cpu_rate = tmp[cpu_index]
-                                # 部分 top 版本会在 CPU 数值后附带百分号。
-                                self.pck_cpu_rate = self.pck_cpu_rate.replace("%", "")
-                            if len(tmp) > uid_index:
-                                self.uid = tmp[uid_index]
-                            package_dic = {
-                                "package": package,
-                                "pid": self.pid,
-                                "pid_cpu": str(self.pck_cpu_rate),
-                                "uid": self.uid,
-                            }
-                            logger.debug(
-                                "package: " + package + ", cpu_rate: " + str(self.pck_cpu_rate)
-                            )
-                            self.total_pid_cpu = self.total_pid_cpu + float(self.pck_cpu_rate or 0)
-                        break
-            self.package_list.append(package_dic)
-            logger.debug(package_dic)
+            row = matches.get(package, ())
+            self.pid = row[0] if row else ""
+            self.uid = row[self._uid_index] if 0 <= self._uid_index < len(row) else ""
+            self.pck_cpu_rate = ""
+            if 0 <= self._cpu_index < len(row):
+                raw = row[self._cpu_index].removesuffix("%")
+                try:
+                    value = float(raw)
+                except ValueError:
+                    value = math.nan
+                if math.isfinite(value):
+                    self.pck_cpu_rate = raw
+                    self.total_pid_cpu += value
+            if row and not self.datetime:
+                self.datetime = TimeUtils.getCurrentTime()
+            self.package_list.append({
+                "package": package, "pid": self.pid, "pid_cpu": self.pck_cpu_rate, "uid": self.uid,
+            })
 
     def _parse_cpu_usage(self):
         """根据 Android 版本解析 top 中的整机 CPU 汇总信息。"""
@@ -151,43 +154,22 @@ class PckCpuinfo:
 
     def get_cpucol_index(self):
         """返回 CPU 百分比字段在当前 top 输出中的列索引。"""
-        return self.get_col_index(self.source, ["CPU]", "CPU%"], 2)
+        return self._cpu_index
 
     def get_uidcol_index(self):
         """兼容 UID 和 USER 两种表头并返回对应列索引。"""
-        if self.source:
-            sp_lines = self.source.split("\n")
-            for line in sp_lines:
-                if "UID" in line:
-                    line_sp = line.split()
-                    for key, item in enumerate(line_sp):
-                        if item == "UID":
-                            return key
-                elif "USER" in line:
-                    line_sp = line.split()
-                    for key, item in enumerate(line_sp):
-                        if item == "USER":
-                            return key
-        return 8
+        return self._uid_index
+
+    @staticmethod
+    def _columns(line):
+        return (token.strip("[]") for token in line.replace("[", " [").split())
 
     def get_col_index(self, s, col_name_list, default):
         """按候选列名查找 top 字段索引，未找到时返回默认值。"""
-        s = s.split("\n")
-        if s:
-            for line in s:
-                line = line.strip()
-                for col_name in col_name_list:
-                    if col_name in line:
-                        line_sp = re.split(r"\[%|\s+", line)
-                        for key, item in enumerate(line_sp):
-                            if item == col_name:
-                                logger.debug(
-                                    "=========== item == col_name: "
-                                    + col_name
-                                    + " index : "
-                                    + str(key)
-                                )
-                                return key
+        for line in s.split("\n"):
+            for index, token in enumerate(self._columns(line)):
+                if token in col_name_list or (token == "%CPU" and "CPU]" in col_name_list):
+                    return index
         return default
 
 
@@ -324,7 +306,9 @@ class CpuCollector:
                             ]
                         )
                 if len(self.packages) > 1:
-                    cpu_row.append(cpu_info.total_pid_cpu)
+                    # 全部缺样时不能画出虚假的零点。真实的 0% 仍参与合计。
+                    measured = any(row["pid_cpu"] != "" for row in cpu_info.package_list)
+                    cpu_row.append(cpu_info.total_pid_cpu if measured else "")
                 # 按命令耗时校准休眠时间，保持整体采集频率稳定。
                 logger.debug("INFO: CpuMonitor save cpu_device_list: " + str(cpu_row))
                 try:

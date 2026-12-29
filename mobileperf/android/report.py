@@ -5,13 +5,10 @@ import tempfile
 import zipfile
 
 from mobileperf.android.excel import Excel
+from mobileperf.android.excel import ReportError as ReportError
 from mobileperf.android.process_target import process_file_segment
 from mobileperf.common.log import logger
 from mobileperf.common.utils import TimeUtils
-
-
-class ReportError(RuntimeError):
-    """表示采集数据已保留，但最终报告无法完整发布。"""
 
 
 def _verify_workbook(path: str, sheets: int, charts: int) -> None:

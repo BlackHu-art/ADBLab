@@ -61,6 +61,48 @@ def test_pck_cpuinfo_short_line_without_cpu_column_does_not_crash():
     assert info.total_pid_cpu == 0
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_cpu_fields_belong_to_the_exact_process_even_when_rows_are_short(reverse):
+    packages = ["app", "app:worker", "app:missing", "app:empty"]
+    if reverse:
+        packages.reverse()
+    info = PckCpuinfo(packages, (
+        "PID USER CPU% ARGS\n"
+        "1 other 92% app:other\n"
+        "123 u0_a1 17% app\n"
+        "456 app:worker\n"
+        "789 u0_a2 app:empty\n"
+    ), 26)
+    assert [p["package"] for p in info.package_list] == packages
+    fields = {p["package"]: (p["pid"], p.get("uid", ""), p["pid_cpu"]) for p in info.package_list}
+    assert fields == {
+        "app": ("123", "u0_a1", "17"), "app:worker": ("456", "", ""),
+        "app:missing": ("", "", ""), "app:empty": ("789", "u0_a2", ""),
+    }
+    assert info.total_pid_cpu == 17
+
+
+@pytest.mark.parametrize("columns", ["S[%CPU]", "S [%CPU]", "S %CPU"])
+def test_cpu_toybox_sort_marker_keeps_column_position_and_rejects_missing_values(columns):
+    info = PckCpuinfo(["app", "app:worker"], (
+        f"PID UID {columns} %MEM ARGS\n"
+        "123 shell R 12.5 70 app\n"
+        "456 other S NaN 20 app:worker\n"
+    ), 26)
+    assert [row["pid_cpu"] for row in info.package_list] == ["12.5", ""]
+    assert info.total_pid_cpu == 12.5
+
+
+@pytest.mark.parametrize(("header", "row", "uid"), [
+    ("PID[%CPU] %MEM ARGS", "123 17 2 app", ""),
+    ("[PID] USER PR CPU% ARGS", "123 u0_a1 20 17 app", "u0_a1"),
+])
+def test_cpu_sort_marker_on_first_columns_does_not_read_memory_or_priority(header, row, uid):
+    info = PckCpuinfo(["app"], f"{header}\n{row}\n", 26)
+    assert info.package_list == [{"package": "app", "pid": "123", "uid": uid, "pid_cpu": "17"}]
+    assert info.total_pid_cpu == 17
+
+
 def test_netdev_info_short_wlan0_line_does_not_crash():
     # wlan0 行字段不足 10 时跳过，不再 items[9] IndexError。
     info = NetDevInfo("wlan0: 100 0 0 0\n")

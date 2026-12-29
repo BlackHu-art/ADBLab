@@ -14,14 +14,40 @@ from mobileperf.extlib import xlsxwriter
 _INVALID_WORKSHEET_CHARS = re.compile(r"[\[\]:*?/\\]")
 _WORKSHEET_NAME_LIMIT = 31
 _MAX_COLUMN_WIDTH = 60
+_MAX_SHEET_ROWS = 1_048_576
+_MAX_SHEET_COLUMNS = 16_384
+_MAX_CELL_CHARS = 32_767
+
+
+class ReportError(RuntimeError):
+    """表示采集数据已保留，但最终报告无法完整发布。"""
+
+
+def _checked_rows(stream):
+    """两种写入器在提交每批前共用同一边界，包含表头、空行和不等宽的记录。"""
+    try:
+        for number, row in enumerate(csv.reader(stream), 1):
+            if number > _MAX_SHEET_ROWS:
+                raise ReportError(f"Excel 工作表超过 {_MAX_SHEET_ROWS} 行（含表头），已保留 CSV。")
+            if len(row) > _MAX_SHEET_COLUMNS:
+                raise ReportError(f"Excel 第 {number} 行超过 {_MAX_SHEET_COLUMNS} 列，已保留 CSV。")
+            if max(map(len, row), default=0) > _MAX_CELL_CHARS:
+                raise ReportError(
+                    f"Excel 第 {number} 行的单元格超过 {_MAX_CELL_CHARS} 个字符，已保留 CSV。"
+                )
+            yield row
+    except csv.Error as exc:
+        raise ReportError("Excel 报告无法读取 CSV，请检查字段长度和格式。") from exc
 
 
 class _CsvTable:
     """两种写入器共用的列选择、有效指标判定和进程名称定位。"""
 
     def __init__(self, stream, fields):
-        self._reader = csv.reader(stream)
-        self.headings = next(self._reader, [])
+        self._reader = _checked_rows(stream)
+        first = next(self._reader, None)
+        self.headings = first or []
+        self.rows = int(first is not None)
         self.indices = [
             i for field in fields for i, name in enumerate(self.headings) if name == field
         ]
@@ -29,14 +55,12 @@ class _CsvTable:
             i > 0 and (name not in ("package", "packagename", "pid") or name in fields)
             for i, name in enumerate(self.headings)
         ]
-        self.rows = 0
         self.columns = len(self.headings)
         self.packages: dict[int, tuple[int, str]] = {}
 
     def __iter__(self):
-        if not self._reader.line_num:
+        if not self.rows:
             return
-        self.rows = 1
         yield self.headings
         missing = {i for i, name in enumerate(self.headings) if name in ("package", "packagename")}
         for line in self._reader:
@@ -157,8 +181,12 @@ class Excel:
         chart.set_title({"name": sheet_name})
         chart.set_x_axis({"name": x_axis})
         chart.set_y_axis({"name": y_axis})
-        # 窄表沿用 L3，宽表在最后一列之外留一格空隙。
-        worksheet.insert_chart(2, max(11, table.columns + 1), chart, {"x_scale": 2, "y_scale": 2})
+        # 窄表沿用 L3。最右侧放不下双倍宽图表时，优先放在数据下方，避免锚点越界。
+        row, col = 2, max(11, table.columns + 1)
+        if col + 16 >= _MAX_SHEET_COLUMNS:
+            row, col = min(table.rows + 1, _MAX_SHEET_ROWS - 32), 11
+        if worksheet.insert_chart(row, col, chart, {"x_scale": 2, "y_scale": 2}):
+            raise ReportError("Excel 图表插入失败，已保留 CSV。")
 
     def _write_table(self, stream, name, fields):
         table = _CsvTable(stream, fields)
@@ -177,12 +205,13 @@ class Excel:
         worksheet = self.workbook.add_worksheet(name)
         for row, line in enumerate(table):
             for column, value in enumerate(line):
-                if self.is_number(value):
-                    worksheet.write(row, column, float(value))
-                    if row and column < len(table.metrics) and table.metrics[column]:
-                        self.has_samples = True
-                else:
-                    worksheet.write(row, column, value)
+                numeric = self.is_number(value)
+                if worksheet.write(row, column, float(value) if numeric else value):
+                    raise ReportError(
+                        f"Excel 第 {row + 1} 行第 {column + 1} 列未能完整写入，已保留 CSV。"
+                    )
+                if numeric and row and column < len(table.metrics) and table.metrics[column]:
+                    self.has_samples = True
         return worksheet, table
 
     def is_number(self, s):

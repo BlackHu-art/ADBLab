@@ -593,6 +593,8 @@ class StartUp:
             logger.error(e)
         if monkey_failure is not None:
             raise monkey_failure
+        if isinstance(report_failure, ReportError):
+            raise report_failure
         if report_failure is not None:
             raise ReportError("性能报告生成失败，已保留采集数据。") from report_failure
 

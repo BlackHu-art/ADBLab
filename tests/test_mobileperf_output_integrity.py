@@ -77,6 +77,47 @@ def test_report_success_publishes_complete_workbook(tmp_path):
     assert len(list(tmp_path.iterdir())) == 2
 
 
+@pytest.mark.parametrize("overflow", ["text", "rows", "columns", "writer"])
+def test_report_rejects_incomplete_sheet_and_keeps_original_files(tmp_path, monkeypatch, overflow):
+    from mobileperf.android import excel, report
+
+    _write_cpu_csv(tmp_path)
+    monkeypatch.setattr(report.TimeUtils, "getCurrentTimeUnderline", lambda: "old")
+    (tmp_path / "summary_old.xlsx").write_bytes(b"previous")
+    if overflow == "rows":
+        # 用含表头的三行模拟越过上限，避免生成百万行文件。
+        monkeypatch.setattr(excel, "_MAX_SHEET_ROWS", 2, raising=False)
+    elif overflow == "writer":
+        monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", "python")
+        monkeypatch.setattr(workbook.Worksheet, "write", lambda *args: -3)
+    extra = {"text": "长" * 32768, "columns": "," * 16382 + "end"}.get(overflow, "")
+    (tmp_path / "meminfo.csv").write_text(
+        f"datetime,total_pss(MB),note\nt,2,{extra}\n", encoding="utf-8",
+    )
+    original = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    with pytest.raises(report.ReportError, match="Excel"):
+        Report(str(tmp_path))
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == original
+
+
+def test_report_accepts_exact_cell_and_column_limits(tmp_path):
+    text = "长" * 32767
+    (tmp_path / "cpuinfo.csv").write_text(
+        "datetime,pid_cpu%\nt,1" + "," * 16382 + text + "\nt,2\n", encoding="utf-8",
+    )
+    Report(str(tmp_path))
+    with zipfile.ZipFile(next(tmp_path.glob("*.xlsx"))) as archive:
+        sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        last = sheet.find('.//{*}c[@r="XFD2"]')
+        if last.get("t") == "s":
+            shared = ET.fromstring(archive.read("xl/sharedStrings.xml"))
+            assert shared[int(last.findtext("{*}v"))].findtext("{*}t") == text
+        else:
+            assert last.findtext("{*}is/{*}t") == text
+        drawing = ET.fromstring(archive.read("xl/drawings/drawing1.xml"))
+        assert int(drawing.findtext(".//{*}to/{*}col")) < 16384
+
+
 @pytest.mark.parametrize("failure", ["missing-chart", "bad-crc", "cancelled", "sharing-violation"])
 def test_report_validation_or_publication_failure_never_replaces_previous_result(
     tmp_path, monkeypatch, failure,
@@ -402,6 +443,17 @@ def test_worker_report_failure_reaches_exit_boundary_after_all_cleanup(monkeypat
     assert RuntimeData._instance is None
 
 
+def test_worker_reports_excel_limit_after_cleanup(monkeypatch, tmp_path):
+    from mobileperf.android import excel
+
+    _, path, events, _ = _worker_environment(monkeypatch, tmp_path)
+    monkeypatch.setattr(excel, "_MAX_SHEET_ROWS", 2, raising=False)
+    with pytest.raises(startup.ReportError, match="Excel.*2"):
+        main._run_mobileperf_worker(["--config", path])
+    assert events[-3:] == ["pull_heapdump", "pull_log_files", "executor-closed"]
+    assert not list(tmp_path.rglob("*.xlsx"))
+
+
 @pytest.mark.parametrize("package", [
     "com.example.app;com.example.app:remote",
     "com.example.app;com.example.app:one.worker;com.example.app:two.worker",
@@ -439,6 +491,27 @@ def test_child_only_run_is_rejected_before_device_queries(monkeypatch, tmp_path)
         startup.StartUp(config_path=path)
 
     assert checked == []
+
+
+@pytest.mark.parametrize(("sample", "total"), [("17", "17.0"), ("0", "0.0"), ("", "")])
+def test_cpu_missing_child_sample_stays_blank_in_csv_and_workbook(tmp_path, sample, total):
+    source = ("400%cpu 12%user 0%nice 15%sys 373%idle 0%iow 0%irq 0%sirq 0%host\n"
+              f"PID USER CPU% ARGS\n123 u0_a1 {sample}% app\n456 app:worker\n")
+    adb = SimpleNamespace(get_sdk_version=lambda: 26, run_shell_cmd=lambda *a, **kw: source)
+    RuntimeData.begin_run()
+    collector = cpu_top.CpuCollector(SimpleNamespace(adb=adb), ["app", "app:worker"])
+    collector._stop_event.wait = lambda delay: collector._stop_event.set()
+    collector._collect_package_cpu_thread("unused", directory=str(tmp_path))
+
+    with (tmp_path / "cpuinfo.csv").open(encoding="utf-8", newline="") as stream:
+        _, row = csv.reader(stream)
+    assert row[5:] == ["app", "123", sample, "app:worker", "456", "", total]
+    Report(str(tmp_path), collector.packages)
+    with zipfile.ZipFile(next(tmp_path.glob("*.xlsx"))) as archive:
+        sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        assert sheet.findtext('.//{*}c[@r="H2"]/{*}v') == (sample or None)
+        assert sheet.find('.//{*}c[@r="K2"]') is None
+        assert sheet.findtext('.//{*}c[@r="L2"]/{*}v') == (sample or None)
 
 
 @pytest.mark.parametrize("persistent", [False, True])
