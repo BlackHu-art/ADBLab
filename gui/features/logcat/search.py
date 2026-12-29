@@ -99,6 +99,7 @@ class LogcatSearch(QObject):
     _IMMEDIATE_ROWS = 12000
     _IMMEDIATE_SECONDS = 0.008
     _SLICE_SECONDS = 0.003
+    _MIN_BLOCK_ROWS = 64
     _BLOCK_ROWS = 512
     _BLOCK_CHARS = 128 * 1024
 
@@ -112,6 +113,7 @@ class LogcatSearch(QObject):
         self._first = 0
         self._remaining: deque[_Entry] | None = None
         self._keep: tuple[_Entry, int] | None = None
+        self._native_retry_at = 0.0
         self._steps = 0
         self._index_timer = QTimer(self)
         self._index_timer.setSingleShot(True)
@@ -191,6 +193,7 @@ class LogcatSearch(QObject):
         self._paint_timer.stop()
         self._remaining = None
         self._keep = None
+        self._native_retry_at = 0.0
         self._steps = 0
 
     def reindex(self, *, filtered: Sequence[_Entry] | None = None) -> None:
@@ -238,10 +241,11 @@ class LogcatSearch(QObject):
         if remaining is None or self._page._closing:
             return
         deadline = perf_counter() + self._SLICE_SECONDS
-        backend = native_backend() if self._keep is None and len(remaining) >= 64 else None
+        backend = (native_backend() if self._keep is None and len(remaining) >= self._MIN_BLOCK_ROWS
+                   else None)
         while remaining:
             # 筛选后需要逐条核对待恢复的记录身份。超长单行不再拼接或跨语言复制。
-            if (self._keep is not None or len(remaining) < 64
+            if (self._keep is not None or len(remaining) < self._MIN_BLOCK_ROWS
                     or len(remaining[0][0]) > self._BLOCK_CHARS):
                 self._count_entry(remaining.popleft())
             else:
@@ -305,6 +309,22 @@ class LogcatSearch(QObject):
         if self._remaining is not None:
             self._remaining.append(entry)
         else:
+            self._count_entry(entry)
+
+    def batch_backend(self, rows: int) -> NativeBackend | None:
+        """重建索引或恢复命中身份时，仍按到达顺序逐行入队。"""
+        if (rows < self._MIN_BLOCK_ROWS or self.indexing or self._keep is not None
+                or perf_counter() < self._native_retry_at):
+            return None
+        return native_backend()
+
+    def append_batch(self, entries: deque[_Entry], backend: NativeBackend) -> None:
+        """仅合并本次已到达的可见记录。长行和剩余小批在回执前按原方式计数。"""
+        if len(entries) >= self._MIN_BLOCK_ROWS and len(entries[0][0]) <= self._BLOCK_CHARS:
+            deadline = perf_counter() + self._SLICE_SECONDS
+            if self._count_block(entries, deadline, backend) is None:
+                self._native_retry_at = deadline
+        for entry in entries:
             self._count_entry(entry)
 
     def _count_entry(self, entry: _Entry) -> bool:
@@ -511,6 +531,12 @@ class LogcatSearch(QObject):
         self._painted = key
         selections = []
         while block.isValid() and block.blockNumber() <= bottom:
+            # 文档头部的旧块可能尚未移除。按逻辑行查累计值，未命中行无需排版或换算坐标。
+            row = block.blockNumber() - page._pending_evicted_visible
+            index = self._first + row
+            if self._prefix[index] == self._prefix[index + 1]:
+                block = block.next()
+                continue
             # 超长日志可能在一行内命中数万次，只给当前可见的列创建选区。
             left, right = 0, block.length()
             if right > 256:
@@ -519,7 +545,7 @@ class LogcatSearch(QObject):
                 end_point = QPoint(rect.right(), min(rect.bottom(), int(bounds.bottom()) - 1))
                 left = output.cursorForPosition(top).positionInBlock()
                 right = output.cursorForPosition(end_point).positionInBlock()
-            text = rendered[block.blockNumber() - page._pending_evicted_visible][0]
+            text = rendered[row][0]
             for n, (start, end) in enumerate(_spans(text, self.query)):
                 if start > right:
                     break

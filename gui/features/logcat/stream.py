@@ -981,6 +981,14 @@ class LiveLogcatStream(QObject):
         search = frame.search
         minimum, process = self._min_level(), self._ios_process
         ios = frame.ios_udid is not None
+        active = getattr(frame, "_view_active", True)
+        # 一批不超过缓存上限时，只可能淘汰批次开始前的旧行，故可在淘汰后一次追加索引。
+        backend = (search.batch_backend(len(lines))
+                   if search.query and not active and len(lines) <= limit else None)
+        batch = deque() if backend is not None else None
+        append_match = search.append if search.query else None
+        if batch is not None:
+            append_match = batch.append
         self._empty_cleared = False
         for index, (text, level, pid) in enumerate(lines):
             if len(entries) == limit:
@@ -996,14 +1004,16 @@ class LiveLogcatStream(QObject):
                 continue
             pending.append(entry)
             texts.append(text)
-            if search.query:
-                search.append(entry)
+            if append_match is not None:
+                append_match(entry)
+        if batch and backend is not None:
+            search.append_batch(batch, backend)
         # 隐藏页面也必须在回执前反映最后一次淘汰，不能依靠下一次绘制修正导出状态。
         frame.export_action.setEnabled(
             bool(pending or frame._rendered_visible_entries) and not self._export_in_progress
             and not search.indexing and (not search.query or search.total > 0)
         )
-        if getattr(frame, "_view_active", True):
+        if active:
             self._schedule_line_flush()
         frame.clear_action.setEnabled(True)
 
@@ -1185,6 +1195,10 @@ class LiveLogcatStream(QObject):
         # 已收到采集结束通知时只等线程释放，不能再向它提交停止请求。
         retry_enabled = self._frame._can_retry_stop()
         self._frame._capture_terminated = True
+        # 终态后不会再有新批次。只提前已有的合批定时器，隐藏页仍在切回时绘制。
+        timer = self._frame._line_flush_timer
+        if not self._render_paused and timer.remainingTime() > 0:
+            timer.start(0)
         if retry_enabled:
             self._frame._set_running_actions(True, stopping=True)
         # 监督器已报告停止结果后，晚到的线程终止信号不能倒退为“停止中”。

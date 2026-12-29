@@ -10,6 +10,7 @@ from PySide6.QtGui import QTextCursor
 from PySide6.QtTest import QTest
 
 from gui.dialogs.live_logcat import CurrentPackageWorker, LiveLogcatPage, LogcatBatch, LogcatWorker
+from gui.dialogs.live_logcat_worker import LogcatTermination, LogcatTerminationKind
 from tests.test_phase2_live_logcat_gate import FakeQtTaskSupervisor
 from tests.ui_geometry_helpers import wait_for_stable_geometry, wait_until
 
@@ -61,6 +62,28 @@ def test_first_visible_batch_renders_next_turn_then_coalesces_until_clear(page, 
     wait_until(qt_application, lambda: page.output.toPlainText() == "new")
 
 
+@pytest.mark.parametrize("hidden", [False, True])
+def test_termination_flushes_only_current_visible_tail(page, qt_application, hidden):
+    worker = page.worker = LogcatWorker("synthetic")
+    page._on_lines(worker, LogcatBatch((("first", "I", 8),)))
+    _finish(page, qt_application)
+    page._on_lines(worker, LogcatBatch((("last", "I", 8),)))
+    timer = page._line_flush_timer
+    stopped = LogcatTermination(LogcatTerminationKind.CANCELLED)
+    page._on_worker_terminated(LogcatWorker("previous"), stopped)
+    assert timer.isActive() and timer.interval() > 0
+    if hidden:
+        page.deactivate()
+    page._on_worker_terminated(worker, stopped)
+    if hidden:
+        assert not timer.isActive()
+        page.activate()
+    assert timer.isActive() and timer.interval() == 0
+    assert page.output.toPlainText() == "first"
+    _finish(page, qt_application)
+    assert page.output.toPlainText() == "first\nlast"
+
+
 def test_received_batch_reads_level_once_and_eviction_updates_export(page, monkeypatch):
     controller = page._stream_controller
     controller.resize_buffer(3)
@@ -84,6 +107,72 @@ def test_received_batch_reads_level_once_and_eviction_updates_export(page, monke
         assert page.clear_action.isEnabled() and len(page.entries) == 3
         assert page.entries[-2] is not page.entries[-1]
         assert len(levels) == 2
+
+
+def test_hidden_keyword_batch_counts_only_retained_matches(page, qt_application, monkeypatch):
+    """每批混入低级别日志，轮换三次后仍按原字符定位，并在回执前更新导出。"""
+    from gui.features.logcat import search
+
+    calls, acknowledgements = [], []
+
+    def counts(lines, query):
+        calls.append(tuple(lines))
+        return [line.lower().count(query) if line.isascii() else None for line in lines]
+
+    monkeypatch.setattr(search, "native_backend", lambda: SimpleNamespace(log_counts=counts))
+    stream = page._stream_controller
+    monkeypatch.setattr(stream, "_min_level", lambda: 3)
+    stream.resize_buffer(100)
+    worker = page.worker = LogcatWorker("synthetic")
+    monkeypatch.setattr(
+        worker, "acknowledge_batch",
+        lambda: acknowledgements.append((page.search.total, stream.visible_lines())),
+    )
+    page.deactivate()
+    page.keyword_input.setText("s")
+    for turn in range(3):
+        hits = (f"ß S {turn}", f"🔋s {turn}")
+        visible = (*hits, *map(str, range(73)))
+        lines = (("skip", "I", 1),) * 25 + tuple((t, "E", 2) for t in visible)
+        page._on_lines(worker, LogcatBatch(lines))
+        assert calls == [visible] and acknowledgements == [(3, hits)]
+        assert page.export_action.isEnabled() and page.search.current == 1
+        calls.clear()
+        acknowledgements.clear()
+    page.activate()
+    _finish(page, qt_application)
+    assert page.output.toPlainText().splitlines() == list(visible)
+    page.search.next.trigger()
+    assert page.output.textCursor().positionInBlock() == 2
+    assert [s.cursor.selectedText() for s in page.output.extraSelections()] == ["ß", "S", "s"]
+
+
+def test_hidden_keyword_unicode_retry_does_not_delay_small_batches(page, monkeypatch):
+    """全批需复核时只退让一个时间片。小批不等待，孤立代理项不丢失。"""
+    from gui.features.logcat import search
+
+    now = 1.0
+    calls = []
+
+    def counts(lines, query):
+        calls.append(len(lines))
+        return [None] * len(lines)
+
+    monkeypatch.setattr(search, "perf_counter", lambda: now)
+    monkeypatch.setattr(search, "native_backend", lambda: SimpleNamespace(log_counts=counts))
+    page.deactivate()
+    page.keyword_input.setText("s")
+    worker = page.worker = LogcatWorker("synthetic")
+    batch = LogcatBatch((("ß\ud800", "I", 3),) * 100)
+    page._on_lines(worker, batch)
+    page._on_lines(worker, batch)
+    page._on_lines(worker, LogcatBatch((("s s", "I", 1),)))
+    assert page.search.total == 202 and calls == [100]
+    now += 1
+    page._on_lines(worker, batch)
+    assert page.search.total == 302 and calls == [100, 100]
+    page._clear()
+    assert not page.search.total and not page.export_action.isEnabled()
 
 
 def test_embedded_logcat_first_paint_uses_final_filter_rows(page, qt_application):
@@ -379,6 +468,34 @@ def test_changing_level_keeps_selected_text_and_current_occurrence(
     page.search.next.trigger()
     assert page.output.textCursor().block().text() == f"entry {next_row} target target"
     assert page.output.textCursor().positionInBlock() == len(f"entry {next_row} ")
+
+
+def test_highlight_skips_indexed_misses_while_head_removal_is_pending(page, monkeypatch):
+    """文档尚未删除的旧块不属于当前索引，不能把下一行的命中数套给它。"""
+    from gui.features.logcat import search
+
+    page._stream_controller.resize_buffer(8)
+    for i in range(8):
+        page._on_line("target" if i in (1, 3) else str(i) * 640, "I")
+    page._flush_pending_lines()
+    page.keyword_input.setText("target")
+    spans = search._spans
+    checked = []
+
+    def track(text, query):
+        checked.append(text)
+        return spans(text, query)
+
+    monkeypatch.setattr(search, "_spans", track)
+    page._on_line("new", "I")
+    assert page._pending_evicted_visible == 1
+    page.search._highlight()
+    assert [mark.cursor.blockNumber() for mark in page.output.extraSelections()] == [1, 3]
+    page._flush_pending_lines()
+    page.search.next.trigger()
+    assert page.output.textCursor().blockNumber() == 2
+    assert [mark.cursor.blockNumber() for mark in page.output.extraSelections()] == [0, 2]
+    assert checked and set(checked) == {"target"}
 
 
 def test_logcat_search_counts_each_source_character_once(page):
