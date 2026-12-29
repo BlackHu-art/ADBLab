@@ -682,6 +682,8 @@ class FileExplorerList:
         table.entries = entries
         table.viewport().update()
         model = table.model()
+        # 同一张表的每个新单元格都走此绑定，避免反复查找 PySide 方法。
+        set_item = table.setItem
         while table.allocated_rows < len(entries):
             start = table.allocated_rows
             end = min(len(entries), 64 if start < 64 else start + table.BATCH_ROWS)
@@ -690,7 +692,7 @@ class FileExplorerList:
             with QSignalBlocker(model):
                 for row in range(start, end):
                     for col in range(4):
-                        table.setItem(row, col, _DirectoryCell())
+                        set_item(row, col, _DirectoryCell())
                     table.allocated_rows = row + 1
                     if perf_counter() >= deadline:
                         break

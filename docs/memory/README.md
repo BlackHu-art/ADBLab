@@ -25,6 +25,9 @@
 
 ## 最近更新
 
+[第七阶段目录单元格交付](2026-12-30/rust-stage-7-directory-cells-memory-2026-12-30.md)记录
+首屏后等待的构成与 Qt 填表对照。
+
 [第七阶段目录大小显示](2026-12-30/rust-stage-7-directory-sizes-memory-2026-12-30.md)记录
 API 8 可选批量计算、缓存保留条件、旧版兼容与窗口对照。
 
