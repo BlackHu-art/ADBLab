@@ -632,6 +632,101 @@ def test_ordered_name_runs_skip_merge_only_at_strict_boundaries(page, monkeypatc
     assert ordered(rows) == tuple(expected)
 
 
+def _ordered_names(page, rows, descending):
+    order = Qt.SortOrder.DescendingOrder if descending else Qt.SortOrder.AscendingOrder
+    with pytest.raises(StopIteration) as result:
+        work = page._list_controller._sorted_entries(rows, page.NAME_COL, order)
+        while True:
+            next(work)
+    return result.value.value
+
+
+@pytest.mark.parametrize("descending", [False, True])
+@pytest.mark.parametrize("wrong_hint", [False, True])
+def test_equal_qt_names_across_runs_keep_each_original_path(
+    page, descending, wrong_hint, monkeypatch,
+):
+    """预排可能混淆名称。即便错误分组，也要与本机表格的稳定顺序逐行一致。"""
+    from PySide6.QtCore import QLocale
+    from PySide6.QtWidgets import QTableWidgetItem
+
+    from gui.features.file_explorer import name_order
+
+    rows = list(listing(4096 if wrong_hint else 2049).entries)
+    if wrong_hint:
+        rows = [rows[(i * 2017) % len(rows)] for i in range(len(rows))]
+        collator = Mock()
+        collator.locale.return_value = QLocale("en_US")
+        collator.sortKey.side_effect = lambda name: name[-5:]
+        monkeypatch.setattr(name_order, "QCollator", lambda: collator)
+    for i, name in zip((0, 511, 512, 1024, 2048), (
+        "a", "\ufeffa", "a\u200b", "a\u200d", "a\u00ad",
+    ), strict=True):
+        rows[i] = FileEntry(name, "TXT", "1 KB", "-", i, False)
+    expected = sorted(rows, key=lambda row: QTableWidgetItem(row.name), reverse=descending)
+    assert _ordered_names(page, rows, descending) == tuple(expected)
+    if wrong_hint:
+        collator.sortKey.assert_called()
+
+
+@pytest.mark.parametrize("descending", [False, True])
+def test_partial_name_order_coalesces_nonoverlapping_runs(page, descending, monkeypatch):
+    """文件夹与文件各自按名称排列。只需归并两个范围，另一方向也应复用已有顺序。"""
+    from gui.features.file_explorer import name_order
+
+    merge = Mock(wraps=name_order.heapq.merge)
+    monkeypatch.setattr(name_order.heapq, "merge", merge)
+    rows = listing(4096).entries
+    grouped = rows[::2] + rows[1::2]
+    expected = rows[::-1] if descending else rows
+    assert _ordered_names(page, grouped, descending) == expected
+    merge.assert_called_once()
+    assert len(merge.call_args.args) == 2
+    # 第三段虽在第二段之前，却落在整组中间，不能直接插到第一段之前。
+    folded = rows[:512] + rows[-512:] + rows[512:-512]
+    assert _ordered_names(page, folded, descending) == expected
+
+
+@pytest.mark.parametrize("mode", ["C", "error", "replace"])
+def test_name_hint_cannot_publish_partial_order(page, qt_application, monkeypatch, mode):
+    """无区域排序键、候选归并到一半失败或暂停切换，都不发布半份顺序。"""
+    from PySide6.QtCore import QLocale
+
+    from gui.features.file_explorer import name_order
+
+    ordered = listing(4096).entries
+    rows = tuple(ordered[(i * 2017) % len(ordered)] for i in range(len(ordered)))
+    calls = 0
+
+    def key(name):
+        nonlocal calls
+        calls += 1
+        if mode == "error" and calls == len(rows) + 600:
+            raise RuntimeError("模拟归并时排序键不可用")
+        return name
+
+    collator = SimpleNamespace(locale=lambda: QLocale("C" if mode == "C" else "en_US"), sortKey=key)
+    monkeypatch.setattr(name_order, "QCollator", lambda: collator)
+    if mode != "replace":
+        assert _ordered_names(page, rows, False) == ordered
+        assert calls == (0 if mode == "C" else len(rows) + 600)
+        return
+
+    respond(page, DirectoryListing(rows, {}))
+    drain(qt_application, page._can_use_directory_snapshot)
+    page._header_clicked(page.NAME_COL)
+    drain(qt_application, lambda: calls > len(rows) + 512)
+    page.deactivate()
+    checkpoint = calls
+    qt_application.processEvents()
+    assert calls == checkpoint and not page._can_use_directory_snapshot()
+    respond(page, listing(3, "new"), path="/new")
+    page.activate()
+    drain(qt_application, page._can_use_directory_snapshot)
+    assert calls == checkpoint and page.current_path == "/new"
+    assert visible(page) == {"..", "new-00000.txt", "new-00001.txt", "new-00002.txt"}
+
+
 def test_filter_releases_header_before_yield_interruption_and_error(
     page, qt_application, monkeypatch,
 ):

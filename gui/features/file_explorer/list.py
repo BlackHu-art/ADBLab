@@ -7,7 +7,6 @@ from collections.abc import Generator
 from itertools import chain, islice
 from time import perf_counter
 from typing import cast as cast
-from unicodedata import normalize
 
 from PySide6.QtCore import (
     QItemSelection,
@@ -33,6 +32,8 @@ from gui.styles.fluent import init_view_item_style
 from gui.styles.icon_loader import get_fluent_icon
 from gui.workers.file_explorer import ADBWorker, DirectoryListWorker, DirectoryOrderWorker
 from services import file_explorer as explorer_service
+
+from .name_order import sorted_names
 
 _DISPLAY = Qt.ItemDataRole.DisplayRole
 _ICON = Qt.ItemDataRole.DecorationRole
@@ -623,6 +624,8 @@ class FileExplorerList:
     def _sorted_entries(self, rows, col, order):
         """先分段计算纯数据键，再稳定排序；目录和未知日期分组不随方向颠倒。"""
         descending = order == Qt.SortOrder.DescendingOrder
+        if col == self._frame.NAME_COL:
+            return (yield from sorted_names(rows, descending))
         if col == self._frame.TYPE_COL and len(rows) >= 4096:
             result = yield from self._group_by_type(rows, descending)
             if result is not None:
@@ -633,27 +636,14 @@ class FileExplorerList:
             if result is not None:
                 return result
         sign = -1 if descending else 1
-        # 文件名沿用 Qt 本地化比较。批量合并前只创建不挂到控件上的名称键。
-        block = 512 if col == self._frame.NAME_COL else 8192
+        block = 8192
         runs = []
         keys = []
         dates = {}
-        name_keys = {}
         for index, entry in enumerate(rows):
             group = 0 if entry.name == ".." else 1 if entry.is_dir else 2
             if col == self._frame.TYPE_COL:
                 keys.append(entry.file_type)
-            elif col == self._frame.NAME_COL:
-                # 只用标准化结果寻找候选键，设备文件名始终保留原始值。Qt 在不同平台
-                # 可能区分两种写法，只有其比较也相等时才共用键，保证跨段归并的次序。
-                candidate = normalize("NFC", entry.name)
-                key = QTableWidgetItem(entry.name)
-                previous = name_keys.get(candidate)
-                if previous is None:
-                    name_keys[candidate] = key
-                elif not (key < previous or previous < key):
-                    key = previous
-                keys.append(key)
             elif col == self._frame.SIZE_COL:
                 keys.append((sign * group, entry.size))
             else:
@@ -671,14 +661,7 @@ class FileExplorerList:
         if len(runs) == 1:
             return tuple(rows[i] for i in runs[0])
         ordered = []
-        # Qt 的名称比较与设备端顺序可能不同。只有各段边界严格有序时才省去逐项归并。
-        if col == self._frame.NAME_COL and all(
-            (keys[right[0]] < keys[left[-1]] if descending else keys[left[-1]] < keys[right[0]])
-            for left, right in zip(runs, runs[1:])
-        ):
-            positions = chain.from_iterable(runs)
-        else:
-            positions = heapq.merge(*runs, key=keys.__getitem__, reverse=descending)
+        positions = heapq.merge(*runs, key=keys.__getitem__, reverse=descending)
         for position in positions:
             ordered.append(rows[position])
             if len(ordered) % 512 == 0:
