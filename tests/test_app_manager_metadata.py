@@ -40,11 +40,11 @@ def apps(count=1):
             for index in range(count)]
 
 
-def metadata(worker, *, fingerprints=None):
+def metadata(worker, *, fingerprints=None, labels=None):
     for package in worker.packages:
         worker.app_metadata_loaded.emit({
             "package": package,
-            "label": f"真实名称 {package}",
+            "label": (labels or {}).get(package, f"真实名称 {package}"),
             "version": "1.0 (1)",
             "installed": "2026-09-25",
             "fingerprint": (fingerprints or {}).get(package, "user0:1:100:zh"),
@@ -150,6 +150,88 @@ def test_empty_snapshot_finishes_without_requesting_details_or_icons(metadata_pa
     page._load_visible_details()
     page._icons_controller._load_visible()
     assert len(workers) == 1
+
+
+def test_visible_names_can_start_while_loading_the_tail(metadata_page, qt_application):
+    """图文首项对应源表末行。两种视图不按行号配对，文字返回早也不能提前开放写操作。"""
+    page, workers = metadata_page
+    rows = apps(800)[::-1]
+    package = rows[-1][1]
+    cached = rows[-2][1]
+    page._detail_cache[cached] = ("已有名称", "", "")
+    page.selected_packages.add(package)
+    page._active_load_request = page._load_request_id = 1
+    page._load_in_progress = True
+    page._set_load_state("loading", "loading")
+    page._populate(rows, request_id=1)
+    assert not workers
+    assert package in page._detail_icon_by_pkg and package not in page._detail_row_by_pkg
+    page._on_load_worker_finished(1)
+    assert len(workers) == 1 and workers[0].operation == "load_metadata_batch"
+    first = workers[0]
+    assert first.user_id == 0 and first.packages == page._visible_detail_packages()
+    page._on_load_worker_finished(1)
+    assert len(workers) == 1
+    metadata(first, labels={cached: ""})
+    assert page._load_in_progress and not page._can_modify_apps()
+    assert page.load_state == "loading" and page.status_bar.text() == "loading"
+    assert len(workers) == 1
+    wait_until(qt_application, lambda: not page._load_in_progress)
+    row = page._detail_row_by_pkg[package]
+    assert row == len(rows) - 1
+    assert page.model.item(row, 1).text() == f"真实名称 {package}"
+    assert page.model.item(row, 3).text() == page.model.item(row, 3).toolTip() == "1.0 (1)"
+    cached_name = page.model.item(row - 1, 1).text()
+    assert cached_name == page._detail_icon_by_pkg[cached].text(1) == "已有名称"
+    assert page._detail_icon_by_pkg[package].isSelected()
+    assert page._can_modify_apps() and page.load_state == "ready"
+    wait_until(qt_application, lambda: len(workers) > 1)
+    assert workers[1].operation == "load_icon_batch"
+    assert workers[1].packages == first.packages[:12]
+
+
+def test_refresh_while_loading_names_keeps_replacement_user_isolated(metadata_page, qt_application):
+    page, workers = metadata_page
+    refresh(page, workers, apps(800)[::-1])
+    wait_until(qt_application, lambda: len(workers) == 2)
+    old = workers[-1]
+    assert page._load_in_progress and old.operation == "load_metadata_batch"
+    page.retry_load()
+    wait_until(qt_application, lambda: len(workers) == 3)
+    replacement = workers[-1]
+    assert old.aborted and replacement.operation == "load_apps"
+    replacement.user_context_loaded.emit(10)
+    replacement.apps_loaded.emit(apps(1))
+    replacement.finish()
+    wait_until(qt_application, lambda: not page._load_in_progress)
+    assert page._android_user_id == 10 and len(workers) == 3
+    metadata(old)
+    wait_until(qt_application, lambda: len(workers) >= 4)
+    assert not page._detail_cache and not page._icons_controller._fingerprints
+    assert page._detail_icon_by_pkg["example.app0"].text(1) == "App 000"
+    assert workers[-1].operation == "load_metadata_batch" and workers[-1].user_id == 10
+
+
+@pytest.mark.parametrize("state", ["refresh", "inactive", "offline", "deselected", "table", "user"])
+def test_busy_or_nonvisible_population_does_not_start_visible_names(metadata_page, state):
+    page, workers = metadata_page
+    page._active_load_request = page._load_request_id = 1
+    page._load_in_progress = True
+    page._populate(apps(300), request_id=1)
+    if state == "refresh":
+        page._load_apps()
+    elif state == "inactive":
+        page.deactivate()
+    elif state == "offline":
+        page.set_device_connected(False)
+    elif state == "deselected":
+        page.set_device_selected(False)
+    elif state == "table":
+        page._toggle_view()
+    else:
+        page._android_user_ready = False
+    page._on_load_worker_finished(1)
+    assert page._load_in_progress and not workers
 
 
 def test_deselected_list_keeps_selection_hint_and_can_resume(metadata_page, qt_application):
@@ -262,6 +344,36 @@ def test_refresh_reuses_only_icons_with_unchanged_fingerprint(metadata_page, qt_
     assert page._detail_icon_by_pkg["example.app0"].icon(0).pixmap(48, 48).toImage().pixelColor(
         24, 24
     ) == QColor("#e61b72")
+
+
+@pytest.mark.parametrize("previous", ["metadata", "icons"])
+def test_current_rows_resume_immediately_when_refresh_releases_old_reader(
+    metadata_page, qt_application, monkeypatch, previous,
+):
+    page, workers = metadata_page
+    page._populate(apps(16))
+    page._load_visible_details()
+    if previous == "icons":
+        metadata(workers[0])
+        wait_until(qt_application, lambda: len(workers) == 2)
+    old = workers[-1]
+    refresh(page, workers, apps(16))
+    wait_until(qt_application, lambda: not page._load_in_progress)
+    assert old.aborted and old.running and workers[-1].operation == "load_apps"
+    page._load_visible_details()
+    assert sum(worker.running for worker in workers) == 1
+    delays = []
+    schedule = page._schedule_visible_detail_load
+
+    def track(delay_ms=120):
+        delays.append(delay_ms)
+        schedule(delay_ms)
+
+    monkeypatch.setattr(page, "_schedule_visible_detail_load", track)
+    old.finish()
+    wait_until(qt_application, lambda: workers[-1].operation == "load_metadata_batch")
+    assert 0 in delays and sum(worker.running for worker in workers) == 1
+    assert workers[-1].packages == page._visible_detail_packages()
 
 
 def test_refresh_cancels_old_metadata_and_waits_for_actual_finish(metadata_page, qt_application):

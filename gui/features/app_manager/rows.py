@@ -97,28 +97,42 @@ class AppManagerIconView(TreeWidget):
 def row_status(item: QTreeWidgetItem) -> str:
     """保留状态的业务值，列表和悬停展示同一份本地化文案。"""
     status = item.data(0, STATUS_ROLE)
-    return {"Enabled": tr("已启用"), "Disabled": tr("已停用")}.get(status, status or "")
+    if status == "Enabled":
+        return tr("已启用")
+    if status == "Disabled":
+        return tr("已停用")
+    return status or ""
 
 
-def row_metadata(item: QTreeWidgetItem) -> str:
+def row_metadata(item: QTreeWidgetItem, *, status: str | None = None) -> str:
     """状态保持业务值，只在绘制、提示和辅助技术描述中本地化。"""
     app_type = item.data(0, Qt.ItemDataRole.UserRole + 1)
-    type_text = {
-        "User": tr("用户"), "System": tr("系统"), "Vendor": tr("厂商"), "Other": tr("其他"),
-    }.get(app_type, app_type)
-    values = (type_text, row_status(item), item.data(0, VERSION_ROLE))
+    if app_type == "User":
+        type_text = tr("用户")
+    elif app_type == "System":
+        type_text = tr("系统")
+    elif app_type == "Vendor":
+        type_text = tr("厂商")
+    elif app_type == "Other":
+        type_text = tr("其他")
+    else:
+        type_text = app_type
+    values = (type_text, row_status(item) if status is None else status, item.data(0, VERSION_ROLE))
     return " · ".join(str(value) for value in values if value)
 
 
 def refresh_row_description(item: QTreeWidgetItem) -> None:
     """详情补全时保留类型和状态，悬停与辅助技术均可取得未截断的信息。"""
     package = str(item.data(0, Qt.ItemDataRole.UserRole) or "")
-    description = package + "\n" + row_metadata(item)
-    item.setText(3, row_status(item))
+    status = row_status(item)
+    name = item.text(1)
+    description = package + "\n" + row_metadata(item, status=status)
+    tooltip = name + "\n" + description
+    item.setText(3, status)
     for column in range(4):
-        item.setToolTip(column, item.text(1) + "\n" + description)
+        item.setToolTip(column, tooltip)
         item.setData(column, Qt.ItemDataRole.AccessibleDescriptionRole, description)
-    item.setData(0, Qt.ItemDataRole.AccessibleTextRole, item.text(1))
+    item.setData(0, Qt.ItemDataRole.AccessibleTextRole, name)
 
 
 class AppManagerRowDelegate(TreeItemDelegate):

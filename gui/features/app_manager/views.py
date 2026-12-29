@@ -106,7 +106,7 @@ class AppManagerViews:
 
     @property
     def populating(self) -> bool:
-        """列表快照尚未完整交付时，详情补全和刷新继续遵守加载忙碌边界。"""
+        """列表快照尚未完整交付时，只允许提前读取图文视图的首屏名称。"""
         return self._population is not None
 
     def pause_population(self) -> None:
@@ -134,9 +134,28 @@ class AppManagerViews:
     def defer_load_finished(self, request_id) -> bool:
         """worker 退出不能提前结束仍在 GUI 中分批交付的加载。"""
         if self.populating and request_id == self._population_request:
-            self._population_worker_finished = True
+            if not self._population_worker_finished:
+                self._population_worker_finished = True
+                self._start_visible_names()
             return True
         return False
+
+    def _start_visible_names(self) -> None:
+        """列表线程结束后，用剩余建行时间读取首屏文字。后台补全、图标和写操作仍等完整列表。"""
+        page = self._frame
+        if (
+            self._population_paused or self._population_device != page.device_ip
+            or not page._load_in_progress or not page._load_result_received
+            or page._load_refresh_pending or page._load_waiting_for_target
+            or not page._active or not page._can_operate()
+            or not page._android_user_ready or page._android_user_id is None
+            or not page._view_mode or not page.icon_list.isVisible()
+            or page._detail_worker_running or page._icons_controller.busy or page._batch_workers
+        ):
+            return
+        packages = self._visible_detail_packages()
+        if packages:
+            self._start_detail_batch(packages, background=False)
 
     def _schedule_population(self) -> None:
         if self._population_paused:
@@ -294,13 +313,23 @@ class AppManagerViews:
         self._frame._update_selection_ui()
         self._continue_population()
 
+    def _row_settings(self):
+        """同一建行批次共用筛选和色值，返回事件循环后重新读取。"""
+        return (
+            self._frame.search_input.text().strip().lower(), self._frame.type_filter.currentData(),
+            BaseStyles.get_color("TEXT_PRIMARY"), BaseStyles.get_color("TEXT_DISABLED"),
+        )
+
     def _populate_rows(self, apps):
         """成对增量构造两种视图，按行同步选择，允许批次之间切换和筛选。"""
         sorted_apps = sorted(apps, key=lambda x: (0 if x[3] == "User" else 1, x[0].lower()))
         immediate = len(apps) <= 128
         started = perf_counter()
+        text, scope, normal, disabled = self._row_settings()
         for row, ((name, pkg, st, at), icon_app) in enumerate(zip(apps, sorted_apps)):
-            name, version, _installed = self._frame._detail_cache.get(pkg, (name, "", ""))
+            # 图文首屏按名称排序，返回文字时源表对应行可能还没创建。
+            label, version, _installed = self._frame._detail_cache.get(pkg, (name, "", ""))
+            name = label or name
             cb = QStandardItem()
             cb.setCheckable(True)
             cb.setCheckState(
@@ -311,13 +340,17 @@ class AppManagerViews:
             name_item, package_item = QStandardItem(name), QStandardItem(pkg)
             name_item.setToolTip(name)
             package_item.setToolTip(pkg)
+            version_item = QStandardItem(version)
+            if version:
+                version_item.setToolTip(version)
             self._frame.model.appendRow([
-                cb, name_item, package_item, QStandardItem(version), QStandardItem(st),
+                cb, name_item, package_item, version_item, QStandardItem(st),
                 QStandardItem(at),
             ])
             self._frame._detail_row_by_pkg[pkg] = row
             name, pkg, st, at = icon_app
-            name, version, _installed = self._frame._detail_cache.get(pkg, (name, "", ""))
+            label, version, _installed = self._frame._detail_cache.get(pkg, (name, "", ""))
+            name = label or name
             item = QTreeWidgetItem(["", name, pkg, ""])
             item.setIcon(0, self._frame._gen_icon(name, at, 48))
             item.setData(0, Qt.ItemDataRole.UserRole, pkg)
@@ -325,19 +358,21 @@ class AppManagerViews:
             item.setData(0, STATUS_ROLE, st)
             item.setData(0, VERSION_ROLE, version)
             refresh_row_description(item)
-            color = "TEXT_DISABLED" if st == "Disabled" else "TEXT_PRIMARY"
-            item.setForeground(1, BaseStyles.get_color(color))
+            item.setForeground(1, disabled if st == "Disabled" else normal)
             self._frame.icon_list.addTopLevelItem(item)
             self._frame._detail_icon_by_pkg[pkg] = item
-            self._filter_icon(item)
-            self._frame._syncing_selection = True
-            try:
-                item.setSelected(pkg in self._frame.selected_packages)
-            finally:
-                self._frame._syncing_selection = False
+            if text or scope != "All":
+                self._filter_icon(item, text, scope)
+            if pkg in self._frame.selected_packages:
+                self._frame._syncing_selection = True
+                try:
+                    item.setSelected(True)
+                finally:
+                    self._frame._syncing_selection = False
             if not immediate and ((row + 1) % 64 == 0 or perf_counter() - started >= 0.006):
                 yield
                 started = perf_counter()
+                text, scope, normal, disabled = self._row_settings()
 
     def _finish_population(self):
         """两种视图交付完整后才发布成功并放行详情、图标及排队的刷新。"""
@@ -383,6 +418,8 @@ class AppManagerViews:
             return
         self._frame._pending_detail_packages.discard(pkg)
         self._frame._loaded_detail_packages.add(pkg)
+        # 兼容回调可能缺少名称，先后建成的两种视图均保留同用户上次确认的文字。
+        label = label or self._frame._app_labels.get(pkg, "")
         self._frame._app_labels[pkg] = label
         self._frame._app_versions[pkg] = version
         self._frame._detail_cache[pkg] = (label, version, itime)
@@ -425,7 +462,8 @@ class AppManagerViews:
             if worker is not None:
                 self._frame._detail_worker = None
                 self._frame._detail_worker_running = False
-                self._frame._schedule_visible_detail_load()
+                # 刷新后的首次调度可能让位给旧线程清理，此处不再等待滚动防抖。
+                self._frame._schedule_visible_detail_load(delay_ms=0)
             return
         cancelled = worker is not None and getattr(worker, "_app_detail_cancelled", False)
         if packages:
@@ -443,7 +481,7 @@ class AppManagerViews:
         # 在失选期间也结算当前批次。重新选中后可能没有需要再次派发的文字任务。
         more = self._frame._has_unloaded_details()
         self._details_complete = not more and not self._frame._pending_detail_packages
-        if not self._frame._can_operate():
+        if self.populating or not self._frame._can_operate():
             return
         # 已完成批次让出一次事件循环后继续，不再为后台读取反复等待滚动防抖。
         self._frame._icons_controller.schedule(immediate=True)
@@ -604,13 +642,17 @@ class AppManagerViews:
             packages = self._frame._next_unloaded_detail_packages()
         if not packages:
             return
-        self._frame._pending_detail_packages.update(packages)
-        self._frame._detail_worker_running = True
         self._set_progress(
             tr("正在读取详情 {value0}/{value1}").format(
                 value0=len(self._frame._loaded_detail_packages), value1=len(self._frame._apps_data)
             )
         )
+        self._start_detail_batch(packages, background=not visible)
+
+    def _start_detail_batch(self, packages: list[str], *, background: bool) -> None:
+        """首屏和后续文字批次共用设备身份、取消标记和未启动收尾。"""
+        self._frame._pending_detail_packages.update(packages)
+        self._frame._detail_worker_running = True
         request_id = getattr(self._frame, "_active_load_request", 0)
         w = self._frame._create_read_worker(
             "load_metadata_batch", packages=packages,
@@ -621,7 +663,7 @@ class AppManagerViews:
             return
         self._frame._detail_worker = w
         setattr(w, "_app_detail_cancelled", False)
-        setattr(w, "_app_background_details", not bool(visible))
+        setattr(w, "_app_background_details", background)
         setattr(w, "_app_load_request_id", request_id)
         w.app_detail_batch.connect(self._frame._on_detail)
         w.app_metadata_loaded.connect(self._frame._on_metadata)

@@ -553,7 +553,8 @@ class AppManagerPage(QWidget):
         else:
             self._update_selection_ui()
             self._schedule_visible_detail_load(delay_ms=0)
-            self._icons_controller.schedule()
+            # 首屏文字有可能比后续行先就绪。立即交给可见区判断，滚动中的请求仍由它合并。
+            self._icons_controller.schedule(immediate=bool(self._loaded_detail_packages))
         self._maybe_finish_dispose()
 
     # ── 表单控制器委托 wrapper ─────────────────────────────────────────

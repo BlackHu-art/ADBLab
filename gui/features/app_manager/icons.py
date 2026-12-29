@@ -210,12 +210,12 @@ class AppManagerIcons(QObject):
         item = self.page._detail_icon_by_pkg.get(package)
         if item is None:
             return
-        # 名称或版本补全会重建基础描述；每次从同一来源追加，避免重复提示。
-        refresh_row_description(item)
         if package in self.cache and package in self._verified:
             item.setIcon(0, self.cache[package])
             self.cache.move_to_end(package)
         elif package in self.failures:
+            # 名称和版本由视图更新。只有追加失败原因前才需恢复基础描述，避免重复提示。
+            refresh_row_description(item)
             message = (tr("\n图标未读取，点击刷新重试。") + "\n"
                        + self._failure_reasons.get(package, tr("查询失败")))
             for column in range(4):
@@ -387,4 +387,4 @@ class AppManagerIcons(QObject):
         self._prefetching = False
         self.schedule(immediate=current)
         if not self.page._closing:
-            self.page._schedule_visible_detail_load(delay_ms=0 if current else 120)
+            self.page._schedule_visible_detail_load(delay_ms=0 if current or replaced else 120)
