@@ -112,6 +112,10 @@ Windows 源码运行时在应用管理选设备后报告 `0xC0000005`，尚缺�
 这些结果尚不能证明访问冲突已消失。按[启动说明](../guides/BUILD_AND_RUN.md#启动)检查
 本次进程的 `windows-ui-*.log`，在原 Windows 环境重复选设备、刷新、切页、收放侧栏和关会话。
 
+另有[结果页提前退出](../memory/2026-12-30/rust-stage-7-result-exit-memory-2026-12-30.md)
+在 macOS 离屏进程复现并修复。触发条件为可见结果窗口先退出事件循环，随后布局处理窗口失活。
+当前没有证据表明它与 Windows 选择设备时的异常同源。
+
 ### 应用与文件会话
 
 - **远端文件身份，已处理。** [文件操作](../../gui/features/file_explorer/ops.py)已分开处理 Android 和宿主路径。

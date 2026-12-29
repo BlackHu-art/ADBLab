@@ -1,5 +1,9 @@
 """诊断新结果只纵向定位，不横移页面，也不滚动已经隐藏的结果。"""
 
+import os
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -14,6 +18,31 @@ from services.tasks.action_results import ActionItem, ActionResult, ActionResult
 from tests.ui_geometry_helpers import wait_for_stable_geometry, wait_until
 
 pytestmark = pytest.mark.ui
+
+
+def test_visible_diagnostic_can_exit_without_a_close_event(tmp_path):
+    """事件循环提前结束时，未收起的按钮布局仍须能处理窗口失活与测高。"""
+    script = """
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication
+from gui.widgets.action_result_view import ActionResultView
+
+app = QApplication([])
+view = ActionResultView(diagnostic=True, card=False)
+view.show()
+app.processEvents()
+QTimer.singleShot(0, lambda: app.exit(7))
+code = app.exec()
+assert code == 7 and view.isVisible()
+assert view.copy_button.isVisible() and view.export_button.isVisible()
+"""
+    result = subprocess.run(
+        [sys.executable, "-B", "-X", "faulthandler", "-c", script],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, timeout=30,
+        env=dict(os.environ, QT_QPA_PLATFORM="offscreen",
+                 XDG_CONFIG_HOME=str(tmp_path), LOCALAPPDATA=str(tmp_path)),
+    )
+    assert result.returncode == 0, result.stderr.decode(errors="replace")
 
 
 @pytest.fixture

@@ -230,6 +230,8 @@ class ActionResultView(QWidget):
         self._commands.setContentsMargins(0, 0, 0, 0)
         self._commands.setHorizontalSpacing(8)
         self._commands.setVerticalSpacing(8)
+        # 先确定控件的父布局，避免退出时流式布局仍在访问已失效的 QWidgetItem。
+        detail_layout.addLayout(self._commands)
         self.copy_button = _ResultButton(tr("复制完整结果"))
         self.export_button = _ResultButton(tr("导出结果"))
         self._result_focus: dict[_ResultButton, Qt.FocusPolicy] = {}
@@ -237,7 +239,6 @@ class ActionResultView(QWidget):
         set_function_tooltip(self.export_button, "将当前设备的完整结果保存到本地文件")
         self._commands.addWidget(self.copy_button)
         self._commands.addWidget(self.export_button)
-        detail_layout.addLayout(self._commands)
         self.detail_reveal = ContentReveal(self.detail_host, self.detail_toggle)
         layout.addWidget(self.detail_reveal)
         self.artifacts = ElidingComboBox()
