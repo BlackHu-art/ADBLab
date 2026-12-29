@@ -47,6 +47,14 @@ def _finish(page, app):
     wait_until(app, lambda: not page._line_flush_timer.isActive())
 
 
+def _query_in_first_slice(page, text, monkeypatch):
+    """固定首片预算，命中和光标必须在输入返回时就绪。跨片续算另行验证。"""
+    with monkeypatch.context() as clock:
+        clock.setattr("gui.features.logcat.search.perf_counter", lambda: 1.0)
+        page.keyword_input.setText(text)
+    assert not page.search.indexing
+
+
 def test_first_visible_batch_renders_next_turn_then_coalesces_until_clear(page, qt_application):
     worker = LogcatWorker("synthetic")
     page.worker = worker
@@ -342,14 +350,16 @@ def test_large_query_resets_on_filter_change_and_clear(page, qt_application):
     assert page._stream_controller.visible_lines() == ("new record",)
 
 
-def test_keyword_navigates_occurrences_across_batches_and_resumes_follow(page, qt_application):
+def test_keyword_navigates_occurrences_across_batches_and_resumes_follow(
+    page, qt_application, monkeypatch,
+):
     """同一行的多处命中独立定位，待显示批次最终定位，后续追加不抢阅读位置。"""
     for index in range(600):
         text = {51: "🔋 [Ab.] [ab.]", 422: "第 2 行 [AB.]"}.get(index, str(index))
         page._on_line(text, "I")
     page._flush_pending_lines()
     field = page.keyword_input
-    field.setText(" [ab.] ")
+    _query_in_first_slice(page, " [ab.] ", monkeypatch)
     assert page.search.counter.text() == "1/3"
     assert not page.follow_action.isChecked()
     cursor = page.output.textCursor()
@@ -536,6 +546,51 @@ def test_logcat_search_counts_each_source_character_once(page):
     assert page.output.textCursor().positionInBlock() == 3
 
 
+@pytest.mark.parametrize("backend", ["native", "missing", "partial"])
+def test_medium_search_yields_without_losing_appended_or_pending_entries(
+    page, qt_application, monkeypatch, backend,
+):
+    from gui.features.logcat import search
+
+    calls = []
+
+    def counts(lines, query):
+        calls.append((len(lines), query))
+        if backend == "partial":
+            return [0]
+        return [line.lower().count(query) if line.isascii() else None for line in lines]
+
+    native = None if backend == "missing" else SimpleNamespace(log_counts=counts)
+    monkeypatch.setattr(search, "native_backend", lambda: native)
+    monkeypatch.setattr(page.search, "_IMMEDIATE_SECONDS", 0)
+    stream = page._stream_controller
+    lines = ["record"] * 1024
+    lines[6], lines[900] = "🔋ß S", "s"
+    stream._append_lines([(line, "I", 1) for line in lines[:100]])
+    _finish(page, qt_application)
+    stream._append_lines([(line, "I", 1) for line in lines[100:]])
+    page.keyword_input.setText("none")
+    assert page.search.indexing and not page.export_action.isEnabled()
+    page.keyword_input.setText("s")
+    assert page.search.indexing and stream.visible_lines() == ("🔋ß S", "s")
+    page.search.find_next()
+    page._on_line("tail S", "I", 1)
+    wait_until(qt_application, lambda: not page.search.indexing)
+    _finish(page, qt_application)
+    assert page.search.total == 4 and page.search.current == 2
+    assert page.search._row == 6 and page.search._occurrence == 1
+    assert page.output.textCursor().positionInBlock() == 4
+    assert page.output.toPlainText().splitlines() == [*lines, "tail S"]
+    assert stream.visible_lines() == ("🔋ß S", "s", "tail S")
+    assert page.export_action.isEnabled()
+    if backend != "missing":
+        assert calls[:2] == [(512, "none"), (512, "s")]
+    page.keyword_input.setText("other")
+    assert page.search.indexing
+    page.request_dispose()
+    assert not page.search.indexing and not page.search._index_timer.isActive()
+
+
 def test_expanded_casefold_yields_in_default_buffer_without_losing_navigation(
     page, qt_application, monkeypatch,
 ):
@@ -616,14 +671,16 @@ def test_search_renders_next_occurrence_after_disabling_wrap(page, qt_applicatio
     assert any(s.cursor.selectedText() == "target" for s in page.output.extraSelections())
 
 
-def test_logcat_limit_trims_paused_session_and_keeps_live_search_in_sync(page, qt_application):
+def test_logcat_limit_trims_paused_session_and_keeps_live_search_in_sync(
+    page, qt_application, monkeypatch,
+):
     """离开页面调整容量时，仅淘汰最旧记录，恢复后跳到新出现的命中。"""
     page.set_logcat_max_lines(12000)
     assert page.cache_ring.maximum() == page.output.document().maximumBlockCount() == 12000
     page.deactivate()
     page._on_line("target old", "I")
     lines = _feed(page, 8000, width=0)
-    page.keyword_input.setText("target")
+    _query_in_first_slice(page, "target", monkeypatch)
     assert page.search.counter.text() == "1/1"
     page.set_logcat_max_lines(8000)
     assert page.search.counter.text() == "0/0"
@@ -670,12 +727,14 @@ def test_search_wraps_after_multiple_buffer_rotations_and_duplicate_hits(page, q
         assert (cursor.blockNumber(), cursor.positionInBlock()) == (row, offset)
 
 
-def test_trimming_rendered_logs_keeps_reading_selection_and_pending_export(page, qt_application):
+def test_trimming_rendered_logs_keeps_reading_selection_and_pending_export(
+    page, qt_application, monkeypatch,
+):
     """缩小缓存时已绘制和待绘制日志共享上限，读到的旧行和选区跟随原记录。"""
     page.set_logcat_max_lines(12000)
     history = _feed(page, 12000, width=80)
     _finish(page, qt_application)
-    page.keyword_input.setText("10000")
+    _query_in_first_slice(page, "10000", monkeypatch)
     cursor = page.output.textCursor()
     cursor.select(QTextCursor.SelectionType.WordUnderCursor)
     page.output.setTextCursor(cursor)

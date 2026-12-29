@@ -9,6 +9,35 @@ fn ascii_fold_suffices(c: char) -> bool {
         | 0x1f300..=0x1faff)
 }
 
+fn stable_with_units(c: char) -> bool {
+    ascii_fold_suffices(c) || matches!(c, '°' | '±' | '×' | '÷' | '℃' | '℉')
+}
+
+/// 设备日志多为时间戳和包名夹杂少量非 ASCII 文字。只跨过确认全为 ASCII 的完整块，
+/// 其余按字符解码。密集非 ASCII 文本直接检查余文，避免每个字符都重新探测块边界。
+fn supports_ascii_fold(mut text: &str) -> bool {
+    const WIDTH: usize = 16;
+    let mut previous_mixed = false;
+    while text.len() >= WIDTH {
+        let bytes = text
+            .as_bytes()
+            .chunks_exact(WIDTH)
+            .take_while(|chunk| chunk.is_ascii())
+            .count()
+            * WIDTH;
+        if bytes == 0 && previous_mixed {
+            return text.chars().all(stable_with_units);
+        }
+        previous_mixed = bytes == 0;
+        let mut chars = text[bytes..].chars();
+        if !chars.by_ref().take(WIDTH).all(stable_with_units) {
+            return false;
+        }
+        text = chars.as_str();
+    }
+    text.chars().all(stable_with_units)
+}
+
 /// 正文采用正则忽略大小写的字面匹配。仅在安全字符集内返回原文字符起点，未命中返回 -1。
 /// 不能假定 UTF-8 字节位置就是原文位置，也不能略过可能匹配 ASCII 的特殊大小写字符。
 pub fn result_find(text: &str, query: &str) -> Option<isize> {
@@ -16,7 +45,7 @@ pub fn result_find(text: &str, query: &str) -> Option<isize> {
         || query.len() > 256
         || !query.is_ascii()
         || text.len() > (131_072 + 255) * 4
-        || (!text.is_ascii() && !text.chars().all(ascii_fold_suffices))
+        || !supports_ascii_fold(text)
     {
         return None;
     }
@@ -26,7 +55,7 @@ pub fn result_find(text: &str, query: &str) -> Option<isize> {
 }
 
 fn count(line: &str, query: &str, folded: &mut String) -> Option<usize> {
-    if query.is_empty() || !line.is_ascii() && !line.chars().all(ascii_fold_suffices) {
+    if query.is_empty() || !supports_ascii_fold(line) {
         return None;
     }
     folded.clear();
@@ -64,6 +93,34 @@ pub fn prefix(text: &str, query: &str, rows: usize, mut total: usize) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ascii_runs_never_split_utf8_or_skip_ambiguous_letters() {
+        for prefix in 0..65 {
+            for suffix in [0, 1, 15, 16, 32, 127] {
+                let row = format!(
+                    "{}温度🔋=31°C ±℃ × ℉÷{}hit",
+                    "1".repeat(prefix),
+                    "a".repeat(suffix)
+                );
+                let start = row.chars().count() - 3;
+                assert_eq!(result_find(&row, "HiT"), Some(start as isize));
+                assert_eq!(super::prefix(&row, "hit", 1, 0), Some(vec![1]));
+                for symbol in ["İ", "ß", "K", "Ａ", "ſ", "ﬃ", "µ"] {
+                    let bad = format!("{}{}{}", "a".repeat(prefix), symbol, row);
+                    assert_eq!(result_find(&bad, "hit"), None);
+                    assert_eq!(super::prefix(&bad, "hit", 1, 0), None);
+                }
+            }
+        }
+        let tail = format!("中文温度℃{}", "a".repeat(131_000));
+        assert_eq!(result_find(&tail, "x"), Some(-1));
+        for letter in ["K", "ß"] {
+            let line = format!("{tail}{letter}");
+            assert_eq!(result_find(&line, "k"), None);
+            assert_eq!(super::prefix(&line, "s", 1, 0), None);
+        }
+    }
 
     #[test]
     fn literal_result_offsets_count_characters_and_reject_ambiguous_blocks() {

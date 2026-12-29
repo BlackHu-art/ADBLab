@@ -41,6 +41,7 @@ def _search(
             return pattern.search(text, pos)
 
     lower = query.lower()
+    previous_unsupported = False
     while pos < len(text):
         part = text[pos:pos + _BLOCK + overlap]
         if backend is None:
@@ -51,10 +52,21 @@ def _search(
             except UnicodeEncodeError:
                 # 孤立代理码无法转换为 UTF-8，保留原文从本块开始复核。
                 offset = None
-        if offset == -1:
+        if offset is None and not previous_unsupported:
+            # 罕见折叠字符只影响本块。连续两块都无法处理，再交给原正则搜索所有余文。
+            hit = pattern.search(text, pos, pos + _BLOCK + overlap)
+            if hit:
+                return hit
+            previous_unsupported = True
             pos += _BLOCK
             continue
-        if offset is not None and 0 <= offset < _BLOCK:
+        if type(offset) is not int:
+            return pattern.search(text, pos)
+        if offset == -1:
+            previous_unsupported = False
+            pos += _BLOCK
+            continue
+        if 0 <= offset < _BLOCK and offset + len(query) <= len(part):
             hit = pattern.match(text, pos + offset)
             if hit:
                 return hit

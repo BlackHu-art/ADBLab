@@ -70,6 +70,43 @@ def test_result_search_preserves_regex_positions_at_chunk_edges(request, backend
     assert find_result("中" * 5000 + "ß", "ss", 0) is None
 
 
+@pytest.mark.parametrize("unsupported,expected_calls", [
+    ((0,), 4), ((0, 2), 4), ((0, 1), 2),
+])
+def test_result_search_resumes_after_one_unsupported_block(
+    rust, monkeypatch, unsupported, expected_calls,
+):
+    from services.tasks import result_search as search
+
+    calls = []
+
+    def find(part, query):
+        calls.append(len(part))
+        return rust.result_find(part, query)
+
+    monkeypatch.setattr(search, "native_backend", lambda: SimpleNamespace(result_find=find))
+    size = search._NEAR + 4 * search._BLOCK
+    text = "中" * size
+    for index in unsupported:
+        at = search._NEAR + index * search._BLOCK + 48
+        text = text[:at] + "ß" + text[at + 1:]
+    text = text[:-6] + "siGNaL"
+    match = search.find_result(text, "signal", 0)
+    assert match is not None and match.span() == (size - 6, size)
+    assert len(calls) == expected_calls
+    assert max(calls) <= search._BLOCK + 5
+
+
+@pytest.mark.parametrize("offset", [True, -1.0, 0.5, "0", -2, 131072, 2])
+def test_result_search_disallows_unconfirmed_native_offsets(monkeypatch, offset):
+    from services.tasks import result_search as search
+
+    backend = SimpleNamespace(result_find=lambda _part, _query: offset)
+    monkeypatch.setattr(search, "native_backend", lambda: backend)
+    match = search.find_result("中" * 5000 + "SiGnal", "signal", 0)
+    assert match is not None and match.span() == (5000, 5006)
+
+
 @pytest.mark.parametrize("descending", [False, True])
 def test_native_directory_order_preserves_groups_ties_and_rejects_partial_keys(rust, descending):
     groups = bytes((2, 1, 0, 1, 2, 2))
@@ -182,6 +219,15 @@ def test_native_log_prefix_does_not_approximate_casefold_or_split_original_lines
     assert rust.log_prefix("电量：95％，正在充电（USB）！", "usb", 1, 0) == [1]
     for text in ("Straße", "İ", "ﬃ", "Σ", "line\0break", "ＵＳＢ"):
         assert rust.log_prefix(text, "s", 1, 0) is None
+
+
+def test_native_search_handles_unit_symbols_without_expanding_case_rules(rust):
+    for unit in "°±×÷℃℉":
+        assert unit.casefold() == unit
+        row = "a" * 17 + f"中🔋{unit}END{unit}"
+        assert rust.result_find(row, "end") == 20
+        assert rust.log_counts([row, "µ" + row, row + "ß"], unit) == [2, None, None]
+        assert rust.log_prefix(row, unit, 1, 0) == [2]
 
 
 def test_only_ambiguous_log_rows_need_python_casefold(rust):

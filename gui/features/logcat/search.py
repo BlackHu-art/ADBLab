@@ -241,6 +241,11 @@ class LogcatSearch(QObject):
             self._index_timer.start(35)
             return
         deadline = perf_counter() + self._IMMEDIATE_SECONDS
+        if filtered is None and size >= self._BLOCK_ROWS:
+            # 新关键词无需保留旧行身份。中等缓存沿用大缓存的分块计数，首片立即执行。
+            self._remaining = deque(entries)
+            self._count_remaining(self._remaining, deadline)
+            return
         iterator = iter(entries)
         for entry in iterator:
             costly = self._count_entry(entry)
@@ -256,7 +261,12 @@ class LogcatSearch(QObject):
         remaining = self._remaining
         if remaining is None or self._page._closing:
             return
-        deadline = perf_counter() + self._SLICE_SECONDS
+        self._count_remaining(remaining, perf_counter() + self._SLICE_SECONDS)
+        if self._remaining is None:
+            self._page._stream_controller._update_content_actions()
+
+    def _count_remaining(self, remaining: deque[_Entry], deadline: float) -> None:
+        """本轮完成则结算跳转。到期时保留剩余队列，允许追加、裁剪或替换关键词。"""
         backend = (native_backend() if self._keep is None and len(remaining) >= self._MIN_BLOCK_ROWS
                    else None)
         while remaining:
@@ -271,7 +281,6 @@ class LogcatSearch(QObject):
                 return
         self._remaining = None
         self._finish_index()
-        self._page._stream_controller._update_content_actions()
 
     def _count_block(
         self, remaining: deque[_Entry], deadline: float, backend: NativeBackend | None,
@@ -288,7 +297,9 @@ class LogcatSearch(QObject):
             except UnicodeEncodeError:
                 # 查找词本身含有孤立代理项时，整批仍须匹配原始 Python 字符串。
                 backend = None
-        if counts is None:
+        if counts is None or len(counts) != len(lines):
+            # 行数不一致不能推断位置，整批按原文复核，防止错位或反复处理空结果。
+            backend = None
             counts = list[int | None](repeat(None, len(lines)))
         elif counts[0] is None and counts.count(None) == len(lines):
             # 整批都需要复核时，当前时间片避免重复编码。下一片重新判断，不影响后续普通日志。
