@@ -259,6 +259,34 @@ def test_large_query_coalesces_keystrokes_and_preserves_pending_order(
     assert page.output.textCursor().positionInBlock() == 3
 
 
+def test_wide_search_limits_blocks_and_keeps_outliers_in_order(page, monkeypatch):
+    """长行不反复拼满再对半拆分，遇到更宽的下一行仍严格限制实际字符数。"""
+    from gui.features.logcat import search
+
+    page.deactivate()
+    batches = []
+
+    def counts(lines, query):
+        batches.append(sum(map(len, lines)))
+        return [line.casefold().count(query) for line in lines]
+
+    monkeypatch.setattr(search, "native_backend", lambda: SimpleNamespace(log_counts=counts))
+    rows = [f"line {i} ".ljust(300, "x") for i in range(1024)]
+    rows[3] = rows[3][:-3] + "hit"
+    rows[880] = "HIT" + "中" * 96000
+    rows[989] = "hit END"
+    isolated = ["x" * 96000] + ["a" * 60] * 511
+    page._stream_controller._append_lines([(text, "I", 1) for text in isolated + rows])
+    _query_in_first_slice(page, "hit", monkeypatch)
+    assert batches[0] == sum(map(len, isolated))
+    assert batches[1] > page.search._BLOCK_CHARS * 0.9
+    assert max(batches) <= page.search._BLOCK_CHARS
+    assert page.search.total == 3
+    assert page.search.matching_lines() == (rows[3], rows[880], rows[989])
+    page.search.find_next()
+    assert page.search._row == len(isolated) + 880
+
+
 def test_mixed_log_block_can_pause_at_fold_and_resume_without_duplicate_hits(
     page, qt_application, monkeypatch,
 ):

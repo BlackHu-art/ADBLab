@@ -307,7 +307,13 @@ class LogcatSearch(QObject):
         self, remaining: deque[_Entry], deadline: float, backend: NativeBackend | None,
     ) -> NativeBackend | None:
         """仅复核无法无损折叠的行，返回本时间片后续批次可用的后端。"""
-        lines = list(map(itemgetter(0), islice(remaining, self._BLOCK_ROWS)))
+        limit = self._BLOCK_ROWS
+        # 重建时连续两行都很长才缩减预取，孤立长行仍按实际总量判断。单次追加尽量只组一批。
+        if remaining is self._remaining and len(remaining) >= 2:
+            width = min(len(remaining[0][0]), len(remaining[1][0]))
+            if width > self._BLOCK_CHARS // limit:
+                limit = max(self._MIN_BLOCK_ROWS, self._BLOCK_CHARS // width)
+        lines = list(map(itemgetter(0), islice(remaining, limit)))
         while sum(map(len, lines)) > self._BLOCK_CHARS:
             del lines[len(lines) // 2:]
         previous = self._prefix[-1]
