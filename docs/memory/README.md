@@ -25,6 +25,9 @@
 
 ## 最近更新
 
+[Rust 第四阶段实施与实测](2026-12-29/rust-order-report-log-memory-2026-12-29.md)记录内存缺样修正、
+API 5 目录重排、Excel 封装、实时查找、前台绘制和平台验证范围。切换分支后按[构建指南](../guides/BUILD_AND_RUN.md#可选-rust-计算扩展)核对扩展。
+
 [Rust 第四阶段评审证据](2026-12-29/rust-stage-4-review-memory-2026-12-29.md)记录交付前的 CPU 表头修复、
 内存缺样复现，以及重排、日志、报告和应用筛选对照。实施顺序和取舍见[第四阶段提案](../reviews/2026-12-29-rust-stage-4.md)。
 

@@ -125,7 +125,7 @@ ADBLAB_NATIVE_BACKEND=rust .venv/bin/python -m pytest -q tests/test_native_metri
 ADBLAB_NATIVE_BACKEND=python .venv/bin/python -m pytest -q tests/test_perf_chart_data.py tests/test_performance_result_loading.py tests/test_live_logcat_render_batches.py
 for mode in python rust; do
   ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m pytest -q tests/test_mobileperf_output_integrity.py tests/test_model_mobileperf.py::test_mobileperf_excel_truncates_long_csv_sheet_names_for_report
-  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m pytest -q tests/test_file_listing_security.py tests/test_file_explorer_population.py
+  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m pytest -q tests/test_file_listing_security.py tests/test_file_explorer_population.py tests/test_file_modified_sort.py
   QT_QPA_PLATFORM=cocoa ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m pytest -q tests/test_phase2_live_logcat_gate.py tests/test_ios_live_log_worker.py tests/test_live_logcat_render_batches.py
 done
 ```
@@ -138,6 +138,9 @@ done
 磁盘写满、封装取消、共享冲突和旧报告保留。按[输入上限](../project-knowledge/DATA_FLOW.md#excel-汇总报告)
 分别测等于与超出边界，行数可以缩小上限模拟。多目标 CPU 须区分缺样、零和有效值，覆盖反序及子进程短行。
 目录对照先按[基础约定](#基础约定)准备本地命令，检查无效尾部、同名、链接和特殊字符的整份拒绝或保留。
+针对目录排序，用 `test_file_explorer_population.py` 核对连续点击、切换目录、关闭和异常回退，
+用 `test_file_modified_sort.py` 核对时间分组。整机内存还要覆盖 `Free RAM` 缺项、零值、部分与全部
+进程缺样，核对 `test_mobileperf_metric_semantics.py` 和 `test_mobileperf_output_integrity.py` 的队列与报告断言。
 
 [离线基准](../../scripts/benchmark_hotpaths.py)用合成数据和临时配置目录。每个场景独立启动，
 固定同一平台、解释器、Qt 插件及窗口尺寸。默认离屏运行，不启动设备会话。
@@ -157,6 +160,12 @@ for mode in python rust; do
     ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths "$task" --wide-csv --quoted-windows adjacent --rows 43200 --rounds 20
   done
   ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths logs --log-mix fold --rows 50000 --rounds 20
+  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths report --sampled-memory --rows 43200 --rounds 20
+  for order in unique repeated mixed size; do
+    ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths directory --order "$order" --rows 50000 --rounds 20
+  done
+  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths android-intake --keyword-case long --rows 8000 --rounds 20
+  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths android-replay --keyword-case long --rows 8000 --rate 20000 --render --rounds 20
   ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths report --rows 7200 --rounds 20
   for rows in 128 129 4096 10000 50000; do
     ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths directory --rows "$rows" --rounds 20
@@ -187,17 +196,28 @@ done
   `backend` 表示扩展可用性，是否调用见[输入边界](../project-knowledge/ARCHITECTURE.md#可选原生计算边界)。
   - `directory` 交替两组文件名，走目录线程、临时文件、结束标记和原始页面。分别记录解析、
     新首行首次收到绘制事件、允许操作和抓图完成的时间。设备端命令和 USB 传输不计入。
+    加 `--order unique`、`repeated`、`mixed` 或 `size` 时改测互异日期、重复日期、混合格式或大小。
+    复用 1080×640 页面，每轮恢复同一乱序快照，交替升降序。`ready_ms` 从表头处理开始到重新允许
+    文件操作，包含选择恢复。校验完整顺序、上级入口、选中项和当前单元格。建议取 128、129、4,096 和 50,000 项。
   - `android-intake` 将已解码行分为每批 100 行，分别计时日志头解析和隐藏页接收。
-    `android-replay` 使用真实读取线程、协调线程、Qt 投递和回执，`--rate 0` 表示不限速突发。
+    `android-replay` 使用真实读取线程、协调线程、Qt 投递和回执，并向页面交付采集终态。
+    对照旧版时应同步使用相同的两份回放脚本。`--rate 0` 表示不限速突发。
     每轮核对接收次序及数量。`submitted`、`received`、`dropped` 合计包含首轮。
     默认隐藏页面以分离投递成本。`--render` 启用可见页面，记录首批内容的绘制事件，
     等待文档排空并逐字核对保留的全部原文。两种场景的 `ready_ms` 终点不同。
     定速回放应对照首批延迟、丢弃数和进程 CPU 时间，墙钟时间受输入速率约束。
+    两者均可加 `--keyword-case long`。`short`、`long`、`ascii`、`mixed`、`fold` 分别生成中文短行、
+    中文长行、英文短行、部分和全部含 ß 的长行。每十行有一行两处命中 `render`。设 `--rows 8000` 时，
+    `android-intake` 的关键词场景连续处理三轮缓存（24,000 行），核对保留原文、命中与导出，
+    `max_batch_ms` 记录最慢的单次同步接收。`android-replay` 仍按指定行数经过读取线程，单独测事件间隔。
   - `ios-filter` 交替按回车切换进程，`--every 100` 和 `--every 2` 分别命中 1% 和 50%。
     分开记录按键处理返回和可见文档构建完成的耗时。该项不含 USB 读取或关键词搜索。
 - `report` 使用双进程六张表，每 600 条采样产生一次 PID 变更。`report_ms` 从进入 `Report`
   到工作簿校验、原子发布和暂存清理完成，排除输入准备、基准脚本的额外核验和 Qt 结果查看。首轮检查 ZIP、
   表数和图数，两种实现的 `charts_sha256` 应相等。另用相同查看器检查打开、图例和绘图位置。
+  `--sampled-memory` 只在第 1、10、20 等轮写整机内存，其他高频表保持原采样数。
+  对比同一写入器的压缩策略时，核对 `sheets_sha256`、`charts_sha256` 和 `xlsx_bytes`。
+  Python 与 Rust 的字符串存储形式不同，跨写入器需读回比较单元格内容。
   大样本可用 `report --rows 259200 --rounds 0`，只记录首轮，不计算稳态百分位。
 - `submit_cpu_ms` 和 `first_hit_cpu_ms` 分别记录报告加载至控件抓取、查找至首次定位的进程 CPU 时间。
   计入同一进程内的多个线程，排除等待，不能解释为系统 CPU 占用率。
@@ -221,6 +241,16 @@ try {
         if ($LASTEXITCODE) { throw "$backend logs failed" }
         .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths report --rows 7200 --rounds 20
         if ($LASTEXITCODE) { throw "$backend report failed" }
+        .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths report --sampled-memory --rows 43200 --rounds 20
+        if ($LASTEXITCODE) { throw "$backend sampled report failed" }
+        foreach ($order in 'unique', 'repeated', 'mixed', 'size') {
+            .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths directory --order $order --rows 50000 --rounds 20
+            if ($LASTEXITCODE) { throw "$backend directory $order failed" }
+        }
+        .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths android-intake --keyword-case long --rows 8000 --rounds 20
+        if ($LASTEXITCODE) { throw "$backend live keyword intake failed" }
+        .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths android-replay --keyword-case long --rows 8000 --rate 20000 --render --rounds 20
+        if ($LASTEXITCODE) { throw "$backend live keyword replay failed" }
         foreach ($task in 'directory', 'android-intake', 'ios-filter') {
             .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths $task --rows 50000 --rounds 20
             if ($LASTEXITCODE) { throw "$backend $task failed" }

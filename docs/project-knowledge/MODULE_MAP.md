@@ -28,7 +28,7 @@ related: [ARCHITECTURE.md, BUSINESS_FLOW.md, DEPENDENCY_MAP.md, UI_IMPLEMENTATIO
 | 设备列表、掉线、配对、连接、选错设备 | [设备概览](../../gui/pages/device_hub.py)、[连接](../../gui/widgets/device_connection.py)、[设备目录](../../services/devices/device_catalog.py) | `test_device_hub_page.py` 或 `test_device_connection.py` |
 | APK、安装、应用列表、改名、搜索、图标加载 | [应用与诊断](../../gui/panels/app_panel.py)、[应用管理](../../gui/features/app_manager/page.py) | `test_app_manager_metadata.py` 或具体安装流程 |
 | 应用搜索、多出字符、输入法、重复筛选 | [搜索框](../../gui/features/app_manager/form.py)、[视图筛选](../../gui/features/app_manager/views.py) | `test_app_manager_visual.py` 中的搜索按钮和连续输入节点 |
-| 文件浏览、目录、大列表、传输、预览 | [文件页](../../gui/features/file_explorer/page.py)、[目录填充](../../gui/features/file_explorer/list.py) | `test_file_explorer_population.py` 或 `test_file_explorer_transfers.py` |
+| 文件浏览、目录排序、大列表、传输、预览 | [文件页](../../gui/features/file_explorer/page.py)、[目录填充](../../gui/features/file_explorer/list.py)、[排序线程](../../gui/workers/file_explorer.py) | `test_file_explorer_population.py`、`test_file_modified_sort.py` 或 `test_file_explorer_transfers.py` |
 | 截图、录屏、停止、保存失败 | [媒体页](../../gui/features/media/__init__.py)、[录屏会话](../../services/screen_record.py) | `test_screenshot_page.py` 或 `test_recording_ownership.py` |
 | 镜像、投屏、scrcpy、悬浮工具条 | [Android 投屏](../../gui/panels/remote_panel_scrcpy.py)、[会话](../../services/remote/scrcpy_service.py) | `test_remote_sessions.py` |
 | iOS、iPhone、iPad、模拟触控、粘贴、抬指、最小化 | [预览](../../gui/workers/ios_mirror_preview.py)、[输入队列](../../gui/workers/ios_mirror_input.py)、[设备触控](../../services/remote/ios_native/touch.py) | `test_ios_native_preview.py` 或 `test_ios_mirror_keyboard.py` |

@@ -50,8 +50,8 @@ flowchart LR
     Mirror --> USB
     Service --> MP["MobilePerf 隔离子进程"]
     MP --> Device
-    Service -->|结果线程解析曲线| Compute["core.native_backend"]
-    GUI -->|日志查找分片| Compute
+    Service -->|曲线解析、目录解析与排序、日志头| Compute["core.native_backend"]
+    GUI -->|日志查找与到达批次计数| Compute
     MP -->|汇总工作簿| Compute
     Compute -->|可用| Binding["PyO3 参数与结果转换"]
     Binding --> Kernel["adblab-core 纯计算"]
@@ -63,8 +63,8 @@ flowchart LR
 ## 可选原生计算边界
 
 [适配器](../../core/native_backend.py)按进程、按模式缓存解析结果。`_resolve()` 检查
-[接口版本](glossary.md#项目专有概念)为 4 并核对所需方法是否可调用。`check_backend()`
-在扩展可用时执行曲线、查找、工作簿、目录与日志头五组样本。自动模式按需加载。显式指定 Rust 或非法配置时，
+[接口版本](glossary.md#项目专有概念)为 5 并核对所需方法是否可调用。`check_backend()`
+在扩展可用时执行曲线、查找、工作簿、目录解析、目录排序与日志头样本。自动模式按需加载。显式指定 Rust 或非法配置时，
 [GUI 入口](../../main.py)在创建 Qt 应用前调用自检。MobilePerf 在隔离进程中独立加载，
 不会与主窗口共享解析器或内存。开关和制品验证见[构建指南](../guides/BUILD_AND_RUN.md#可选-rust-计算扩展)。
 
@@ -77,7 +77,8 @@ flowchart LR
 | [结果线程](../../services/perf_chart_data.py) | `MetricReader.feed` 返回已消费的物理行数，`add_sample` 接收兼容记录，`take` 交付坐标 | 打开文件、解析表头、取消、错误标注、归档与界面交付 |
 | [日志页面](../../gui/features/logcat/search.py) | `log_counts` 返回与原行一一对应的计数，`None` 表示需要逐行复核 | 筛选、索引、原文定位、绘制和导出快照 |
 | [采集子进程](../../mobileperf/android/excel_stream.py) | `report_batch` 返回行和图表片段、区域、采样及时间轴标记，`None` 表示本表须兼容重读 | CSV 拆行、工作表登记、文件句柄、样式、封装、校验和发布 |
-| [目录服务](../../services/file_explorer.py) | `directory_listing` 接收完整字节串，按列返回文件名、尺寸、修改时间、目录标志和链接目标 | 读取事务、协议错误提示、条目对象、分组及排序、取消与失效处理 |
+| [目录服务](../../services/file_explorer.py) | `directory_listing` 接收完整字节串，按列返回文件名、尺寸、修改时间、目录标志和链接目标 | 读取事务、协议错误提示、条目对象、取消与失效处理 |
+| [目录排序线程](../../gui/workers/file_explorer.py) | `directory_order` 接收分组、方向和一列大小或日期，返回稳定排序的原行号 | 保管快照、校验行号、处理不兼容输入、提交到当前列表和恢复选区 |
 | [Android 日志协调线程](../../gui/features/logcat/worker.py) | `threadtime_headers` 按原顺序返回各行的等级和 PID，未识别的位置留空 | 采集、原文、筛选代次与 PID 集、兼容识别、配额和停止 |
 
 模块加载失败与单条数据不适用的处理彼此独立。强制 Rust 仍允许按下列规则处理特殊数据。
@@ -93,6 +94,7 @@ flowchart LR
   最新代次仍由[结果加载器](../../gui/features/performance/result_tasks.py)确认。
 - 日志页把大批查找中的原始行和已折叠的查找词交给[无状态函数](../../native/crates/adblab-core/src/search.rs)。
   每行返回独立的非重叠命中数或空值，只有空值对应的行需要 Python 复核。
+  隐藏页收到的日志也可使用同一函数，在本次接收结束前完成计数，不等待后续信号。
   索引及原文 UTF-16 位置归 [LogcatSearch](../../gui/features/logcat/search.py) 管理。
   释放 GIL 不会让 GUI 线程自动让出事件循环，仍须遵守[分片预算](UI_IMPLEMENTATION.md)。
 - MobilePerf 子进程用标准 CSV 读取器处理完整记录，按批交给[报告内核](../../native/crates/adblab-core/src/report.rs)
@@ -102,6 +104,11 @@ flowchart LR
   32 KiB 至 8 MiB 之间的完整快照，按 UTF-8 检查 NUL 三元组、重名、元数据和链接。
   小快照或无法确认的格式使用同一份字节走严格 Python 解析。异常整份拒绝，不重发命令。
   UI 的 128 项分批边界与此处字节阈值独立。
+- [目录列表](../../gui/features/file_explorer/list.py)对至少 4,096 行的快照（含上级入口）按大小或修改时间
+  排序时，可用一次性 `DirectoryOrderWorker` 在后台生成原行号。Rust 只反转组内键，等值保留输入顺序。
+  大小要求非负且适合 `i64`，日期要求合法的 ASCII `YYYY-MM-DD HH:MM:SS`。遇到其他格式、
+  非法排列或线程启动失败时，按同一快照走 Python 分片排序。连续点击、导航或关闭会作废旧请求。
+  进行中的 Rust 调用结束后才能回收该线程，旧结果不会替换新列表。
 - [日志头解析器](../../native/crates/adblab-core/src/logcat.rs)只处理已到达的至少 16 行，
   每行取前 64 个字符。非标准或截断的 `threadtime` 头逐行交回 Python，分隔符冲突或无法编码时
   整批使用 Python。两种路径共用原文和过滤条件。iOS 的控制行、续行与进程识别仍在

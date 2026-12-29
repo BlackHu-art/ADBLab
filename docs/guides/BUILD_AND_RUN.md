@@ -80,7 +80,7 @@ try {
 }
 ```
 
-检查成功输出 `rust`。本分支要求扩展接口第 4 版。第 3 版缺少目录与日志头接口，
+检查成功输出 `rust`。本分支要求扩展接口第 5 版。第 4 版及更早版本缺少 `directory_order`，
 自动模式会将所有计算切回 Python。修改 Rust 源文件、从旧分支切入或切回时，
 重新构建并重启正在使用该解释器的程序。扩展通过本地路径安装，构建读取 `native/Cargo.lock`。
 不要从其他架构复制 `.so` 或 `.pyd`。macOS 沿用工作区的 `strip = "none"`，避免重复剥离后
@@ -95,6 +95,17 @@ try {
 强制模式验证整套接口可用。小目录、短批次和特殊输入仍按
 [兼容边界](../project-knowledge/ARCHITECTURE.md#可选原生计算边界)交由 Python 处理。
 MobilePerf 子进程继承该设置。源码运行无需另装 Excel 或工作簿依赖。
+
+若需保留构建证据，在仓库根使用目标架构的项目解释器，每轮指定独立的输出目录。
+
+1. `python -m pip wheel --no-deps --wheel-dir <输出目录> ./native/crates/adblab-python`
+2. `python -m pip install --no-index --no-deps --force-reinstall <该轮生成的.whl>`
+3. 在同一环境设置 `ADBLAB_NATIVE_BACKEND=rust`，运行
+   `python scripts/check_build_artifacts.py native --wheel <该轮生成的.whl>`。
+
+检查器先运行计算样本，再比对当前加载的 `.so` 或 `.pyd` 与 wheel 内成员，输出主机、架构、
+解释器、接口版本和三个 SHA-256（模块、wheel、当前源码的 `Cargo.lock`）。同时记录代码提交和工作区差异。
+此命令验证的是解释器内扩展，完整应用须另验冻结产物。
 
 现有 PyInstaller 入口可收集构建解释器中的扩展。[发布工作流](#build-工作流)只安装 Python 清单，
 尚未自动构建扩展。[资源清单](../../scripts/packaging_manifest.py)始终收集许可文本，
