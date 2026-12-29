@@ -90,8 +90,8 @@ class RuntimeData(metaclass=_RuntimeDataMeta):
         return directory
 
     @classmethod
-    def publish_pid(cls, owner: threading.Event, pid: int) -> None:
-        """在同一临界区检查运行身份并写入 PID，迟到的样本不得修改新会话。"""
+    def publish_pid(cls, owner: threading.Event, pid: int | None) -> None:
+        """仅当前会话能写入或清除 PID，迟到的样本不得修改新会话。"""
         with cls._instance_lock:
             if owner is cls.exit_event and not owner.is_set():
                 cls.old_pid = pid

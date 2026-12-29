@@ -11,11 +11,31 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class ProcessStatusSample:
-    """保存一次真实读取的时间、PID 和原始状态；不同指标独立校验其字段。"""
+    """保存一次读取的时间、PID、原始状态和本轮可确定的计数。"""
 
     collected_at: float
     pid: int
     status: str
+    fd_size: int | None = None
+    threads: int | None = None
+
+    @classmethod
+    def from_status(cls, pid: int, status: str) -> ProcessStatusSample | None:
+        """错误文本不能证明进程存在。若有 Pid 则必须匹配，两个计数各自只接受唯一完整字段。"""
+        values: dict[str, int | None] = {}
+        for line in status.splitlines():
+            key, separator, raw = line.partition(":")
+            if not separator or key not in ("Pid", "FDSize", "Threads"):
+                continue
+            value = raw.strip()
+            if key in values or not re.fullmatch(r"[0-9]{1,10}", value):
+                values[key] = None
+            else:
+                values[key] = int(value)
+        fd_size, threads = values.get("FDSize"), values.get("Threads")
+        if values.get("Pid", pid) != pid or (fd_size is None and threads is None):
+            return None
+        return cls(time.time(), pid, status, fd_size, threads)
 
 
 class ProcessStatusSampler:
@@ -61,7 +81,7 @@ class ProcessStatusSampler:
                 return None
             sample = None
             # PID 是设备输出，只有正十进制整数才能进入 /proc 路径。
-            if re.fullmatch(r"[1-9][0-9]*", str(pid or "")):
+            if re.fullmatch(r"[1-9][0-9]{0,9}", str(pid or "")):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return None
@@ -72,7 +92,7 @@ class ProcessStatusSampler:
                 if stopped():
                     return None
                 if status:
-                    sample = ProcessStatusSample(time.time(), int(pid), status)
+                    sample = ProcessStatusSample.from_status(int(pid), status)
             # 无进程或读取失败也只在本周期复用，避免两个指标在失败时反复请求。
             self._cycle, self._sample = cycle, sample
             return sample

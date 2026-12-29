@@ -74,37 +74,46 @@ class PckCpuinfo:
             logger.error("no process name input, please input")
             return
 
-        remaining = set(self.packages)
-        matches = {}
+        targets = set(self.packages)
+        matches: dict[str, tuple[str, str, str] | None] = {}
+        name_index = -1
         for line in self.source.split("\n"):
-            if not remaining:
-                break
             if "PID" in line:
                 # 排序标记也可出现在首列或紧贴 PID，先按同一规则拆列再判断表头。
                 names = self._columns(line)
                 if next(names, None) == "PID":
-                    columns = {name: i for i, name in enumerate(names, 1)}
+                    columns = {name.upper(): i for i, name in enumerate(names, 1)}
                     self._cpu_index = columns.get("%CPU", columns.get("CPU%", -1))
                     self._uid_index = columns.get("UID", columns.get("USER", -1))
+                    name_index = next((columns[k] for k in ("NAME", "ARGS", "CMD", "COMMAND")
+                                       if k in columns), -1)
                     continue
-            fields = line.rsplit(None, 1)
-            if len(fields) != 2 or fields[1] not in remaining:
+            # ARGS 可包含命令参数。并行的 dumpsys meminfo 包名不能被识别成目标进程。
+            # 无表头和旧系统短行沿用末列进程名，短行末尾不参与指标读取。
+            values = line.split()
+            if len(values) < 2:
                 continue
-            values = fields[0].split()
+            column = name_index if 0 < name_index < len(values) else len(values) - 1
+            package = values[column]
+            if package not in targets:
+                continue
             pid = values[0]
             if not pid.isascii() or not pid.isdecimal() or not pid.strip("0"):
                 continue
-            package = fields[1]
-            remaining.remove(package)
-            matches[package] = values
+            values[column] = ""
+            # 每行按当时的表头取值。没有目标用户身份时，后面的同名进程会使先前的匹配失效。
+            uid = values[self._uid_index] if 0 <= self._uid_index < len(values) else ""
+            cpu = values[self._cpu_index] if 0 <= self._cpu_index < len(values) else ""
+            candidate = (pid, uid, cpu)
+            if matches.setdefault(package, candidate) != candidate:
+                matches[package] = None
 
         for package in self.packages:
-            row = matches.get(package, ())
-            self.pid = row[0] if row else ""
-            self.uid = row[self._uid_index] if 0 <= self._uid_index < len(row) else ""
+            row = matches.get(package)
+            self.pid, self.uid, cpu = row or ("", "", "")
             self.pck_cpu_rate = ""
-            if 0 <= self._cpu_index < len(row):
-                raw = row[self._cpu_index].removesuffix("%")
+            if cpu:
+                raw = cpu.removesuffix("%")
                 try:
                     value = float(raw)
                 except ValueError:

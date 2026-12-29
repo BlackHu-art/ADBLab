@@ -48,10 +48,10 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 
 ### 跨用户进程和长时曲线
 
-- **跨用户同名进程，Open。** 对调两份同名进程的行序会改变
-  [CPU 合计](../../mobileperf/android/cpu_top.py)和[进程状态](../../mobileperf/android/process_status.py)选择的 PID。
-  第六阶段对内存明细的约束无法替代其他采集器的目标核对。需要在同一采样中按明确的用户和进程身份消歧，
-  无法区分时留空并保留真实零。见[采样反例](../memory/2026-12-29/rust-stage-7-review-memory-2026-12-29.md#采样与曲线)。
+- **跨用户同名进程，Partial。** [采样反例](../memory/2026-12-29/rust-stage-7-review-memory-2026-12-29.md#采样与曲线)
+  中按行序选错进程的问题已修复。CPU、进程状态及 Android 10 起的流量 PID
+  按[采样口径](DATA_FLOW.md#性能指标口径)处理歧义。现有配置和预检仍未传递 Android 用户身份，
+  无法指定采集某一份工作资料。单条记录也只说明本轮查询可见一个候选，不能证明其所属资料。
 - **历史峰谷，Open。** [Python](../../services/perf_chart_data.py)和
   [Rust](../../native/crates/adblab-core/src/metrics.rs)在长序列中反复抽取已压缩的历史点。
   周期性样本在结果页出现过大的时间间隔。合成数据的整机与进程 CPU 刻意设为相同数值。

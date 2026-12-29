@@ -4,7 +4,6 @@
 
 import csv
 import os
-import re
 import threading
 import time
 import traceback
@@ -61,21 +60,17 @@ class FdInfoPackageCollector:
         )
 
     def get_process_fd(self, *, timeout: float = 10):
-        sample = self._process_samples.read(timeout=timeout, cancelled=self._cancelled)
-        if sample is None or self._cancelled():
+        sample = None
+        try:
+            sample = self._process_samples.read(timeout=timeout, cancelled=self._cancelled)
+        finally:
+            # 丢失唯一身份或读取失败后，异常日志不能再沿用上一轮的 PID。
+            if not self._cancelled():
+                RuntimeData.publish_pid(self._run_event, sample.pid if sample is not None else None)
+        if sample is None or sample.fd_size is None or self._cancelled():
             return []
-        pid = sample.pid
-        RuntimeData.publish_pid(self._run_event, pid)
-        out = sample.status
-        collection_time = sample.collected_at
-        logger.debug("collection time in fd info is : " + str(collection_time))
-        if out:
-            fd_match = re.search(r"FDSize:\s+(\d+)", out)
-            if fd_match:
-                fd_num = int(fd_match.group(1))
-                return [collection_time, self.packagename, pid, fd_num]
-        else:
-            return []
+        logger.debug("collection time in fd info is : %s", sample.collected_at)
+        return [sample.collected_at, self.packagename, sample.pid, sample.fd_size]
 
     def _wait_for_interval(self, seconds: float, end_time: float) -> None:
         """等待到采样时刻或总截止；提前唤醒只复查停止，不能提前重复发布同周期数据。"""

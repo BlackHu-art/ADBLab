@@ -135,6 +135,66 @@ def test_activity_during_stop_stays_in_csv_without_relaunch(monkeypatch, runtime
     assert "com.example.other/.Main" in (tmp_path / "current_activity.csv").read_text()
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_process_status_rejects_ambiguous_pid_without_breaking_multi_pid_queries(reverse):
+    from mobileperf.android.process_status import ProcessStatusSampler
+
+    adb = ADB.__new__(ADB)
+    adb._sdk_version = 34
+    rows = ["u0_a1 41 1 0 0 0 0 S app", "u10_a1 42 1 0 0 0 0 S app"]
+    if reverse:
+        rows.reverse()
+    adb.run_shell_cmd = Mock(return_value=(
+        "USER PID PPID VSZ RSS WCHAN ADDR S NAME\n" + "\n".join(rows)
+        + "\nu0_a1 43 1 0 0 0 0 S app:worker\n"
+    ))
+    assert ProcessStatusSampler(adb, "app", 1).read() is None
+    assert [call.args for call in adb.run_shell_cmd.call_args_list] == [("ps -A",)]
+    assert adb.get_pid_from_pck("app:worker") == 43
+    assert sorted(adb.get_process_pids("app")) == [41, 42]
+    assert len(adb.get_pckinfo_from_ps("app")) == 2
+
+
+@pytest.mark.parametrize("outcome", ["ok", "empty", "failed", "cancelled"])
+def test_traffic_uses_one_ps_per_snapshot_and_keeps_device_deltas(runtime, outcome):
+    adb = ADB.__new__(ADB)
+    adb._sdk_version = 34
+    target = ["app", "app:worker", "app:missing"]
+    collector = TrafficCollecor(SimpleNamespace(adb=adb), target, traffic_queue=queue.Queue())
+    commands = []
+    samples = 0
+
+    def query(command, **options):
+        nonlocal samples
+        commands.append(command)
+        if command == "cat /proc/net/dev":
+            samples += 1
+            return f"wlan0: {samples * 1024} 0 0 0 0 0 0 0 2048\n"
+        if samples == 2:
+            if outcome == "cancelled":
+                collector.stop()
+            if outcome == "failed":
+                raise RuntimeError("ps unavailable")
+            if outcome == "empty":
+                return ""
+        return (
+            "USER PID PPID VSZ RSS WCHAN ADDR S NAME\n"
+            "u0_a1 41 1 0 0 0 0 S app\nu10_a1 42 1 0 0 0 0 S app\n"
+            f"u0_a1 {50 + samples} 1 0 0 0 0 S app:worker\n"
+        )
+
+    adb.run_shell_cmd = query
+    collector._wait_for_next_sample = lambda *_: collector.stop() if samples >= 2 else None
+    collector.get_traffic_with_dev()
+    assert commands == ["cat /proc/net/dev", "ps -A"] * 2
+    first, second = collector.traffic_queue.queue
+    assert first[1:4] == [0, 0, 0] and second[1:4] == [1, 1, 0]
+    for row, pid in [(first, 51), (second, 52 if outcome == "ok" else "")]:
+        assert row[4:] == [
+            "app", "", "", "", "", "app:worker", pid, "", "", "", "app:missing", "", "", "", "", "",
+        ]
+
+
 def test_stopped_traffic_keeps_measured_bytes_but_skips_remaining_pids(runtime):
     adb = Mock()
     adb.get_sdk_version.return_value = 34

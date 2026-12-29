@@ -14,6 +14,7 @@ from core.adb_runtime import native_capture
 from core.native_process import popen_native, run_native
 from mobileperf.android.adb_execution import MobilePerfAdbExecutor
 from mobileperf.android.globaldata import RuntimeData
+from mobileperf.android.process_target import unique_process_pids
 from mobileperf.common.log import logger
 from mobileperf.common.utils import TimeUtils
 
@@ -895,18 +896,10 @@ class ADB:
         logger.debug("usage activity parsed: found=%s", bool(top_activity))
         return top_activity
 
-    # turandot测试通过
-    # android手机测试通过
     def get_pid_from_pck(self, package_name, **query_options):
-        """
-        从ps信息中通过匹配包名，获取进程pid号，对于双开应用统计值会返回两个不同的pid后面再优化
-        :param pckname: 应用包名
-        :return: 该进程的pid
-        """
-        # 跟 get_process_pids 有点区别 这个返回主进程名的pid
-        pckinfo_list = self.get_pckinfo_from_ps(package_name, **query_options)
-        if pckinfo_list:
-            return pckinfo_list[0]["pid"]
+        """查找唯一的同名进程。双开或跨资料无法区分时不向单进程采样器提供 PID。"""
+        rows = self.get_pckinfo_from_ps(package_name, **query_options)
+        return unique_process_pids([package_name], rows).get(package_name)
 
     def get_pckinfo_from_ps(self, packagename, **query_options):
         """

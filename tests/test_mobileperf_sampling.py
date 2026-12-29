@@ -153,6 +153,53 @@ def test_failed_sampler_start_does_not_join_unstarted_thread(monkeypatch, runtim
     assert collector._stop_event.is_set()
 
 
+@pytest.mark.parametrize(("output", "fd_count", "thread_count"), [
+    ("cat: /proc/41/status: No such file or directory", None, None),
+    ("Pid:\t42\nFDSize: 64\nThreads: 4\n", None, None),
+    ("No FDSize: 64\nThreads: 4x\n", None, None),
+    ("Pid: 41\nFDSize: 12\nFDSize: 64\nThreads: 4\n", None, 4),
+    ("Pid: 41\r\nPPid: 1\r\nFDSize: 0\r\nThreads:\r\n", 0, None),
+])
+def test_untrusted_status_cannot_publish_pid_or_borrow_a_counter(
+    runtime, output, fd_count, thread_count,
+):
+    from mobileperf.android.process_status import ProcessStatusSampler
+
+    RuntimeData.old_pid = 77
+    adb = SimpleNamespace(
+        get_pid_from_pck=Mock(return_value=41), run_shell_cmd=Mock(return_value=output),
+    )
+    samples = ProcessStatusSampler(adb, "app", 30)
+    fd = FdInfoPackageCollector(None, "app", process_samples=samples)
+    threads = ThreadNumPackageCollector(None, "app", process_samples=samples)
+    fd_row = fd.get_process_fd()
+    thread_row = threads.get_process_thread_num("app")
+    assert fd_row[1:] == ([] if fd_count is None else ["app", 41, fd_count])
+    assert thread_row[1:] == ([] if thread_count is None else ["app", 41, thread_count])
+    assert RuntimeData.old_pid == (None if (fd_count, thread_count) == (None, None) else 41)
+    adb.get_pid_from_pck.assert_called_once()
+    adb.run_shell_cmd.assert_called_once()
+
+
+def test_fd_missing_sample_invalidates_only_the_active_runs_previous_pid(runtime):
+    RuntimeData.old_pid = 41
+    samples = Mock()
+    samples.read.return_value = None
+    collector = FdInfoPackageCollector(None, "app", process_samples=samples)
+    assert collector.get_process_fd() == []
+    assert RuntimeData.old_pid is None
+    RuntimeData.old_pid = 63
+    samples.read.side_effect = TimeoutError("status")
+    with pytest.raises(TimeoutError, match="status"):
+        collector.get_process_fd()
+    assert RuntimeData.old_pid is None
+    samples.read.side_effect = None
+    RuntimeData.old_pid = 72
+    collector.stop()
+    assert collector.get_process_fd() == []
+    assert RuntimeData.old_pid == 72
+
+
 def test_fd_status_returning_after_run_change_cannot_publish_stale_pid(runtime):
     def late_status(*_args, **_options):
         RuntimeData.end_run()

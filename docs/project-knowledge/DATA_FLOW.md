@@ -276,7 +276,12 @@ Auto 持久化的是选择模式，实际系统 pt 只在字体层解析，不�
 
 - [CPU 采集器](../../mobileperf/android/cpu_top.py)按 `top` 表头定位指标，按完整进程名匹配独立记录，
   依照请求顺序输出进程名、PID 和 `pid_cpu%`。短行、缺失进程和非有限 CPU 值不借用其他记录。
+  每行按最近的表头取值，`ARGS` 后续参数不参与进程名匹配。当前配置未携带 Android 用户身份，
+  同一轮同名进程出现不同 PID、用户列或 CPU 读数时留空。独立的 `:子进程` 仍可参与合计。
   多目标的 `total_pid_cpu%` 只汇总有效值。全部缺样时合计留空，实际测得的零仍写入 CSV 和工作簿。
+- [FD 和线程数](../../mobileperf/android/process_status.py)只对本轮 `ps` 中身份唯一的目标查询进程状态。
+  状态中的 `Pid` 存在时须与查询一致，`FDSize` 和 `Threads` 独立校验完整数字和字段唯一性。
+  两个计数均无效时丢弃本次状态。FD 采集器缺失状态时清除本次运行供异常日志使用的旧 PID。
 - [整机内存采集](../../mobileperf/android/meminfos.py)只在 `Total RAM` 有效时写入 `meminfo.csv`。
   `Free RAM` 在字段所在行取值，兼容无缩进、空格和 Tab，缺样留空。进程 PSS 优先限定在
   `Total PSS by process` 段，兼容无标题的旧格式。单数值和双数值记录均取第一列 PSS，排除 RSS。
@@ -286,6 +291,8 @@ Auto 持久化的是选择模式，实际系统 pt 只在字体层解析，不�
   `Java Heap`、`Native Heap`、`System` 分别取所在行首个完整数值。缺失或损坏时该列留空，
   实际零参与绘图，后续列和下一行的数值不能补位。文件名和列序沿用原格式。
 - Android 10 及以上的 `traffic.csv` 保留设备接口的接收、发送和总流量增量。
+  [流量采集器](../../mobileperf/android/trafficstats.py)在取得有效设备快照后按轮查询一次进程表，
+  不跨轮复用。查不到唯一 PID、查询失败或被取消时，保留已测设备流量，相关 PID 留空。
   `/proc/<pid>/net/dev` 表示所属网络命名空间的接口统计，不能作为进程独有流量；因此保留
   原有 CSV 列结构，`pid_rx(KB)`、`pid_tx(KB)`、`pid_total(KB)` 及多目标的
   `total_proc_traffic(kB)` 留空，表示不可用而非零流量。Android 10 以下继续使用 UID 统计。

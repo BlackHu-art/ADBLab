@@ -4,7 +4,6 @@
 
 import csv
 import os
-import re
 import threading
 import time
 import traceback
@@ -62,19 +61,10 @@ class ThreadNumPackageCollector:
 
     def get_process_thread_num(self, process, *, timeout: float = 10):
         sample = self._process_samples.read(timeout=timeout, cancelled=self._cancelled)
-        if sample is None or self._cancelled():
+        if sample is None or sample.threads is None or self._cancelled():
             return []
-        pid = sample.pid
-        out = sample.status
-        collection_time = sample.collected_at
-        logger.debug("collection time in thread_num info is : " + str(collection_time))
-        if out:
-            threads_match = re.search(r"Threads:\s+(\d+)", out)
-            if threads_match:
-                thread_num = int(threads_match.group(1))
-                return [collection_time, self.packagename, pid, thread_num]
-        else:
-            return []
+        logger.debug("collection time in thread_num info is : %s", sample.collected_at)
+        return [sample.collected_at, self.packagename, sample.pid, sample.threads]
 
     def _wait_for_interval(self, seconds: float, end_time: float) -> None:
         """等待到采样时刻或总截止；提前唤醒只复查停止，不能提前重复发布同周期数据。"""

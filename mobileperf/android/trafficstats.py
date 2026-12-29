@@ -3,11 +3,13 @@
 import csv
 import os
 import re
+import subprocess
 import threading
 import time
 import traceback
 
 from mobileperf.android.globaldata import RuntimeData
+from mobileperf.android.process_target import unique_process_pids
 from mobileperf.android.tools.androiddevice import AndroidDevice, _shq
 from mobileperf.common.log import logger
 from mobileperf.common.utils import TimeUtils
@@ -321,6 +323,32 @@ class TrafficCollecor:
                 logger.debug(s)
                 self._wait_for_next_sample(self._interval, end_time)
 
+    def _snapshot_pids(self, end_time):
+        """一轮流量只读取一份进程列表。无法确定身份时保留已测的设备增量。"""
+        adb = self.device.adb
+        remaining = end_time - time.time()
+        if self._cancelled() or remaining <= 0 or not self.packages:
+            return {}
+        try:
+            if callable(getattr(type(adb), "list_process", None)):
+                rows = adb.list_process(timeout=min(10, remaining), cancelled=self._cancelled)
+                if self._cancelled():
+                    return {}
+                return unique_process_pids(self.packages, rows)
+
+            # 兼容仅提供单包查询的旧设备适配器。停止前已完成的列仍按原顺序交付。
+            pids = {}
+            for package in self.packages:
+                if self._cancelled() or time.time() >= end_time:
+                    break
+                pid = adb.get_pid_from_pck(package)
+                if pid is not None:
+                    pids[package] = pid
+            return pids
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            logger.warning("流量采样未能获取进程身份：%s", type(exc).__name__)
+            return {}
+
     def get_traffic_with_dev(self):
         """采集设备流量；保留 CSV 进程列，但无法可靠归属的字节数写空值。"""
         self._run_event = self._run_event or RuntimeData.exit_event
@@ -380,15 +408,10 @@ class TrafficCollecor:
                     TrafficUtils.byte2kb(device_grow.rx),
                     TrafficUtils.byte2kb(device_grow.tx),
                 ]
+                pids = self._snapshot_pids(end_time)
                 for package in self.packages:
-                    # 已采集到的设备流量继续落盘；取消后的进程列留空，不再启动查询。
-                    pid = None
-                    if not self._cancelled():
-                        pid = self.device.adb.get_pid_from_pck(package)
-                        if pid is None:
-                            logger.error(f"package pid not found {package}:")
                     # /proc/<pid>/net/dev 属于网络命名空间，不能作为该进程的流量。
-                    net_row.extend([package, pid if pid is not None else "", "", "", ""])
+                    net_row.extend([package, pids.get(package, ""), "", "", ""])
 
                 if len(self.packages) > 1:
                     net_row.append("")

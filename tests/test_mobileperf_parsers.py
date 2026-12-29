@@ -103,6 +103,44 @@ def test_cpu_sort_marker_on_first_columns_does_not_read_memory_or_priority(heade
     assert info.total_pid_cpu == 17
 
 
+@pytest.mark.parametrize("other", ["42 u0_a1", "42 u10_a1", "41 u10_a1"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_cpu_does_not_pick_a_profile_by_row_order(other, reverse):
+    rows = ["41 u0_a1 5 app", f"{other} 95 app"]
+    if reverse:
+        rows.reverse()
+    info = PckCpuinfo(["app", "app:worker", "app"], (
+        f"PID USER %CPU NAME\n{rows[0]}\n43 u0_a1 0 app:worker\n"
+        f"44 u0_a1 71 App\n{rows[1]}\n"
+    ), 34)
+    absent = {"package": "app", "pid": "", "uid": "", "pid_cpu": ""}
+    assert info.package_list == [
+        absent, {"package": "app:worker", "pid": "43", "uid": "u0_a1", "pid_cpu": "0"}, absent,
+    ]
+    assert info.total_pid_cpu == 0
+
+
+@pytest.mark.parametrize("position", ["before", "after", "missing"])
+def test_cpu_does_not_count_a_meminfo_argument_as_the_target(position):
+    rows = ["99 shell 1 dumpsys meminfo app"]
+    if position != "missing":
+        rows.insert(int(position == "after"), "41 u0_a1 5 app")
+    info = PckCpuinfo(["app"], "PID USER %CPU ARGS\n" + "\n".join(rows), 34)
+    expected = ("", "", "") if position == "missing" else ("41", "u0_a1", "5")
+    assert (info.pid, info.uid, info.pck_cpu_rate) == expected
+
+
+def test_cpu_keeps_the_header_of_each_row_and_rejects_late_duplicates():
+    info = PckCpuinfo(["app", "app:worker", "helper"], (
+        "PID USER %CPU NAME\n41 u0_a1 5 app\n43 u0_a1 7 app:worker\n"
+        "[PID] PR CPU% UID NAME\n44 20 13% shell helper\n42 20 95% u10_a1 app\n"
+    ), 34)
+    assert [(r["pid"], r["uid"], r["pid_cpu"]) for r in info.package_list] == [
+        ("", "", ""), ("43", "u0_a1", "7"), ("44", "shell", "13"),
+    ]
+    assert info.total_pid_cpu == 20
+
+
 def test_netdev_info_short_wlan0_line_does_not_crash():
     # wlan0 行字段不足 10 时跳过，不再 items[9] IndexError。
     info = NetDevInfo("wlan0: 100 0 0 0\n")

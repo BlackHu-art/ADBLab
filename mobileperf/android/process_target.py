@@ -1,8 +1,28 @@
 """统一性能采集进程名的安全边界与跨平台文件身份。"""
 
 import re
+from collections.abc import Iterable, Mapping
 
 _SAFE_COMPONENT = re.compile(r"[A-Za-z0-9_.]+")
+
+
+def unique_process_pids(
+    packages: Iterable[str], rows: Iterable[Mapping[str, object]],
+) -> dict[str, int]:
+    """只返回本轮完整名称和身份唯一的正 PID，不根据行序或不同 ps 方言的列猜测用户。"""
+    targets = set(packages)
+    matches: dict[str, tuple[int, object] | None] = {}
+    for row in rows:
+        name = row.get("proc_name")
+        if not isinstance(name, str) or name not in targets:
+            continue
+        pid = row.get("pid")
+        if type(pid) is not int or pid <= 0:
+            continue
+        candidate = (pid, row.get("uid"))
+        if matches.setdefault(name, candidate) != candidate:
+            matches[name] = None
+    return {name: row[0] for name, row in matches.items() if row is not None}
 
 
 def is_safe_process_name(value: str) -> bool:
