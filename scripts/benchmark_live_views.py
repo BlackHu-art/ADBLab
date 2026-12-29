@@ -126,6 +126,77 @@ def directory(app, rows, rounds) -> dict[str, object]:
             "gap_ms": _samples(gap)}
 
 
+def directory_filter(app, rows, rounds) -> dict[str, object]:
+    """计到文件命令可用，逐轮核对隐藏选区、视口首行和清空后的滚动范围。"""
+    import random
+
+    from PySide6.QtCore import QItemSelectionModel
+
+    from gui.features.file_explorer import FileExplorerPage
+    from gui.workers.file_explorer import ADBWorker, DirectoryListWorker, TransferWorker
+    from services.file_explorer import DirectoryListing, FileEntry
+
+    order = list(range(rows))
+    random.Random(20261229).shuffle(order)
+    snapshot = DirectoryListing(tuple(
+        FileEntry(f"第{i:05}.txt", "TXT", "1 KB", "2026-10-15 12:00:00", i, False)
+        for i in order
+    ), {})
+    queries = {"filter": "第00001.txt", "switch": "第00002.txt", "clear": ""}
+    times = {key: [] for key in queries}
+    gaps = {key: [] for key in queries}
+    with ExitStack() as stack:
+        for worker in (ADBWorker, DirectoryListWorker, TransferWorker):
+            stack.enter_context(patch.object(worker, "start", _no_device))
+        page = FileExplorerPage(device_ip="synthetic")
+        page._loaded_once = True
+        table = page.table
+        try:
+            page.resize(1080, 640)
+            page.show()
+            app.processEvents()
+            table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+            page._on_ls_result(snapshot, False)
+            if not page._can_use_directory_snapshot():
+                _wait_ready(perf_counter(), page._can_use_directory_snapshot)
+            target = next(i for i in range(1, rows + 1) if page._file_name_at(i) == "第00001.txt")
+            flags = QItemSelectionModel.SelectionFlag
+            table.setCurrentCell(target, page.NAME_COL, flags.ClearAndSelect | flags.Rows)
+            app.processEvents()
+            header = table.verticalHeader()
+            bar = table.verticalScrollBar()
+            maximum = bar.maximum()
+            for _ in range(rounds + 1):
+                for key, text in queries.items():
+                    table.scrollToTop()
+                    app.processEvents()
+                    start = perf_counter()
+                    page.search_field.setText(text)
+                    if not page._can_use_directory_snapshot():
+                        assert not page.delete_action.isEnabled()
+                        assert not page.pull_action.isEnabled()
+                        gap = _wait_ready(start, page._can_use_directory_snapshot)
+                    else:
+                        gap = 1000 * (perf_counter() - start)
+                    times[key].append(1000 * (perf_counter() - start))
+                    gaps[key].append(gap)
+                    app.processEvents()
+                    assert header.updatesEnabled() and not table.isRowHidden(0)
+                    assert header.hiddenSectionCount() == (rows - 1 if text else 0)
+                    assert table.currentRow() == target and page._file_name_at(0) == ".."
+                    assert {i.row() for i in table.selectionModel().selectedIndexes()} == {target}
+                    assert table.isRowHidden(target) == (key == "switch")
+                    assert bar.maximum() == (0 if text else maximum)
+                    if text:
+                        first = table.rowAt(table.rowHeight(0) + 1)
+                        assert page._file_name_at(first) == text
+        finally:
+            page.request_dispose("benchmark")
+            page.close()
+            app.processEvents()
+    return {k: {"ready_ms": _samples(times[k]), "gap_ms": _samples(gaps[k])} for k in queries}
+
+
 def directory_order(app, rows, rounds, kind) -> dict[str, object]:
     """在同一目录快照上交替升降序，包含文件选择恢复和操作重新开放的时间。"""
     import random
@@ -134,6 +205,7 @@ def directory_order(app, rows, rounds, kind) -> dict[str, object]:
     from PySide6.QtCore import QItemSelectionModel
 
     from gui.features.file_explorer import FileExplorerPage
+    from gui.features.file_explorer.list import FileExplorerItemDelegate
     from gui.workers.file_explorer import ADBWorker, TransferWorker
     from services.file_explorer import DirectoryListing, FileEntry, modified_sort_key
 
@@ -157,7 +229,7 @@ def directory_order(app, rows, rounds, kind) -> dict[str, object]:
     def expected(descending):
         def key(entry):
             group = int(entry.is_dir) * (1 if descending else -1)
-            if kind == "size":
+            if kind in ("size", "size-all"):
                 return group, entry.size
             category, date, text = modified_sort_key(entry.modified)
             return group, -category if descending else category, date, text
@@ -173,7 +245,7 @@ def directory_order(app, rows, rounds, kind) -> dict[str, object]:
         page = FileExplorerPage(device_ip="synthetic")
         page._loaded_once = True
         table = page.table
-        column = page.SIZE_COL if kind == "size" else page.MODIFIED_COL
+        column = page.SIZE_COL if kind in ("size", "size-all") else page.MODIFIED_COL
         try:
             page.resize(1080, 640)
             page.show()
@@ -190,6 +262,8 @@ def directory_order(app, rows, rounds, kind) -> dict[str, object]:
                 chosen = min(9, rows)
                 flags = QItemSelectionModel.SelectionFlag
                 table.setCurrentCell(chosen, column, flags.ClearAndSelect | flags.Rows)
+                if kind == "size-all":
+                    table.selectAll()
                 table.scrollToTop()
                 descending = turn % 2 == 0
                 page._sort_col = column
@@ -207,7 +281,14 @@ def directory_order(app, rows, rounds, kind) -> dict[str, object]:
                 assert page._file_name_at(0) == ".."
                 assert [page._file_name_at(i) for i in range(1, rows + 1)] == names[descending]
                 assert page._file_name_at(table.currentRow()) == data[chosen - 1].name
-                assert {i.row() for i in table.selectedIndexes()} == {table.currentRow()}
+                if kind == "size-all":
+                    span, = table.selectedRanges()
+                    assert (span.topRow(), span.bottomRow()) == (0, rows)
+                    delegate = table.itemDelegate()
+                    assert isinstance(delegate, FileExplorerItemDelegate)
+                    assert delegate.selectedRows == set(range(rows + 1))
+                else:
+                    assert {i.row() for i in table.selectedIndexes()} == {table.currentRow()}
         finally:
             page.request_dispose("benchmark")
             page.close()
@@ -346,11 +427,42 @@ def _check_keyword(page, retained, keyword_case):
 def android_replay(
     app, rows, rounds, rate, *, render=False, keyword_case=None,
 ) -> dict[str, object]:
+    return _replay(app, _android_lines(rows, keyword_case), rounds, rate,
+                   render=render, keyword_case=keyword_case)
+
+
+def ios_replay(app, rows, rounds, rate, *, sample="short", render=False) -> dict[str, object]:
+    """生成交错进程、续行和待脱敏文本，按合成源逐行核对内容、等级、PID 与进程。"""
+    target = "e" * 40 if sample.endswith("-legacy") else "01234567-abcdef1234567890"
+    payload = "行" * 960 if sample.startswith("long") else "短行"
+    raw, expected = [], []
+    for i in range(rows):
+        continuation = i % 10 == 9
+        source = i - 1 if continuation else i
+        sender = "测试 App" if source % 2 else "Other"
+        pid = 301 + source % 2
+        prefix = f"Dec 08 12:13:00.125 {sender}(Image)[{pid}] <Notice>: "
+        if continuation:
+            line = f"  at frame {i}"
+            visible = prefix + line
+        else:
+            visible = line = f"{prefix}显示 render 数据 {payload}{i}"
+            if i % 200 == 8:
+                line += target
+                visible += "[UDID]"
+        raw.append(line)
+        expected.append(((visible, "I", pid), sender))
+    result = _replay(app, raw, rounds, rate, render=render, ios_udid=target, expected=expected)
+    return {"ios_sample": sample, **result}
+
+
+def _replay(app, raw, rounds, rate, *, render, keyword_case=None, ios_udid=None, expected=None):
     """经真实读取线程、协调线程、Qt 信号与回执逐轮核账，可选等待首屏绘制和全部行就绪。"""
     from gui.features.logcat import LiveLogcatPage
+    from gui.features.logcat.ios_worker import IOSLogWorker
     from gui.features.logcat.worker import LogcatWorker
 
-    raw = _android_lines(rows, keyword_case)
+    rows = len(raw)
 
     class Replay:
         def __init__(self):
@@ -364,7 +476,7 @@ def android_replay(
                 return ""
             if self.start is None:
                 self.start = perf_counter()
-            if rate and self.position and not self.position % 20:
+            if rate and self.position and (ios_udid or not self.position % 20):
                 delay = self.start + self.position / rate - perf_counter()
                 if delay > 0:
                     sleep(delay)
@@ -411,7 +523,7 @@ def android_replay(
             return False
         return not render or (receiver.paint and not page._pending_visible_entries)
 
-    page = LiveLogcatPage(device_ip="synthetic")
+    page = LiveLogcatPage(device_ip="ios:test" if ios_udid else "synthetic", ios_udid=ios_udid)
     page.set_logcat_max_lines(rows)
     if render:
         page.resize(1080, 640)
@@ -427,7 +539,7 @@ def android_replay(
         for _ in range(rounds + 1):
             page._stream_controller._clear()
             pipe = Replay()
-            worker = LogcatWorker("synthetic")
+            worker = IOSLogWorker(ios_udid) if ios_udid else LogcatWorker("synthetic")
             receiver = Receiver()
             page.worker = worker
             page._capture_terminated = False
@@ -437,6 +549,7 @@ def android_replay(
             worker.dropped_ready.connect(receiver.drop)
             worker.terminated.connect(receiver.terminate)
             with patch.object(worker._process_runner, "start", lambda *a, **kw: pipe), \
+                 patch.object(worker, "_capture_command", lambda: ["synthetic"]), \
                  patch.object(worker, "_refresh_filter_pids", _no_device):
                 cpu_start = process_time()
                 start = perf_counter()
@@ -448,14 +561,24 @@ def android_replay(
             assert pipe.position == rows and receiver.first
             assert len(page.entries) + receiver.dropped == rows
             # 被丢弃的区间不一定在队尾，验证幸存记录仍按完整原文顺序到达。
-            source = iter(raw)
             received = tuple(entry[0] for entry in page.entries)
-            assert all(line in source for line in received)
+            if expected is not None:
+                source = iter(expected)
+                cache = zip(page.entries, page._stream_controller._ios_senders, strict=True)
+                assert all(item in source for item in cache)
+            else:
+                source = iter(raw)
+                assert all(line in source for line in received)
             _check_keyword(page, received, keyword_case)
             if render:
                 page.output.viewport().removeEventFilter(receiver)
                 paint.append(1000 * (receiver.paint - start))
-                assert page.output.toPlainText() == "\n".join(received)
+                # 按块核对完整原文，避免为长行压力测试再创建两份整页文本，抬高进程峰值。
+                block = page.output.document().firstBlock()
+                for line in received:
+                    assert block.isValid() and block.text() == line
+                    block = block.next()
+                assert not block.isValid()
             dropped.append(receiver.dropped)
             first.append(1000 * (receiver.first - start))
             page.worker = None

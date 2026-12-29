@@ -336,7 +336,49 @@ def _logs(app, rows, rounds, mix="plain") -> dict[str, object]:
 
 
 def _launcher(executable: Path, rounds: int) -> dict[str, object]:
-    """用相同的短命令测量安装版转发开销，校验两个管道和非零退出码。不访问设备。"""
+    """仅测本机受信构建。先按冻结入口准入，安装版在整组测量中持有共享读锁。"""
+    import stat
+
+    from core.installer_update_process import check_plain_path
+    from core.windows_installation import InstallationUnavailable, acquire_installation_guard
+    from utils.app_metadata import APP_NAME, APP_RELEASE_TAG
+
+    executable = executable.absolute()
+    if sys.platform != "win32" or executable.drive.startswith("\\\\"):
+        raise argparse.ArgumentTypeError("launcher 需要本机 Windows 构建")
+    portable_name = f"{APP_NAME}-win-x64-{APP_RELEASE_TAG}.exe"
+    try:
+        # 先核对原路径，不能用 resolve 隐藏入口或父目录的重解析点。
+        check_plain_path(executable)
+        if not executable.stat().st_size:
+            raise ValueError("空入口")
+        guard = acquire_installation_guard(executable)
+        if guard is None:
+            # 无安装控制文件时只接受当前版本的发布布局，来源须由操作者确认。
+            internal = (executable.parent / "_internal").lstat()
+            if (
+                executable.name.casefold() != portable_name.casefold()
+                or not stat.S_ISDIR(internal.st_mode)
+                or getattr(internal, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            ):
+                raise ValueError("便携入口与发布布局不符")
+    except InstallationUnavailable as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+    except (OSError, ValueError) as error:
+        raise argparse.ArgumentTypeError(
+            f"请指定有效安装版 ADBLab.exe 或受信便携目录中的 {portable_name}"
+        ) from error
+    try:
+        report = _launcher_samples(executable, rounds)
+        report["launcher_target"] = "installed" if guard is not None else "portable"
+        return report
+    finally:
+        if guard is not None:
+            guard.close()
+
+
+def _launcher_samples(executable: Path, rounds: int) -> dict[str, object]:
+    """用相同的短命令测量转发开销，校验两个管道和非零退出码。不访问设备。"""
     import subprocess
     from unittest.mock import patch
 
@@ -350,7 +392,7 @@ def _launcher(executable: Path, rounds: int) -> dict[str, object]:
     ]
     direct, isolated = [], []
     # 本脚本运行在源码解释器内。仅指定受测的冻结入口，事件、属主及清理均用真实实现。
-    prefix = [str(executable.resolve(strict=True)), "--adblab-native-launch"]
+    prefix = [str(executable), "--adblab-native-launch"]
     with patch.object(native_process, "_launcher_prefix", return_value=prefix):
         for i in range(rounds + 1):
             for via_launcher in (i % 2 == 0, i % 2 != 0):
@@ -378,10 +420,12 @@ def _launcher(executable: Path, rounds: int) -> dict[str, object]:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    live = ("directory", "android-intake", "android-replay", "ios-filter")
+    replays = ("android-replay", "ios-replay")
+    live = ("directory", "android-intake", "ios-filter", *replays)
     cases = ("metrics", "chart", "logs", "result", "report", "launcher", *live)
     parser.add_argument("case", choices=cases)
-    parser.add_argument("--app", type=Path, help="仅 launcher 使用，指定本机的 ADBLab.exe")
+    parser.add_argument("--app", type=Path,
+                        help="仅 launcher 使用，指定受信安装版或当前版本 Windows 便携版入口")
     parser.add_argument("--rows", type=int)
     parser.add_argument("--rounds", type=int, default=20)
     parser.add_argument("--wide-csv", action="store_true", help="使用双进程 MobilePerf 宽表")
@@ -391,15 +435,22 @@ def main():
                         help="宽表中带逗号的 FPS 窗口名分布")
     parser.add_argument("--log-mix", choices=("plain", "arrow", "fold", "dense"),
                         help="普通日志、每 401 行含箭头或 ß、每行含 ß")
-    parser.add_argument("--rate", type=int, help="android-replay 每秒行数，默认 20000，0 为突发")
-    parser.add_argument("--render", action="store_true", help="android-replay 计入首屏和文档绘制")
+    parser.add_argument("--rate", type=int, help="日志回放每秒行数，默认 20000，0 为突发")
+    parser.add_argument("--render", action="store_true", help="日志回放计入首屏和文档绘制")
+    parser.add_argument("--ios-sample", choices=("short", "long", "short-legacy", "long-legacy"),
+                        help="iOS 回放短行或长行，legacy 使用旧式设备标识")
     parser.add_argument("--keyword-case", choices=("short", "long", "ascii", "mixed", "fold"),
                         help="安卓采集时查找 render，覆盖中文短行、中文长行、英文、混合及全批折叠")
-    parser.add_argument("--order", choices=("unique", "repeated", "mixed", "size"),
-                        help="directory 改测互异时间、重复时间、混合日期或文件大小重排")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--order", choices=("unique", "repeated", "mixed", "size", "size-all"),
+                         help="目录按时间或大小重排，size-all 保留全选")
+    actions.add_argument("--directory-filter", action="store_true",
+                         help="在已就绪的目录页依次筛选、换词、清空")
     parser.add_argument("--every", type=int, choices=(2, 100), help="ios-filter 每 N 行命中一次")
     args = parser.parse_args()
     default_rows = 50000 if args.case in ("logs", *live) else 7200
+    if args.case == "ios-replay":
+        default_rows = 8000
     rows = args.rows if args.rows is not None else default_rows
     if args.rounds < (0 if args.case == "report" else 1) or rows < 1:
         parser.error("行数和轮次须为正整数，仅 report 支持 --rounds 0 单次压力测量")
@@ -413,21 +464,24 @@ def main():
         parser.error("--log-mix 只用于 logs")
     if args.every is not None and args.case != "ios-filter":
         parser.error("--every 只用于 ios-filter")
-    if args.render and args.case != "android-replay":
-        parser.error("--render 只用于 android-replay")
+    if args.ios_sample and args.case != "ios-replay":
+        parser.error("--ios-sample 只用于 ios-replay")
+    if args.render and args.case not in replays:
+        parser.error("--render 只用于 android-replay 和 ios-replay")
     if args.keyword_case and args.case not in ("android-intake", "android-replay"):
         parser.error("--keyword-case 只用于 android-intake 和 android-replay")
     if args.order and args.case != "directory":
         parser.error("--order 只用于 directory")
-    if args.rate is not None and (args.case != "android-replay" or args.rate < 0
+    if args.directory_filter and (args.case != "directory" or rows < 3):
+        parser.error("--directory-filter 只用于至少 3 项的 directory")
+    if args.rate is not None and (args.case not in replays or args.rate < 0
                                   or 0 < args.rate < rows / 25):
-        parser.error("--rate 只用于 android-replay，定速回放须能在 25 秒内送完一轮")
+        parser.error("--rate 只用于 android-replay 和 ios-replay，定速回放须能在 25 秒内送完一轮")
     if args.case in ("logs", *live[1:]) and rows not in (8000, 12000, 20000, 30000, 50000):
         parser.error("请选择日志缓存支持的行数")
     if args.case == "launcher":
-        if (sys.platform != "win32" or not args.app or args.app.name.lower() != "adblab.exe"
-                or not args.app.is_file() or args.rows is not None):
-            parser.error("launcher 需在 Windows 指定 --app 指向已构建的 ADBLab.exe，不接受 --rows")
+        if sys.platform != "win32" or not args.app or args.rows is not None:
+            parser.error("launcher 需在 Windows 指定 --app，不接受 --rows")
     elif args.app is not None:
         parser.error("--app 只用于 Windows 启动器")
     with tempfile.TemporaryDirectory() as folder, redirect_stdout(sys.stderr):
@@ -440,7 +494,10 @@ def main():
             _fixtures(directory, rows)
         if args.case == "launcher":
             assert args.app is not None
-            report = _launcher(args.app, args.rounds)
+            try:
+                report = _launcher(args.app, args.rounds)
+            except argparse.ArgumentTypeError as error:
+                parser.error(str(error))
         elif args.case == "metrics":
             report = _metrics(directory, args.rounds)
         elif args.case == "report":
@@ -456,14 +513,24 @@ def main():
                 if args.case == "directory":
                     if rows > views.max_directory_rows():
                         parser.error("目录回放超过协议容量")
-                    if args.order:
+                    if args.directory_filter:
+                        report = views.directory_filter(app, rows, args.rounds)
+                    elif args.order:
                         report = views.directory_order(app, rows, args.rounds, args.order)
                     else:
                         report = views.directory(app, rows, args.rounds)
-                elif args.case == "android-replay":
+                elif args.case in replays:
                     rate = 20000 if args.rate is None else args.rate
-                    report = views.android_replay(app, rows, args.rounds, rate, render=args.render,
-                                                  keyword_case=args.keyword_case)
+                    if args.case == "ios-replay":
+                        report = views.ios_replay(
+                            app, rows, args.rounds, rate, render=args.render,
+                            sample=args.ios_sample or "short",
+                        )
+                    else:
+                        report = views.android_replay(
+                            app, rows, args.rounds, rate, render=args.render,
+                            keyword_case=args.keyword_case,
+                        )
                 elif args.case == "android-intake":
                     report = views.android_intake(app, rows, args.rounds, args.keyword_case)
                 else:
