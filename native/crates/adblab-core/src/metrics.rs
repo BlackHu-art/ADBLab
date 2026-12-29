@@ -6,6 +6,7 @@ type Point = (f64, f64);
 pub struct MetricReader {
     time_index: usize,
     indices: Vec<usize>,
+    last_column: usize,
     limit: usize,
     field_limit: usize,
     samples: Vec<Series>,
@@ -24,6 +25,7 @@ impl MetricReader {
         }
         Some(Self {
             time_index,
+            last_column: indices.iter().copied().fold(time_index, usize::max),
             limit,
             field_limit,
             samples: vec![Series::default(); indices.len()],
@@ -78,6 +80,10 @@ impl MetricReader {
                 if number.is_finite() {
                     self.pending[slot] = Some(number);
                 }
+            }
+            // 已检查整行长度、换行和引号边界，不再拆分曲线未用的尾部进程明细。
+            if i == self.last_column {
+                break;
             }
         }
         // 必须整行可解析后才能更新曲线，否则兼容读取会重复追加前几列。
@@ -245,6 +251,25 @@ mod tests {
             reader.take(false),
             [vec![(-1., 8.), (0., 9.)], vec![(-1., 7.), (2., 10.)]]
         );
+    }
+
+    #[test]
+    fn stop_at_last_requested_column_but_validate_the_whole_physical_line() {
+        let mut reader = MetricReader::new(2, vec![1, 0, 1], 20, 32).unwrap();
+        let mut fields = "4,5,1,package,pid,user".split(',');
+        assert!(reader.accept_fields(&mut fields));
+        assert_eq!(fields.next(), Some("package"));
+        assert_eq!(reader.feed("6,,2,\"a,b\"\r\n"), 1);
+        assert_eq!(reader.feed("7,8,3,\"split\n"), 0);
+        assert_eq!(reader.feed("7,8,3,tail\rvalue\n"), 0);
+        assert_eq!(reader.feed("7,8,3,abcdefghijklmnopqrstuvwxyz0\n"), 0);
+        assert_eq!(
+            reader.take(true),
+            [vec![(1., 5.)], vec![(1., 4.), (2., 6.)], vec![(1., 5.)]]
+        );
+        let mut sparse = MetricReader::new(0, vec![usize::MAX, 1], 20, 32).unwrap();
+        assert_eq!(sparse.feed("1,2\n"), 1);
+        assert_eq!(sparse.take(true), [vec![], vec![(1., 2.)]]);
     }
 
     #[test]
