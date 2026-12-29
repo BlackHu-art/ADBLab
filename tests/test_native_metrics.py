@@ -430,8 +430,16 @@ def test_report_numeric_blocks_match_16g_cells_and_chart_points(rust):
     values = [0.0, -0.0, 1 / 7, -1 / 7, 100.11, 100.11, 5e-324, 1.7976931348623157e308]
     for edge in (0.0001, 0.00001, 0.9999999999999999, 1e15, 1e16):
         values.extend([math.nextafter(edge, 0), edge, math.nextafter(edge, math.inf)])
+    # 末位半偶、进位为整十和二进制尾差，分别核对正负数与重复命中缓存的结果。
+    rounding = [
+        8.04, math.nextafter(20.0, 0), 1e14 + 0.25, 1e14 + 0.75,
+        1e15 + 0.5, 1e15 + 1.5, 1e15 + 9.5, math.nextafter(2.0**52, 0),
+    ]
     limits = (1048576, 16384, 32767, csv.field_size_limit())
-    for numbers in (values * 32, [i / 97 for i in range(500)] + values * 10):
+    for numbers in (
+        values * 32, [i / 97 for i in range(500)] + values * 10,
+        (rounding + [-x for x in rounding]) * 32,
+    ):
         fields = [[str(x)] for x in numbers]
         batch = rust.report_batch(1, fields, [True], [0])
         parsed = rust.report_csv_batch(1, [str(x) + "\n" for x in numbers], [True], [0], [], limits)

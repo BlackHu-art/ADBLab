@@ -147,6 +147,17 @@ fn format_number(value: f64, output: &mut String) {
         write!(output, "{}", value as u64).unwrap();
         return;
     }
+    if (1.0..1e16).contains(&value) {
+        // 非整数必小于 2^52，进位也不会触及 1e16 的科学计数阈值。
+        // 从整数部分精确取得十进制位数，直接在复用缓冲区内舍入到 16 位有效数字。
+        let precision = 15 - (value as u64).ilog10() as usize;
+        write!(output, "{value:.precision$}").unwrap();
+        if precision != 0 {
+            let end = output.trim_end_matches('0').trim_end_matches('.').len();
+            output.truncate(end);
+        }
+        return;
+    }
     let scientific = format!("{value:.15e}");
     let (mantissa, exponent) = scientific.split_once('e').unwrap();
     let exponent: i32 = exponent.parse().unwrap();
@@ -376,6 +387,12 @@ mod tests {
             (1e16, "1e+16"),
             (1.0 / 7.0, "0.1428571428571428"),
             (1.2345678901234567, "1.234567890123457"),
+            (8.04, "8.039999999999999"),
+            (19.999999999999996, "20"),
+            (100_000_000_000_000.25, "100000000000000.2"),
+            (100_000_000_000_000.75, "100000000000000.8"),
+            (-1_000_000_000_000_000.5, "-1000000000000000"),
+            (1_000_000_000_000_001.5, "1000000000000002"),
         ] {
             format_number(value, &mut text);
             assert_eq!(text, expected);
