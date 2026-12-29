@@ -68,10 +68,16 @@ ADBLAB_NATIVE_BACKEND=rust .venv/bin/python -c 'from core.native_backend import 
 Windows x64 PowerShell 对应命令如下，原生环境待确认。先退出正在使用旧扩展的程序。
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install --no-deps --force-reinstall .\native\crates\adblab-python
-$env:ADBLAB_NATIVE_BACKEND = "rust"
-.\.venv\Scripts\python.exe -c "from core.native_backend import check_backend; print(check_backend())"
-Remove-Item Env:ADBLAB_NATIVE_BACKEND
+$savedBackend = $env:ADBLAB_NATIVE_BACKEND
+try {
+    .\.venv\Scripts\python.exe -m pip install --no-deps --force-reinstall .\native\crates\adblab-python
+    if ($LASTEXITCODE) { throw "Native extension installation failed" }
+    $env:ADBLAB_NATIVE_BACKEND = "rust"
+    .\.venv\Scripts\python.exe -c "from core.native_backend import check_backend; print(check_backend())"
+    if ($LASTEXITCODE) { throw "Native extension check failed" }
+} finally {
+    $env:ADBLAB_NATIVE_BACKEND = $savedBackend
+}
 ```
 
 检查成功输出 `rust`。本轮扩展接口已更新到第 3 版。修改 Rust 源文件、从旧分支切入或切回时，
@@ -89,13 +95,18 @@ Remove-Item Env:ADBLAB_NATIVE_BACKEND
 仍按[兼容边界](../project-knowledge/ARCHITECTURE.md#可选原生计算边界)交由 Python 处理。
 MobilePerf 子进程继承该设置。源码运行无需另装 Excel 或工作簿依赖。
 
-在同一解释器安装扩展后，现有 PyInstaller 入口可以通过显式导入收集扩展。
-验收含扩展的制品时，给**冻结程序**设置 `ADBLAB_NATIVE_BACKEND=rust` 后执行
-`--self-check packaging`，要求退出码为 0，并核对 `OK runtime:compute-rust` 与
-`OK resource:native-license`。只看到 `compute-python` 不能证明 Rust 已被打包。
-现有发布工作流只安装 Python 清单，尚未自动构建扩展。平台验证范围见
-[风险账本](../project-knowledge/RISKS_AND_DEBT.md)，性能与行为验证见
-[计算后端与性能对照](TESTING_GUIDE.md#计算后端与性能对照)。
+现有 PyInstaller 入口可收集构建解释器中的扩展。[发布工作流](#build-工作流)只安装 Python 清单，
+尚未自动构建扩展。[资源清单](../../scripts/packaging_manifest.py)始终收集许可文本，
+仅发现该文件无法判断程序是否支持 Rust。
+
+验收已包含扩展的制品时，在启动检查器前设置 `ADBLAB_NATIVE_BACKEND=rust`，用
+[冻结检查器](../../scripts/check_build_artifacts.py)的 `frozen` 子命令指向实际可执行文件。
+按[Windows](#主应用构建)或 [macOS](#macos-工具发现) 示例运行，要求 packaging 和两项
+worker 检查均通过。再设置 `python` 复测，最后恢复原环境。Windows 窗口程序可以没有标准输出，
+由检查器等待退出和核对退出码。若直接运行 `--self-check packaging` 且有输出，强制 Rust 时还应看到
+`OK runtime:compute-rust` 和 `OK resource:native-license`。出现 `compute-python` 表明该次使用了 Python。
+这些探针不会实际完成一次采集和报告生成。平台验证范围见[风险账本](../project-knowledge/RISKS_AND_DEBT.md)，
+行为与性能见[对照验证](TESTING_GUIDE.md#计算后端与性能对照)。
 
 ### PyCharm 导入与解释器
 

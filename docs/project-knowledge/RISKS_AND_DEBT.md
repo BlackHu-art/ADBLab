@@ -44,6 +44,35 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 2026-11-08 的镜像关联测试另复现 9 项既有失败，逐项 HEAD 对照及本轮验证范围见
 [UI 修复验证记录](../reviews/2026-11-08-ui-refinements-validation.md#既有失败与基线对照)。
 
+## 性能数据完整性
+
+以下两项在合成输入中复现，原路径也存在。它们不代表实际设备出现这些输入的频率。
+
+### 多进程 CPU 缺列串值
+
+**High · Open**　[进程解析](../../mobileperf/android/cpu_top.py)在遍历不同目标时复用
+`self.pck_cpu_rate`。以 `PID USER CPU% ARGS` 为表头，依次给出
+`123 u0_a1 17% com.example.app` 和 `456 com.example.app:worker`。
+`PckCpuinfo` 按主、子进程顺序得到合计 34，交换请求顺序得到 17。
+`CpuCollector._collect_package_cpu_thread` 使用这些结果写入 `cpuinfo.csv`，后续下游无法恢复缺失值。
+
+先用[解析回归](../../tests/test_mobileperf_parsers.py)扩展双目标正序、反序与整行缺样场景。
+每个目标独立初始化字段，按表头解析，保留完整进程名和请求列顺序。缺列保持空白，
+两种顺序的有效样本总计均应为 17。另核对实际 CSV 和汇总报告。
+
+### Excel 超限时仍可能发布不完整数据
+
+**High · Open**　[兼容写入路径](../../mobileperf/android/excel.py)忽略
+[内置写入器](../../mobileperf/extlib/xlsxwriter/worksheet.py)的返回码。含有效样本的合成
+`cpuinfo.csv` 里，普通文本列传入 32,768 个字符，两个后端生成的文件均只保留 32,767 个字符，
+ZIP 校验仍通过。写入器对截断返回 `-2`，对从零起算的行号 1,048,576 或列号 16,384 返回 `-1`。
+后两项只在写入器层复核。原始 CSV 未被修改。
+
+建议在公共写入入口区分超限和可重读输入，处理非零返回码。超限应明确报告失败，
+保留旧工作簿和原始 CSV，避免长表在最后一批退回整表内存模式。
+复验[发布失败用例](../../tests/test_mobileperf_output_integrity.py)与
+[两种后端对照](../../tests/test_native_metrics.py)，覆盖恰好等于上限、增加一项和混合表。
+
 ## 交互、功能与架构复核
 
 2026-12-27 按风险排序。下列是静态核对得到的触发条件和验收建议。所列测试是后续补测入口，

@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-26
+last_verified: 2026-12-29
 related: [PROJECT_OVERVIEW.md, ARCHITECTURE.md, BUSINESS_FLOW.md]
 ---
 
@@ -39,6 +39,8 @@ related: [PROJECT_OVERVIEW.md, ARCHITECTURE.md, BUSINESS_FLOW.md]
 | CommandResult / CommandOutcome | 命令输出、退出码及结构化终态；outcome 区分成功、失败、取消、超时和过期，stale 设备快照不覆盖当前状态 | `core/exec.py` |
 | ProcessRunner | 长生命周期进程注册、停止和全局清理器 | `core/exec.py` |
 | NativeCommandScope | 串行原生命令的停止与资源归属；启动中和未确认退出的客户端阻止下一次准入 | `core/native_process.py` |
+| NativeBackend | 当前 Python 进程使用的可选计算接口。`ADBLAB_NATIVE_BACKEND` 控制模块加载，设置页的 ADB 执行模式只控制设备命令 | [加载与回退](../../core/native_backend.py)、[计算边界](ARCHITECTURE.md#可选原生计算边界) |
+| `API_VERSION` | Python 适配器和 `_adblab_native` 扩展约定的接口版本。它独立于应用版本、扩展包版本和 Python 的稳定 ABI | [PyO3 导出](../../native/crates/adblab-python/src/lib.rs)、[类型声明](../../typings/_adblab_native.pyi) |
 | OwnedClientProcess / OwnedWorkerProcess | MobilePerf 异步客户端及 worker 的显式进程归属；本机进程退出与远端清理义务解除分别确认，不拥有独立 ADB Server | `core/owned_process.py` |
 | AdbRuntime / QtAdbRuntime | 当前进程的 ADB 能力探测、后端选择和在途请求生命周期；Qt 适配器提供延迟启动及信号投递 | `core/adb_runtime.py`、`gui/adapters/adb_runtime.py` |
 | ADBBridge | ADB shell 适配，支持持久输入 session | `core/adb_bridge.py` |

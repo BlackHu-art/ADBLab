@@ -22,6 +22,7 @@
 | 项目专有术语 | [glossary](project-knowledge/glossary.md) |
 | 环境、运行、翻译资源、打包与版本 | [BUILD_AND_RUN](guides/BUILD_AND_RUN.md) |
 | Rust 加速、Python 回退和离线性能对照 | [扩展安装](guides/BUILD_AND_RUN.md#可选-rust-计算扩展) · [对照验证](guides/TESTING_GUIDE.md#计算后端与性能对照) |
+| Rust 已接入的职责和后续候选 | [当前计算边界](project-knowledge/ARCHITECTURE.md#可选原生计算边界) · [下一阶段评审与提案](reviews/2026-12-29-rust-next-stage.md) |
 | ADB 执行环境自动适配与独立快速命令 | [ADB_FAST](guides/ADB_FAST.md) |
 | 实时日志、保存筛选结果和提取设备报告 | [实时日志的保存与设备操作](guides/LOG_EXPORT.md) |
 | iPhone、iPad 的 USB 识别、逐台镜像与实时日志 | [iOS 设备使用指南](guides/IOS_USB_MIRROR.md) |
@@ -41,6 +42,7 @@
 | `project-knowledge/` | 当前事实；与代码同步，带核实日期 |
 | `guides/` | 运行和维护方法；命令及规则变化时更新 |
 | `architecture/adr/` | 决策缘由；保留历史，不维护当前进度 |
+| `reviews/` | 按日期保留评审依据、候选方案与取舍。尚未实施的建议不作为当前行为或发布要求 |
 | `archive/` | 有追溯价值的阶段材料；不回改正文 |
 | `memory/` | 按日期追加的开发记忆与接续索引；记录当时证据，不代替当前代码或知识库 |
 

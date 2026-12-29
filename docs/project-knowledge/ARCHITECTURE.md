@@ -50,27 +50,43 @@ flowchart LR
     Mirror --> USB
     Service --> MP["MobilePerf 隔离子进程"]
     MP --> Device
-    Service --> Compute["core.native_backend"]
-    GUI --> Compute
-    MP --> Compute
-    Compute --> Native["可选的 PyO3 扩展与纯 Rust 内核"]
+    Service -->|结果线程解析曲线| Compute["core.native_backend"]
+    GUI -->|日志查找分片| Compute
+    MP -->|汇总工作簿| Compute
+    Compute -->|可用| Binding["PyO3 参数与结果转换"]
+    Binding --> Kernel["adblab-core 纯计算"]
+    Compute -->|禁用或自动回退| Compat["调用方的 Python 实现"]
     GUI --> Store["设置 / 设备元数据 / 测试结果库 / 日志"]
     Controller --> Store
 ```
 
 ## 可选原生计算边界
 
-[适配器](../../core/native_backend.py)按环境配置惰性加载 `_adblab_native`，校验第 3 版接口和
-曲线、查找、工作簿三个计算入口。显式指定 Rust 或非法配置时，GUI 在创建 Qt 应用前校验配置。
+[适配器](../../core/native_backend.py)按进程、按模式缓存解析结果。`_resolve()` 检查
+[接口版本](glossary.md#项目专有概念)为 3 并核对所需方法是否可调用。`check_backend()`
+在扩展可用时再执行曲线、查找、工作簿三组样本。自动模式按需加载。显式指定 Rust 或非法配置时，
+[GUI 入口](../../main.py)在创建 Qt 应用前调用自检。MobilePerf 在隔离进程中独立加载，
+不会与主窗口共享解析器或内存。开关和制品验证见[构建指南](../guides/BUILD_AND_RUN.md#可选-rust-计算扩展)。
+
 [绑定](../../native/crates/adblab-python/src/lib.rs)在纯计算期间释放 GIL，
 [内核](../../native/crates/adblab-core/src/lib.rs)不持有 Python 对象、Qt 控件、路径或进程。
-计算使用调用方当前线程，不新增线程池、进程或常驻服务。
+计算使用调用方当前线程，不新增线程池、进程或常驻服务。下表区分扩展可用时的三种交付单位。
+
+| 调用位置 | 传入和返回 | Python 保留的职责 |
+| --- | --- | --- |
+| [结果线程](../../services/perf_chart_data.py) | `MetricReader.feed` 返回已消费的物理行数，`add_sample` 接收兼容记录，`take` 交付坐标 | 打开文件、解析表头、取消、错误标注、归档与界面交付 |
+| [日志页面](../../gui/features/logcat/search.py) | `log_counts` 返回与原行一一对应的计数，`None` 表示需要逐行复核 | 筛选、索引、原文定位、绘制和导出快照 |
+| [采集子进程](../../mobileperf/android/excel_stream.py) | `report_batch` 返回行和图表片段、区域、采样及时间轴标记，`None` 表示本表须兼容重读 | CSV 拆行、工作表登记、文件句柄、样式、封装、校验和发布 |
+
+模块加载失败与单条数据不适用的处理彼此独立。强制 Rust 仍允许按下列规则处理特殊数据。
+磁盘故障、取消和已经提交的副作用沿原调用路径处理，不能据此从头重试整项任务。
 
 - 结果线程按文件新建[曲线解析器](../../native/crates/adblab-core/src/metrics.rs)，读取完整物理行，
   每批以 256 Ki 字符为提示值。窗口名可以带引号、逗号或双引号转义。时间或指标列需要解引号、
   字段跨行等情况从未消费的原行交给 `csv.reader`，读完一条逻辑记录后在同批最多重试一次。
   再遇特殊输入时兼容读取到本批最后一条完整记录，下一批仍用同一个原生解析器，文件末尾才最终抽稀。
-  后台兼容读取每 2,048 条记录让出执行权，逐行取消回调保留原有调用时机。
+  后台兼容读取每 2,048 条记录让出执行权。传入逐行取消回调时直接走 Python 读取器，
+  保留原有回调时机。
   I/O 失败保留已消费的采样并标注异常，主动取消丢弃部分曲线。归档交付、真实线程退出和
   最新代次仍由[结果加载器](../../gui/features/performance/result_tasks.py)确认。
 - 日志页把大批查找中的原始行和已折叠的查找词交给[无状态函数](../../native/crates/adblab-core/src/search.rs)。
@@ -81,7 +97,8 @@ flowchart LR
   编码数据行和图表点。[工作簿适配](../../mobileperf/android/excel_stream.py)负责临时文件及装配，
   保留现有工作表布局和发布流程。报告数据范围、回退与文件归属见[数据流](DATA_FLOW.md#excel-汇总报告)。
 
-设计取舍见 [ADR-0008](../architecture/adr/0008-native-compute-boundary.md)。
+设计取舍见 [ADR-0008](../architecture/adr/0008-native-compute-boundary.md) 和
+[ADR-0009](../architecture/adr/0009-report-xml-streaming.md)。
 
 ## 启动与组合根
 

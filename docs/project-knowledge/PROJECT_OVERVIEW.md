@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-26
+last_verified: 2026-12-29
 related: [glossary.md, ARCHITECTURE.md, BUSINESS_FLOW.md, RISKS_AND_DEBT.md]
 ---
 
@@ -55,12 +55,12 @@ iPhone 和 iPad，提供设备发现、投屏和实时日志。主入口为
 
 | 类别 | 技术 | 证据 |
 | --- | --- | --- |
-| 语言 | Python 为主；设备端应用元数据/图标 helper 使用 Java；配置与构建使用 YAML/JSON/TOML/PowerShell/Bash | `*.py`、`tools/app_icons/Main.java`、工作流与配置文件 |
+| 语言 | Python 负责应用和业务流程，可选 Rust 扩展执行批量计算，设备端应用元数据和图标 helper 使用 Java | [计算边界](ARCHITECTURE.md#可选原生计算边界)、[Cargo 工作区](../../native/Cargo.toml)、`tools/app_icons/Main.java` |
 | GUI | PySide6 提供 Qt 组件与线程模型；通用控件、导航和主题使用 PySide6-Fluent-Widgets | `requirements.txt`、`gui/`、`models/adb_model.py` |
-| 配置 | JSON、PyYAML | `core/settings_manager.py`、`models/device_store.py` |
+| 配置与构建 | 运行配置使用 JSON 和 PyYAML，工具与构建还使用 TOML、PowerShell 和 Bash | `core/settings_manager.py`、`models/device_store.py`、`pyproject.toml`、`.github/workflows/Build-exe.yaml` |
 | 外部命令 | ADB、scrcpy、libimobiledevice、AAPT2/aapt、Java | `core/exec.py`、`core/adb_bridge.py`、`utils/apk_tools.py`、`services/remote/`、`models/adb_testing.py` |
-| 性能采集 | 移植版 MobilePerf、CSV、XLSXWriter | `services/mobileperf_runner.py`、`mobileperf/android/` |
-| 测试与静态检查 | pytest、Ruff、Pyright | `requirements-dev.txt`、`ruff.toml`、`pyproject.toml`、`tests/` |
+| 性能采集 | 移植版 MobilePerf、CSV、内置 XlsxWriter 与可选流式编码 | `services/mobileperf_runner.py`、[Excel 汇总报告](DATA_FLOW.md#excel-汇总报告) |
+| 测试与静态检查 | pytest、Ruff、Pyright，另用 `cargo test`、rustfmt 和 Clippy 验证扩展 | `requirements-dev.txt`、`ruff.toml`、`pyproject.toml`、`tests/`、[对照验证](../guides/TESTING_GUIDE.md#计算后端与性能对照) |
 | 打包/发布 | PyInstaller、GitHub Actions、GitHub Release | `requirements-build.txt`、`ADBLab.spec`、`.github/workflows/Build-exe.yaml` |
 
 ## 运行环境入口

@@ -16,7 +16,7 @@ logcat、dumpsys、Monkey、文件管理和性能采集能力整合到统一界�
 
 - **设备列表 / 文件管理**：在设备卡上勾选目标、启动或停止投屏，或打开设备工具。顶部「Android 投屏设置」可展开调整画质、帧率和录制选项。
 - **应用管理 / 应用与诊断 / 截图与屏幕**：应用管理显示单设备应用列表；应用与诊断集中包管理、APK 工具、文本输入、Monkey 和报告；截图与屏幕提供截图、录屏和截图浏览。
-- **系统工具 / 实时日志 / 性能采集**：日志页可读取 Android Logcat 和 USB 连接的 iPhone、iPad 系统日志，支持按应用、等级和关键词组合筛选，以及[保存筛选结果和提取设备日志](docs/guides/LOG_EXPORT.md)。iOS 的连接条件见[使用指南](docs/guides/IOS_USB_MIRROR.md#读取实时日志)。
+- **系统工具 / 实时日志 / 性能采集** 支持 Android Logcat 和 USB 连接的 iPhone、iPad 系统日志。应用与等级决定显示范围，关键词高亮并定位命中，保留上下文。导出范围见[保存与设备日志](docs/guides/LOG_EXPORT.md)，iOS 连接条件见[使用指南](docs/guides/IOS_USB_MIRROR.md#读取实时日志)。
 - **操作结果**在任务中心按日期排列。展开卡片即可查看状态、正文、附件及归档的 Monkey 和性能测试结果。失败提示可直接定位到对应卡片。设置页提供应用诊断导出。
 - **设置**：界面语言、主题、字体、显示缩放、窗口、路径、日志、设备扫描配置及 ADB 执行环境维护；About 信息也位于设置页。
 
@@ -56,6 +56,9 @@ py -3.11 -m venv .venv
 供快速投屏与打包自检使用，未构建时源码投屏采用原生兼容模式。
 上述平台的发行包内置 Android 所需的 ADB/scrcpy，macOS 使用 onedir `.app`。iOS 各项功能的主机依赖需另行准备。
 
+普通源码启动无需安装 Rust 工具链。需要加速大批量数据处理时，按[可选 Rust 计算扩展](docs/guides/BUILD_AND_RUN.md#可选-rust-计算扩展)
+为当前解释器构建并自检。扩展缺失或版本不匹配时，默认使用 Python。两种路径共用同一套界面和操作。
+
 ## 项目结构
 
 | 路径 | 职责 |
@@ -66,7 +69,7 @@ py -3.11 -m venv .venv
 | `models/` | ADB 模型、设备存储及原 worker 兼容入口 |
 | `services/` | 应用用例、业务操作状态、文件、Remote、MobilePerf 等服务 |
 | `core/` | 命令、进程、设置、日志和任务资源监督基础设施 |
-| `native/` | [可选 Rust 计算扩展](docs/guides/BUILD_AND_RUN.md#可选-rust-计算扩展)，加速性能图表加载和大批量日志查找 |
+| `native/` | [Rust 计算内核与 PyO3 绑定](docs/project-knowledge/ARCHITECTURE.md#可选原生计算边界)，负责性能曲线解析、日志批量计数及 Excel 数据行和图表缓存编码 |
 | `mobileperf/` | 随项目移植的 MobilePerf 内核 |
 | `resources/` | 运行所需配置、图标及辅助工具 |
 | `tests/` | 单元、UI、集成及生命周期回归测试 |

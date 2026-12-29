@@ -34,6 +34,7 @@ related: [ARCHITECTURE.md, BUSINESS_FLOW.md, DEPENDENCY_MAP.md, UI_IMPLEMENTATIO
 | iOS、iPhone、iPad、模拟触控、粘贴、抬指、最小化 | [预览](../../gui/workers/ios_mirror_preview.py)、[输入队列](../../gui/workers/ios_mirror_input.py)、[设备触控](../../services/remote/ios_native/touch.py) | `test_ios_native_preview.py` 或 `test_ios_mirror_keyboard.py` |
 | 实时日志、Logcat、查找、关键词、保存命中 | [日志页](../../gui/features/logcat/page.py)、[查找](../../gui/features/logcat/search.py) | `test_live_logcat_render_batches.py` 中对应的读写行为 |
 | Rust、原生计算、性能曲线解析、查找计数、后端回退 | [适配器](../../core/native_backend.py)、[曲线](../../native/crates/adblab-core/src/metrics.rs)、[日志](../../native/crates/adblab-core/src/search.rs) | [后端契约](../../tests/test_native_metrics.py)、[离线基准](../../scripts/benchmark_hotpaths.py) |
+| 扩展未加载、API_VERSION、冻结程序自检 | [构建和切换](../guides/BUILD_AND_RUN.md#可选-rust-计算扩展)、[自检入口](../../main.py)、[制品检查](../../scripts/check_build_artifacts.py) | `test_gui_bootstrap.py`、`test_check_build_artifacts.py` |
 | Excel、汇总报告、工作表、图表缓存 | [报告](../../mobileperf/android/report.py)、[表格](../../mobileperf/android/excel.py)、[流式装配](../../mobileperf/android/excel_stream.py)、[编码](../../native/crates/adblab-core/src/report.rs) | [写入与发布](../../tests/test_mobileperf_output_integrity.py)、[跨后端对照](../../tests/test_native_metrics.py) |
 | 系统工具、性能监控、采集、报告、Monkey | [系统面板](../../gui/panels/system_panel.py)、[性能页](../../gui/features/performance/page.py)、[测试指令](../../models/adb_testing.py) | `test_performance_responsive.py` 或 `test_monkey_preparation.py` |
 | ADB、命令超时、工具发现、设备路径 | [运行时](../../core/adb_runtime.py)、[执行器](../../core/exec.py)、[值校验](../../utils/adb_values.py) | `test_adb_runtime.py` 或 `test_command_outcomes.py` |
@@ -52,6 +53,7 @@ related: [ARCHITECTURE.md, BUSINESS_FLOW.md, DEPENDENCY_MAP.md, UI_IMPLEMENTATIO
 | `gui/adapters/`、`gui/workers/` | 运行时服务的 Qt 适配，以及设备发现、应用和文件 Qt worker | 包根轻量；两个 models 旧模块为同模块兼容入口；窗口/页面仍拥有实例与关闭流程 |
 | `services/apps/`、`services/performance/`、`services/remote/windowing/` | 应用事务与 helper、性能配置/结果、窗口平台适配 | 原公开入口兼容；运行器/平台策略保留原资源 owner |
 | `models/`、`core/`、`core/settings/` | 设备能力模型、命令/进程/日志基础设施、设置规则 | 模型可保留 Qt 异步边界；settings_manager 仍是唯一持久化与保存生命周期 owner |
+| `native/crates/adblab-python/`、`native/crates/adblab-core/` | 前者转换 PyO3 参数与结果，后者计算 | 业务代码只访问[计算适配器](../../core/native_backend.py)，[接口声明](../../typings/_adblab_native.pyi)与导出同步 |
 | `utils/`、`resources/`、`runtime-tools/` | 路径、安全工具与随包资源 | 用户数据和运行时缓存使用原目录解析，资源及外部二进制不随源码归包迁移 |
 
 Qt worker 旧/新导入身份、依赖重绑定及新入口导入边界由

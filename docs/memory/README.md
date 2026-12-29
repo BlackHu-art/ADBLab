@@ -25,6 +25,9 @@
 
 ## 最近更新
 
+[Rust 下一阶段评审证据](2026-12-29/rust-review-memory-2026-12-29.md)记录三个领域的复核、
+数据边界反例、目录和日志的本地分段计时及 Excel 写入占比。[阶段方案](../reviews/2026-12-29-rust-next-stage.md)待实施。
+
 [Rust CSV、日志和 Excel 汇总](2026-12-29/rust-csv-log-xlsx-memory-2026-12-29.md)记录第二批实现、
 API 3 的重建要求、工作簿完整性、性能与内存对照，以及尚待 Windows 原生复验的边界。
 
