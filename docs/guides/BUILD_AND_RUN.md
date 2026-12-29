@@ -48,6 +48,52 @@ Poetry、PDM 或 npm 构建入口。
 PyCharm 等 IDE 执行 `pip install -r requirements.txt` 时会报 `No module named pip`。此时运行
 `.venv\Scripts\python.exe -m ensurepip --upgrade` 补种 pip 即可。
 
+### 可选 Rust 计算扩展
+
+按上面的 Python 依赖即可运行。要在性能图表和大批日志查找中使用 Rust，请在项目根目录为
+**当前 PyCharm 解释器**单独安装本地扩展。构建使用 Rust 2024 edition，工作区声明最低
+Rust 1.85，本次构建使用 1.91.1。需要与解释器架构匹配的链接工具。Mac 使用 Xcode
+Command Line Tools，Windows x64 使用 MSVC C++ 工具和 Windows SDK。
+构建环境参考 [Rust 官方安装说明](https://rust-lang.github.io/rustup/installation/other.html)、
+[maturin 配置](https://www.maturin.rs/config.html)和 [PyO3 构建说明](https://pyo3.rs/main/building-and-distribution.html)。
+运行已含扩展的应用不需要本机 Rust 工具链。
+
+macOS 在 Apple Silicon 和 Intel 解释器中分别构建。此命令只安装到项目虚拟环境。
+
+```sh
+.venv/bin/python -m pip install --no-deps --force-reinstall ./native/crates/adblab-python
+ADBLAB_NATIVE_BACKEND=rust .venv/bin/python -c 'from core.native_backend import check_backend; print(check_backend())'
+```
+
+Windows x64 PowerShell 对应命令如下，原生环境待确认。先退出正在使用旧扩展的程序。
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install --no-deps --force-reinstall .\native\crates\adblab-python
+$env:ADBLAB_NATIVE_BACKEND = "rust"
+.\.venv\Scripts\python.exe -c "from core.native_backend import check_backend; print(check_backend())"
+Remove-Item Env:ADBLAB_NATIVE_BACKEND
+```
+
+检查成功输出 `rust`。修改 Rust 源文件或切换分支后重新构建并重启正在使用该解释器的程序。
+扩展通过本地路径安装，构建读取 `native/Cargo.lock`。不要从其他架构复制 `.so` 或 `.pyd`。
+
+| 当前进程的 `ADBLAB_NATIVE_BACKEND` | 用途 |
+| --- | --- |
+| `auto` 或未设置 | 按需加载，缺少扩展或接口不匹配时继续使用 Python |
+| `python` | 不导入扩展，用于对照和回退 |
+| `rust` | 要求可用的扩展。GUI 在 Qt 初始化前校验，打包自检失败会返回非零退出码 |
+
+即使强制 Rust，复杂 CSV 语法及特殊字符仍按[原有语义](../project-knowledge/ARCHITECTURE.md#可选原生计算边界)
+交由 Python 处理。后端选择与输入兼容是两件事。
+
+在同一解释器安装扩展后，现有 PyInstaller 入口可以通过显式导入收集扩展。
+验收含扩展的制品时，给**冻结程序**设置 `ADBLAB_NATIVE_BACKEND=rust` 后执行
+`--self-check packaging`，要求退出码为 0，并核对 `OK runtime:compute-rust` 与
+`OK resource:native-license`。只看到 `compute-python` 不能证明 Rust 已被打包。
+现有发布工作流只安装 Python 清单，尚未自动构建扩展。平台验证范围见
+[风险账本](../project-knowledge/RISKS_AND_DEBT.md)，性能与行为验证见
+[计算后端与性能对照](TESTING_GUIDE.md#计算后端与性能对照)。
+
 ### PyCharm 导入与解释器
 
 直接打开仓库根目录，并在 Settings → Python → Interpreter 中选择项目已有的虚拟环境：

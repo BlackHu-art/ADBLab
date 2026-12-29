@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-28
+last_verified: 2026-12-29
 related: [MODULE_MAP.md, BUSINESS_FLOW.md, DATA_FLOW.md, DEPENDENCY_MAP.md, UI_IMPLEMENTATION.md]
 ---
 
@@ -50,9 +50,32 @@ flowchart LR
     Mirror --> USB
     Service --> MP["MobilePerf 隔离子进程"]
     MP --> Device
+    Service --> Compute["core.native_backend"]
+    GUI --> Compute
+    Compute --> Native["可选的 PyO3 扩展与纯 Rust 内核"]
     GUI --> Store["设置 / 设备元数据 / 测试结果库 / 日志"]
     Controller --> Store
 ```
+
+## 可选原生计算边界
+
+[适配器](../../core/native_backend.py)按环境配置惰性加载 `_adblab_native`，校验接口版本和
+两个计算入口。只有显式指定 Rust 或非法配置时，GUI 才会在创建 Qt 应用前先校验配置。
+[绑定](../../native/crates/adblab-python/src/lib.rs)在纯计算期间释放 GIL，
+[内核](../../native/crates/adblab-core/src/lib.rs)不持有 Python 对象、Qt 控件、路径或进程。
+计算使用调用方当前线程，不新增线程池、进程或常驻服务。
+
+- 报告按文件新建解析器。结果线程读取完整物理行，每批以 256 Ki 字符为提示值，批间检查取消。
+  Rust 返回已消费行数。遇到特殊格式，由 `csv.reader` 从原行读完一条逻辑记录，按表头顺序交回
+  有效数值，再续用同一个解析器。同批再次遇到特殊记录或单行过长时，取回未最终抽稀的曲线，
+  后续沿用 Python。后台兼容读取每 2,048 条记录让出执行权，逐行取消回调保留原有调用时机。
+  I/O 失败保留已消费的采样并标注异常，主动取消丢弃部分曲线。归档交付、真实线程退出和
+  最新代次仍由[结果加载器](../../gui/features/performance/result_tasks.py)确认。
+- 日志页只把大批查找中的短文本块交给无状态函数。返回值为每行结束时的累计命中数。
+  索引及原文 UTF-16 位置归 [LogcatSearch](../../gui/features/logcat/search.py) 管理。
+  释放 GIL 不会让 GUI 线程自动让出事件循环，仍须遵守[分片预算](UI_IMPLEMENTATION.md)。
+
+设计取舍见 [ADR-0008](../architecture/adr/0008-native-compute-boundary.md)。
 
 ## 启动与组合根
 

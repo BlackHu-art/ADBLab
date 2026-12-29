@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-26
+last_verified: 2026-12-29
 related: [ARCHITECTURE.md, MODULE_MAP.md, RISKS_AND_DEBT.md]
 ---
 
@@ -36,6 +36,16 @@ PySide6、执行基础设施及业务服务；gui/workers 和 gui/adapters 包�
 模块定位及测试入口见 [MODULE_MAP](MODULE_MAP.md)，会话与资源归属见
 [ARCHITECTURE](ARCHITECTURE.md)。MobilePerf 内核在独立子进程中维护自己的 ADB 执行边界。
 
+## 原生计算依赖
+
+[Cargo 工作区](../../native/Cargo.toml)通过 [Cargo.lock](../../native/Cargo.lock) 固定依赖。
+`adblab-core` 用 chrono 校验日历日期，不读取本机时区。`adblab-native` 通过 PyO3
+导出 CPython 3.11 起的稳定 ABI 模块。构建工具版本见
+[pyproject.toml](../../native/crates/adblab-python/pyproject.toml)，许可见
+[第三方说明](../../THIRD_PARTY_NOTICES.md#可选-rust-计算模块)。Python 侧只有
+[适配器](../../core/native_backend.py)加载扩展，类型边界见[接口声明](../../typings/_adblab_native.pyi)。
+安装和切换见[可选 Rust 计算扩展](../guides/BUILD_AND_RUN.md#可选-rust-计算扩展)。
+
 ## 第三方 Python 依赖
 
 依赖清单按 `requirements.txt`（运行）、`requirements-build.txt`（构建）、
@@ -48,6 +58,7 @@ PySide6、执行基础设施及业务服务；gui/workers 和 gui/adapters 包�
 | PyYAML | DeviceStore YAML | `models/device_store.py` |
 | Segno | 内存生成无线 ADB 配对 PNG；固定整数模块尺寸与白色静区，不读写二维码文件 | `services/adb_pairing.py`；版本见运行依赖与约束，BSD-3-Clause 原文随包收集 |
 | Pillow | Fluent 的 full 选项引入，参与下拉材质图像处理 | 运行清单引入约束，升级后复核材质、背景图与文件预览 |
+| NumPy | 为 Qt Charts 批量提供连续的双精度坐标 | 复用 Fluent 的 full 依赖，缺少时仍能逐点绘制 |
 | virtualenv、python-discovery、filelock | pre-commit 的开发环境依赖 | 三者需配套解析，运行清单不会因约束而自动安装它们 |
 | PyInstaller、setuptools | 本地/CI 打包 | `requirements-build.txt`、`ADBLab.spec`、workflow |
 | psutil | TCP 端口占用查找、进程终止，以及 PID/创建时间组成的进程身份核验 | `core/process_utils.py`、`core/native_process.py`、`core/owned_process.py` |

@@ -66,6 +66,7 @@ py -3.11 -m venv .venv
 | `models/` | ADB 模型、设备存储及原 worker 兼容入口 |
 | `services/` | 应用用例、业务操作状态、文件、Remote、MobilePerf 等服务 |
 | `core/` | 命令、进程、设置、日志和任务资源监督基础设施 |
+| `native/` | [可选 Rust 计算扩展](docs/guides/BUILD_AND_RUN.md#可选-rust-计算扩展)，加速性能图表加载和大批量日志查找 |
 | `mobileperf/` | 随项目移植的 MobilePerf 内核 |
 | `resources/` | 运行所需配置、图标及辅助工具 |
 | `tests/` | 单元、UI、集成及生命周期回归测试 |

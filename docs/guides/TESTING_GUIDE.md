@@ -112,6 +112,86 @@ Build 和本地 pre-commit 均不运行 pytest。按上述条件选择本地测�
 已通过且没有新改动、新失败或未解决疑点的检查不重复执行。报告给出实际命令、结果和本轮验证
 范围；历史全量通过仅是历史快照。没有触发全量而未跑全量，不是验证缺失。
 
+### 计算后端与性能对照
+
+从[扩展安装](BUILD_AND_RUN.md#可选-rust-计算扩展)准备当前平台的 release 模块。
+先在 Rust 工作区检查内核和绑定，再用同一解释器在独立进程里对照。以下命令以 macOS 为例。
+
+```sh
+cargo fmt --all --manifest-path native/Cargo.toml --check
+cargo test --locked --manifest-path native/Cargo.toml -p adblab-core
+PYO3_PYTHON="$PWD/.venv/bin/python" cargo clippy --locked --manifest-path native/Cargo.toml --workspace --all-targets -- -D warnings
+ADBLAB_NATIVE_BACKEND=rust .venv/bin/python -m pytest -q tests/test_native_metrics.py tests/test_perf_chart_data.py tests/test_performance_result_loading.py tests/test_live_logcat_render_batches.py
+ADBLAB_NATIVE_BACKEND=python .venv/bin/python -m pytest -q tests/test_perf_chart_data.py tests/test_performance_result_loading.py tests/test_live_logcat_render_batches.py
+```
+
+没有编译扩展的普通环境仍可执行 Python 行为用例。原生专用夹具在缺少扩展时跳过，
+显式要求 `rust` 时缺失即失败。要验证含原生模块的构建，不能只运行默认模式。
+图表检查同时关注缺列、混合时间、跨行字段、中途 I/O 错误、取消和归档。日志检查覆盖
+高亮与导出、查询期间追加和淘汰、重复命中、扩展大小写折叠和关闭。
+
+[离线基准](../../scripts/benchmark_hotpaths.py)用合成数据和临时配置目录。每个场景独立启动，
+固定同一平台、解释器、Qt 插件及窗口尺寸。默认离屏运行，不启动设备会话。
+
+```sh
+for mode in python rust; do
+  for rows in 7200 259200; do
+    for task in metrics result; do
+      ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths "$task" --rows "$rows" --rounds 20
+    done
+  done
+  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths chart --rows 7200 --rounds 20
+  for rows in 8000 20000 50000; do
+    ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths logs --rows "$rows" --rounds 20
+  done
+done
+```
+
+- `metrics` 逐轮检查四份 CSV 的八条曲线。两种后端相同规模的 `curves_sha256` 必须一致。
+  `rows` 为每份文件的行数。`chart` 分别测量写入和控件抓图。
+- `metrics`、`chart` 和 `result` 可附加 `--wide-csv --rows 43200`。此组按双进程采集的列结构
+  生成合成数据，包含内存表的 `datatime`、重复列、流量空值和带逗号的窗口名。须与同组摘要比较。
+- `result` 使用真实的结果线程、信号和 Qt 图表。耗时从提交结果查询到控件可抓图，
+  目录发现用固定结果替代，排除设备采集、Excel 生成和显示器刷新。
+- `logs` 在末尾安排 32 条命中，交替查找中文和英文，分别验证连续回车与 F3 的逐行定位和回绕。
+  大缓存的首次定位包含输入合并等待。`backend` 指可用后端，短日志仍走同步 Python 路径。
+- `submit_cpu_ms` 和 `first_hit_cpu_ms` 分别记录报告加载至控件抓取、查找至首次定位的进程 CPU 时间。
+  计入同一进程内的多个线程，排除等待，不能解释为系统 CPU 占用率。
+- `first` 为单独计时的第一轮，稳态从下一轮计算中位数、最近秩 P95 和最大值。
+  `event_gap_ms` 记录每轮处理 Qt 事件之间的最大间隔，不能直接折算成丢帧数。
+  `peak_mib` 含解释器、数据准备和 Qt。阈值判断以相同数据、同机完整路径的对照为准。
+
+Windows 在[安装扩展](BUILD_AND_RUN.md#可选-rust-计算扩展)后，可用 PowerShell 分别运行两个后端。
+以下对照及启动器命令待 Windows 原生复验。
+
+```powershell
+$savedBackend = $env:ADBLAB_NATIVE_BACKEND
+try {
+    foreach ($backend in 'python', 'rust') {
+        $env:ADBLAB_NATIVE_BACKEND = $backend
+        foreach ($task in 'metrics', 'result') {
+            .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths $task --wide-csv --rows 43200 --rounds 20
+            if ($LASTEXITCODE) { throw "$backend $task failed" }
+        }
+        .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths logs --rows 50000 --rounds 20
+        if ($LASTEXITCODE) { throw "$backend logs failed" }
+    }
+} finally {
+    $env:ADBLAB_NATIVE_BACKEND = $savedBackend
+}
+```
+
+Windows 启动器需要本机受信任的已构建程序。
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths launcher --app .\dist\ADBLab\ADBLab.exe --rounds 20
+```
+
+此场景交替直启和经 `--adblab-native-launch` 启动同一基础解释器，验证标准输出、标准错误
+及退出码 7，报告每轮配对差值。首轮不表示系统冷缓存。只有命令耗时符合预期时才进一步核对
+`test_native_launcher.py`、`test_native_process.py` 中 Windows 专属的取消和属主退出行为、
+安装维护锁、升级交接及 [ADB 执行策略](ADB_FAST.md)。该基准不测试设备或修改启动策略。
+
 ### 完整门禁命令
 
 完整门禁只在增量策略列出的触发条件成立时执行：

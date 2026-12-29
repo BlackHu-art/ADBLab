@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-28
+last_verified: 2026-12-29
 related: [MODULE_MAP.md, DATA_FLOW.md, ARCHITECTURE.md, UI_IMPLEMENTATION.md]
 ---
 
@@ -560,6 +560,8 @@ macOS 和 Windows 的设备列表同时接收 ADB 与 iOS USB 发现快照。设
   后台按[运行编号](DATA_FLOW.md#性能运行元数据)核对目录和附件，单次流式读取各 CSV。
   缺少目标应用或设备时明确失败。缺少本轮报告时不会借用同包的其他结果。
   新运行使旧图表失效，旧运行的归档仍按原身份完成。
+  解析可用[原生计算](ARCHITECTURE.md#可选原生计算边界)加速。取消后丢弃部分曲线，
+  不改变采集子进程的 Excel 生成和归档行为。
   指标用 `datetime`/`datatime` 列的真实时间对齐共同起点，保留缺样间隙，按单位分轴并保留
   抽稀桶内峰谷与首末点，每条曲线最多 2000 点。缺失指标、无有效时间或坏行不填成有效数据；
   无可用曲线时显示加载失败，重复加载替换旧曲线。图表失败不改变已确认的采集终态，结束状态
