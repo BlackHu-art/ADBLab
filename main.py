@@ -25,7 +25,8 @@ def windows_app_user_model_id() -> str:
 
 def _report_installation_unavailable(error: InstallationUnavailable, *, cli: bool) -> None:
     """Qt 和业务初始化前提供脱敏恢复提示；内部子模式不能弹出阻塞对话框。"""
-    if cli:
+    win32 = getattr(ctypes, "windll", None)
+    if cli or win32 is None:
         from core.worker_stdio import _open_windows_output
 
         try:
@@ -38,9 +39,10 @@ def _report_installation_unavailable(error: InstallationUnavailable, *, cli: boo
             print(str(error), file=sys.stderr, flush=True)
         except (OSError, ValueError):
             # 父进程未提供错误管道时仍保留维护退出码，不弹阻塞窗口。
-            ctypes.windll.kernel32.OutputDebugStringW(str(error))
+            if win32 is not None:
+                win32.kernel32.OutputDebugStringW(str(error))
     else:
-        ctypes.windll.user32.MessageBoxW(None, str(error), APP_NAME, 0x10)
+        win32.user32.MessageBoxW(None, str(error), APP_NAME, 0x10)
 
 
 def _run_entry(argv: list[str]) -> int:

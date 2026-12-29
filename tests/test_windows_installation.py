@@ -406,6 +406,16 @@ def test_gui_installation_failure_uses_native_prompt_without_qt(monkeypatch):
     assert messages == [(None, str(error), "ADBLab", 0x10)]
 
 
+def test_installation_failure_without_win32_reports_original_error(monkeypatch, capsys):
+    """缺少 Win32 API 时仍显示原始维护提示，不能让属性错误覆盖原始原因。"""
+    import main
+
+    monkeypatch.delattr(main.ctypes, "windll", raising=False)
+    error = installation.InstallationUnavailable("maintenance")
+    main._report_installation_unavailable(error, cli=False)
+    assert str(error) in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("argv,code", [
     (["--self-check", "invalid"], 2), (["--self-check", "--help"], 0),
     (["--mobileperf-worker", "--help"], 0), (["--startup-splash"], 2),
