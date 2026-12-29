@@ -5,9 +5,10 @@ import math
 import os
 import re
 import traceback
+from itertools import chain
 
-from core.native_backend import native_backend
-from mobileperf.android.excel_stream import ReportWorkbook, StreamSheet, write_sheet
+from core.native_backend import NativeBackend, native_backend
+from mobileperf.android.excel_stream import ReportWorkbook, StreamSheet, _batches, write_sheet
 from mobileperf.common.log import logger
 from mobileperf.extlib import xlsxwriter
 
@@ -23,29 +24,39 @@ class ReportError(RuntimeError):
     """表示采集数据已保留，但最终报告无法完整发布。"""
 
 
-def _checked_rows(stream):
+def _limit_error(kind: str, number: int) -> ReportError:
+    if kind == "rows":
+        return ReportError(f"Excel 工作表超过 {_MAX_SHEET_ROWS} 行（含表头），已保留 CSV。")
+    if kind == "columns":
+        return ReportError(f"Excel 第 {number} 行超过 {_MAX_SHEET_COLUMNS} 列，已保留 CSV。")
+    if kind == "cell":
+        return ReportError(
+            f"Excel 第 {number} 行的单元格超过 {_MAX_CELL_CHARS} 个字符，已保留 CSV。"
+        )
+    return ReportError("Excel 报告无法读取 CSV，请检查字段长度和格式。")
+
+
+def _checked_rows(stream, previous=0):
     """两种写入器在提交每批前共用同一边界，包含表头、空行和不等宽的记录。"""
     try:
-        for number, row in enumerate(csv.reader(stream), 1):
+        for number, row in enumerate(csv.reader(stream), previous + 1):
             if number > _MAX_SHEET_ROWS:
-                raise ReportError(f"Excel 工作表超过 {_MAX_SHEET_ROWS} 行（含表头），已保留 CSV。")
+                raise _limit_error("rows", number)
             if len(row) > _MAX_SHEET_COLUMNS:
-                raise ReportError(f"Excel 第 {number} 行超过 {_MAX_SHEET_COLUMNS} 列，已保留 CSV。")
+                raise _limit_error("columns", number)
             if max(map(len, row), default=0) > _MAX_CELL_CHARS:
-                raise ReportError(
-                    f"Excel 第 {number} 行的单元格超过 {_MAX_CELL_CHARS} 个字符，已保留 CSV。"
-                )
+                raise _limit_error("cell", number)
             yield row
     except csv.Error as exc:
-        raise ReportError("Excel 报告无法读取 CSV，请检查字段长度和格式。") from exc
+        raise _limit_error("csv", 0) from exc
 
 
 class _CsvTable:
     """两种写入器共用的列选择、有效指标判定和进程名称定位。"""
 
     def __init__(self, stream, fields):
-        self._reader = _checked_rows(stream)
-        first = next(self._reader, None)
+        self._stream = stream
+        first = next(_checked_rows(stream), None)
         self.headings = first or []
         self.rows = int(first is not None)
         self.indices = [
@@ -57,22 +68,71 @@ class _CsvTable:
         ]
         self.columns = len(self.headings)
         self.packages: dict[int, tuple[int, str]] = {}
+        self._missing = {
+            i: name for i, name in enumerate(self.headings) if name in ("package", "packagename")
+        }
 
     def __iter__(self):
         if not self.rows:
             return
         yield self.headings
-        missing = {i for i, name in enumerate(self.headings) if name in ("package", "packagename")}
-        for line in self._reader:
-            if missing:
+        yield from self._records(self._stream)
+
+    def _records(self, source):
+        for line in _checked_rows(source, self.rows):
+            if self._missing:
                 # 各进程首次出现的行可能不同，不能借用相邻进程的名字。
-                for col in tuple(missing):
+                for col in tuple(self._missing):
                     if col < len(line) and line[col].strip() and line[col] != self.headings[col]:
                         self.packages[col] = (self.rows, line[col])
-                        missing.remove(col)
+                        del self._missing[col]
             self.rows += 1
             self.columns = max(self.columns, len(line))
             yield line
+
+    def _encode_records(self, records, backend, columns):
+        for rows in _batches(records):
+            yield backend.report_batch(self.rows - len(rows), rows, self.metrics, columns)
+
+    def encoded_batches(self, backend: NativeBackend, columns: list[int]):
+        """普通物理行直接编码。遇到引号时从当前记录起连同预读余量交还标准解析器。"""
+        if not self.rows:
+            return
+        if not backend.use_csv_blocks:
+            yield from self._encode_records(self, backend, columns)
+            return
+        yield backend.report_batch(0, [self.headings], self.metrics, columns)
+        limits = (
+            _MAX_SHEET_ROWS, _MAX_SHEET_COLUMNS, _MAX_CELL_CHARS, max(0, csv.field_size_limit()),
+        )
+        # readlines 在完整物理行处停止，只有最后一行可能超过本块的字符预算。
+        while lines := self._stream.readlines(64 * 1024):
+            offset = 0
+            while offset < len(lines):
+                try:
+                    result = backend.report_csv_batch(
+                        self.rows, lines[offset:offset + 1024], self.metrics, columns,
+                        list(self._missing.items()), limits,
+                    )
+                except ValueError as exc:
+                    if len(exc.args) != 2 or exc.args[0] not in ("rows", "columns", "cell", "csv"):
+                        raise
+                    raise _limit_error(*exc.args) from exc
+                if result is None:
+                    yield None
+                    return
+                batch, consumed, width, packages = result
+                if not consumed:
+                    source = chain(lines[offset:], self._stream)
+                    yield from self._encode_records(self._records(source), backend, columns)
+                    return
+                for col, row, name in packages:
+                    self.packages[col] = row, name
+                    del self._missing[col]
+                self.rows += consumed
+                self.columns = max(self.columns, width)
+                offset += consumed
+                yield batch
 
     def set_widths(self, worksheet):
         for column, heading in enumerate(self.headings):
@@ -190,9 +250,7 @@ class Excel:
     def _write_table(self, stream, name, fields):
         table = _CsvTable(stream, fields)
         if self._backend and isinstance(self.workbook, ReportWorkbook):
-            result = write_sheet(
-                self._backend, self.workbook, name, table, table.metrics, table.indices,
-            )
+            result = write_sheet(self._backend, self.workbook, name, table)
             if result is not None:
                 worksheet, samples = result
                 self.has_samples |= samples

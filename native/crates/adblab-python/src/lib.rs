@@ -1,6 +1,7 @@
 //! PyO3 只传递成批文本和有界计算结果，不在计算过程中回调 Python。
 
 use adblab_core::metrics;
+use adblab_core::report;
 use pyo3::exceptions::{PyUnicodeEncodeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::{PyBackedBytes, PyBackedStr};
@@ -42,6 +43,42 @@ impl MetricReader {
 
 type Bounds = (usize, usize, usize, usize);
 type ReportBatch = (String, Vec<String>, Option<Bounds>, bool, bool);
+type CsvBatch = (ReportBatch, usize, usize, Vec<(usize, usize, String)>);
+
+fn report_parts(batch: report::Batch) -> ReportBatch {
+    (
+        batch.rows,
+        batch.points,
+        batch.bounds,
+        batch.has_samples,
+        batch.text_axis,
+    )
+}
+
+#[pyfunction]
+fn report_csv_batch(
+    py: Python<'_>,
+    first_row: usize,
+    lines: Vec<PyBackedStr>,
+    metrics: Vec<bool>,
+    cache_columns: Vec<usize>,
+    missing: Vec<(usize, PyBackedStr)>,
+    limits: (usize, usize, usize, usize),
+) -> PyResult<Option<CsvBatch>> {
+    let result = py
+        .detach(|| {
+            report::encode_csv(
+                first_row,
+                &lines,
+                &metrics,
+                &cache_columns,
+                &missing,
+                limits,
+            )
+        })
+        .map_err(PyValueError::new_err)?;
+    Ok(result.map(|csv| (report_parts(csv.batch), csv.consumed, csv.width, csv.names)))
+}
 
 #[pyfunction]
 fn report_batch(
@@ -52,15 +89,8 @@ fn report_batch(
     cache_columns: Vec<usize>,
 ) -> Option<ReportBatch> {
     // 借用当前批次的 UTF-8 字段，释放 GIL 后只生成 XML，不访问 Python 对象或磁盘。
-    let batch =
-        py.detach(|| adblab_core::report::encode(first_row, &rows, &metrics, &cache_columns))?;
-    Some((
-        batch.rows,
-        batch.points,
-        batch.bounds,
-        batch.has_samples,
-        batch.text_axis,
-    ))
+    py.detach(|| report::encode(first_row, &rows, &metrics, &cache_columns))
+        .map(report_parts)
 }
 
 #[pyfunction]
@@ -135,11 +165,12 @@ fn threadtime_headers(
 
 #[pymodule]
 fn _adblab_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add("API_VERSION", 5)?;
+    module.add("API_VERSION", 6)?;
     module.add_function(wrap_pyfunction!(directory_order, module)?)?;
     module.add_function(wrap_pyfunction!(directory_listing, module)?)?;
     module.add_function(wrap_pyfunction!(threadtime_headers, module)?)?;
     module.add_function(wrap_pyfunction!(report_batch, module)?)?;
+    module.add_function(wrap_pyfunction!(report_csv_batch, module)?)?;
     module.add_function(wrap_pyfunction!(log_counts, module)?)?;
     module.add_function(wrap_pyfunction!(log_prefix, module)?)?;
     module.add_class::<MetricReader>()

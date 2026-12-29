@@ -240,8 +240,104 @@ def test_native_xlsx_preserves_cells_missing_samples_and_complete_chart_caches(
     assert results["rust"][0]["G2052"] == (True, f"{2050 / 7:.16g}", None)
 
 
-def test_native_xlsx_late_special_cell_replays_only_that_sheet(rust, tmp_path):
+@pytest.mark.parametrize(("host", "arch", "frozen", "enabled"), [
+    ("darwin", "arm64", False, True), ("darwin", "arm64", True, False),
+    ("darwin", "x86_64", False, False), ("win32", "AMD64", False, False),
+    ("linux", "x86_64", False, False),
+])
+def test_automatic_csv_route_requires_verified_host(rust, monkeypatch, host, arch, frozen, enabled):
+    """强制模式能验收新路径，其他主机在自动模式沿用按字段编码。"""
+    from io import StringIO
+
+    from mobileperf.android.excel import _CsvTable
+
+    monkeypatch.setattr(native_backend, "sys", SimpleNamespace(platform=host, frozen=frozen))
+    monkeypatch.setattr(native_backend, "platform", SimpleNamespace(machine=lambda: arch))
+    native_backend._resolve.cache_clear()
+    try:
+        auto = native_backend._resolve("auto")
+        assert auto.use_csv_blocks == enabled and native_backend._resolve("rust").use_csv_blocks
+        table = _CsvTable(StringIO("t,package,m\n1,,0\n2,app,4\n"), ["m"])
+        batches = list(table.encoded_batches(auto, [0, 2]))
+        assert all(batches) and table.rows == 3 and table.packages == {1: (2, "app")}
+        assert "".join(batch[0] for batch in batches) == rust.report_batch(
+            0, [["t", "package", "m"], ["1", "", "0"], ["2", "app", "4"]],
+            table.metrics, [0, 2],
+        )[0]
+    finally:
+        native_backend._resolve.cache_clear()
+
+
+def test_csv_xml_batches_preserve_shape_budget_and_package_positions(rust):
+    """只处理普通记录，空行占用逻辑行号，不跨过带引号的数据。"""
+    limits = (1048576, 16384, 32767, csv.field_size_limit())
+    source = [
+        "\r\n", "t,package,0\r", "x,  ,,,extra\n", "中&,应用,1\n", 'y,"a,b",2\n', "z,new,3",
+    ]
+    result = rust.report_csv_batch(7, source, [False, False, True], [0, 2],
+                                   [(1, "package")], limits)
+    batch, consumed, width, names = result
+    assert (consumed, width, names) == (4, 5, [(1, 10, "应用")])
+    assert batch == rust.report_batch(
+        7, list(csv.reader(source[:4])), [False, False, True], [0, 2],
+    )
+    for line, count in [("x\n", 1024), ("长" * 32767 + "\n", 8), ("," * 16383, 1)]:
+        result = rust.report_csv_batch(1, [line] * 1025, [], [], [], limits)
+        assert result[1] == count
+    assert rust.report_csv_batch(1, ["x,1", "y,=1+2"], [], [], [], limits) is None
+
+
+@pytest.mark.parametrize("tail", ['"跨\n行,进程"', '"中文""进程"', "普通进程"])
+def test_csv_xml_prefix_is_not_reparsed_at_quoted_or_plain_tail(
+    rust, tmp_path, monkeypatch, tail,
+):
+    """跨原始读块及批次迁移到标准解析器，字段包含换行时仍按逻辑行计算。"""
+    from mobileperf.android import excel
     from mobileperf.android.report import Report
+
+    data = (
+        "datetime,package,pid,pid_cpu%\r\n" + ("t,,," + " " * 55 + "0\r\n") * 1100
+        + f"22,{tail},7,1.23456789012345678\r\n" + "23,尾部,7,2\r\n" * 1200 + "24,最后,7,3"
+    )
+    source = tmp_path / "cpuinfo.csv"
+    source.write_bytes(data.encode("utf-8-sig"))
+    monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", "python")
+    Report(str(tmp_path))
+    book, = tmp_path.glob("*.xlsx")
+    reference = _xlsx_contents(book)
+    book.rename(tmp_path / "reference.xlsx")
+    monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", "rust")
+    reader, parsed = csv.reader, []
+
+    def tracked(*args, **kwargs):
+        for row in reader(*args, **kwargs):
+            parsed.append(row[0])
+            yield row
+
+    monkeypatch.setattr(excel.csv, "reader", tracked)
+    Report(str(tmp_path))
+    assert parsed[0] == "datetime" and "t" not in parsed
+    assert parsed == (["datetime", "22", *(["23"] * 1200), "24"]
+                      if '"' in tail else ["datetime"])
+    result, = tmp_path.glob("summary_*.xlsx")
+    assert _xlsx_contents(result) == reference
+
+
+def test_native_xlsx_late_special_cell_replays_only_that_sheet(rust, tmp_path, monkeypatch):
+    from mobileperf.android.excel_stream import ReportWorkbook
+    from mobileperf.android.report import Report
+
+    add_sheet = ReportWorkbook.add_worksheet
+    registered = []
+
+    def check_fragments_closed(book, name, *args, **kwargs):
+        registered.append(name)
+        if name == "cpuinfo":
+            assert not any("pid_cpu%" in part.read_text(encoding="utf-8")
+                           for part in tmp_path.rglob("rows.xml"))
+        return add_sheet(book, name, *args, **kwargs)
+
+    monkeypatch.setattr(ReportWorkbook, "add_worksheet", check_fragments_closed)
 
     (tmp_path / "cpuinfo.csv").write_text(
         "datetime,package,pid_cpu%\n" + "now,app,5\n" * 1200 + "end,app,=1+2\n",
@@ -251,6 +347,7 @@ def test_native_xlsx_late_special_cell_replays_only_that_sheet(rust, tmp_path):
         "datatime,thread_num\n1,4\n2,5\n", encoding="utf-8",
     )
     Report(str(tmp_path))
+    assert sorted(registered) == ["cpuinfo", "thread_num"]
     with zipfile.ZipFile(next(tmp_path.glob("*.xlsx"))) as archive:
         sheets = [archive.read(f"xl/worksheets/sheet{i}.xml") for i in (1, 2)]
         formula_sheet, = (sheet for sheet in sheets if b"<f>1+2</f>" in sheet)

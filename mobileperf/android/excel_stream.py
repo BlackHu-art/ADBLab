@@ -9,12 +9,15 @@ from collections.abc import Iterable
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TextIO
+from typing import TYPE_CHECKING, TextIO
 
 from core.native_backend import NativeBackend
 from mobileperf.extlib.xlsxwriter.chart_line import ChartLine
 from mobileperf.extlib.xlsxwriter.workbook import Workbook
 from mobileperf.extlib.xlsxwriter.worksheet import Worksheet
+
+if TYPE_CHECKING:
+    from mobileperf.android.excel import _CsvTable
 
 
 def _copy_xml(path: Path, target: TextIO | StreamReaderWriter | None) -> None:
@@ -114,10 +117,10 @@ def _batches(rows: Iterable[list[str]]):
 
 
 def write_sheet(
-    backend: NativeBackend, workbook: ReportWorkbook, name: str, rows: Iterable[list[str]],
-    metrics: list[bool], series: list[int],
+    backend: NativeBackend, workbook: ReportWorkbook, name: str, table: _CsvTable,
 ) -> tuple[StreamSheet, bool] | None:
     """整表确认可写后再注册工作表。兼容输入可重读，磁盘或编码错误必须原样上抛。"""
+    series = table.indices
     columns = list(dict.fromkeys([0, *series])) if series else []
     # 每列一份缓存，限制同时持有的文件数，避免超宽表耗尽进程可用句柄。
     if len(columns) > 64 or 0 in series:
@@ -125,22 +128,23 @@ def write_sheet(
     folder = workbook.sheet_directory()
     row_path = folder / "rows.xml"
     paths = [folder / f"column-{column}.xml" for column in columns]
-    count = 0
     has_samples = text_axis = False
     bounds = None
     with ExitStack() as stack:
         output = stack.enter_context(row_path.open("w", encoding="utf-8", newline=""))
         caches = [stack.enter_context(path.open("w", encoding="utf-8", newline=""))
                   for path in paths]
-        for batch in _batches(rows):
-            result = backend.report_batch(count, batch, metrics, columns)
+        for result in table.encoded_batches(backend, columns):
             if result is None:
+                # 回退时先关闭全部句柄，及时归还本表的暂存空间，避免两份大表同时占用磁盘。
+                stack.close()
+                for part in [row_path, *paths]:
+                    part.unlink()
                 return None
             xml, points, area, samples, strings = result
             output.write(xml)
             for stream, data in zip(caches, points, strict=True):
                 stream.write(data)
-            count += len(batch)
             has_samples |= samples
             text_axis |= strings
             if area is not None:
@@ -154,7 +158,7 @@ def write_sheet(
         raise RuntimeError("性能报告工作表创建失败。")
     sheet.row_path = row_path
     sheet.caches = {
-        col: _Column(path, count - 1, col == 0 and text_axis)
+        col: _Column(path, table.rows - 1, col == 0 and text_axis)
         for col, path in zip(columns, paths, strict=True)
     }
     if bounds is not None:

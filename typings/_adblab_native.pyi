@@ -3,6 +3,7 @@
 API_VERSION: int
 DirectoryColumns = tuple[list[str], list[int], list[str], list[bool], list[str | None]]
 ReportBatch = tuple[str, list[str], tuple[int, int, int, int] | None, bool, bool]
+ReportCsvBatch = tuple[ReportBatch, int, int, list[tuple[int, int, str]]]
 
 def directory_listing(raw: bytes) -> DirectoryColumns | None: ...
 def directory_order(
@@ -12,6 +13,10 @@ def threadtime_headers(text: str, rows: int) -> list[tuple[str, int] | None] | N
 def report_batch(
     first_row: int, rows: list[list[str]], metrics: list[bool], cache_columns: list[int],
 ) -> ReportBatch | None: ...
+def report_csv_batch(
+    first_row: int, lines: list[str], metrics: list[bool], cache_columns: list[int],
+    missing: list[tuple[int, str]], limits: tuple[int, int, int, int],
+) -> ReportCsvBatch | None: ...
 def log_prefix(text: str, query: str, rows: int, total: int) -> list[int] | None: ...
 def log_counts(lines: list[str], query: str) -> list[int | None]: ...
 

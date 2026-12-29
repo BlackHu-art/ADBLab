@@ -4,6 +4,8 @@ use std::fmt::Write;
 
 const MAX_ROWS: usize = 1_048_576;
 const MAX_COLUMNS: usize = 16_384;
+const ROWS_PER_BATCH: usize = 1024;
+const BATCH_BUDGET: usize = 256 * 1024;
 
 /// 坐标从零开始，空行计入曲线范围，但不扩展工作表的实际使用区域。
 #[derive(Default)]
@@ -13,6 +15,92 @@ pub struct Batch {
     pub bounds: Option<(usize, usize, usize, usize)>,
     pub has_samples: bool,
     pub text_axis: bool,
+}
+
+/// 只返回本批实际消费的普通记录。行号和进程名位置都从零开始。
+pub struct CsvBatch {
+    pub batch: Batch,
+    pub consumed: usize,
+    pub width: usize,
+    pub names: Vec<(usize, usize, String)>,
+}
+
+/// 物理行由解码器切分。遇见引号时在该行之前停下，交由标准 CSV 解析器接续。
+pub fn encode_csv<T: AsRef<str>>(
+    first_row: usize,
+    lines: &[T],
+    metrics: &[bool],
+    cache_columns: &[usize],
+    missing: &[(usize, T)],
+    limits: (usize, usize, usize, usize),
+) -> Result<Option<CsvBatch>, (&'static str, usize)> {
+    let (max_rows, max_columns, max_chars, field_limit) = limits;
+    let max_columns = max_columns.min(MAX_COLUMNS);
+    let mut rows = Vec::with_capacity(lines.len().min(ROWS_PER_BATCH));
+    let (mut size, mut width) = (0, 0);
+    for line in lines.iter().take(ROWS_PER_BATCH) {
+        let text = line.as_ref();
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        let text = text.strip_suffix('\r').unwrap_or(text);
+        if text.contains('"') {
+            break;
+        }
+        let row = first_row.saturating_add(rows.len() + 1);
+        if row > max_rows.min(MAX_ROWS) {
+            return Err(("rows", row));
+        }
+        if text.is_empty() {
+            rows.push(Vec::new());
+            continue;
+        }
+        // 常规短行无需预扫；超宽行在分配字段向量之前拒绝。
+        if text.len() >= max_columns && text.bytes().filter(|&c| c == b',').count() >= max_columns {
+            return Err(("columns", row));
+        }
+        let mut cells = Vec::with_capacity(metrics.len().min(64));
+        cells.extend(text.split(','));
+        if text.len() > max_chars.min(field_limit) {
+            let longest = cells.iter().map(|s| s.chars().count()).max().unwrap_or(0);
+            if longest > field_limit {
+                return Err(("csv", row));
+            }
+            if longest > max_chars {
+                return Err(("cell", row));
+            }
+        }
+        // 扣除逗号，每个字段再计 16。只以完整记录为边界。
+        let weight = text.chars().count() + 1 + 15 * cells.len();
+        if weight >= BATCH_BUDGET && !rows.is_empty() {
+            break;
+        }
+        width = width.max(cells.len());
+        size += weight;
+        rows.push(cells);
+        if size >= BATCH_BUDGET {
+            break;
+        }
+    }
+    let Some(batch) = encode(first_row, &rows, metrics, cache_columns) else {
+        return Ok(None);
+    };
+    let mut names = Vec::new();
+    for (column, heading) in missing {
+        for (offset, row) in rows.iter().enumerate() {
+            let Some(&name) = row.get(*column) else {
+                continue;
+            };
+            if !name.trim().is_empty() && name != heading.as_ref() {
+                names.push((*column, first_row + offset, name.to_owned()));
+                break;
+            }
+        }
+    }
+    Ok(Some(CsvBatch {
+        batch,
+        consumed: rows.len(),
+        width,
+        names,
+    }))
 }
 
 /// 与工作簿的 %.16g 一致。先按 16 位有效数字舍入，再按舍入后的指数选择表示法。
@@ -137,6 +225,9 @@ pub fn encode<T: AsRef<str>>(
         ..Batch::default()
     };
     let mut number = String::new();
+    // 一行共用相同的坐标和图表索引，避免每个单元格都重新格式化行号。
+    let mut coordinate = String::new();
+    let mut point = String::new();
     for (offset, cells) in rows.iter().enumerate() {
         let row = first_row + offset;
         let mut started = false;
@@ -146,18 +237,31 @@ pub fn encode<T: AsRef<str>>(
                 continue;
             }
             if !started {
-                write!(batch.rows, "<row r=\"{}\">", row + 1).unwrap();
+                coordinate.clear();
+                write!(coordinate, "{}", row + 1).unwrap();
+                if row > 0 {
+                    point.clear();
+                    write!(point, "<c:pt idx=\"{}\"><c:v>", row - 1).unwrap();
+                }
+                batch.rows.push_str("<row r=\"");
+                batch.rows.push_str(&coordinate);
+                batch.rows.push_str("\">");
                 started = true;
             }
             let bounds = batch.bounds.get_or_insert((row, col, row, col));
             bounds.1 = bounds.1.min(col);
             bounds.2 = row;
             bounds.3 = bounds.3.max(col);
-            write!(batch.rows, "<c r=\"{}{}\"", columns[col], row + 1).unwrap();
+            batch.rows.push_str("<c r=\"");
+            batch.rows.push_str(&columns[col]);
+            batch.rows.push_str(&coordinate);
+            batch.rows.push('"');
             let parsed = raw.trim().parse::<f64>().ok();
             let token = if let Some(value) = parsed.filter(|n| n.is_finite()) {
                 format_number(value, &mut number);
-                write!(batch.rows, "><v>{number}</v></c>").unwrap();
+                batch.rows.push_str("><v>");
+                batch.rows.push_str(&number);
+                batch.rows.push_str("</v></c>");
                 batch.has_samples |= row > 0 && metrics.get(col) == Some(&true);
                 number.as_str()
             } else {
@@ -178,7 +282,7 @@ pub fn encode<T: AsRef<str>>(
             }
             if let Some(index) = caches[col] {
                 let data = &mut batch.points[index];
-                write!(data, "<c:pt idx=\"{}\"><c:v>", row - 1).unwrap();
+                data.push_str(&point);
                 if col == 0 {
                     batch.text_axis |= parsed.is_none();
                     escape(token, data);
@@ -199,6 +303,34 @@ pub fn encode<T: AsRef<str>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn csv_boundaries_use_characters_and_keep_large_records_separate() {
+        let limits = (20, MAX_COLUMNS, 32767, 131072);
+        let wide = ",".repeat(MAX_COLUMNS - 1);
+        let input = ["\r\n", "x,值,1\r", &wide, "n,4,5"];
+        let encode_lines = |lines: &[&str]| {
+            encode_csv(7, lines, &[false, false, true], &[2], &[(1, "列")], limits)
+                .unwrap()
+                .unwrap()
+        };
+        let prefix = encode_lines(&input);
+        assert_eq!((prefix.consumed, prefix.width), (2, 3));
+        assert_eq!(prefix.names, [(1, 8, "值".to_owned())]);
+        let single = encode_lines(&input[2..]);
+        assert_eq!((single.consumed, single.width), (1, MAX_COLUMNS));
+        let too_wide = ",".repeat(MAX_COLUMNS);
+        assert_eq!(
+            encode_csv(7, &[too_wide], &[], &[], &[], limits).err(),
+            Some(("columns", 8))
+        );
+        for (limit, expected) in [(2, "csv"), (10, "cell")] {
+            assert_eq!(
+                encode_csv(7, &["\n", "三字符"], &[], &[], &[], (20, 3, 2, limit)).err(),
+                Some((expected, 9))
+            );
+        }
+    }
 
     #[test]
     fn precision_matches_workbook_and_uses_rounded_exponent() {
