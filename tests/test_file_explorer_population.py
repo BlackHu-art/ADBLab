@@ -100,6 +100,52 @@ def visible(page):
     }
 
 
+@pytest.mark.parametrize("count", [128, 129, 2048])
+def test_copy_uses_only_visible_selected_files_in_current_order(
+    page, qt_application, monkeypatch, count,
+):
+    respond(page, listing(count), path="/folder")
+    drain(qt_application, lambda: page._can_use_directory_snapshot())
+    page.set_device_connected(False)
+    drain(qt_application, lambda: not page._list_controller.populating)
+    table = page.table
+    table.selectAll()
+    expected = [page._file_name_at(row) for row in range(table.rowCount())]
+    assert expected[0] == ".."
+    table.setRowHidden(2, True)
+    page._copy_items(False)
+    assert page.clipboard == [
+        f"/folder/{name}" for row, name in enumerate(expected) if row not in (0, 2)
+    ]
+    table.setRowHidden(2, False)
+    if table.entries:
+        monkeypatch.setattr(
+            table, "selectedIndexes", lambda: pytest.fail("unexpected per-cell expansion"),
+        )
+    page._copy_items(True)
+    assert page.clipboard == [f"/folder/{name}" for name in expected[1:]]
+
+
+def test_pull_picker_rejects_replaced_directory_context(
+    page, qt_application, monkeypatch, tmp_path,
+):
+    respond(page, listing(129))
+    drain(qt_application, lambda: page._can_use_directory_snapshot())
+    select(page, "file-00001.txt")
+    queued = Mock()
+
+    def choose(*_args):
+        page.set_device_selected(False)
+        page.set_device_selected(True)
+        return str(tmp_path)
+
+    monkeypatch.setattr(page._ops_controller, "_global_save_dir", lambda: "")
+    monkeypatch.setattr(page._ops_controller, "_enqueue_batch", queued)
+    monkeypatch.setattr("gui.features.file_explorer.ops.QFileDialog.getExistingDirectory", choose)
+    page._pull_selected()
+    queued.assert_not_called()
+
+
 def test_large_directory_icon_style_reads_each_role_once(page, qt_application, monkeypatch):
     """大目录滚动每格只需一次样式数据，类型列保留图标与辅助文本。"""
     respond(page, listing(256))

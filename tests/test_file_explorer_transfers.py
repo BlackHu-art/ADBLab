@@ -10,6 +10,84 @@ from models.file_explorer_worker import TransferWorker
 pytestmark = pytest.mark.ui
 
 
+def test_download_only_creates_active_worker_and_keeps_batch_snapshot(monkeypatch, qt_application):
+    from gui.features.file_explorer import FileExplorerPage
+
+    starts = []
+    monkeypatch.setattr(TransferWorker, "start", lambda w: starts.append(w))
+    monkeypatch.setattr("gui.features.file_explorer.ops.report_feedback", lambda *a, **k: None)
+    page = FileExplorerPage(device_ip="device-test")
+    items = [(str(i), f"/remote/{i}", f"local-{i}") for i in range(2048)]
+    try:
+        page._ops_controller._enqueue_batch("pull", items, page.current_path)
+        assert len(starts) == len(page._workers) == 1
+        assert page._transfers.is_running()
+        items.clear()
+        page.current_path = "/other"
+        first = starts[0]
+        first.result_ready.emit("ok", False, "local-0")
+        qt_application.processEvents()
+        page._prune_worker(first)
+        assert len(starts) == 2 and page._workers == [starts[1]]
+        assert starts[1].download_batch is first.download_batch
+        page.set_device_connected(False)
+        page._prune_worker(starts[1])
+        results = page._ops_controller._last_batch_results
+        assert len(results) == 2048 and results[0] == ("0", "succeeded", "ok")
+        assert all(row == (str(i), "cancelled", "") for i, row in enumerate(results[1:], 1))
+        assert not page._transfers.is_running() and not page._workers
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("failure", ["create", "bind", "silent"])
+def test_download_preparation_failure_advances_once_and_releases_page(
+    qt_application, monkeypatch, failure,
+):
+    from gui.features.file_explorer import FileExplorerPage
+    from tests.ui_geometry_helpers import wait_until
+
+    page = FileExplorerPage(device_ip="device-test")
+    feedback = []
+    attempts = []
+    create, connect = page._run_transfer, page._connect_worker_ui
+
+    def make(*args, **kwargs):
+        attempts.append(args[1])
+        if failure == "create" and len(attempts) == 1:
+            raise OSError("private path")
+        return create(*args, **kwargs)
+
+    def bind(*args, **kwargs):
+        if failure == "bind" and len(attempts) == 1:
+            raise RuntimeError("private path")
+        return connect(*args, **kwargs)
+
+    def start(worker):
+        if failure != "silent" or len(attempts) == 2:
+            worker.result_ready.emit("ok", False, "b")
+            worker.finished.emit()
+
+    monkeypatch.setattr(page, "_run_transfer", make)
+    monkeypatch.setattr(page, "_connect_worker_ui", bind)
+    monkeypatch.setattr(TransferWorker, "start", start)
+    monkeypatch.setattr(
+        "gui.features.file_explorer.ops.report_feedback", lambda *a, **k: feedback.append(a),
+    )
+    try:
+        page._ops_controller._enqueue_batch(
+            "pull", [("a", "/a", "a"), ("b", "/b", "b")], page.current_path,
+        )
+        wait_until(qt_application, lambda: not page._transfers.is_running() and not page._workers)
+        assert attempts == ["/a", "/b"]
+        first, second = page._ops_controller._last_batch_results
+        assert first[:2] == ("a", "failed") and "private" not in first[2]
+        assert second == ("b", "succeeded", "ok")
+        assert len(feedback) == 1 and "private" not in str(feedback[0])
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize("names", [
     ("Test.txt", "test.txt"), ("é.txt", "e\u0301.txt"), ("one.txt", "two.txt"),
 ])

@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING, Protocol
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 
 from core.log_service import LogService
 from core.tasks.qt_supervisor import QtTaskSupervisor
+from gui.adapters.thread_lifecycle import start_checked
 from gui.dialogs.lifecycle import QThreadGroupShutdownTask
 from gui.i18n import tr
 from gui.workers.file_explorer import ADBWorker, TransferWorker
@@ -25,15 +28,16 @@ class _TransferThread(Protocol):
 
     def start(self) -> None: ...
     def abort(self) -> None: ...
-    def wait(self, timeout: int) -> bool: ...
+    def wait(self, timeout: int, /) -> bool: ...
 
 
-@dataclass
+@dataclass(slots=True)
 class _QueuedTransfer:
-    worker: _TransferThread
+    worker: _TransferThread | None
     preview: bool
     on_terminal: Callable[[], None] | None
     cleanup: Callable[[], None] | None
+    create: Callable[[], TransferWorker] | None = None
 
 
 class FileTransferCoordinator(QObject):
@@ -46,7 +50,7 @@ class FileTransferCoordinator(QObject):
         super().__init__(frame if isinstance(frame, QObject) else None)
         self._frame = frame
         self._supervisor = task_supervisor or QtTaskSupervisor.shared()
-        self._queue: list[_QueuedTransfer] = []
+        self._queue: deque[_QueuedTransfer] = deque()
         self._active: _QueuedTransfer | None = None
         self._holds: set[object] = set()
         self._stopping = threading.Event()
@@ -104,6 +108,17 @@ class FileTransferCoordinator(QObject):
         self._dispatch()
         return worker
 
+    def enqueue_downloads(
+        self, count: int, create: Callable[[int], TransferWorker], terminal: Callable[[int], None],
+    ) -> None:
+        """先登记整批终态，再按位置延迟创建线程。排队时仍受关页和断线监督。"""
+        with self._lock:
+            self._queue.extend(
+                _QueuedTransfer(None, False, partial(terminal, i), None, partial(create, i))
+                for i in range(count)
+            )
+        self._dispatch()
+
     def _dispatch(self):
         if self._active is not None:
             return
@@ -113,21 +128,45 @@ class FileTransferCoordinator(QObject):
         with self._lock:
             if not self._queue:
                 return
-            self._active = self._queue.pop(0)
-        worker = self._active.worker
+            entry = self._active = self._queue.popleft()
+        if entry.create is not None:
+            try:
+                entry.worker = entry.create()
+            except (OSError, RuntimeError, TypeError, ValueError, MemoryError) as exc:
+                LogService().log("ERROR", f"文件传输准备失败：{type(exc).__name__}")
+                with self._lock:
+                    self._active = None
+                self._terminal(entry)
+                # 连续失败也让出事件循环，不能在异常栈里递归派发整批。
+                QTimer.singleShot(0, self, self._dispatch)
+                self._frame._finish_async_dispose()
+                return
+        worker = entry.worker
+        assert worker is not None
         setattr(worker, "_transfer_dispatched", True)
+        if isinstance(worker, TransferWorker):
+            start_checked(
+                self, worker, lambda: self._report_start_failure(worker),
+                check_delay_ms=self._timer.interval(),
+            )
+            return
         try:
             worker.start()
         except Exception as exc:
-            self._start_failure_pending.add(worker)
             LogService().log("ERROR", f"文件传输线程启动失败：{type(exc).__name__}")
-            message = tr("无法启动文件传输，请重试。")
-            if isinstance(worker, TransferWorker):
-                worker.result_ready.emit(message, True, "")
-            elif isinstance(worker, ADBWorker):
-                worker.result_ready.emit(message, True)
-            # 业务结果连接使用 QueuedConnection，终态必须排在失败结果之后。
-            self.start_failed.emit(worker)
+            self._report_start_failure(worker)
+
+    def _report_start_failure(self, worker) -> None:
+        if self._active is None or self._active.worker is not worker:
+            return
+        self._start_failure_pending.add(worker)
+        message = tr("无法启动文件传输，请重试。")
+        if isinstance(worker, TransferWorker):
+            worker.result_ready.emit(message, True, "")
+        elif isinstance(worker, ADBWorker):
+            worker.result_ready.emit(message, True)
+        # 业务结果连接使用 QueuedConnection，终态必须排在失败结果之后。
+        self.start_failed.emit(worker)
 
     def _finish_start_failure(self, worker) -> None:
         """启动失败也经过同一终态和回收入口，保持批次失败及清理归属。"""
@@ -174,12 +213,13 @@ class FileTransferCoordinator(QObject):
         """GUI 线程取消未执行项目，仍交付终态以归还请求拥有的资源。"""
         with self._lock:
             cancelled = [item for item in self._queue if not preview_only or item.preview]
-            self._queue = [item for item in self._queue if preview_only and not item.preview]
+            self._queue = deque(item for item in self._queue if preview_only and not item.preview)
         for entry in cancelled:
-            entry.worker.abort()
+            if entry.worker is not None:
+                entry.worker.abort()
             self._terminal(entry)
             prune = getattr(self._frame, "_prune_worker", None)
-            if callable(prune):
+            if entry.worker is not None and callable(prune):
                 prune(entry.worker)
 
     def cancel_preview(self):

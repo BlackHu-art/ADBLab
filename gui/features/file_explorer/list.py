@@ -52,14 +52,8 @@ class FileExplorerItemDelegate(TableItemDelegate):
 
     def sync_selected_rows(self, table: "DirectoryTable") -> None:
         """按选区更新可见行高亮，不改变选择模型中被筛选隐藏的文件。"""
-        hidden = table.verticalHeader().hiddenSectionCount()
         self.selectedRows.clear()
-        for span in table.selectedRanges():
-            rows = range(span.topRow(), span.bottomRow() + 1)
-            if hidden:
-                self.selectedRows.update(row for row in rows if not table.isRowHidden(row))
-            else:
-                self.selectedRows.update(rows)
+        self.selectedRows.update(table.visible_selected_rows())
         if self.pressedRow in self.selectedRows:
             self.setPressedRow(-1)
 
@@ -200,6 +194,25 @@ class DirectoryTable(TableWidget):
     def refresh_icons(self):
         self._icons.clear()
         self.viewport().update()
+
+    def visible_selected_rows(self) -> range | list[int]:
+        """按当前表格顺序返回可见行，整行全选避免把每列展开成 Qt 索引。"""
+        hidden = self.verticalHeader().hiddenSectionCount()
+        if (hidden * 2 > self.rowCount() or self.horizontalHeader().hiddenSectionCount()
+                or self.selectionBehavior() != self.SelectionBehavior.SelectRows):
+            return sorted({index.row() for index in self.selectedIndexes()})
+        spans = self.selectedRanges()
+        if not spans:
+            return []
+        if any(s.leftColumn() != 0 or s.rightColumn() != self.columnCount() - 1 for s in spans):
+            return sorted({index.row() for index in self.selectedIndexes()})
+        if len(spans) == 1:
+            rows = range(spans[0].topRow(), spans[0].bottomRow() + 1)
+        else:
+            rows = sorted({row for s in spans for row in range(s.topRow(), s.bottomRow() + 1)})
+        if hidden:
+            return [row for row in rows if not self.isRowHidden(row)]
+        return rows
 
     def updateSelectedRows(self) -> None:  # noqa: N802
         """大目录按行同步委托状态，避免全选时为四列分别创建索引。"""

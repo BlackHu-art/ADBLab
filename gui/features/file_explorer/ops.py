@@ -24,6 +24,8 @@ from gui.workers.file_explorer import LocalTextSaveWorker, TextSaveWorker
 from services import file_explorer as explorer_service
 from services.file_download import DownloadBatch, default_save_path, local_child_path
 
+from .list import DirectoryTable
+
 
 class FileExplorerOps:
     """组合进 FileExplorerPage 的文件操作控制器，通过 ``self._frame`` 访问页面。"""
@@ -232,19 +234,32 @@ class FileExplorerOps:
             return
         self._queue_single_pull(name, dev_tmp, save_path, device, cleanup)
 
+    def _selected_names(self) -> list[str]:
+        """从已提交视图取名，保留原名与当前顺序，排除父项和空行。"""
+        table = self._frame.table
+        if isinstance(table, DirectoryTable) and table.entries:
+            entries = table.entries
+            names = (entries[row].name for row in table.visible_selected_rows())
+        else:
+            rows = sorted({index.row() for index in table.selectedIndexes()})
+            names = (self._frame._file_name_at(row) for row in rows)
+        return [name for name in names if name and name != ".."]
+
     def _pull_selected(self):
         if not self._frame._can_operate():
             return
+        context = getattr(self._frame, "_directory_context", None)
+        snapshot = context() if context is not None else self._frame.current_path
+        if snapshot is None:
+            return
         origin = self._frame.current_path
-        rows = sorted({index.row() for index in self._frame.table.selectedIndexes()})
-        names = [self._frame._file_name_at(row) for row in rows]
-        names = [name for name in names if name != ".."]
+        names = self._selected_names()
         if not names:
             return
         dest = QFileDialog.getExistingDirectory(
             self._frame, tr("Destination"), self._global_save_dir()
         )
-        if dest:
+        if dest and snapshot == (context() if context is not None else self._frame.current_path):
             try:
                 items = [(name, self._frame._dpath(origin, name), local_child_path(dest, name))
                          for name in names]
@@ -272,7 +287,8 @@ class FileExplorerOps:
         if (not self._frame._can_operate() or not items
                 or mutation and self._mutation_batch_active):
             return
-        records = []
+        items = tuple(items)
+        records = [{"name": name, "worker": None, "result": None} for name, _, _ in items]
         download_batch = (
             DownloadBatch(tuple(item[0] for item in items)) if direction == "pull" else None
         )
@@ -318,14 +334,48 @@ class FileExplorerOps:
                 level="error" if failed else "info" if cancelled else "success",
                 notify=not cancelled, target=device,
             )
-            attempted = any(getattr(item["worker"], "_transfer_dispatched", False)
+            if ((direction == "push" or mutation)
+                    and any(getattr(item["worker"], "_transfer_dispatched", False)
                             for item in records)
-            if ((direction == "push" or mutation) and attempted and self._frame._can_operate()
+                    and self._frame._can_operate()
                     and self._frame.device_ip == device and self._frame.current_path == origin
                     and (not mutation or self._frame.root_cb.isChecked() == use_root)):
                 self._frame._refresh()
 
-        for name, source, target in items:
+        def bind(worker, record):
+            def remember(output, error, *_local):
+                record["result"] = ("failed" if error else "succeeded", output)
+
+            worker.result_ready.connect(remember, Qt.ConnectionType.QueuedConnection)
+            if not mutation:
+                self._frame._connect_worker_ui(
+                    worker, worker.progress, lambda message: self._frame.status_bar.setText(message)
+                )
+
+        if download_batch is not None:
+            def create(index):
+                _name, source, target = items[index]
+                record = records[index]
+                worker = None
+                try:
+                    worker = self._frame._run_transfer("pull", source, target, _device_ip=device)
+                    if worker is None:
+                        raise RuntimeError("下载线程创建失败")
+                    worker.download_batch = download_batch
+                    bind(worker, record)
+                    return worker
+                except (OSError, RuntimeError, TypeError, ValueError, MemoryError):
+                    record["result"] = ("failed", tr("无法启动文件传输，请重试。"))
+                    if worker is not None:
+                        self._frame._prune_worker(worker)
+                    raise
+
+            self._frame._transfers.enqueue_downloads(
+                len(items), create, lambda index: finish_item(records[index]),
+            )
+            return
+
+        for record, (_name, source, target) in zip(records, items):
             if mutation:
                 if direction == "delete":
                     command = explorer_service.delete_command(source)
@@ -339,21 +389,9 @@ class FileExplorerOps:
                 )
             else:
                 worker = self._frame._run_transfer(direction, source, target, _device_ip=device)
-                if worker is not None and download_batch is not None:
-                    worker.download_batch = download_batch
-            record = {"name": name, "worker": worker, "result": None}
-            records.append(record)
-            if worker is None:
-                continue
-
-            def remember(output, error, *_local, record=record):
-                record["result"] = ("failed" if error else "succeeded", output)
-
-            worker.result_ready.connect(remember, Qt.ConnectionType.QueuedConnection)
-            if not mutation:
-                self._frame._connect_worker_ui(
-                    worker, worker.progress, lambda message: self._frame.status_bar.setText(message)
-                )
+            record["worker"] = worker
+            if worker is not None:
+                bind(worker, record)
         for record in records:
             if record["worker"] is None:
                 finish_item(record)
@@ -486,20 +524,14 @@ class FileExplorerOps:
         )
 
     def _delete_selected(self):
-        rows = set(i.row() for i in self._frame.table.selectedIndexes())
-        items = [self._frame._file_name_at(r) for r in rows if self._frame._file_name_at(r) != ".."]
-        if not items:
-            return
-        self._request_delete(items)
+        self._request_delete(self._selected_names())
 
     # ── 复制、剪切与粘贴 ────────────────────────────────────────────────
 
     def _copy_items(self, copy_mode: bool):
-        rows = set(i.row() for i in self._frame.table.selectedIndexes())
+        origin = self._frame.current_path
         self._frame.clipboard = [
-            self._frame._dpath(self._frame.current_path, self._frame._file_name_at(r))
-            for r in rows
-            if self._frame._file_name_at(r) != ".."
+            explorer_service.device_path(origin, name) for name in self._selected_names()
         ]
         self._frame.copy_mode = copy_mode
         self._frame.status_bar.setText(
