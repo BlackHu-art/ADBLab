@@ -87,6 +87,47 @@ def test_visible_names_finish_before_icons_then_background_metadata(metadata_pag
     assert sum(worker.running for worker in workers) == 1
 
 
+@pytest.mark.parametrize("filtered", [False, True])
+def test_adjacent_names_use_existing_background_batch(metadata_page, qt_application, filtered):
+    """安装顺序与展示相反时，下一屏可复用在途文字，后台剩余名额按原顺序填充。"""
+    page, workers = metadata_page
+    rows = apps(160)
+    if filtered:
+        rows = [
+            (name, f"{'drop' if index % 2 else 'keep'}.{pkg}", state, kind)
+            for index, (name, pkg, state, kind) in enumerate(rows)
+        ]
+        page.search_input.setText("keep.")
+        page._filter()
+    page._populate(rows[::-1])
+    wait_until(
+        qt_application, lambda: len(workers) == 1 and not page._views_controller.populating,
+    )
+    metadata(workers[0])
+    wait_until(qt_application, lambda: len(workers) == 2)
+    assert workers[1].operation == "load_icon_batch"
+    images(workers[1])
+    wait_until(qt_application, lambda: len(workers) == 3)
+    background = workers[2]
+    assert background.operation == "load_metadata_batch"
+    assert len(set(background.packages)) == len(background.packages) == 30
+    assert background.user_id == 0
+    bar = page.icon_list.verticalScrollBar()
+    bar.setValue(bar.pageStep())
+    visible = page._visible_detail_packages()
+    assert visible and visible == background.packages[:len(visible)]
+    if filtered:
+        assert all(pkg.startswith("keep.") for pkg in visible)
+        assert "drop.example.app159" in background.packages
+    page._load_visible_details()
+    assert not background.aborted and len(workers) == 3
+    metadata(background)
+    wait_until(qt_application, lambda: len(workers) == 4)
+    assert workers[3].operation == "load_icon_batch"
+    assert set(workers[3].packages) == set(visible)
+    assert sum(worker.running for worker in workers) == 1
+
+
 def test_summary_distinguishes_on_demand_icons_and_preserves_external_status(
     metadata_page, qt_application,
 ):
@@ -485,6 +526,52 @@ def test_scroll_cancels_obsolete_icon_batch_without_starting_parallel_work(
         assert "example.app79" in workers[2].packages
         assert page._detail_timer.interval() == 0
     assert page._icons_controller.failures == set()
+
+
+@pytest.mark.parametrize("state", ["hidden", "finished", "running", "ordinary"])
+def test_partial_background_does_not_block_a_larger_jump(metadata_page, qt_application, state):
+    """跨屏时只有新增的相邻预读不能挡住视口，原本已命中的后台包仍可复用。"""
+    page, workers = metadata_page
+    rows = apps(110)
+    page._populate(rows[::2] + rows[1::2] if state == "ordinary" else rows[::-1])
+    wait_until(qt_application, lambda: len(workers) == 1)
+    metadata(workers[0])
+    wait_until(qt_application, lambda: len(workers) == 2)
+    images(workers[1])
+    wait_until(qt_application, lambda: len(workers) == 3)
+    old = workers[2]
+    bar = page.icon_list.verticalScrollBar()
+    bar.setValue(round(bar.pageStep() * 1.5))
+    visible = set(page._visible_detail_packages())
+    assert visible.intersection(old.packages) and visible.difference(old.packages)
+    if state == "ordinary":
+        original = {row[1] for row in rows[::2]}
+        assert visible.intersection(old.packages, original)
+        page._load_visible_details()
+        assert not old.aborted and len(workers) == 3
+        return
+    if state == "hidden":
+        page._master_panel.hide()
+        page._load_visible_details()
+        assert not old.aborted and len(workers) == 3
+        return
+    if state == "finished":
+        # 工作线程已结束但信号仍排队时，不能把失败改成取消并重发失败包。
+        old.finish()
+        page._load_visible_details()
+        assert not old.aborted
+        wait_until(qt_application, lambda: len(workers) == 4)
+        assert page._failed_detail_packages == set(old.packages)
+        assert workers[3].operation == "load_metadata_batch"
+        assert set(workers[3].packages) == visible.difference(old.packages)
+        return
+    page._load_visible_details()
+    assert old.aborted and len(workers) == 3
+    old.finish()
+    wait_until(qt_application, lambda: len(workers) == 4)
+    assert workers[3].operation == "load_metadata_batch"
+    assert set(workers[3].packages) == visible
+    assert page._failed_detail_packages == set()
 
 
 def test_scroll_requeues_cancelled_background_metadata_and_rejects_late_results(

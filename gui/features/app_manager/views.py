@@ -606,6 +606,18 @@ class AppManagerViews:
                 packages.append(pkg)
         return packages
 
+    def _prioritize_adjacent_names(self, packages: list[str]) -> list[str]:
+        """在已有背景批次内优先安排筛选后的相邻一屏，余下名额沿用安装列表顺序。"""
+        adjacent = [
+            pkg for pkg in self._frame._icons_controller.adjacent_packages()
+            if pkg not in self._frame._loaded_detail_packages
+            and pkg not in self._frame._pending_detail_packages
+            and pkg not in self._frame._failed_detail_packages
+        ]
+        if not adjacent:
+            return packages
+        return list(dict.fromkeys(adjacent + packages))[:len(packages)]
+
     def _load_visible_details(self):
         if (
             self._frame._closing
@@ -619,12 +631,21 @@ class AppManagerViews:
         visible = self._frame._visible_detail_packages()
         if self._frame._detail_worker_running:
             worker = self._frame._detail_worker
-            if (
-                visible and set(visible).isdisjoint(self._frame._pending_detail_packages)
-            ) or (
-                worker is not None and getattr(worker, "_app_background_details", False)
-                and self._frame._icons_controller.prioritize_visible()
-            ):
+            # 结束信号仍在排队时保留本批结果，不能把已发生的失败标成取消。
+            if worker is None or not is_qobject_alive(worker) or not worker.isRunning():
+                return
+            pending = self._frame._pending_detail_packages
+            if self._frame._view_mode and getattr(worker, "_app_background_details", False):
+                # 延续原有包的复用规则。若只有预读命中，需覆盖当前屏才值得等待整批。
+                promoted = getattr(worker, "_app_adjacent_details", ())
+                if visible and (
+                    pending.issuperset(visible)
+                    or not pending.difference(promoted).isdisjoint(visible)
+                ):
+                    return
+                if self._frame._icons_controller.prioritize_visible(missing_names=bool(visible)):
+                    self._cancel_detail_worker()
+            elif visible and pending.isdisjoint(visible):
                 self._cancel_detail_worker()
             return
         if self._frame._icons_controller.busy:
@@ -651,6 +672,9 @@ class AppManagerViews:
 
     def _start_detail_batch(self, packages: list[str], *, background: bool) -> None:
         """首屏和后续文字批次共用设备身份、取消标记和未启动收尾。"""
+        original = packages
+        if background and self._frame._view_mode:
+            packages = self._prioritize_adjacent_names(packages)
         self._frame._pending_detail_packages.update(packages)
         self._frame._detail_worker_running = True
         request_id = getattr(self._frame, "_active_load_request", 0)
@@ -664,6 +688,8 @@ class AppManagerViews:
         self._frame._detail_worker = w
         setattr(w, "_app_detail_cancelled", False)
         setattr(w, "_app_background_details", background)
+        if packages is not original:
+            setattr(w, "_app_adjacent_details", frozenset(packages).difference(original))
         setattr(w, "_app_load_request_id", request_id)
         w.app_detail_batch.connect(self._frame._on_detail)
         w.app_metadata_loaded.connect(self._frame._on_metadata)

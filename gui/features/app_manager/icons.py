@@ -129,10 +129,12 @@ class AppManagerIcons(QObject):
         self._jumps.invalidate()
         self.schedule(immediate=True)
 
-    def prioritize_visible(self) -> bool:
-        """可见文字已补全后，先读取其图标，再继续后台文字查询。"""
+    def prioritize_visible(self, *, missing_names: bool = False) -> bool:
+        """仅可见列表可抢占后台读取。缺少文字时先补文字，再读图标。"""
         if not self._allowed():
             return False
+        if missing_names:
+            return True
         if self._worker is not None or self._visible_packages():
             self.schedule()
             return True
@@ -287,18 +289,14 @@ class AppManagerIcons(QObject):
             return
         self._start_batch(packages, prefetch=False)
 
-    def _prefetch(self) -> None:
-        """设备空闲后沿浏览方向预读相邻一屏。只读已有身份的行，禁止失败后循环派发。"""
-        if (
-            not self._allowed() or self.busy or self._timer.isActive()
-            or self.page._detail_worker_running or self.page._batch_workers
-            or self.page._has_unloaded_details() or self._visible_packages()
-        ):
-            return
+    def adjacent_packages(self) -> list[str]:
+        """沿浏览方向取相邻一屏，文字补全和图标预读共用筛选后的可见顺序。"""
+        if not self._allowed():
+            return []
         view = self.page.icon_list
         visible = list(_visible_row_indexes(view))
         if not visible:
-            return
+            return []
         index = visible[-1] if self._down else visible[0]
         advance = view.indexBelow if self._down else view.indexAbove
         adjacent = []
@@ -307,8 +305,18 @@ class AppManagerIcons(QObject):
             if not index.isValid():
                 break
             adjacent.append(index.siblingAtColumn(0).data(Qt.ItemDataRole.UserRole))
+        return adjacent
+
+    def _prefetch(self) -> None:
+        """设备空闲后沿浏览方向预读相邻一屏。只读已有身份的行，禁止失败后循环派发。"""
+        if (
+            not self._allowed() or self.busy or self._timer.isActive()
+            or self.page._detail_worker_running or self.page._batch_workers
+            or self.page._has_unloaded_details() or self._visible_packages()
+        ):
+            return
         packages = [
-            pkg for pkg in adjacent if pkg in self._fingerprints
+            pkg for pkg in self.adjacent_packages() if pkg in self._fingerprints
             and pkg not in self._verified and pkg not in self.failures
             and pkg not in self._prefetch_misses
         ]
