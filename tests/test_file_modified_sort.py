@@ -17,6 +17,7 @@ def test_date_keys_order_known_years_and_do_not_invent_missing_years():
 
 @pytest.mark.parametrize("value", [
     "unknown", "-", "2026-02-29 00:00", "2026-13-01 00:00", "Jan 32 12:00", "Feb 28 25:00",
+    "2026-02-29 00:00:00", "2024-02-29T00:00:00", "2024-02-29 24:00:00",
 ])
 def test_invalid_modified_time_remains_in_unknown_group(value):
     assert service.modified_sort_key(value)[0] == 2

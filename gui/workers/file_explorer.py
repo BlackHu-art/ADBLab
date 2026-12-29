@@ -49,6 +49,27 @@ class ADBWorker(QThread):
             self.result_ready.emit(result.error, True)
 
 
+class DirectoryOrderWorker(QThread):
+    """仅持有不可变目录快照，页面通过原有工作线程登记与关闭机制接管。"""
+
+    def __init__(self, rows: tuple[explorer_service.FileEntry, ...], *,
+                 by_size: bool, descending: bool):
+        super().__init__()
+        self._rows = rows
+        self._by_size = by_size
+        self._descending = descending
+        self.ordered: tuple[explorer_service.FileEntry, ...] | None = None
+
+    def abort(self) -> None:
+        self.requestInterruption()
+
+    def run(self) -> None:
+        self.ordered = explorer_service.native_directory_order(
+            self._rows, by_size=self._by_size, descending=self._descending,
+            cancelled=self.isInterruptionRequested,
+        )
+
+
 class DirectoryListWorker(ADBWorker):
     """目录名称绕过通用文本规范化，完成校验后才发布可操作快照。"""
 

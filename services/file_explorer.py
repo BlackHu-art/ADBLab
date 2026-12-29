@@ -5,9 +5,10 @@ UI 层只负责交互和展示；这里的函数必须保持无 Qt 依赖，方�
 
 from __future__ import annotations
 
+import logging
 import posixpath
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from functools import lru_cache
@@ -16,6 +17,7 @@ from core.native_backend import native_backend
 
 SHELL_DANGER = re.compile(r'[;&|`$(){}!<>"\'\n\r]')
 _VALID_MODE = re.compile(r"^[0-7]{3,4}$")
+_FIXED_TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}")
 _MONTH_NUMBERS = {name: month for month, name in enumerate(
     ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1,
 )}
@@ -24,6 +26,13 @@ _MONTH_NUMBERS = {name: month for month, name in enumerate(
 def modified_sort_key(value: str) -> tuple[int, tuple[int, ...], str]:
     """完整日期、缺年日期、未知格式分组；缺年仅比较月日，不推断当前年份。"""
     value = value.strip()
+    # 设备快照通常精确到秒。限定分隔符后才可用更宽松的 ISO 解析器验证日历。
+    if _FIXED_TIMESTAMP.fullmatch(value):
+        try:
+            dt = datetime.fromisoformat(value)
+        except ValueError:
+            return 2, (), value
+        return 0, (dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second), value
     iso = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2}) (\d{1,2}):(\d{2})(?::(\d{2}))?", value)
     month = re.fullmatch(
         r"([A-Za-z]{3})\s+(\d{1,2})(?:\s+(\d{4}|\d{1,2}:\d{2}(?::\d{2})?))?", value,
@@ -108,6 +117,47 @@ class DirectoryListing:
 
     entries: tuple[FileEntry, ...]
     symlink_targets: dict[str, str]
+
+
+def native_directory_order(
+    rows: tuple[FileEntry, ...], *, by_size: bool, descending: bool, cancelled: Callable[[], bool],
+) -> tuple[FileEntry, ...] | None:
+    """只按当前快照重排。特殊日期或不完整的排列交还原分片算法，不重新读取设备。"""
+    backend = native_backend()
+    if backend is None or cancelled():
+        return None
+    # 旧式日期通常在前几行就能识别。先确认列宽，避免为整列分配无用的跨语言副本。
+    if not by_size and any(len(row.modified) != 19 and row.name != ".." for row in rows):
+        return None
+    groups = bytes(0 if row.name == ".." else 1 if row.is_dir else 2 for row in rows)
+    sizes = [row.size for row in rows] if by_size else None
+    dates = None if by_size else "\0".join(row.modified for row in rows)
+    if cancelled():
+        return None
+    try:
+        order = backend.directory_order(groups, descending, sizes, dates)
+    except (UnicodeEncodeError, OverflowError):
+        return None
+    except (TypeError, ValueError, RuntimeError) as exc:
+        logging.getLogger(__name__).warning(
+            "原生目录排序失败，改用分片排序（%s）", type(exc).__name__,
+        )
+        return None
+    if order is None or cancelled():
+        return None
+    # 返回值是文件操作目标的索引。提交前要确认每一行都恰好出现一次。
+    seen = bytearray(len(rows))
+    ordered = []
+    for index in order:
+        if type(index) is not int or not 0 <= index < len(rows) or seen[index]:
+            break
+        seen[index] = 1
+        ordered.append(rows[index])
+    else:
+        if len(ordered) == len(rows):
+            return tuple(ordered)
+    logging.getLogger(__name__).warning("原生目录排序返回无效行号，改用分片排序")
+    return None
 
 
 DIRECTORY_LIST_PREFIX = b"ADBLAB_LIST_V1\0"

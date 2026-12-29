@@ -22,6 +22,7 @@ class NativeBackend:
     log_counts: Callable[[list[str], str], list[int | None]]
     report_batch: Callable[[int, list[list[str]], list[bool], list[int]], ReportBatch | None]
     directory_listing: Callable[[bytes], DirectoryColumns | None]
+    directory_order: Callable[[bytes, bool, list[int] | None, str | None], list[int] | None]
     threadtime_headers: Callable[[str, int], list[tuple[str, int] | None] | None]
 
 
@@ -40,7 +41,7 @@ def _resolve(mode: str) -> NativeBackend | None:
         import _adblab_native as native
 
         reader = getattr(native, "MetricReader", None)
-        if (getattr(native, "API_VERSION", None) != 4 or not callable(reader)
+        if (getattr(native, "API_VERSION", None) != 5 or not callable(reader)
                 or not callable(getattr(reader, "feed", None))
                 or not callable(getattr(reader, "add_sample", None))
                 or not callable(getattr(reader, "take", None))
@@ -48,11 +49,12 @@ def _resolve(mode: str) -> NativeBackend | None:
                 or not callable(getattr(native, "log_counts", None))
                 or not callable(getattr(native, "report_batch", None))
                 or not callable(getattr(native, "directory_listing", None))
+                or not callable(getattr(native, "directory_order", None))
                 or not callable(getattr(native, "threadtime_headers", None))):
             raise ImportError("原生计算接口版本不匹配")
         return NativeBackend(
             native.MetricReader, native.log_prefix, native.log_counts, native.report_batch,
-            native.directory_listing, native.threadtime_headers,
+            native.directory_listing, native.directory_order, native.threadtime_headers,
         )
     except (ImportError, OSError) as exc:
         if mode == "rust":
@@ -77,8 +79,10 @@ def check_backend() -> str:
         b"ADBLAB_LIST_V1\0a\0lrwxrwxrwx|7|2026-01-01 01:02:03 +0000\n\0b\n\0",
     )
     headers = backend.threadtime_headers("12-07 10:00:00.123  18  19 E Test\0other", 2)
+    order = backend.directory_order(b"\x02\x00\x02", False, [9, 0, 2], None)
     if (consumed != 1 or parser.take(True) != [[(1.0, 7.0), (2.0, 8.0)]]
             or listing != (["a"], [7], ["2026-01-01 01:02:03"], [False], ["b"])
+            or order != [1, 2, 0]
             or headers != [("E", 18), None]
             or sheet is None or '<c r="B2"><v>7</v></c>' not in sheet[0]
             or "t&amp;" not in sheet[1][0] or sheet[2:] != ((1, 0, 1, 1), True, True)

@@ -5,6 +5,9 @@ DirectoryColumns = tuple[list[str], list[int], list[str], list[bool], list[str |
 ReportBatch = tuple[str, list[str], tuple[int, int, int, int] | None, bool, bool]
 
 def directory_listing(raw: bytes) -> DirectoryColumns | None: ...
+def directory_order(
+    groups: bytes, descending: bool, sizes: list[int] | None, dates: str | None,
+) -> list[int] | None: ...
 def threadtime_headers(text: str, rows: int) -> list[tuple[str, int] | None] | None: ...
 def report_batch(
     first_row: int, rows: list[list[str]], metrics: list[bool], cache_columns: list[int],

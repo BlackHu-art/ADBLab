@@ -22,11 +22,13 @@ from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QWidget as QWidget
 from qfluentwidgets import TableItemDelegate, TableWidget
 
+from core.log_service import LogService
+from core.native_backend import native_backend
 from gui.dialogs.lifecycle import QThreadGroupShutdownTask
 from gui.i18n import tr
 from gui.styles.fluent import init_view_item_style
 from gui.styles.icon_loader import get_fluent_icon
-from gui.workers.file_explorer import ADBWorker, DirectoryListWorker
+from gui.workers.file_explorer import ADBWorker, DirectoryListWorker, DirectoryOrderWorker
 from services import file_explorer as explorer_service
 
 _DISPLAY = Qt.ItemDataRole.DisplayRole
@@ -203,6 +205,7 @@ class FileExplorerList:
         self._link_requests: dict[tuple[int, str, bool], ADBWorker] = {}
         self._work: Generator[None, None, None] | None = None
         self._work_timer: QTimer | None = None
+        self._order_worker: DirectoryOrderWorker | None = None
         self._paused = False
         self._uncommitted = False
         self._reordering = False
@@ -234,6 +237,9 @@ class FileExplorerList:
 
     def _stop_work(self) -> None:
         self._reordering = False
+        if self._order_worker is not None:
+            self._order_worker.abort()
+            self._order_worker = None
         if self._work_timer is not None:
             self._work_timer.stop()
         if self._work is not None:
@@ -241,7 +247,8 @@ class FileExplorerList:
             self._work = None
 
     def _schedule_work(self) -> None:
-        if self._work is None or self._paused or getattr(self._frame, "_closing", False):
+        if (self._work is None or self._paused or self._order_worker is not None
+                or getattr(self._frame, "_closing", False)):
             return
         if self._work_timer is None:
             self._work_timer = QTimer(self._frame)
@@ -250,7 +257,8 @@ class FileExplorerList:
         self._work_timer.start(0)
 
     def _continue_work(self) -> None:
-        if self._paused or self._work is None or getattr(self._frame, "_closing", False):
+        if (self._paused or self._work is None or self._order_worker is not None
+                or getattr(self._frame, "_closing", False)):
             return
         populating = self._uncommitted
         try:
@@ -470,9 +478,44 @@ class FileExplorerList:
         )
         self._continue_work()
 
+    def _order_in_worker(self, rows, col, descending):
+        """等待本次后台排序，不用零间隔计时器轮询，也不阻塞导航或下一次点击。"""
+        worker = DirectoryOrderWorker(
+            rows, by_size=col == self._frame.SIZE_COL, descending=descending,
+        )
+        self._order_worker = worker
+        result = None
+
+        def resume():
+            nonlocal result
+            if self._order_worker is worker:
+                result = worker.ordered
+                self._order_worker = None
+                self._schedule_work()
+
+        # 先交付结果再由页面释放线程。替换请求已关闭旧生成器，迟到的 finished 不可唤醒新任务。
+        self._frame._connect_worker_ui(worker, worker.finished, resume)
+        self._frame._track_worker(worker)
+        try:
+            worker.start()
+            if not worker.isRunning() and not worker.isFinished():
+                raise RuntimeError("排序线程未启动")
+        except RuntimeError as exc:
+            LogService().log("WARNING", f"排序线程启动失败，改用分片排序（{type(exc).__name__}）")
+            self._order_worker = None
+            self._frame._prune_worker(worker)
+        else:
+            yield
+        return result
+
     def _sorted_entries(self, rows, col, order):
         """先分段计算纯数据键，再稳定排序；目录和未知日期分组不随方向颠倒。"""
         descending = order == Qt.SortOrder.DescendingOrder
+        if (len(rows) >= 4096 and col in (self._frame.SIZE_COL, self._frame.MODIFIED_COL)
+                and native_backend() is not None):
+            result = yield from self._order_in_worker(rows, col, descending)
+            if result is not None:
+                return result
         sign = -1 if descending else 1
         # 文件名沿用 Qt 本地化比较。批量合并前只创建不挂到控件上的名称键。
         block = 512 if col == self._frame.NAME_COL else 8192
@@ -619,10 +662,11 @@ class FileExplorerList:
         current_index = QModelIndex()
         started = perf_counter()
         count = table.rowCount() if selected_names or current_cell is not None else 0
+        entries = table.entries if isinstance(table, DirectoryTable) else ()
         last_column = table.columnCount() - 1
         start = None
         for row in range(count):
-            name = self._file_name_at(row)
+            name = entries[row].name if entries else self._file_name_at(row)
             if name in selected_names:
                 if start is None:
                     start = row
@@ -631,7 +675,7 @@ class FileExplorerList:
                 start = None
             if current_cell is not None and name == current_cell[0]:
                 current_index = model.index(row, current_cell[1])
-            if table.rowCount() > 128 and (row % 64 == 63 or perf_counter() - started >= .006):
+            if count > 128 and (row % 512 == 511 or perf_counter() - started >= .004):
                 yield
                 started = perf_counter()
         if start is not None:

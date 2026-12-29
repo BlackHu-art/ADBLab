@@ -40,6 +40,21 @@ def test_incompatible_extension_falls_back_only_in_auto_mode(monkeypatch):
         native_backend._resolve.cache_clear()
 
 
+@pytest.mark.parametrize("descending", [False, True])
+def test_native_directory_order_preserves_groups_ties_and_rejects_partial_keys(rust, descending):
+    groups = bytes((2, 1, 0, 1, 2, 2))
+    sizes = [2**63 - 1, 1, 0, 2, 0, 2**63 - 1]
+    before, after = "0001-01-01 00:00:00", "2024-02-29 23:59:59"
+    dates = "\0".join([after, before, "-", after, before, after])
+    expected = [2, 3, 1, 0, 5, 4] if descending else [2, 1, 3, 4, 0, 5]
+    assert rust.directory_order(groups, descending, sizes, None) == expected
+    assert rust.directory_order(groups, descending, None, dates) == expected
+    for invalid in ("2025-02-29 12:00:00", "Jan 02 12:30", "2024-02-29T23:59:59", "a\0b"):
+        assert rust.directory_order(groups, descending, None, dates.replace(after, invalid)) is None
+    assert rust.directory_order(groups, descending, sizes[:-1], None) is None
+    assert rust.directory_order(groups, descending, sizes, dates) is None
+
+
 def test_directory_native_matches_unicode_sort_links_and_size_limits(rust, monkeypatch):
     from services import file_explorer as files
 

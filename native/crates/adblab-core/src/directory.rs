@@ -1,5 +1,6 @@
 //! 借用已去除本次结束标记的目录快照。不能证明完全等价时交回 Python 严格诊断。
 
+use std::cmp::Reverse;
 use std::collections::HashSet;
 
 /// 按列返回，避免生成大批一次性 Python 元组并触发全堆回收。
@@ -58,6 +59,49 @@ fn metadata(field: &str) -> Option<(u8, i64, &str)> {
     Some((mode[0], size.parse().ok()?, timestamp(date)?))
 }
 
+/// 输入顺序是当前可见排序的依据。只反转组内键，保留同键次序和父项、目录、文件分组。
+pub fn order(
+    groups: &[u8],
+    descending: bool,
+    sizes: Option<Vec<i64>>,
+    dates: Option<&str>,
+) -> Option<Vec<usize>> {
+    if groups.is_empty() || groups.iter().any(|&group| group > 2) {
+        return None;
+    }
+    let keys = match (sizes, dates) {
+        (Some(keys), None) if keys.len() == groups.len() && keys.iter().all(|&v| v >= 0) => keys,
+        (None, Some(column)) => {
+            let mut fields = column.split('\0');
+            let mut keys = Vec::with_capacity(groups.len());
+            for &group in groups {
+                let field = fields.next()?;
+                if group == 0 && field == "-" {
+                    keys.push(0);
+                    continue;
+                }
+                let b: &[u8; 19] = field.as_bytes().try_into().ok()?;
+                if (b[4], b[7], b[10], b[13], b[16]) != (b'-', b'-', b' ', b':', b':') {
+                    return None;
+                }
+                keys.push(crate::calendar_seconds(b)?);
+            }
+            if fields.next().is_some() {
+                return None;
+            }
+            keys
+        }
+        _ => return None,
+    };
+    let mut indices: Vec<_> = (0..groups.len()).collect();
+    if descending {
+        indices.sort_by_key(|&i| (groups[i], Reverse(keys[i])));
+    } else {
+        indices.sort_by_key(|&i| (groups[i], keys[i]));
+    }
+    Some(indices)
+}
+
 pub fn parse(raw: &[u8]) -> Option<Listing<'_>> {
     if raw.len() > 8 * 1024 * 1024 || !raw.ends_with(&[0]) {
         return None;
@@ -95,6 +139,31 @@ pub fn parse(raw: &[u8]) -> Option<Listing<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stable_groups_and_strict_dates() {
+        let rows = [2, 0, 1, 2, 2];
+        let dates = [
+            "2024-02-29 23:59:59",
+            "-",
+            "1969-12-31 23:59:59",
+            "1970-01-01 00:00:00",
+            "2024-02-29 23:59:59",
+        ]
+        .join("\0");
+        assert_eq!(
+            order(&rows, true, None, Some(&dates)).unwrap(),
+            [1, 2, 0, 4, 3]
+        );
+        assert_eq!(
+            order(&rows, false, Some(vec![5, 0, 4, 0, 5]), None).unwrap(),
+            [1, 2, 3, 0, 4]
+        );
+        assert!(order(&[2], true, None, Some("2026-02-29 10:10:10")).is_none());
+        assert!(order(&[2], true, None, Some("2026-02-28 10:10:10\0")).is_none());
+        assert!(order(&[2], true, Some(vec![-1]), None).is_none());
+        assert!(order(&[3], false, Some(vec![1]), None).is_none());
+    }
 
     #[test]
     fn only_complete_records_can_be_published() {

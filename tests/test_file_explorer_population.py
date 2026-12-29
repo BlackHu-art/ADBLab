@@ -1,5 +1,7 @@
 """大目录在事件循环分批提交，未完成的行不能成为文件操作目标。"""
 
+from threading import Event, get_ident
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -11,6 +13,7 @@ from gui.features.file_explorer import FileExplorerPage
 from gui.i18n import tr
 from models.file_explorer_worker import ADBWorker, DirectoryListWorker, TransferWorker
 from services.file_explorer import DirectoryListing, FileEntry
+from tests.ui_geometry_helpers import wait_until
 
 pytestmark = pytest.mark.ui
 
@@ -233,6 +236,81 @@ def test_large_sort_replacement_then_navigation_keeps_only_current_actions(page,
     assert page.current_path == "/new"
     assert not selected(page)
     assert visible(page) == {"..", "new-00000.txt", "new-00001.txt", "new-00002.txt"}
+
+
+@pytest.mark.parametrize("action", ["replace", "restart", "close", "invalid", "error"])
+def test_background_order_is_scoped_to_current_snapshot(
+    page, qt_application, monkeypatch, caplog, action,
+):
+    """真实后台线程延迟交付时，失效行号不能写入新目录，错误排列须回到原排序。"""
+    entered, release = Event(), Event()
+    thread_ids = []
+
+    def order(groups, descending, sizes, dates):
+        thread_ids.append(get_ident())
+        if action == "restart" and len(thread_ids) == 2:
+            assert descending
+            return list(range(len(groups)))
+        entered.set()
+        release.wait(10)
+        if action == "error":
+            raise RuntimeError("synthetic order failure")
+        return [0] * len(groups) if action == "invalid" else list(reversed(range(len(groups))))
+
+    backend = SimpleNamespace(directory_order=order)
+    monkeypatch.setattr("core.native_backend._resolve", lambda mode: backend)
+    respond(page, listing(4096))
+    drain(qt_application, page._can_use_directory_snapshot)
+    select(page, "file-00004.txt")
+    page._header_clicked(page.SIZE_COL)
+    try:
+        wait_until(qt_application, entered.is_set)
+        assert len(thread_ids) == 1 and thread_ids[0] != get_ident()
+        assert not page._can_use_directory_snapshot()
+        if action == "replace":
+            respond(page, listing(3, "new"), path="/new")
+            # 原目录仍保留数千个 Qt 单元格，进入小目录时会分片回收。
+            drain(qt_application, page._can_use_directory_snapshot)
+            assert page.current_path == "/new"
+        elif action == "restart":
+            page._header_clicked(page.SIZE_COL)
+            wait_until(qt_application, page._can_use_directory_snapshot)
+            assert len(thread_ids) == 2 and not release.is_set()
+        elif action == "close":
+            assert not page.request_dispose("test")
+        else:
+            page.search_field.setText("00004")
+    finally:
+        release.set()
+    wait_until(qt_application, lambda: not page._transfers.is_running())
+    if action == "close":
+        wait_until(qt_application, lambda: page._disposed)
+        return
+    wait_until(qt_application, page._can_use_directory_snapshot)
+    if action in ("invalid", "error"):
+        assert page._file_name_at(1) == "file-00000.txt"
+        assert visible(page) == {"..", "file-00004.txt"} and selected(page) == {"file-00004.txt"}
+        assert "改用分片排序" in caplog.text and "synthetic order failure" not in caplog.text
+    elif action == "restart":
+        assert page._file_name_at(0) == ".." and selected(page) == {"file-00004.txt"}
+        assert page._sort_order == Qt.SortOrder.DescendingOrder
+    else:
+        assert page.table.rowCount() == 4 and page._file_name_at(1) == "new-00000.txt"
+
+
+def test_sort_start_failure_releases_worker_and_uses_snapshot(page, qt_application, monkeypatch):
+    from gui.workers.file_explorer import DirectoryOrderWorker
+
+    monkeypatch.setattr("core.native_backend._resolve", lambda mode: object())
+    start = Mock(side_effect=RuntimeError("synthetic thread start failure"))
+    monkeypatch.setattr(DirectoryOrderWorker, "start", start)
+    respond(page, listing(4096))
+    drain(qt_application, page._can_use_directory_snapshot)
+    page._header_clicked(page.MODIFIED_COL)
+    drain(qt_application, page._can_use_directory_snapshot)
+    start.assert_called_once()
+    assert page._file_name_at(1) == "file-00000.txt"
+    assert not any(isinstance(worker, DirectoryOrderWorker) for worker in page._workers)
 
 
 def test_large_population_yields_and_commits_latest_filter_and_selection(page, qt_application):

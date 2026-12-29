@@ -1,7 +1,5 @@
 //! 按物理行接收 MobilePerf 的常规 CSV。遇到复杂语法时不提交该行，由调用方从原行续读。
 
-use chrono::NaiveDate;
-
 type Point = (f64, f64);
 
 /// 单个文件的有界曲线，列顺序来自调用方已经解析的表头。
@@ -163,18 +161,7 @@ fn timestamp(text: &str) -> Option<f64> {
         | (b'-', b'-', b' ' | b'T', b':', b':') => {}
         _ => return None,
     }
-    let pair = |i: usize| {
-        let a = bytes[i].wrapping_sub(b'0');
-        let b = bytes[i + 1].wrapping_sub(b'0');
-        (a < 10 && b < 10).then_some(u32::from(a) * 10 + u32::from(b))
-    };
-    let year = pair(0)? * 100 + pair(2)?;
-    if year == 0 {
-        return None;
-    }
-    let date = NaiveDate::from_ymd_opt(year as i32, pair(5)?, pair(8)?)?;
-    let stamp = date.and_hms_opt(pair(11)?, pair(14)?, pair(17)?)?;
-    Some(stamp.and_utc().timestamp() as f64)
+    crate::calendar_seconds(bytes.try_into().ok()?).map(|seconds| seconds as f64)
 }
 
 /// 原地保留首末点和每个桶中首次出现的峰谷。与 Python 端使用完全相同的桶宽。

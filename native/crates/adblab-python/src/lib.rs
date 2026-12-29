@@ -114,6 +114,17 @@ fn directory_listing<'a>(py: Python<'_>, raw: &'a [u8]) -> Option<DirectoryColum
 }
 
 #[pyfunction]
+fn directory_order(
+    py: Python<'_>,
+    groups: &[u8],
+    descending: bool,
+    sizes: Option<Vec<i64>>,
+    dates: Option<&str>,
+) -> Option<Vec<usize>> {
+    py.detach(|| adblab_core::directory::order(groups, descending, sizes, dates))
+}
+
+#[pyfunction]
 fn threadtime_headers(
     py: Python<'_>,
     text: &str,
@@ -124,7 +135,8 @@ fn threadtime_headers(
 
 #[pymodule]
 fn _adblab_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add("API_VERSION", 4)?;
+    module.add("API_VERSION", 5)?;
+    module.add_function(wrap_pyfunction!(directory_order, module)?)?;
     module.add_function(wrap_pyfunction!(directory_listing, module)?)?;
     module.add_function(wrap_pyfunction!(threadtime_headers, module)?)?;
     module.add_function(wrap_pyfunction!(report_batch, module)?)?;
