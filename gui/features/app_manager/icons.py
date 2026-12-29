@@ -4,7 +4,7 @@ import re
 from collections import OrderedDict
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Slot
+from PySide6.QtCore import QElapsedTimer, QEvent, QObject, Qt, QTimer, Slot
 from PySide6.QtGui import QIcon, QImage, QPixmap
 
 from core.startup_diagnostics import record_ui_phase
@@ -63,30 +63,69 @@ class AppManagerIcons(QObject):
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._load_visible)
+        self._idle = QTimer(self)
+        self._idle.setSingleShot(True)
+        self._idle.timeout.connect(self._prefetch)
+        self._prefetching = False
+        self._prefetch_misses: set[str] = set()
+        self._jumps = QElapsedTimer()
+        self._down = True
+        self._hidden = False
         page.icon_list.viewport().installEventFilter(self)
-        for bar in (page.icon_list.verticalScrollBar(), page.icon_list.horizontalScrollBar()):
-            bar.valueChanged.connect(self.schedule)
+        vertical = page.icon_list.verticalScrollBar()
+        self._position = vertical.value()
+        vertical.valueChanged.connect(self._scrolled)
+        vertical.sliderReleased.connect(self._settled)
+        page.icon_list.horizontalScrollBar().valueChanged.connect(self.schedule)
 
     def _allowed(self) -> bool:
         return bool(
             self.page._active and self.page._view_mode and not self.page._closing
             and self.page._can_operate() and not self.page._load_in_progress
+            and not self.page._views_controller.populating
+            and not self._hidden and self.page.icon_list.isVisibleTo(self.page)
             and self.page.load_state != "error"
         )
 
     def eventFilter(self, watched, event):
-        if event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+        if event.type() == QEvent.Type.Show:
+            self._hidden = False
             self.schedule()
+        elif event.type() == QEvent.Type.Resize:
+            self.schedule()
+        elif event.type() == QEvent.Type.Hide:
+            self._hidden = True
+            self.pause()
         return super().eventFilter(watched, event)
 
     def schedule(self, *_args, immediate: bool = False) -> None:
         """合并切换、筛选和滚动产生的请求，表格视图与后台页面不发起图标 I/O。"""
+        self._idle.stop()
         if self._allowed():
-            # 到期时读取最新视口，连续滚动不能延长已有请求的等待时间。
-            if immediate or not self._timer.isActive():
-                self._timer.start(0 if immediate else 100)
+            if (immediate and not self._jumps.isValid()) or not self._timer.isActive():
+                self._timer.start(0 if immediate else 24)
         else:
             self._timer.stop()
+            self._jumps.invalidate()
+
+    def _scrolled(self, position: int) -> None:
+        """整屏跳转等候停稳，连续小幅滚动仍然按时读取当时的可见区。"""
+        distance = position - self._position
+        self._position = position
+        self._down = distance > 0
+        if not self._allowed():
+            return
+        self._idle.stop()
+        if abs(distance) >= max(1, self.page.icon_list.verticalScrollBar().pageStep()):
+            if not self._jumps.isValid():
+                self._jumps.start()
+            self._timer.start(max(0, min(64, 320 - self._jumps.elapsed())))
+        else:
+            self.schedule()
+
+    def _settled(self) -> None:
+        self._jumps.invalidate()
+        self.schedule(immediate=True)
 
     def prioritize_visible(self) -> bool:
         """可见文字已补全后，先读取其图标，再继续后台文字查询。"""
@@ -105,7 +144,9 @@ class AppManagerIcons(QObject):
     def pause(self) -> None:
         """停止继续加载，已接收的图标保留；在途 worker 由页面原有关闭屏障管理。"""
         self._timer.stop()
-        if self._worker is not None:
+        self._idle.stop()
+        self._jumps.invalidate()
+        if self._worker is not None and not self._cancelled:
             self._cancelled = True
             self._worker.abort()
 
@@ -113,6 +154,8 @@ class AppManagerIcons(QObject):
         """刷新暂存候选像素，验证指纹前只显示占位图；关闭时释放全部缓存。"""
         self.pause()
         self._epoch += 1
+        self._down = True
+        self._prefetch_misses.clear()
         for package in self.cache:
             self._restore_placeholder(package)
         if not preserve_cache:
@@ -131,6 +174,7 @@ class AppManagerIcons(QObject):
             if package in packages
         }
         self._verified.intersection_update(packages)
+        self._prefetch_misses.intersection_update(packages)
         self._forget_failures(self.failures - packages)
 
     def _forget_failures(self, packages: set[str]) -> None:
@@ -154,6 +198,7 @@ class AppManagerIcons(QObject):
         else:
             self.cache.pop(package, None)
             self._verified.discard(package)
+            self._prefetch_misses.discard(package)
             self._restore_placeholder(package)
         if fingerprint:
             self._fingerprints[package] = fingerprint
@@ -197,9 +242,11 @@ class AppManagerIcons(QObject):
 
     def _visible_packages(self) -> list[str]:
         packages = []
-        ready = self.page._loaded_detail_packages | self.page._failed_detail_packages
         for package in self._viewport_packages():
-            if package not in ready:
+            if (
+                package not in self.page._loaded_detail_packages
+                and package not in self.page._failed_detail_packages
+            ):
                 continue
             if package in self.cache and package in self._verified:
                 self.cache.move_to_end(package)
@@ -210,12 +257,16 @@ class AppManagerIcons(QObject):
         return packages
 
     def _load_visible(self) -> None:
+        self._jumps.invalidate()
         if not self._allowed():
             return
         if self._worker is not None:
-            # 完全离开旧批次的视口才取消，轻微滚动不会重复部署 helper。
-            if self._pending and self._pending.isdisjoint(self._viewport_packages()):
+            # 预读本来就在屏外。只在当前屏确有新需求且完全错开时撤销旧批次。
+            waiting = not self._pending.isdisjoint(self._viewport_packages())
+            if (self._pending and not waiting
+                    and (self.page._visible_detail_packages() or self._visible_packages())):
                 self.pause()
+            self.page._views_controller.update_loaded_summary(loading_icons=waiting)
             return
         if self.page._detail_worker_running:
             return
@@ -224,7 +275,41 @@ class AppManagerIcons(QObject):
             return
         packages = self._visible_packages()
         if not packages:
+            self.page._views_controller.update_loaded_summary()
+            if not self.page._has_unloaded_details():
+                self._idle.start(90)
             return
+        self._start_batch(packages, prefetch=False)
+
+    def _prefetch(self) -> None:
+        """设备空闲后沿浏览方向预读相邻一屏。只读已有身份的行，禁止失败后循环派发。"""
+        if (
+            not self._allowed() or self.busy or self._timer.isActive()
+            or self.page._detail_worker_running or self.page._batch_workers
+            or self.page._has_unloaded_details() or self._visible_packages()
+        ):
+            return
+        view = self.page.icon_list
+        visible = list(_visible_row_indexes(view))
+        if not visible:
+            return
+        index = visible[-1] if self._down else visible[0]
+        advance = view.indexBelow if self._down else view.indexAbove
+        adjacent = []
+        for _ in range(min(len(visible), self.BATCH_SIZE)):
+            index = advance(index)
+            if not index.isValid():
+                break
+            adjacent.append(index.siblingAtColumn(0).data(Qt.ItemDataRole.UserRole))
+        packages = [
+            pkg for pkg in adjacent if pkg in self._fingerprints
+            and pkg not in self._verified and pkg not in self.failures
+            and pkg not in self._prefetch_misses
+        ]
+        if packages:
+            self._start_batch(packages, prefetch=True)
+
+    def _start_batch(self, packages: list[str], *, prefetch: bool) -> None:
         from .page import AppManagerWorker
 
         expected = {
@@ -237,11 +322,14 @@ class AppManagerIcons(QObject):
         )
         worker.setProperty("iconEpoch", self._epoch)
         self._worker = worker
+        self._prefetching = prefetch
         self._cancelled = False
         self._pending = set(packages)
         worker.app_icon_loaded.connect(self._receive, Qt.ConnectionType.QueuedConnection)
         worker.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
         record_ui_phase("apps.icons", count=len(packages))
+        if not prefetch:
+            self.page._views_controller.update_loaded_summary(loading_icons=True)
         self.page._start_read_worker(worker, lambda: self._finish(worker))
 
     @Slot(str, bytes, str)  # type: ignore[reportArgumentType]  # PySide6 多参数 Slot 的桩类型不完整。
@@ -258,6 +346,9 @@ class AppManagerIcons(QObject):
         if not error and len(data) <= 256 * 1024:
             image = QImage.fromData(data)
         if image.isNull() or image.width() > 256 or image.height() > 256:
+            if self._prefetching:
+                self._prefetch_misses.add(package)
+                return
             self._record_failure(package, error or "应用图标数据无效")
         else:
             self.cache[package] = QIcon(QPixmap.fromImage(image))
@@ -278,11 +369,17 @@ class AppManagerIcons(QObject):
         record_ui_phase("apps.icons.finished", count=len(self._pending))
         current = not self._cancelled and worker.property("iconEpoch") == self._epoch
         if not self.page._closing and current:
-            for package in self._pending:
-                self._record_failure(package)
-                self.decorate(package)
+            if self._prefetching:
+                self._prefetch_misses.update(self._pending)
+            else:
+                for package in self._pending:
+                    self._record_failure(package)
+                    self.decorate(package)
         self._pending.clear()
         self._worker = None
+        if not self.page._closing and worker.property("iconEpoch") == self._epoch:
+            self.page._views_controller.update_loaded_summary()
+        self._prefetching = False
         self.schedule(immediate=current)
         if not self.page._closing:
             self.page._schedule_visible_detail_load(delay_ms=0 if current else 120)

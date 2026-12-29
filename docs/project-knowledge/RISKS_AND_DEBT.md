@@ -124,9 +124,9 @@ Windows 源码运行时在应用管理选设备后报告 `0xC0000005`，尚缺�
   [应用详情](../../gui/features/app_manager/details.py)、目录刷新、文件变更和提权临时文件清理仍有忙碌或登记残留。
   启动后才抛错还可能使后续应用任务提前开始。按[启动复核](../../gui/adapters/thread_lifecycle.py)
   区分未运行、已结束与仍运行，保持写操作只提交一次。
-- **应用加载提示，Open。** [详情完成](../../gui/features/app_manager/views.py)发布总数时，
-  [图标控制器](../../gui/features/app_manager/icons.py)可能只加载了首屏。
-  建议分别报告总数和当前可见图标状态，避免承诺全部图标就绪。
+- **应用加载提示，已处理。** [详情完成](../../gui/features/app_manager/views.py)与当前屏图标分开报告。
+  [预读](../../gui/features/app_manager/icons.py)只覆盖相邻一屏，远跳仍需设备响应。
+  首屏图文合并会推迟首个名称，图片出错也可能丢失文字，继续保留先字后图的顺序。
 
 ### 优先保护用户数据
 

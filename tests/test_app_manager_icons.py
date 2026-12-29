@@ -3,7 +3,7 @@
 import pytest
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor
-from PySide6.QtTest import QSignalSpy
+from PySide6.QtTest import QSignalSpy, QTest
 
 from gui.features.app_manager import AppManagerPage
 from tests.app_manager_helpers import MetadataWorker, png
@@ -128,6 +128,119 @@ def test_continuous_scroll_starts_icons_for_latest_viewport(page, qt_application
         assert set(workers[0].packages) <= tail_packages
     finally:
         scroll_timer.stop()
+
+
+def _complete_icons(worker):
+    image = png()
+    for package in worker.packages:
+        worker.app_icon_loaded.emit(package, image, "")
+    worker.finish()
+
+
+def test_idle_icons_prefetch_one_filtered_screen_and_retry_only_on_demand(page, qt_application):
+    window, workers = page
+    populate(window, 160)
+    view = window.icon_list
+    for i in range(view.topLevelItemCount()):
+        view.topLevelItem(i).setHidden(i % 2 == 1)
+    wait_until(qt_application, lambda: bool(workers))
+    first = workers[0]
+    assert first.packages == window._icons_controller._viewport_packages()
+    _complete_icons(first)
+    wait_until(qt_application, lambda: len(workers) == 2, timeout_ms=900)
+    ahead = workers[1]
+    n = len(first.packages)
+    expected = [view.topLevelItem(i * 2).data(0, Qt.ItemDataRole.UserRole) for i in range(n, n * 2)]
+    assert ahead.packages == expected
+    assert set(ahead.expected_fingerprints) == set(expected)
+    assert ahead.user_id == 0
+    missed = expected[0]
+    ahead.app_icon_loaded.emit(missed, b"", "应用图标渲染失败")
+    for package in expected[1:]:
+        ahead.app_icon_loaded.emit(package, png(), "")
+    ahead.finish()
+    wait_until(qt_application, lambda: not window._icons_controller.busy)
+    assert missed not in window._icons_controller.failures
+    window._icons_controller.schedule(immediate=True)
+    QTest.qWait(260)
+    assert len(workers) == 2
+    view.scrollToItem(window._detail_icon_by_pkg[missed])
+    wait_until(qt_application, lambda: len(workers) == 3)
+    assert workers[-1].packages == [missed]
+    _complete_icons(workers[-1])
+    wait_until(qt_application, lambda: missed in window._icons_controller._verified)
+
+
+def test_failed_prefetch_stays_dormant_across_overlapping_windows(page, qt_application):
+    window, workers = page
+    populate(window, 120)
+    wait_until(qt_application, lambda: bool(workers))
+    _complete_icons(workers[0])
+    wait_until(qt_application, lambda: len(workers) == 2)
+    ahead = workers[1]
+    missing = ahead.packages[-1]
+    for package in ahead.packages[:-1]:
+        ahead.app_icon_loaded.emit(package, png(), "")
+    ahead.finish()
+    wait_until(qt_application, lambda: not window._icons_controller.busy)
+    view = window.icon_list
+    view.scrollToItem(view.topLevelItem(1), view.ScrollHint.PositionAtTop)
+    wait_until(qt_application, lambda: len(workers) == 3)
+    assert missing not in window._icons_controller._viewport_packages()
+    assert missing not in workers[-1].packages
+    _complete_icons(workers[-1])
+    wait_until(qt_application, lambda: not window._icons_controller.busy)
+    view.scrollToItem(window._detail_icon_by_pkg[missing])
+    wait_until(qt_application, lambda: len(workers) == 4)
+    assert missing in workers[-1].packages
+
+
+def test_visible_demand_preempts_idle_icons_without_parallel_or_late_results(page, qt_application):
+    window, workers = page
+    populate(window, 100)
+    wait_until(qt_application, lambda: bool(workers))
+    _complete_icons(workers[0])
+    wait_until(qt_application, lambda: len(workers) == 2, timeout_ms=900)
+    ahead = workers[1]
+    window._icons_controller._load_visible()
+    assert not ahead.aborted
+    window.icon_list.verticalScrollBar().setValue(window.icon_list.verticalScrollBar().maximum())
+    wait_until(qt_application, lambda: ahead.aborted)
+    assert len(workers) == 2
+    _complete_icons(ahead)
+    wait_until(qt_application, lambda: len(workers) == 3)
+    assert workers[-1].packages == window._icons_controller._viewport_packages()
+    assert set(ahead.packages).isdisjoint(window._icons_controller.cache)
+    assert not window._icons_controller.failures
+    assert sum(w.running for w in workers) == 1
+
+
+def test_hidden_master_pauses_idle_icons_until_list_reappears(page, qt_application):
+    window, workers = page
+    populate(window, 80)
+    wait_until(qt_application, lambda: bool(workers))
+    _complete_icons(workers[0])
+    wait_until(qt_application, lambda: not window._icons_controller.busy)
+    window._master_panel.hide()
+    QTest.qWait(230)
+    assert len(workers) == 1
+    window._master_panel.show()
+    wait_until(qt_application, lambda: len(workers) == 2)
+    assert set(workers[1].packages).isdisjoint(workers[0].packages)
+
+
+def test_hidden_page_does_not_restart_cancelled_icons_from_finished(page, qt_application):
+    window, workers = page
+    populate(window, 2)
+    wait_until(qt_application, lambda: bool(workers))
+    window.hide()
+    assert workers[0].aborted
+    _complete_icons(workers[0])
+    QTest.qWait(150)
+    assert len(workers) == 1 and not window._icons_controller.busy
+    window.show()
+    wait_until(qt_application, lambda: len(workers) == 2)
+    assert workers[1].packages == workers[0].packages
 
 
 def test_refresh_discards_old_icon_results_and_requests_new_generation(page, qt_application):

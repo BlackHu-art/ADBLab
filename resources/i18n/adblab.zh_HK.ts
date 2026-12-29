@@ -2487,6 +2487,22 @@ Modified: {value7}</source>
             <translation>已加載 {value0}</translation>
         </message>
         <message>
+            <source>{value0} · 正在取图</source>
+            <translation>{value0} · 正在取圖</translation>
+        </message>
+        <message>
+            <source>{value0} · 按需取图</source>
+            <translation>{value0} · 按需取圖</translation>
+        </message>
+        <message>
+            <source>共 {value0} 个应用 · 正在读取图标</source>
+            <translation>共 {value0} 個應用 · 正在讀取圖示</translation>
+        </message>
+        <message>
+            <source>共 {value0} 个应用 · 图标按需加载</source>
+            <translation>共 {value0} 個應用 · 按需載入圖示</translation>
+        </message>
+        <message>
             <source>已加载 {value0} 个应用</source>
             <translation>已加載 {value0} 個應用</translation>
         </message>

@@ -141,7 +141,10 @@ class AppManagerItemDelegate(TreeItemDelegate):
 class AppManagerStatusLabel(CaptionLabel):
     """状态只占筛选栏一行，省略仅作用于绘制，完整信息保留供悬停和辅助技术读取。"""
 
-    def setText(self, text: str) -> None:
+    _compact_text = ""
+
+    def setText(self, text: str, *, compact: str = "") -> None:
+        self._compact_text = compact
         super().setText(text)
         self.setToolTip(text)
         self.setAccessibleDescription(text)
@@ -155,16 +158,22 @@ class AppManagerStatusLabel(CaptionLabel):
     def minimumSizeHint(self) -> QSize:
         return QSize(self.fontMetrics().horizontalAdvance("…") + 8, self.sizeHint().height())
 
+    def display_text(self) -> str:
+        """固定的筛选行优先保留应用数量和当前操作，完整文案仍供悬停和辅助技术读取。"""
+        width = self.contentsRect().width()
+        metrics = self.fontMetrics()
+        text = self.text().replace("\n", " ")
+        if self._compact_text and metrics.horizontalAdvance(text) > width:
+            text = self._compact_text
+        return metrics.elidedText(text, Qt.TextElideMode.ElideRight, width)
+
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setFont(self.font())
         painter.setPen(BaseStyles.get_color("TEXT_SECONDARY"))
         painter.drawText(
             self.contentsRect(), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            self.fontMetrics().elidedText(
-                self.text().replace("\n", " "), Qt.TextElideMode.ElideRight,
-                self.contentsRect().width(),
-            ),
+            self.display_text(),
         )
         painter.end()
 

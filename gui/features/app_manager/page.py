@@ -27,7 +27,7 @@ from .batch import AppManagerBatch
 from .details import AppDetailsPage
 from .form import AppManagerForm
 from .icons import AppManagerIcons
-from .views import AppManagerViews
+from .views import AppManagerViews, app_list_status
 
 # ── 排序代理模型 ──────────────────────────────────────────────────────────
 
@@ -501,8 +501,10 @@ class AppManagerPage(QWidget):
         if request_id != self._active_load_request or self._closing:
             return
         self._load_result_received = True
-        if self._device_connected:
-            message = tr('已加载 {value0} 个应用，正在读取详情…').format(value0=count)
+        if self._device_connected and not self._device_selected:
+            message = tr("请在顶部设备栏勾选当前设备后执行应用操作；已加载内容仍可查看。")
+        elif self._device_connected:
+            message = app_list_status(count)
         else:
             message = tr('设备已离线，显示 {value0} 个缓存应用。').format(value0=count)
         self._set_load_state("ready", message)

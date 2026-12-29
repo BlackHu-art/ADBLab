@@ -1,4 +1,4 @@
-# ADR-0003 Phase 2：拆分自 tests/test_model_execution.py。
+"""应用管理查询、操作与详情补全回归。按 ADR-0003 第二阶段从 test_model_execution 拆分。"""
 
 import os
 import subprocess
@@ -249,6 +249,7 @@ def _app_manager_for_unit_tests():
     dialog.status_bar = Mock()
     dialog.log = Mock()
     dialog._track_worker = Mock()
+    dialog._start_read_worker = AppManagerPage._start_read_worker.__get__(dialog)
     dialog._detail_timer = Mock()
     dialog._detail_timer.isActive.return_value = False
     dialog._detail_timer.start = Mock()
@@ -1192,7 +1193,10 @@ def test_app_detail_failed_batch_preserves_cache_and_schedules_other_untried_pac
     AppManagerPage._on_detail_worker_finished(dialog, ["com.example.one", "com.example.two"])
     assert dialog._detail_cache == {"com.example.one": ("One", "1.0", "")}
     assert dialog._next_unloaded_detail_packages() == ["com.example.three"]
-    dialog._detail_timer.start.assert_called_once_with(80)
+    assert dialog._pending_detail_packages == set()
+    assert dialog._failed_detail_packages == {"com.example.two"}
+    dialog._icons_controller.schedule.assert_called_once_with(immediate=True)
+    dialog._detail_timer.start.assert_called_once_with(0)
 
 
 def test_app_detail_complete_missing_package_section_is_not_retried_or_cached():

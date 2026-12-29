@@ -87,6 +87,151 @@ def test_visible_names_finish_before_icons_then_background_metadata(metadata_pag
     assert sum(worker.running for worker in workers) == 1
 
 
+def test_summary_distinguishes_on_demand_icons_and_preserves_external_status(
+    metadata_page, qt_application,
+):
+    from gui.i18n import tr
+
+    page, workers = metadata_page
+    page._populate(apps(2))
+    wait_until(qt_application, lambda: len(workers) == 1)
+    metadata(workers[0])
+    wait_until(qt_application, lambda: len(workers) == 2)
+    busy = tr("共 {value0} 个应用 · 正在读取图标").format(value0=2)
+    idle = tr("共 {value0} 个应用 · 图标按需加载").format(value0=2)
+    assert page.status_bar.text() == busy
+    assert page.status_bar.accessibleDescription() == busy
+    assert page.status_bar.display_text() in (busy, tr("{value0} · 正在取图").format(value0=2))
+    images(workers[1])
+    wait_until(qt_application, lambda: page.status_bar.text() == idle)
+    assert page.status_bar.toolTip() == idle
+    assert page.status_bar.display_text() in (idle, tr("{value0} · 按需取图").format(value0=2))
+    page.view_toggle.click()
+    assert page.status_bar.text() == tr("已加载 {value0} 个应用").format(value0=2)
+    page.view_toggle.click()
+    assert page.status_bar.text() == idle
+    page._icons_controller._verified.clear()
+    page._icons_controller.schedule(immediate=True)
+    wait_until(qt_application, lambda: len(workers) == 3)
+    assert page.status_bar.text() == busy
+    page.status_bar.setText("批量操作结果")
+    images(workers[2])
+    wait_until(qt_application, lambda: not page._icons_controller.busy)
+    assert page.status_bar.text() == "批量操作结果"
+    assert page.status_bar.display_text() == "批量操作结果"
+
+
+@pytest.mark.parametrize("succeeded", [True, False])
+def test_last_metadata_and_icons_leave_action_result_visible(
+    metadata_page, qt_application, succeeded,
+):
+    page, workers = metadata_page
+    page._populate(apps(2))
+    wait_until(qt_application, lambda: len(workers) == 1)
+    page.status_bar.setText("批量操作完成")
+    if succeeded:
+        metadata(workers[0])
+    else:
+        workers[0].finish()
+    wait_until(qt_application, lambda: len(workers) == 2)
+    assert page.status_bar.text() == "批量操作完成"
+    images(workers[1])
+    wait_until(qt_application, lambda: not page._icons_controller.busy)
+    assert page.status_bar.text() == "批量操作完成"
+
+
+def test_empty_snapshot_finishes_without_requesting_details_or_icons(metadata_page, qt_application):
+    from gui.i18n import tr
+
+    page, workers = metadata_page
+    refresh(page, workers, [])
+    wait_until(qt_application, lambda: page.load_state == "ready" and not page._load_in_progress)
+    assert page.status_bar.text() == tr("已加载 {value0} 个应用").format(value0=0)
+    page._load_visible_details()
+    page._icons_controller._load_visible()
+    assert len(workers) == 1
+
+
+def test_deselected_list_keeps_selection_hint_and_can_resume(metadata_page, qt_application):
+    page, workers = metadata_page
+    page._load_apps()
+    worker = workers[-1]
+    worker.user_id = 0
+    worker.user_context_loaded.emit(0)
+    page.set_device_selected(False)
+    headline = page.status_bar.text()
+    worker.apps_loaded.emit(apps(2))
+    worker.finish()
+    wait_until(qt_application, lambda: not page._load_in_progress)
+    assert page.status_bar.text() == headline
+    assert page.model.rowCount() == 2
+    assert len(workers) == 1
+    page.set_device_selected(True)
+    wait_until(qt_application, lambda: len(workers) == 2)
+    assert workers[1].operation == "load_metadata_batch"
+    page.set_device_selected(False)
+    metadata(workers[1])
+    wait_until(qt_application, lambda: not page._detail_worker_running)
+    assert page.status_bar.text() == headline
+    assert page._views_controller._details_complete
+    page.set_device_selected(True)
+    wait_until(qt_application, lambda: len(workers) == 3)
+    assert workers[-1].operation == "load_icon_batch"
+    images(workers[-1])
+    wait_until(qt_application, lambda: not page._icons_controller.busy)
+    from gui.i18n import tr
+    assert page.status_bar.text() == tr("共 {value0} 个应用 · 图标按需加载").format(value0=2)
+
+
+def test_scroll_into_prefetch_reuses_batch_and_reports_real_demand(metadata_page, qt_application):
+    from gui.i18n import tr
+
+    page, workers = metadata_page
+    page._populate(apps(24))
+    wait_until(qt_application, lambda: len(workers) == 1)
+    metadata(workers[0])
+    wait_until(qt_application, lambda: len(workers) == 2)
+    images(workers[1])
+    wait_until(qt_application, lambda: len(workers) == 3)
+    metadata(workers[2])
+    wait_until(qt_application, lambda: len(workers) == 4)
+    idle = tr("共 {value0} 个应用 · 图标按需加载").format(value0=24)
+    assert page.status_bar.text() == idle
+    ahead = workers[3]
+    page.icon_list.scrollToItem(page._detail_icon_by_pkg[ahead.packages[0]])
+    pending = tr("共 {value0} 个应用 · 正在读取图标").format(value0=24)
+    wait_until(qt_application, lambda: page.status_bar.text() == pending)
+    assert len(workers) == 4 and not ahead.aborted
+    images(ahead)
+    wait_until(qt_application, lambda: page.status_bar.text() == idle)
+
+
+def test_completed_details_do_not_rescan_apps_when_scrolling(metadata_page, qt_application):
+    class CountedRows(list):
+        scans = 0
+
+        def __iter__(self):
+            self.scans += 1
+            return super().__iter__()
+
+    page, workers = metadata_page
+    page._populate(apps(3))
+    wait_until(qt_application, lambda: len(workers) == 1)
+    metadata(workers[0])
+    wait_until(qt_application, lambda: len(workers) == 2)
+    images(workers[1])
+    wait_until(qt_application, lambda: not page._icons_controller.busy)
+    rows = CountedRows(page._apps_data)
+    page._apps_data = rows
+    page._load_visible_details()
+    page._icons_controller._load_visible()
+    assert rows.scans == 0
+    refresh(page, workers, apps(6))
+    wait_until(qt_application, lambda: len(workers) == 4)
+    assert workers[-1].operation == "load_metadata_batch"
+    assert "example.app5" in workers[-1].packages
+
+
 def test_icon_query_carries_verified_metadata_identity(metadata_page, qt_application):
     page, workers = metadata_page
     page._populate(apps())

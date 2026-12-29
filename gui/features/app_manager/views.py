@@ -24,6 +24,12 @@ from gui.styles.typography import FontRole
 from .rows import STATUS_ROLE, VERSION_ROLE, refresh_row_description
 
 
+def app_list_status(count: int) -> str:
+    """空列表没有后续详情批次，首次发布就应显示最终数量。"""
+    message = tr("已加载 {value0} 个应用，正在读取详情…") if count else tr("已加载 {value0} 个应用")
+    return message.format(value0=count)
+
+
 def _visible_row_indexes(view: QTreeView) -> Iterator[QModelIndex]:
     """仅遍历当前视口的行，排序、隐藏和横向滚动的映射交给 Qt。
 
@@ -95,6 +101,8 @@ class AppManagerViews:
         self._population_request = None
         self._population_device = ""
         self._population_worker_finished = False
+        self._progress_text: str | None = None
+        self._details_complete = False
 
     @property
     def populating(self) -> bool:
@@ -184,6 +192,7 @@ class AppManagerViews:
         self._frame._last_load_error = ""
         self._cancel_detail_worker()
         self._frame._icons_controller.reset(preserve_cache=True)
+        self._details_complete = False
         self._frame._loaded_detail_packages.clear()
         self._frame._pending_detail_packages.clear()
         self._frame._failed_detail_packages.clear()
@@ -239,6 +248,7 @@ class AppManagerViews:
         self._cancel_detail_worker()
         self._frame._icons_controller.reset(preserve_cache=True)
         self._frame._apps_data = apps
+        self._details_complete = not apps
         available_packages = {pkg for _name, pkg, _status, _app_type in apps}
         self._frame._detail_cache = {
             pkg: detail for pkg, detail in self._frame._detail_cache.items()
@@ -326,14 +336,11 @@ class AppManagerViews:
         self._frame.tree.setSortingEnabled(True)
         self._frame._form_controller._update_view_geometry()
         record_success = getattr(self._frame, "_record_load_success", None)
+        self._progress_text = app_list_status(len(self._frame._apps_data))
         if callable(record_success) and self._population_request is not None:
             record_success(self._population_request, len(self._frame._apps_data))
         else:
-            self._frame.status_bar.setText(
-                tr("已加载 {value0} 个应用，正在读取详情…").format(
-                    value0=len(self._frame._apps_data),
-                )
-            )
+            self._frame.status_bar.setText(self._progress_text)
         details_page = getattr(self._frame, "details_page", None)
         if (
             getattr(self._frame, "_details_open", False)
@@ -424,21 +431,51 @@ class AppManagerViews:
         record_ui_phase("apps.details.finished", count=len(self._frame._loaded_detail_packages))
         if self._frame._closing or not is_qobject_alive(self._frame._detail_timer):
             return
+        # 在失选期间也结算当前批次。重新选中后可能没有需要再次派发的文字任务。
+        more = self._frame._has_unloaded_details()
+        self._details_complete = not more and not self._frame._pending_detail_packages
         if not self._frame._can_operate():
             return
         # 已完成批次让出一次事件循环后继续，不再为后台读取反复等待滚动防抖。
         self._frame._icons_controller.schedule(immediate=True)
-        if self._frame._has_unloaded_details():
+        if more:
             self._frame._schedule_visible_detail_load(delay_ms=0)
             return
         # 滚动或切视图可能已排队定时器；没有剩余工作时仍必须发布本批终态。
         self._frame._detail_timer.stop()
         if self._frame._failed_detail_packages:
-            self._frame.status_bar.setText(tr("部分应用详情未读取，点击刷新重试。"))
+            self._set_progress(tr("部分应用详情未读取，点击刷新重试。"))
             return
-        self._frame.status_bar.setText(
-            tr("已加载 {value0} 个应用").format(value0=len(self._frame._apps_data))
-        )
+        self.update_loaded_summary()
+
+    def _set_progress(self, message: str, *, compact: str = "") -> None:
+        """只替换自己发布的进度，迟到的详情和图标不能覆盖操作结果或离线提示。"""
+        label = self._frame.status_bar
+        current = label.text()
+        if self._progress_text is not None and current not in (self._progress_text, tr("就绪")):
+            return
+        if message != current:
+            self._progress_text = message
+            if compact:
+                label.setText(message, compact=compact)
+            else:
+                label.setText(message)
+
+    def update_loaded_summary(self, *, loading_icons: bool = False) -> None:
+        """图标按需读取，只为已经完成文字补全的列表更新摘要。"""
+        if not self._details_complete or self._frame._failed_detail_packages:
+            return
+        count = len(self._frame._apps_data)
+        compact = ""
+        if not self._frame._view_mode or not count:
+            message = tr("已加载 {value0} 个应用")
+        elif loading_icons:
+            message = tr("共 {value0} 个应用 · 正在读取图标")
+            compact = tr("{value0} · 正在取图").format(value0=count)
+        else:
+            message = tr("共 {value0} 个应用 · 图标按需加载")
+            compact = tr("{value0} · 按需取图").format(value0=count)
+        self._set_progress(message.format(value0=count), compact=compact)
 
     def _schedule_visible_detail_load(self, delay_ms: int = 120):
         if (
@@ -453,6 +490,8 @@ class AppManagerViews:
         self._frame._detail_timer.start(delay_ms)
 
     def _has_unloaded_details(self) -> bool:
+        if self._details_complete:
+            return False
         return any(
             pkg
             for _name, pkg, _status, _app_type in self._frame._apps_data
@@ -462,6 +501,8 @@ class AppManagerViews:
         )
 
     def _next_unloaded_detail_packages(self, limit: int = 30) -> list[str]:
+        if self._details_complete:
+            return []
         packages = []
         for _name, pkg, _status, _app_type in self._frame._apps_data:
             if (
@@ -558,7 +599,7 @@ class AppManagerViews:
             return
         self._frame._pending_detail_packages.update(packages)
         self._frame._detail_worker_running = True
-        self._frame.status_bar.setText(
+        self._set_progress(
             tr("正在读取详情 {value0}/{value1}").format(
                 value0=len(self._frame._loaded_detail_packages), value1=len(self._frame._apps_data)
             )
@@ -604,6 +645,7 @@ class AppManagerViews:
             self._frame._icons_controller.schedule()
         else:
             self._frame._icons_controller.pause()
+        self.update_loaded_summary()
         self._frame._schedule_visible_detail_load()
 
     def _icon_context_menu(self, pos):

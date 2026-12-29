@@ -2487,6 +2487,22 @@ Type: {value1} | Status: {value2}</translation>
             <translation>Loaded {value0}</translation>
         </message>
         <message>
+            <source>{value0} · 正在取图</source>
+            <translation>{value0} · Loading icons</translation>
+        </message>
+        <message>
+            <source>{value0} · 按需取图</source>
+            <translation>{value0} · On demand</translation>
+        </message>
+        <message>
+            <source>共 {value0} 个应用 · 正在读取图标</source>
+            <translation>{value0} apps · Loading icons</translation>
+        </message>
+        <message>
+            <source>共 {value0} 个应用 · 图标按需加载</source>
+            <translation>{value0} apps · Icons on demand</translation>
+        </message>
+        <message>
             <source>已加载 {value0} 个应用</source>
             <translation>Loaded {value0} apps</translation>
         </message>
