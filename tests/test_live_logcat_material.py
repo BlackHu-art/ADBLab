@@ -209,6 +209,20 @@ def test_material_rebinds_when_log_page_moves_to_another_window(log_surface, qt_
         target.deleteLater()
 
 
+def test_level_formats_follow_theme_and_keep_utf16_lengths(log_surface):
+    _, _, output, _ = log_surface(mica=False)
+    output.setPlainText("E 🔋\n? 🔋")
+    document = output.document()
+    highlighter = LogcatHighlighter(document, parse_level=lambda text: text[:1])
+    for colors in ({"E": "#c43535", "U": "#334455"}, {"E": "#456789", "U": "#765432"}, {}):
+        highlighter.set_theme(colors)
+        for index, level in enumerate(("E", "U")):
+            block = document.findBlockByNumber(index)
+            painted, = block.layout().formats()
+            assert painted.start == 0 and painted.length == 4
+            assert painted.format.foreground().color() == QColor(colors.get(level, "#cccccc"))
+
+
 def test_refresh_preserves_document_log_font_highlights_selection_and_reading_anchor(
     log_surface, qt_application,
 ):

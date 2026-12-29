@@ -658,6 +658,17 @@ class LogcatSearch(QObject):
         page = self._page
         if not self.query or self.indexing or page._closing:
             return
+        # 查询可见行会触发 Qt 的换行排版与滚动条修正。这些同步通知不能当作用户滚动，
+        # 否则历史重绘尚未到达原记录时就会丢掉选区和阅读位置。
+        updating = page._updating_output
+        page._updating_output = True
+        try:
+            self._highlight_viewport()
+        finally:
+            page._updating_output = updating
+
+    def _highlight_viewport(self):
+        page = self._page
         output = page.output
         block = output.firstVisibleBlock()
         if block.blockNumber() < page._pending_evicted_visible:

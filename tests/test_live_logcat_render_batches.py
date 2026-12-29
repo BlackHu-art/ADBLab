@@ -1497,6 +1497,52 @@ def test_level_rebuild_scans_history_linearly_and_tracks_concurrent_evictions(pa
     assert history.visited <= 2 * page.MAX_BUFFER
 
 
+def test_wrapped_level_change_keeps_selected_rows_and_top_line(page, qt_application, monkeypatch):
+    """分片重排时保持跨块选区，仍从原记录的第二个显示行开始阅读。"""
+    page.show()
+    if not page.wrap_action.isChecked():
+        page.wrap_action.trigger()
+    for i in range(1537):
+        page._on_line(f"record {i:04d} " + "日志内容 " * 55, "E" if i >= 180 else "I")
+    _finish(page, qt_application)
+    page.keyword_input.setText("record")
+    wait_until(qt_application, lambda: not page.search.indexing)
+    output = page.output
+    block = output.document().findBlockByNumber(1385)
+    cursor = QTextCursor(block)
+    cursor.setPosition(block.position() + 18)
+    cursor.setPosition(block.next().position() + 20, QTextCursor.MoveMode.KeepAnchor)
+    output.setTextCursor(cursor)
+    selected = cursor.selectedText()
+    bar = output.verticalScrollBar()
+    bar.setValue(block.firstLineNumber() + 1)
+    qt_application.processEvents()
+    anchor = output.firstVisibleBlock()
+    top = anchor.text()
+    offset = bar.value() - anchor.firstLineNumber()
+    adjusted = False
+    position = output.cursorForPosition
+
+    def layout_position(point):
+        nonlocal adjusted
+        if not adjusted and page._pending_visible_entries and bar.value():
+            # Qt 查询末行时可能同步更新换行布局，模拟一次由排版导致的滚动修正。
+            adjusted = True
+            bar.setValue(bar.value() - 1)
+        return position(point)
+
+    monkeypatch.setattr(output, "cursorForPosition", layout_position)
+    for level in (page.level_combo.findData("E"), 0):
+        adjusted = False
+        page.level_combo.setCurrentIndex(level)
+        _finish(page, qt_application)
+        assert adjusted and not page._updating_output
+        assert output.textCursor().selectedText() == selected
+        assert output.firstVisibleBlock().text() == top
+        assert bar.value() - output.firstVisibleBlock().firstLineNumber() == offset
+        assert not page.follow_btn.isChecked()
+
+
 def test_level_rebuild_preserves_matching_reading_anchor_and_selection(page, qt_application):
     for index in range(1800):
         page._on_line(f"record {index:05d} " + "x" * 260, "E" if index % 2 else "I")

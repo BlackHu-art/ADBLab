@@ -255,7 +255,7 @@ class LiveLogcatStream(QObject):
     def _capture_rebuild_reading(self):
         """以记录身份保存筛选前的阅读点；相同文本的日志仍是不同记录。"""
         output = self._frame.output
-        entries = list(self._frame._rendered_visible_entries)
+        entries = self._frame._rendered_visible_entries
         evicted = self._frame._pending_evicted_visible
 
         def endpoint(cursor):
@@ -1198,7 +1198,10 @@ class LiveLogcatStream(QObject):
                 # Qt 会把段落符与内部框架分隔符拆成多个文本块，导致后续查找和淘汰错行。
                 # 仅显示层用等长的软换行，保留缓存中的原文供导出。
                 text = self._frame._pending_visible_lines.popleft()
-                lines.append(re.sub(r"[\r\n\u2029\ufdd0\ufdd1]", "\u2028", text))
+                lines.append(
+                    text.replace("\r", "\u2028").replace("\n", "\u2028").replace("\u2029", "\u2028")
+                    .replace("\ufdd0", "\u2028").replace("\ufdd1", "\u2028")
+                )
                 self._frame._rendered_visible_entries.append(
                     self._frame._pending_visible_entries.popleft()
                 )
@@ -1233,15 +1236,19 @@ class LiveLogcatStream(QObject):
                 output.appendPlainText("\n".join(lines))
             if generation != self._render_generation:
                 return
-            # QTextCursor 会跟踪头部删除后的记录位置；固定滚动值会随淘汰悄悄换成另一条日志。
-            if follow_tail:
-                vertical_scroll.setValue(vertical_scroll.maximum())
-            else:
-                vertical_scroll.setValue(
-                    reading_anchor.block().firstLineNumber() + reading_line_offset
-                    if reading_block.isValid() else 0
-                )
-            horizontal_scroll.setValue(horizontal_position)
+            # 不换行的历史片可直接恢复筛选锚点。换行时须先稳定当前片的可见行布局，
+            # 否则延迟排版可能再次移动滚动条，打断尚未恢复的选区。
+            if (self._rebuild_reading is None
+                    or output.lineWrapMode() != QPlainTextEdit.LineWrapMode.NoWrap):
+                if follow_tail:
+                    vertical_scroll.setValue(vertical_scroll.maximum())
+                else:
+                    # 光标跟踪头部删除后的记录位置，不能只沿用淘汰前的滚动值。
+                    vertical_scroll.setValue(
+                        reading_anchor.block().firstLineNumber() + reading_line_offset
+                        if reading_block.isValid() else 0
+                    )
+                horizontal_scroll.setValue(horizontal_position)
             self._restore_rebuild_reading()
         finally:
             self._frame._updating_output = False
