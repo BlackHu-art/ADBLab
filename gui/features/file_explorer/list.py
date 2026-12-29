@@ -1,6 +1,7 @@
 """提供文件浏览器页的导航、列表解析与渲染控制器。"""
 
 import heapq
+import os as os  # 兼容旧模块的公开导入，设备路径仍按 POSIX 规则解析。
 import posixpath
 import sys
 from collections.abc import Generator

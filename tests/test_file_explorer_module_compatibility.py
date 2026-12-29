@@ -52,6 +52,8 @@ assert first_module is second_module
 assert sys.modules[old_path] is sys.modules[new_path]
 assert getattr(importlib.import_module('gui.dialogs'), old_name) is second_module
 assert getattr(importlib.import_module('gui.features.file_explorer'), new_name) is second_module
+if old_name == 'file_explorer_list':
+    assert first_module.os is importlib.import_module('os')
 from gui.features.file_explorer import FileExplorerPage
 from gui.dialogs.file_explorer import FileExplorerPage as OldPage
 from gui.features.file_explorer.page import FileExplorerPage as NewPage
