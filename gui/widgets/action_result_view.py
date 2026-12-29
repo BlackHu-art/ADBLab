@@ -60,6 +60,8 @@ from services.tasks.action_results import (
 )
 from services.tasks.result_search import find_result
 
+_PREVIEW_CHARS = 64_000
+
 STATE_LABELS = {
     "running": "执行中",
     "succeeded": "已完成",
@@ -114,6 +116,7 @@ class ActionResultView(QWidget):
         self._selected = ""
         self._detail = ""
         self._last_detail = ""
+        self._preview_start = 0
         self._search_query = ""
         self._search_offset = 0
         self._diagnostic = diagnostic
@@ -773,7 +776,7 @@ class ActionResultView(QWidget):
                 else tr("操作已结束，无文本输出。")
             )
         if self._detail != self._last_detail:
-            self.output.setPlainText(self._detail[:64000])
+            self._load_preview(0)
             self._last_detail = self._detail
             self._search_offset = 0
         self._update_preview_notice()
@@ -794,13 +797,17 @@ class ActionResultView(QWidget):
         ):
             self.detail_toggle.setChecked(True)
 
+    def _load_preview(self, start: int) -> None:
+        """记录只读文档的原文起点，避免用 Qt 标准化后的换行推断片段是否相同。"""
+        self._preview_start = start
+        self.output.setPlainText(self._detail[start : start + _PREVIEW_CHARS])
+
     def _update_preview_notice(self) -> None:
+        truncated = len(self._detail) > _PREVIEW_CHARS
         self.preview_notice.setText(
-            tr("正文较长，当前为预览；复制或导出可获取完整结果。")
-            if len(self._detail) > 64000
-            else ""
+            tr("正文较长，当前为预览；复制或导出可获取完整结果。") if truncated else ""
         )
-        self.preview_notice.setVisible(len(self._detail) > 64000)
+        self.preview_notice.setVisible(truncated)
 
     def bind_install_retry(
         self, labels: Callable[[str], tuple[str, ...]], submit: Callable[[str], None],
@@ -854,8 +861,8 @@ class ActionResultView(QWidget):
         self.find_button.setAccessibleName(tr("查找输出"))
         set_function_tooltip(self.find_button, "查找输出")
         # 超长结果可能已定位到中间片段，结束查找时还原最初预览。
-        if self.output.toPlainText() != self._detail[:64000]:
-            self.output.setPlainText(self._detail[:64000])
+        if self._preview_start:
+            self._load_preview(0)
         cursor = self.output.textCursor()
         cursor.clearSelection()
         self.output.setTextCursor(cursor)
@@ -876,12 +883,14 @@ class ActionResultView(QWidget):
             return
         self._search_offset = match.end()
         start = 0
-        if len(self._detail) > 64000:
+        truncated = len(self._detail) > _PREVIEW_CHARS
+        if truncated:
             start = max(0, match.start() - 2048)
             if start and self._detail[start - 1:start + 1] == "\r\n":
                 start -= 1
-            self.output.setPlainText(self._detail[start : start + 64000])
-            self._fit_hosted_output()
+            if start != self._preview_start:
+                self._load_preview(start)
+                self._fit_hosted_output()
         cursor = self.output.textCursor()
         # 原文偏移供回绕和导出使用。Qt 的段落分隔只占一个 UTF-16 单位。
         prefix = self._detail[start:match.start()]
@@ -892,9 +901,12 @@ class ActionResultView(QWidget):
         end = begin + len(text.encode("utf-16-le", "surrogatepass")) // 2 - text.count("\r\n")
         cursor.setPosition(begin)
         cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+        # 手动滚远后向上查找，仍从片段起点定位，保留命中前的上下文。
+        if truncated and self.output.cursorRect(cursor).top() < 0:
+            self.output.verticalScrollBar().setValue(0)
         self.output.setTextCursor(cursor)
         self.output.ensureCursorVisible()
-        if self._card and len(self._detail) <= 64000:
+        if self._card and not truncated:
             self.preview_notice.hide()
             return
         self.preview_notice.setText(tr("已搜索完整结果，当前显示匹配位置附近的内容。"))

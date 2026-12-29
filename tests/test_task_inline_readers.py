@@ -51,6 +51,45 @@ def test_inline_actions_keep_reader_selection_and_do_not_reveal_new_results(qt_a
     assert revealed.count() == 0
 
 
+def test_long_result_reuses_only_the_same_preview_and_resets_on_change(qt_application):
+    view = ActionResultView(card=True)
+    raw = "Hit🔋\r\nhit🔋\n" + "正文\n" * 22000 + "Last"
+    try:
+        view.present(_action("first", detail=raw))
+        view._open_find()
+        rewritten = QSignalSpy(view.output.textChanged)
+        view.search.setText("hit🔋")
+        for expected in ("Hit🔋", "hit🔋", "Hit🔋"):
+            view._find()
+            assert view.output.textCursor().selectedText() == expected
+        view._close_find()
+        assert not view.output.textCursor().hasSelection()
+        assert rewritten.count() == 0
+        view._open_find()
+        view.search.setText("last")
+        for _ in range(2):
+            view._find()
+            assert view._search_offset == len(raw)
+            assert view.output.textCursor().selectedText() == "Last"
+        assert rewritten.count() == 1
+        view._close_find()
+        assert view.output.toPlainText() == raw[:64000].replace("\r\n", "\n")
+        assert not view.output.textCursor().hasSelection()
+        view._open_find()
+        view.search.setText("last")
+        view._find()
+        # 同一请求更新了正文，即使长度和命中位置不变，也不能沿用旧片段。
+        view.present(_action("first", detail=raw.replace("正文", "新文")))
+        view._find()
+        assert "新文" in view.output.toPlainText()
+        assert view.output.textCursor().selectedText() == "Last"
+        view.present(_action("second", detail=raw), preserve_selection=False)
+        assert view.search.isHidden() and view.search.text() == ""
+        assert view.output.toPlainText() == raw[:64000].replace("\r\n", "\n")
+    finally:
+        view.close()
+
+
 def test_inline_action_output_only_expands_when_requested(qt_application):
     view = ActionResultView(inline=True)
     view.present(_action("text"))
