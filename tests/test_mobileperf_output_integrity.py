@@ -77,6 +77,32 @@ def test_report_success_publishes_complete_workbook(tmp_path):
     assert len(list(tmp_path.iterdir())) == 2
 
 
+def test_report_compression_is_scoped_to_each_report(tmp_path, monkeypatch):
+    """流式工作簿单独调节压缩。含兼容表或独立创建的工作簿保留默认策略。"""
+    from core.native_backend import native_backend
+
+    opened = []
+
+    def capture(*args, **kwargs):
+        archive = zipfile.ZipFile(*args, **kwargs)
+        opened.append(archive)
+        return archive
+
+    monkeypatch.setattr(workbook, "ZipFile", capture)
+    _write_cpu_csv(tmp_path)
+    Report(str(tmp_path))
+    (tmp_path / "meminfo.csv").write_text(
+        "datetime,total_pss(MB),note\nt,1,=1+2\nt,2,normal\n", encoding="utf-8",
+    )
+    Report(str(tmp_path))
+    standalone = workbook.Workbook(tmp_path / "other.xlsx")
+    standalone.add_worksheet()
+    standalone.close()
+    expected = 2 if native_backend() is not None else None
+    assert [archive.compresslevel for archive in opened] == [expected, None, None]
+    assert all(archive.fp is None for archive in opened)
+
+
 @pytest.mark.parametrize("overflow", ["text", "rows", "columns", "writer"])
 def test_report_rejects_incomplete_sheet_and_keeps_original_files(tmp_path, monkeypatch, overflow):
     from mobileperf.android import excel, report
@@ -130,10 +156,12 @@ def test_report_validation_or_publication_failure_never_replaces_previous_result
     previous = tmp_path / "summary_old.xlsx"
     previous.write_bytes(b"complete")
     attempts = []
+    opened = []
 
     class InterruptedBook(zipfile.ZipFile):
         def write(self, filename, arcname=None, *args, **kwargs):
             if arcname == "xl/charts/chart1.xml":
+                opened.append(self)
                 attempts.append(arcname)
                 if failure == "missing-chart":
                     return
@@ -158,6 +186,7 @@ def test_report_validation_or_publication_failure_never_replaces_previous_result
     with pytest.raises(expected):
         Report(str(tmp_path))
     assert attempts == ["xl/charts/chart1.xml"]
+    assert opened[0].fp is None
     assert previous.read_bytes() == b"complete"
     assert set(tmp_path.iterdir()) == {previous, tmp_path / "cpuinfo.csv"}
 

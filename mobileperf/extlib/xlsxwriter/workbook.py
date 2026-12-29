@@ -64,6 +64,7 @@ class Workbook(xmlwriter.XMLwriter):
         self.filename = filename
 
         self.tmpdir = options.get('tmpdir', None)
+        self.zip_compresslevel = options.get('zip_compresslevel')
         self.date_1904 = options.get('date_1904', False)
         self.strings_to_numbers = options.get('strings_to_numbers', False)
         self.strings_to_formulas = options.get('strings_to_formulas', True)
@@ -645,9 +646,12 @@ class Workbook(xmlwriter.XMLwriter):
         # Free up the Packager object.
         packager = None
 
-        xlsx_file = ZipFile(self.filename, "w", compression=ZIP_DEFLATED,
-                            allowZip64=self.allow_zip64)
+        # 封装失败或抛出取消异常也要先关闭 ZIP，再由调用方释放输出流和暂存目录。
+        with ZipFile(self.filename, "w", compression=ZIP_DEFLATED,
+                     allowZip64=self.allow_zip64, compresslevel=self.zip_compresslevel) as xlsx_file:
+            self._write_package_files(xlsx_file, xml_files)
 
+    def _write_package_files(self, xlsx_file, xml_files):
         # Add XML sub-files to the Zip file with their Excel filename.
         for os_filename, xml_filename, is_binary in xml_files:
             if self.in_memory:
@@ -670,8 +674,6 @@ class Workbook(xmlwriter.XMLwriter):
 
                 xlsx_file.write(os_filename, xml_filename)
                 os.remove(os_filename)
-
-        xlsx_file.close()
 
     def _add_sheet(self, name, worksheet_class=None):
         # Utility for shared code in add_worksheet() and add_chartsheet().

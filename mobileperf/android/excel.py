@@ -130,8 +130,7 @@ class Excel:
                         member._xml_close()
                     except OSError as close_error:
                         error.add_note(f"关闭报告 XML 失败：{close_error}")
-            # 旧版写入器异常栈持有未关闭的 ZIP；先释放退出栈中的局部引用，
-            # 使句柄在调用方关闭输出流、清理临时目录前归还，仍保留原始异常与栈位置。
+            # 清理封装栈中的暂存对象引用，保留原始异常与栈位置。
             traceback.clear_frames(error.__traceback__)
             raise
 

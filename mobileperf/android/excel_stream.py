@@ -80,6 +80,10 @@ class ReportWorkbook(Workbook):
 
     def close(self):
         with self._fragments:
+            # 兼容表使用共享字符串，降低压缩等级会显著增大成品。仅全流式报告采用快速封装。
+            sheets = self.worksheets()
+            if sheets and all(isinstance(sheet, StreamSheet) for sheet in sheets):
+                self.zip_compresslevel = 2
             super().close()
 
 
