@@ -241,6 +241,8 @@ class DirectoryTable(TableWidget):
 class FileExplorerList:
     """组合进 FileExplorerPage 的列表控制器，通过 ``self._frame`` 访问页面。"""
 
+    _FIRST_FILTER_ROWS = 512
+
     def __init__(self, frame):
         self._frame = frame
         self._link_requests: dict[tuple[int, str, bool], ADBWorker] = {}
@@ -254,6 +256,7 @@ class FileExplorerList:
         self._committed_listing = explorer_service.DirectoryListing((), {})
         self._saved_selection: tuple[set[str], tuple[str, int] | None] = (set(), None)
         self._filter_text = ""
+        self._filter_subset: tuple[str, list[int]] | None = None
         self._revision = 0
 
     @property
@@ -553,6 +556,7 @@ class FileExplorerList:
             self._saved_selection = (names, current)
         self._uncommitted = True
         self._reordering = reordering
+        self._filter_subset = None
         self._revision += 1
         self._set_loading(True)
         self._filter_text = self._frame.search_field.text().strip().lower()
@@ -1032,31 +1036,62 @@ class FileExplorerList:
         while True:
             revision = self._revision
             text = self._filter_text
-            if not text and not header.hiddenSectionCount():
+            previous, self._filter_subset = self._filter_subset, None
+            hidden_count = header.hiddenSectionCount()
+            if not text and not hidden_count:
                 return
-            row = 0
-            while row < count and revision == self._revision:
+            # 只有完整的上一轮命中可用于收窄。核对数量和行号，防止外部等量交换隐藏行。
+            subset = None
+            if previous is not None:
+                keyword, rows = previous
+                if (keyword in text and len(rows) + hidden_count == count
+                        and not any(map(is_hidden, rows))):
+                    subset = rows
+            limit = len(subset) if subset is not None else count
+            matches: list[int] | None = [] if text and entries else None
+            index = 0
+            while index < limit and revision == self._revision:
                 # 竖表头本身隐藏，逐行变更仍会不断安排更新。仅合并本片通知，视口始终可绘制。
                 suspend = count > 128 and header.isHidden() and header.updatesEnabled()
-                end = min(count, row + (512 if row == 0 else 4096))
+                end = min(limit, index + (self._FIRST_FILTER_ROWS if index == 0 else 4096))
+                # 匹配行在每片开始时重新核对可见性，避免遗漏分片期间的外部变更。
+                may_have_hidden = bool(header.hiddenSectionCount())
                 deadline = perf_counter() + .004
                 if suspend:
                     header.setUpdatesEnabled(False)
                 try:
-                    while row < end:
-                        name = entries[row].name if entries else self._file_name_at(row)
-                        hidden = bool(text) and name != ".." and text not in name.lower()
-                        if is_hidden(row) != hidden:
-                            set_hidden(row, hidden)
-                        row += 1
-                        if count > 128 and perf_counter() >= deadline:
+                    while index < end:
+                        row = subset[index] if subset is not None else index
+                        if text:
+                            name = entries[row].name if entries else self._file_name_at(row)
+                            hidden = name != ".." and text not in name.lower()
+                            if matches is not None and not hidden:
+                                matches.append(row)
+                                if len(matches) > self._FIRST_FILTER_ROWS:
+                                    matches = None
+                        else:
+                            hidden = False
+                        if hidden:
+                            if not hidden_count or not is_hidden(row):
+                                set_hidden(row, True)
+                                may_have_hidden = True
+                        elif may_have_hidden and is_hidden(row):
+                            set_hidden(row, False)
+                        index += 1
+                        # 保留每片的时间和行数上限，按小组检查时钟，避免逐行调用计时器。
+                        if index % 16 == 0 and count > 128 and perf_counter() >= deadline:
                             break
                 finally:
                     if suspend:
                         header.setUpdatesEnabled(True)
-                if row < count:
+                if index < limit:
                     yield
-            if revision == self._revision:
+                    if subset is not None:
+                        # 子集跨片后无法证明其他行仍隐藏，恢复完整扫描。
+                        break
+            if index == limit and revision == self._revision:
+                if matches is not None:
+                    self._filter_subset = (text, matches)
                 return
 
     def reorder(self, col, order):

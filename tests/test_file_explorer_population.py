@@ -632,6 +632,60 @@ def test_repeat_search_keeps_current_scan_and_ready_actions(page, qt_application
     assert selected(page) == {"file-00007.txt"}
 
 
+def test_narrow_file_search_reuses_only_complete_results_in_the_same_order(page, qt_application):
+    respond(page, listing(4096))
+    drain(qt_application, page._can_use_directory_snapshot)
+    select(page, "file-00017.txt", "file-00019.txt")
+    field = page.search_field
+    field.setText(" FILE-0001 ")
+    drain(qt_application, page._can_use_directory_snapshot)
+    assert len(visible(page)) == 11
+    field.setText("file-00017")
+    assert page._can_use_directory_snapshot() and page.pull_action.isEnabled()
+    assert visible(page) == {"..", "file-00017.txt"}
+    page._copy_items(False)
+    assert page.clipboard == [f"{page.current_path}/file-00017.txt"]
+
+    field.setText("file-0001")
+    assert not page._can_use_directory_snapshot()
+    drain(qt_application, page._can_use_directory_snapshot)
+    assert len(visible(page)) == 11
+    page._header_clicked(page.NAME_COL)
+    field.setText("file-00019")
+    drain(qt_application, page._can_use_directory_snapshot)
+    assert visible(page) == {"..", "file-00019.txt"}
+    page._copy_items(False)
+    assert page.clipboard == [f"{page.current_path}/file-00019.txt"]
+
+
+def test_filter_rechecks_visibility_between_slices_and_after_external_swaps(
+    page, qt_application, monkeypatch,
+):
+    respond(page, listing(4096), path="/folder")
+    drain(qt_application, page._can_use_directory_snapshot)
+    page.search_field.setText("04095")
+    assert not page._can_use_directory_snapshot()
+    page.table.setRowHidden(4096, True)
+    drain(qt_application, page._can_use_directory_snapshot)
+    assert visible(page) == {"..", "file-04095.txt"}
+
+    page.table.setRowHidden(4096, True)
+    page.table.setRowHidden(1, False)
+    page.search_field.setText("04095.txt")
+    drain(qt_application, page._can_use_directory_snapshot)
+    assert visible(page) == {"..", "file-04095.txt"}
+
+    page.search_field.setText("file-000")
+    drain(qt_application, page._can_use_directory_snapshot)
+    with monkeypatch.context() as clock:
+        clock.setattr("gui.features.file_explorer.list.perf_counter", Mock(side_effect=[0, 1]))
+        page.search_field.setText("file-00019")
+    assert not page._can_use_directory_snapshot()
+    page.table.setRowHidden(4096, False)
+    drain(qt_application, page._can_use_directory_snapshot)
+    assert visible(page) == {"..", "file-00019.txt"}
+
+
 def test_large_filter_yields_and_latest_query_wins_after_sort(page, qt_application):
     respond(page, listing(2048))
     drain(qt_application, lambda: not page._directory_loading)
