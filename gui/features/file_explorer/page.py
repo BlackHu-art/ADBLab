@@ -685,7 +685,7 @@ class FileExplorerPage(QWidget):
                 self.content_splitter.setSizes([620, 380])
 
     def _set_directory_loading(self, loading: bool) -> None:
-        if loading and not self._directory_loading:
+        if loading and not self._list_controller.reordering:
             self._directory_generation += 1
         self._directory_loading = bool(loading)
         self._sync_directory_controls()

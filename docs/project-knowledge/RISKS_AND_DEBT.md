@@ -116,12 +116,12 @@ Windows 源码运行时在应用管理选设备后报告 `0xC0000005`，尚缺�
 
 ### 应用与文件会话
 
-- **远端文件身份，Open。** 在 Windows 路径规则下，[粘贴](../../gui/features/file_explorer/ops.py)
-  将 Android 文件名中的反斜杠误认成目录分隔符，同批两个源文件可能指向同一个目标，返回父目录也可能算错。
-  远端按 POSIX 解析，提交前校验整批目标。本地保存仍用宿主规则并拒绝非法名称。
-  单项下载在选择本地位置后还需复核原目录、设备操作资格和 Root 代次，上传结束后只刷新原上下文。
-- **线程启动不完整，Open。** 模拟启动无效时，[应用批次](../../gui/features/app_manager/batch.py)、
-  [应用详情](../../gui/features/app_manager/details.py)、目录刷新、文件变更和提权临时文件清理仍有忙碌或登记残留。
+- **远端文件身份，已处理。** [文件操作](../../gui/features/file_explorer/ops.py)已分开处理 Android 和宿主路径。
+  [队列与目标回归](../../tests/test_file_explorer_mutations.py)覆盖 Windows 路径规则模拟、冲突阻止、
+  选择框返回复核、失选、取消与重叠写入。Windows 原生文件选择框和设备实际挂载卷仍待现场验证。
+- **线程启动不完整，Partial。** 文件变更与提权临时文件清理已覆盖未启动、启动后异常和关闭。
+  模拟启动无效时，[应用批次](../../gui/features/app_manager/batch.py)、
+  [应用详情](../../gui/features/app_manager/details.py)和目录刷新仍有忙碌或登记残留。
   启动后才抛错还可能使后续应用任务提前开始。按[启动复核](../../gui/adapters/thread_lifecycle.py)
   区分未运行、已结束与仍运行，保持写操作只提交一次。
 - **应用加载提示，已处理。** [详情完成](../../gui/features/app_manager/views.py)与当前屏图标分开报告。

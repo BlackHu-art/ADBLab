@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Protocol
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
 
 from core.log_service import LogService
 from core.tasks.qt_supervisor import QtTaskSupervisor
@@ -21,6 +21,45 @@ from gui.workers.file_explorer import ADBWorker, TransferWorker
 
 if TYPE_CHECKING:
     from .page import FileExplorerPage
+
+
+def start_owned_cleanup(
+    frame: FileExplorerPage, command: str, *, device: str, timeout: int,
+    complete: Callable[[bool], None], ui_result: Callable[[str, bool], None] | None = None,
+) -> None:
+    """清理任务不进可取消队列。只有确实未启动，才能代替 finished 结算清理义务。"""
+    try:
+        worker = frame._run_adb("shell", command, timeout=timeout, _cleanup=True, _device_ip=device)
+    except (OSError, RuntimeError, TypeError, ValueError, MemoryError) as exc:
+        LogService().log("WARNING", f"文件清理准备失败：{type(exc).__name__}")
+        worker = None
+    if worker is None:
+        complete(True)
+        return
+    errors: list[bool] = []
+    worker.result_ready.connect(
+        lambda _output, error: errors.append(error), Qt.ConnectionType.QueuedConnection,
+    )
+    if ui_result is not None:
+        frame._connect_worker_ui(worker, worker.result_ready, ui_result)
+
+    def finished():
+        complete(not errors or errors[-1])
+
+    worker.finished.connect(finished, Qt.ConnectionType.QueuedConnection)
+
+    def failed():
+        frame._prune_worker(worker)
+        finished()
+
+    if isinstance(worker, QThread):
+        start_checked(frame, worker, failed)
+    else:
+        # 同步适配器没有 Qt 线程状态，启动抛错时不会另发完成通知。
+        try:
+            worker.start()
+        except (OSError, RuntimeError, TypeError, ValueError, MemoryError):
+            finished()
 
 
 class _TransferThread(Protocol):
@@ -37,7 +76,7 @@ class _QueuedTransfer:
     preview: bool
     on_terminal: Callable[[], None] | None
     cleanup: Callable[[], None] | None
-    create: Callable[[], TransferWorker] | None = None
+    create: Callable[[], _TransferThread] | None = None
 
 
 class FileTransferCoordinator(QObject):
@@ -111,6 +150,12 @@ class FileTransferCoordinator(QObject):
     def enqueue_downloads(
         self, count: int, create: Callable[[int], TransferWorker], terminal: Callable[[int], None],
     ) -> None:
+        """保留下载入口，和上传、文件变更共用按需派发规则。"""
+        self.enqueue_batch(count, create, terminal)
+
+    def enqueue_batch(
+        self, count: int, create: Callable[[int], _TransferThread], terminal: Callable[[int], None],
+    ) -> None:
         """先登记整批终态，再按位置延迟创建线程。排队时仍受关页和断线监督。"""
         with self._lock:
             self._queue.extend(
@@ -143,8 +188,21 @@ class FileTransferCoordinator(QObject):
                 return
         worker = entry.worker
         assert worker is not None
+        # 工厂执行期间任务已出队但还未运行，停止线程和 cancel_pending 都看不到它。
+        with self._lock:
+            if not self._stopping.is_set() and self._frame._can_operate():
+                self._start(worker)
+                return
+            self._active = None
+        worker.abort()
+        self._terminal(entry)
+        self._frame._prune_worker(worker)
+        self.cancel_pending()
+        self._frame._finish_async_dispose()
+
+    def _start(self, worker):
         setattr(worker, "_transfer_dispatched", True)
-        if isinstance(worker, TransferWorker):
+        if isinstance(worker, (TransferWorker, ADBWorker)):
             start_checked(
                 self, worker, lambda: self._report_start_failure(worker),
                 check_delay_ms=self._timer.interval(),
@@ -159,6 +217,7 @@ class FileTransferCoordinator(QObject):
     def _report_start_failure(self, worker) -> None:
         if self._active is None or self._active.worker is not worker:
             return
+        setattr(worker, "_transfer_dispatched", False)
         self._start_failure_pending.add(worker)
         message = tr("无法启动文件传输，请重试。")
         if isinstance(worker, TransferWorker):
@@ -271,7 +330,8 @@ class FileTransferCoordinator(QObject):
 
     def request_stop(self):
         """后台安全停止准入，队列终态交回 GUI 线程处理。"""
-        self._stopping.set()
+        with self._lock:
+            self._stopping.set()
         self.drain_requested.emit()
         for worker in tuple(self._frame._workers):
             if (worker not in getattr(self._frame, "_cleanup_workers", ())

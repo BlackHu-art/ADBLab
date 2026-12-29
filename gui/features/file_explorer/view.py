@@ -20,6 +20,7 @@ from .preview_tasks import (
     PreviewImageCache,
     PreviewReadWorker,
 )
+from .transfers import start_owned_cleanup
 
 MAX_TEXT_VIEW_BYTES = 2 * 1024 * 1024
 MAX_IMAGE_PREVIEW_DIMENSION = 2048
@@ -164,8 +165,7 @@ class FileExplorerView:
             request_id, name, identity, self._frame._transfers.hold_cleanup(),
         )
         self._request = request
-        worker = self._version_worker(request)
-        self._enqueue_stage(request, worker, self._version_ready)
+        self._enqueue_stage(request, lambda: self._version_worker(request), self._version_ready)
 
     def _version_worker(self, request: _ImageRequest):
         return self._frame._run_adb(
@@ -174,8 +174,16 @@ class FileExplorerView:
             ), timeout=5, _device_ip=request.identity[0],
         )
 
-    def _enqueue_stage(self, request: _ImageRequest, worker, continuation) -> None:
+    def _enqueue_stage(self, request: _ImageRequest, create, continuation, *, copy_path="") -> None:
         """业务结果先存快照；线程和进程终态后才推进，取消无结果也会清理。"""
+        try:
+            worker = create()
+        except (OSError, RuntimeError, TypeError, ValueError, MemoryError) as exc:
+            LogService().log("ERROR", f"图片预览任务准备失败：{type(exc).__name__}")
+            self._finish_request(request)
+            if self._frame._preview_request_is_current(request.request_id):
+                self._frame._show_preview_error(request.name, tr("Unable to prepare image preview"))
+            return
         if worker is None:
             self._finish_request(request)
             return
@@ -187,6 +195,9 @@ class FileExplorerView:
             )
 
         def finished():
+            if copy_path and getattr(worker, "_transfer_dispatched", False):
+                # 已派发的复制即使没有业务结果，也可能留下文件。排队取消则无需设备清理。
+                request.remote_path = copy_path
             if (request.cancelled or not self._frame._can_operate()
                     or not self._frame._preview_request_is_current(request.request_id)):
                 self._finish_request(request)
@@ -220,18 +231,17 @@ class FileExplorerView:
         request.temporary_path = path
         self._temporary_files.add(path)
         if request.identity[2]:
-            # 路径属于本页本请求，即使 copy 未返回业务结果也保留清理义务。
-            request.remote_path = (
+            copy_path = (
                 f"/data/local/tmp/adblab-preview-{self._session_id}-{request.request_id}"
             )
-            worker = self._frame._run_adb(
-                "shell", explorer_service.root_command(
-                    explorer_service.copy_for_root_pull_command(
-                        request.identity[1], request.remote_path,
-                    ), True,
-                ), timeout=120, _device_ip=request.identity[0],
+            command = explorer_service.root_command(
+                explorer_service.copy_for_root_pull_command(request.identity[1], copy_path), True,
             )
-            self._enqueue_stage(request, worker, self._copy_ready)
+            self._enqueue_stage(
+                request, lambda: self._frame._run_adb(
+                    "shell", command, timeout=120, _device_ip=request.identity[0],
+                ), self._copy_ready, copy_path=copy_path,
+            )
         else:
             self._start_pull(request)
 
@@ -245,11 +255,12 @@ class FileExplorerView:
         self._start_pull(request)
 
     def _start_pull(self, request: _ImageRequest) -> None:
-        worker = self._frame._run_transfer(
-            "pull", request.remote_path or request.identity[1], request.temporary_path,
-            _device_ip=request.identity[0],
+        self._enqueue_stage(
+            request, lambda: self._frame._run_transfer(
+                "pull", request.remote_path or request.identity[1], request.temporary_path,
+                _device_ip=request.identity[0],
+            ), self._pull_ready,
         )
-        self._enqueue_stage(request, worker, self._pull_ready)
 
     def _pull_ready(self, request: _ImageRequest, _worker, result: list) -> None:
         if len(result) < 2 or result[1]:
@@ -261,7 +272,9 @@ class FileExplorerView:
         if request.version is None:
             self._start_decode(request)
         else:
-            self._enqueue_stage(request, self._version_worker(request), self._version_rechecked)
+            self._enqueue_stage(
+                request, lambda: self._version_worker(request), self._version_rechecked,
+            )
 
     def _version_rechecked(self, request: _ImageRequest, _worker, result: list) -> None:
         after = (
@@ -274,8 +287,10 @@ class FileExplorerView:
         self._start_decode(request)
 
     def _start_decode(self, request: _ImageRequest) -> None:
-        worker = self._frame._track_worker(PreviewReadWorker(request.temporary_path))
-        self._enqueue_stage(request, worker, self._decoded)
+        self._enqueue_stage(
+            request, lambda: self._frame._track_worker(PreviewReadWorker(request.temporary_path)),
+            self._decoded,
+        )
 
     def _decoded(self, request: _ImageRequest, worker: PreviewReadWorker, _result: list) -> None:
         if worker.image.isNull():
@@ -301,31 +316,17 @@ class FileExplorerView:
         if not request.remote_path:
             self._frame._transfers.release_cleanup(request.cleanup_token)
             return
-        worker = self._frame._run_adb(
-            "shell", explorer_service.root_command(
-                f"rm -f -- {explorer_service.shell_quote(request.remote_path)}", True,
-            ), timeout=10, _cleanup=True, _device_ip=request.identity[0],
-        )
-        if worker is None:
-            self._frame._transfers.release_cleanup(request.cleanup_token)
-            return
-        result: list = []
-        worker.result_ready.connect(
-            lambda *values: result.extend(values), Qt.ConnectionType.QueuedConnection,
-        )
 
-        def cleaned():
-            if len(result) < 2 or result[1]:
+        def cleaned(failed):
+            if failed:
                 LogService().log("WARNING", "图片预览的远端临时文件清理失败，设备可能已离线。")
             self._frame._transfers.release_cleanup(request.cleanup_token)
 
-        worker.finished.connect(cleaned, Qt.ConnectionType.QueuedConnection)
-        try:
-            worker.start()
-        except Exception:
-            # 启动失败不会产生 finished；必须在此归还清理义务，避免关闭屏障永久等待。
-            LogService().log("WARNING", "图片预览远端清理任务启动失败，未确认删除临时文件。")
-            self._frame._transfers.release_cleanup(request.cleanup_token)
+        start_owned_cleanup(
+            self._frame, explorer_service.root_command(
+                f"rm -f -- {explorer_service.shell_quote(request.remote_path)}", True,
+            ), device=request.identity[0], timeout=10, complete=cleaned,
+        )
 
     def cancel_preview(self) -> None:
         """只请求取消当前预览，资源由终态回调收口，不等待或中止普通传输。"""

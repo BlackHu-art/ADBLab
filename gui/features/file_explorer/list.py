@@ -1,7 +1,7 @@
 """提供文件浏览器页的导航、列表解析与渲染控制器。"""
 
 import heapq
-import os
+import posixpath
 import sys
 from collections.abc import Generator
 from itertools import chain
@@ -265,6 +265,11 @@ class FileExplorerList:
         """快照、排序和搜索的任一变化都会使已打开的行菜单失效。"""
         return self._revision
 
+    @property
+    def reordering(self) -> bool:
+        """只重排行时目录未改变，已经提交的写入仍可请求刷新。"""
+        return self._reordering
+
     def pause_population(self) -> None:
         """离开页面只暂停 GUI 构建，保留后台读取与原请求身份。"""
         self._paused = True
@@ -395,7 +400,7 @@ class FileExplorerList:
         )
 
     def _go_parent(self):
-        parent = os.path.dirname(self._frame.current_path.rstrip("/")) or "/"
+        parent = posixpath.dirname(self._frame.current_path.rstrip("/")) or "/"
         if parent == self._frame.current_path:
             # 根目录没有上级；不要先写下“正在打开”再被 _navigate 直接返回。
             return

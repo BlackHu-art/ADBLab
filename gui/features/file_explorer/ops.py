@@ -1,6 +1,7 @@
 """提供文件浏览器页的文件操作与传输控制器。"""
 
 import os
+import posixpath
 import uuid
 
 from PySide6.QtCore import QSize, Qt
@@ -25,6 +26,7 @@ from services import file_explorer as explorer_service
 from services.file_download import DownloadBatch, default_save_path, local_child_path
 
 from .list import DirectoryTable
+from .transfers import start_owned_cleanup
 
 
 class FileExplorerOps:
@@ -33,6 +35,7 @@ class FileExplorerOps:
     def __init__(self, frame):
         self._frame = frame
         self._last_batch_results = ()
+        self._pending_writes: dict[tuple, tuple[int, bool]] = {}
         self._mutation_batch_active = False
         self._save_worker: TextSaveWorker | None = None
         self._local_save_worker: LocalTextSaveWorker | None = None
@@ -125,9 +128,20 @@ class FileExplorerOps:
 
     # ── 拉取与推送 ──────────────────────────────────────────────────────
 
+    def _transfer_context(self):
+        """文件选择框会运行嵌套事件循环，返回后复核设备、目录、权限及会话代次。"""
+        if not self._frame._can_operate():
+            return None
+        context = getattr(self._frame, "_directory_context", None)
+        if callable(context):
+            return context()
+        # 兼容独立的文件操作适配器，没有页面代次时仍校验固定的设备、目录与权限。
+        return (self._frame.device_ip, self._frame.current_path, self._frame.root_cb.isChecked())
+
     def _pull_file(self, name: str):
         """单文件下载冻结设备与 Root 模式，独占中转资源直到清理完成。"""
-        if not self._frame._can_operate():
+        snapshot = self._transfer_context()
+        if snapshot is None:
             return
         full = self._frame._dpath(self._frame.current_path, name)
         device = self._frame.device_ip
@@ -135,21 +149,24 @@ class FileExplorerOps:
         save_path, _ = QFileDialog.getSaveFileName(
             self._frame, tr("Save As"), default_save_path(self._global_save_dir(), name)
         )
-        if not save_path or not self._frame._can_operate():
+        if not save_path or snapshot != self._transfer_context():
             return
         self._frame.status_bar.setText(tr('Pulling {value0}...').format(value0=name))
         if not use_root:
             self._queue_single_pull(name, full, save_path, device)
             return
         remote = f"/data/local/tmp/adblab-pull-{uuid.uuid4().hex}"
-        token = self._frame._transfers.hold_cleanup()
         command = explorer_service.root_command(
             explorer_service.copy_for_root_pull_command(full, remote), True
         )
-        worker = self._frame._run_adb("shell", command, timeout=120, _device_ip=device)
-        if worker is None:
-            self._frame._transfers.release_cleanup(token)
+        try:
+            worker = self._frame._run_adb("shell", command, timeout=120, _device_ip=device)
+        except (OSError, RuntimeError, TypeError, ValueError, MemoryError) as exc:
+            self._report_pull_start_error(exc)
             return
+        if worker is None:
+            return
+        token = self._frame._transfers.hold_cleanup()
         result = []
         worker.result_ready.connect(
             lambda output, failed: result.append((output, failed)),
@@ -159,7 +176,10 @@ class FileExplorerOps:
         def prepared():
             if (not result or worker._aborted.is_set() or not self._frame._can_operate()
                     or result[-1][1]):
-                self._cleanup_owned_pull(remote, device, token)
+                if getattr(worker, "_transfer_dispatched", False):
+                    self._cleanup_owned_pull(remote, device, token)
+                else:
+                    self._frame._transfers.release_cleanup(token)
                 if result and result[-1][1] and not self._frame._closing:
                     self._on_transfer_done(result[-1][0], True, "")
                 return
@@ -173,38 +193,35 @@ class FileExplorerOps:
     def _cleanup_owned_pull(self, remote, device, token):
         """清理既有请求的精确中转路径；页面关闭和 Root 切换不改变归属。"""
         command = explorer_service.root_command(explorer_service.delete_command(remote), True)
-        worker = self._frame._run_adb(
-            "shell", command, timeout=15, _cleanup=True, _device_ip=device
-        )
-        if worker is None:
-            self._frame._transfers.release_cleanup(token)
-            return
-        result = []
-        worker.result_ready.connect(
-            lambda output, failed: result.append((output, failed)),
-            Qt.ConnectionType.QueuedConnection,
-        )
 
-        def cleaned():
-            if not result or result[-1][1]:
+        def cleaned(failed):
+            if failed:
                 LogService().log("WARNING", "文件下载的远端临时文件清理失败，设备可能已离线。")
             self._frame._transfers.release_cleanup(token)
 
-        worker.finished.connect(cleaned, Qt.ConnectionType.QueuedConnection)
-        self._frame._connect_worker_ui(
-            worker, worker.result_ready,
-            lambda output, failed: self._on_transfer_done(output, True, "") if failed else None,
+        def handle_result(output, failed):
+            if failed:
+                self._on_transfer_done(output, True, "")
+
+        start_owned_cleanup(
+            self._frame, command, device=device, timeout=15, complete=cleaned,
+            ui_result=handle_result,
         )
-        try:
-            worker.start()
-        except Exception:
-            # 没有 finished 就收不到 cleaned；启动失败时立即归还中转清理义务。
-            LogService().log("WARNING", "Root 下载清理任务启动失败，未确认删除中转文件。")
-            self._frame._transfers.release_cleanup(token)
+
+    def _report_pull_start_error(self, error):
+        LogService().log("ERROR", f"下载任务准备失败：{type(error).__name__}")
+        if not self._frame._closing:
+            self._on_transfer_done(tr("无法启动文件传输，请重试。"), True, "")
 
     def _queue_single_pull(self, name, remote, destination, device, cleanup=None):
         """普通下载与中转下载共用 FIFO，清理回调不依赖界面存活守卫。"""
-        worker = self._frame._run_transfer("pull", remote, destination, _device_ip=device)
+        try:
+            worker = self._frame._run_transfer("pull", remote, destination, _device_ip=device)
+        except (OSError, RuntimeError, TypeError, ValueError, MemoryError) as exc:
+            if cleanup is not None:
+                cleanup()
+            self._report_pull_start_error(exc)
+            return
         if worker is None:
             if cleanup is not None:
                 cleanup()
@@ -246,10 +263,7 @@ class FileExplorerOps:
         return [name for name in names if name and name != ".."]
 
     def _pull_selected(self):
-        if not self._frame._can_operate():
-            return
-        context = getattr(self._frame, "_directory_context", None)
-        snapshot = context() if context is not None else self._frame.current_path
+        snapshot = self._transfer_context()
         if snapshot is None:
             return
         origin = self._frame.current_path
@@ -259,7 +273,7 @@ class FileExplorerOps:
         dest = QFileDialog.getExistingDirectory(
             self._frame, tr("Destination"), self._global_save_dir()
         )
-        if dest and snapshot == (context() if context is not None else self._frame.current_path):
+        if dest and snapshot == self._transfer_context():
             try:
                 items = [(name, self._frame._dpath(origin, name), local_child_path(dest, name))
                          for name in names]
@@ -272,14 +286,53 @@ class FileExplorerOps:
             self._enqueue_batch("pull", items, origin)
 
     def _push_file(self):
-        if not self._frame._can_operate():
+        snapshot = self._transfer_context()
+        if snapshot is None:
             return
         origin = self._frame.current_path
         files, _ = QFileDialog.getOpenFileNames(self._frame, tr("Select Files to Push"))
-        if files:
-            items = [(os.path.basename(path), path,
-                      self._frame._dpath(origin, os.path.basename(path))) for path in files]
-            self._enqueue_batch("push", items, origin)
+        if files and snapshot == self._transfer_context():
+            items = self._remote_targets(files, origin, local=True)
+            if items:
+                self._enqueue_batch("push", items, origin)
+
+    def _remote_targets(self, sources, origin, *, local: bool):
+        """只对本地来源使用宿主分隔符。全部目标确认无冲突后才允许派发第一项。"""
+        basename = os.path.basename if local else posixpath.basename
+        items = []
+        targets = set()
+        for source in sources:
+            name = basename(source)
+            if not name or name in {".", ".."} or "\0" in source:
+                self._on_file_op_done(tr("Invalid file name"), True, "")
+                return None
+            target = self._frame._dpath(origin, name)
+            if target in targets:
+                self._on_file_op_done(
+                    tr("目标目录无法区分所选重名文件，请分别另存为。"), True, "",
+                )
+                return None
+            targets.add(target)
+            if local or source != target:
+                items.append((name, source, target))
+        return items
+
+    def _write_context(self):
+        """已接收的写入只关心原设备与目录。筛选和排序会改行号，但不会改变写入目标。"""
+        frame = self._frame
+        return (
+            frame.device_ip, frame.current_path, frame.root_cb.isChecked(),
+            getattr(frame, "_directory_generation", 0),
+        )
+
+    def _finish_write(self, context, dispatched: bool) -> bool:
+        """同一目录有重叠批次时合并刷新，末批取消或启动失败也不能丢掉前批的变更。"""
+        count, dirty = self._pending_writes[context]
+        if count > 1:
+            self._pending_writes[context] = count - 1, dirty or dispatched
+            return False
+        del self._pending_writes[context]
+        return dirty or dispatched
 
     def _enqueue_batch(self, direction, items, origin):
         """冻结路径后串行调度整批，保留每项结果，终态只刷新一次原目标。"""
@@ -288,18 +341,29 @@ class FileExplorerOps:
                 or mutation and self._mutation_batch_active):
             return
         items = tuple(items)
+        snapshot = self._transfer_context()
+        if snapshot is None or self._frame.current_path != origin:
+            return
         records = [{"name": name, "worker": None, "result": None} for name, _, _ in items]
         download_batch = (
             DownloadBatch(tuple(item[0] for item in items)) if direction == "pull" else None
         )
         remaining = [len(items)]
+        dispatched = False
         device = self._frame.device_ip
         use_root = self._frame.root_cb.isChecked()
+        write_context = self._write_context() if direction == "push" or mutation else None
+        if write_context is not None:
+            count, dirty = self._pending_writes.get(write_context, (0, False))
+            self._pending_writes[write_context] = count + 1, dirty
         if mutation:
             self._mutation_batch_active = True
             self._frame._sync_directory_controls()
 
         def finish_item(record):
+            nonlocal dispatched
+            worker = record.pop("worker", None)
+            dispatched = dispatched or bool(getattr(worker, "_transfer_dispatched", False))
             if record["result"] is None:
                 record["result"] = ("cancelled", "")
             remaining[0] -= 1
@@ -310,6 +374,7 @@ class FileExplorerOps:
             )
             if mutation:
                 self._mutation_batch_active = False
+            refresh = write_context is not None and self._finish_write(write_context, dispatched)
             if self._frame._closing:
                 return
             if mutation:
@@ -328,19 +393,20 @@ class FileExplorerOps:
                 f"{name}: {labels[state]}" + (f"\n{output}" if state == "failed" and output else "")
                 for name, state, output in self._last_batch_results
             )
-            self._frame.status_bar.setText(summary)
+            if snapshot == self._transfer_context():
+                self._frame.status_bar.setText(summary)
             report_feedback(
                 self._frame, "devices.files", tr("文件管理"), f"{summary}\n{details}",
                 level="error" if failed else "info" if cancelled else "success",
                 notify=not cancelled, target=device,
             )
-            if ((direction == "push" or mutation)
-                    and any(getattr(item["worker"], "_transfer_dispatched", False)
-                            for item in records)
-                    and self._frame._can_operate()
-                    and self._frame.device_ip == device and self._frame.current_path == origin
-                    and (not mutation or self._frame.root_cb.isChecked() == use_root)):
+            if (refresh and self._frame._can_operate() and write_context == self._write_context()
+                    and self._frame.path_field.text() == origin):
                 self._frame._refresh()
+
+        def progress(message):
+            if snapshot == self._transfer_context():
+                self._frame.status_bar.setText(message)
 
         def bind(worker, record):
             def remember(output, error, *_local):
@@ -348,57 +414,43 @@ class FileExplorerOps:
 
             worker.result_ready.connect(remember, Qt.ConnectionType.QueuedConnection)
             if not mutation:
-                self._frame._connect_worker_ui(
-                    worker, worker.progress, lambda message: self._frame.status_bar.setText(message)
-                )
+                self._frame._connect_worker_ui(worker, worker.progress, progress)
 
-        if download_batch is not None:
-            def create(index):
-                _name, source, target = items[index]
-                record = records[index]
-                worker = None
-                try:
-                    worker = self._frame._run_transfer("pull", source, target, _device_ip=device)
-                    if worker is None:
-                        raise RuntimeError("下载线程创建失败")
-                    worker.download_batch = download_batch
-                    bind(worker, record)
-                    return worker
-                except (OSError, RuntimeError, TypeError, ValueError, MemoryError):
-                    record["result"] = ("failed", tr("无法启动文件传输，请重试。"))
-                    if worker is not None:
-                        self._frame._prune_worker(worker)
-                    raise
-
-            self._frame._transfers.enqueue_downloads(
-                len(items), create, lambda index: finish_item(records[index]),
-            )
-            return
-
-        for record, (_name, source, target) in zip(records, items):
-            if mutation:
-                if direction == "delete":
-                    command = explorer_service.delete_command(source)
-                elif direction == "copy":
-                    command = explorer_service.copy_command(source, target)
+        def create(index):
+            """排到队首才创建线程，设备、权限和完整路径仍来自提交时的快照。"""
+            _name, source, target = items[index]
+            record = records[index]
+            worker = None
+            try:
+                if mutation:
+                    if direction == "delete":
+                        command = explorer_service.delete_command(source)
+                    elif direction == "copy":
+                        command = explorer_service.copy_command(source, target)
+                    else:
+                        command = explorer_service.move_command(source, target)
+                    worker = self._frame._run_adb(
+                        "shell", explorer_service.root_command(command, use_root),
+                        timeout=30 if direction == "delete" else 120, _device_ip=device,
+                    )
                 else:
-                    command = explorer_service.move_command(source, target)
-                worker = self._frame._run_adb(
-                    "shell", explorer_service.root_command(command, use_root),
-                    timeout=30 if direction == "delete" else 120, _device_ip=device,
-                )
-            else:
-                worker = self._frame._run_transfer(direction, source, target, _device_ip=device)
-            record["worker"] = worker
-            if worker is not None:
+                    worker = self._frame._run_transfer(direction, source, target, _device_ip=device)
+                if worker is None:
+                    raise RuntimeError("文件操作线程创建失败")
+                if download_batch is not None:
+                    worker.download_batch = download_batch
                 bind(worker, record)
-        for record in records:
-            if record["worker"] is None:
-                finish_item(record)
-            else:
-                self._frame._transfers.enqueue(
-                    record["worker"], on_terminal=lambda record=record: finish_item(record)
-                )
+                record["worker"] = worker
+                return worker
+            except (OSError, RuntimeError, TypeError, ValueError, MemoryError):
+                record["result"] = ("failed", tr("无法启动文件传输，请重试。"))
+                if worker is not None:
+                    self._frame._prune_worker(worker)
+                raise
+
+        self._frame._transfers.enqueue_batch(
+            len(items), create, lambda index: finish_item(records[index]),
+        )
 
     def _on_transfer_done(self, o, e, msg):
         """下载终态只更新反馈；本地写入不改变远端目录。"""
@@ -546,12 +598,9 @@ class FileExplorerOps:
         if not self._frame.clipboard:
             return
         origin = self._frame.current_path
-        items = []
-        for src in dict.fromkeys(self._frame.clipboard):
-            dst = self._frame._dpath(origin, os.path.basename(src))
-            if src == dst:
-                continue
-            items.append((os.path.basename(src), src, dst))
+        items = self._remote_targets(dict.fromkeys(self._frame.clipboard), origin, local=False)
+        if items is None:
+            return
         self._frame.status_bar.setText(
             tr("Paste submitted: {value0} item(s)").format(value0=len(items))
         )

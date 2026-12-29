@@ -396,7 +396,7 @@ flowchart LR
 | IOSDiscoveryMonitor / IOSDiscoveryThread | 窗口拥有，单轮限并发，扫描期间的多次手动刷新合并为一次后续扫描。关闭封闭投递、取消命令并等待工作线程退出 |
 | IOSMirrorProcess | 每台设备单独管理预览子进程，停止与回收由镜像会话负责 |
 | 功能页 QThread/worker | 页面与 TaskSupervisor 协作释放。收到 finished 后，通过 `gui/adapters/thread_lifecycle.py` 的非阻塞 `wait(0)` 确认原生线程退出。未退出时延后释放，保留所有权 |
-| FileTransferCoordinator / 文件预览线程 | 页面串行调度传输，预览优先排队但不抢占运行中的普通传输；动态监督 worker、子进程及准备前登记的清理义务，后台等待实际 join 和进程退出；图片线程交付 QImage，GUI 拥有有界像素缓存；文本读取保留原始字节，保存和另存为也由受监督的后台任务执行 |
+| FileTransferCoordinator / 文件预览线程 | 页面按批次登记终态，队首按需创建线程，预览优先排队但不抢占当前项。动态监督 worker、子进程及清理义务，后台等待实际 join 和进程退出。图片线程交付 QImage，GUI 拥有有界像素缓存。文本读取保留原始字节，保存和另存为也由后台任务执行。见[文件浏览与传输](BUSINESS_FLOW.md#6-文件浏览与传输) |
 | 截图校验/读取/删除 QThread | 页面独占有界像素缓存；只通过信号向 GUI 交付 QImage，当前图先显示；本地图校验、快照删除与读取均由 TaskSupervisor 监督，停止后以非阻塞 join 确认释放 |
 | QtTaskSupervisor cleanup QThreadPool | 执行单资源及 owner 级停止和等待，与普通命令全局池分离 |
 | 应用关闭与 finalizer 独立线程 | 应用整体停止和最终落盘分别使用独立通道，避免排在 owner 清理任务之后；共用关闭截止时间 |
