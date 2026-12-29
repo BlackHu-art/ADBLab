@@ -9,6 +9,7 @@ from PySide6.QtGui import QIcon, QImage, QPixmap
 
 from core.startup_diagnostics import record_ui_phase
 from gui.i18n import tr
+from gui.styles.fluent import _fluent_scroll_delegate
 
 from .rows import refresh_row_description
 from .views import _visible_row_indexes
@@ -77,6 +78,10 @@ class AppManagerIcons(QObject):
         self._position = vertical.value()
         vertical.valueChanged.connect(self._scrolled)
         vertical.sliderReleased.connect(self._settled)
+        # Fluent 覆盖条只同步位置，松手信号不会转发给底层 QScrollBar。
+        delegate = _fluent_scroll_delegate(page.icon_list)
+        if delegate is not None and delegate.vScrollBar is not vertical:
+            delegate.vScrollBar.sliderReleased.connect(self._settled)
         page.icon_list.horizontalScrollBar().valueChanged.connect(self.schedule)
 
     def _allowed(self) -> bool:

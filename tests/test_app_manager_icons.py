@@ -1,7 +1,7 @@
 """应用图标的后台加载、视图缓存和会话生命周期回归。"""
 
 import pytest
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QSignalSpy, QTest
 
@@ -128,6 +128,30 @@ def test_continuous_scroll_starts_icons_for_latest_viewport(page, qt_application
         assert set(workers[0].packages) <= tail_packages
     finally:
         scroll_timer.stop()
+
+
+def test_releasing_fluent_handle_dispatches_final_screen_without_jump_delay(page, qt_application):
+    """拖动的是可见的 Fluent 手柄，松手后在下一轮事件循环读取最终视口。"""
+    window, workers = page
+    populate(window, 240)
+    icons = window._icons_controller
+    wait_until(qt_application, lambda: bool(workers))
+    _complete_icons(workers[0])
+    wait_until(qt_application, lambda: not icons.busy)
+    bar = window.icon_list.scrollDelagate.vScrollBar
+    point = bar.handle.rect().center()
+    QTest.mousePress(bar.handle, Qt.MouseButton.LeftButton, pos=point)
+    QTest.mouseMove(bar.handle, point + QPoint(0, 128))
+    assert icons._jumps.isValid()
+    assert len(workers) == 1
+    QTest.mouseRelease(bar.handle, Qt.MouseButton.LeftButton, pos=point)
+    assert icons._timer.isActive() and icons._timer.interval() == 0
+    assert not icons._jumps.isValid()
+    target = icons._viewport_packages()
+    assert target and set(target).isdisjoint(workers[0].packages)
+    wait_until(qt_application, lambda: len(workers) == 2)
+    assert workers[1].operation == "load_icon_batch"
+    assert workers[1].packages == target[:icons.BATCH_SIZE]
 
 
 def _complete_icons(worker):
