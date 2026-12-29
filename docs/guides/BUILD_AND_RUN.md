@@ -295,7 +295,7 @@ GUI 启动命令来自 README，并由 `main.py` 入口确认：
 `--self-check packaging` 同时检查 QtNetwork 可导入及 TLS 后端可用，保持离线执行；它不能
 证明实际 HTTPS 握手、代理或目标网络可达。验收产物时还需从设置页显式检查，并验证检查中关闭。
 macOS 自检还会启动独立的 iOS 预览子进程并创建画面接收类，验证 PyObjC 的协议注册。
-在 Intel Mac 上，自检和正式预览只为该子进程补充 `/usr/lib/swift` 回退路径，
+在 Intel Mac 上，自检和正式预览只为该子进程的 `DYLD_LIBRARY_PATH` 补充 `/usr/lib/swift`，
 供 CoreMedia 加载系统 Swift 库。无需调整主机环境。自检不会枚举设备或开启采集，
 真机投屏的授权、首帧和停止仍要在连接设备后验证。
 

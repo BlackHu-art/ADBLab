@@ -57,9 +57,9 @@ def _mac_preview_environment() -> dict[str, str] | None:
     if sys.platform != "darwin" or platform.machine() != "x86_64":
         return None
     # PyObjC 的 x86_64 CoreMedia 扩展引用 @rpath/libswiftCoreMedia.dylib，
-    # 部分 Python 入口没有 LC_RPATH。dyld 在进程启动时读取回退路径。
+    # 部分 Python 入口没有 LC_RPATH，需在启动时指定直接搜索路径。
     env = os.environ.copy()
-    key = "DYLD_FALLBACK_LIBRARY_PATH"
+    key = "DYLD_LIBRARY_PATH"
     previous = env.get(key)
     env[key] = "/usr/lib/swift" + (f":{previous}" if previous else "")
     return env
@@ -71,7 +71,17 @@ def check_preview_worker() -> bool:
         [*_worker_command(), "--self-check"], timeout=15, input_bytes=b"", native_only=True,
         env=_mac_preview_environment(),
     )
-    return result.success and result.output.strip() == "ios-frame-delegate: ready"
+    if result.success and result.output.strip() == "ios-frame-delegate: ready":
+        return True
+    # 子进程异常可能包含本机路径，只向发布日志输出可识别的固定诊断和退出码。
+    markers = (
+        "libswiftCoreMedia.dylib", "Library not loaded", "Symbol not found",
+        "ModuleNotFoundError", "ImportError", "AVCaptureVideoDataOutputSampleBufferDelegate",
+        "TypeError", "AttributeError", "Timeout",
+    )
+    reason = next((name for name in markers if name in result.error), "missing ready")
+    print(f"ios-frame-delegate: {reason}, exit={result.returncode}", file=sys.stderr)
+    return False
 
 
 def _worker_launch():

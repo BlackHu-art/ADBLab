@@ -149,12 +149,12 @@ def test_preview_self_check_creates_delegate_without_device_or_input():
 
 
 @pytest.mark.parametrize("machine", ["x86_64", "arm64"])
-def test_mac_preview_and_probe_share_swift_fallback_without_changing_parent(monkeypatch, machine):
+def test_mac_preview_and_probe_share_swift_path_without_changing_parent(monkeypatch, machine):
     """Intel 的 CoreMedia 扩展依赖 Swift 库，正式预览和离线自检都要能加载。"""
     from core.exec import CommandResult
     from gui.workers import ios_mirror
 
-    key = "DYLD_FALLBACK_LIBRARY_PATH"
+    key = "DYLD_LIBRARY_PATH"
     monkeypatch.setenv(key, "/existing")
     mac = SimpleNamespace(platform="darwin", executable=sys.executable)
     monkeypatch.setattr(ios_mirror, "sys", mac)
@@ -172,6 +172,22 @@ def test_mac_preview_and_probe_share_swift_fallback_without_changing_parent(monk
     monkeypatch.setattr(ios_mirror.CommandRunner, "run", run)
     assert ios_mirror.check_preview_worker()
     assert os.environ[key] == "/existing"
+
+
+def test_mac_probe_reports_missing_library_without_dumping_worker_output(monkeypatch, capsys):
+    """发布日志要区分框架加载失败和未收到回执，不能带出子进程原文。"""
+    from core.exec import CommandResult
+    from gui.workers import ios_mirror
+
+    failure = CommandResult(
+        success=False, returncode=1,
+        error="ImportError: Library not loaded: @rpath/libswiftCoreMedia.dylib\n/private/example",
+    )
+    monkeypatch.setattr(ios_mirror.CommandRunner, "run", lambda *a, **kw: failure)
+    assert not ios_mirror.check_preview_worker()
+    error = capsys.readouterr().err
+    assert "libswiftCoreMedia.dylib" in error and "exit=1" in error
+    assert "/private" not in error
 
 
 @pytest.mark.parametrize("frozen", [True, False])
