@@ -120,6 +120,8 @@ def check_backend() -> str:
             or csv_sheet != (sheet, 1, 2, [(0, 1, "t&")])
             or sheet is None or '<c r="B2"><v>7</v></c>' not in sheet[0]
             or "t&amp;" not in sheet[1][0] or sheet[2:] != ((1, 0, 1, 1), True, True)
+            or backend.log_prefix("A\0\0AA", "a", 3, 7) != [8, 8, 10]
+            or backend.log_prefix("A\0A", "a", 1, 0) is not None
             or backend.log_counts(["A", "ß", "中→a\0A"], "a") != [1, None, 2]):
         raise RuntimeError("原生计算模块结果异常")
     return "rust"

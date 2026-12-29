@@ -806,6 +806,83 @@ def test_logcat_search_counts_each_source_character_once(page):
     assert page.output.textCursor().positionInBlock() == 3
 
 
+def test_search_prefix_skips_single_retained_string_after_clipping(page, monkeypatch):
+    from gui.features.logcat import search
+
+    batches = []
+
+    def prefix(text, query, rows, previous):
+        batches.append((rows, previous))
+        assert query not in text
+        return [previous] * rows
+
+    native = SimpleNamespace(
+        log_prefix=prefix, log_counts=lambda lines, key: [line.count(key) for line in lines],
+    )
+    monkeypatch.setattr(search, "native_backend", lambda: native)
+    monkeypatch.setattr(page.search, "_BLOCK_CHARS", 1024)
+    rows = page.search._BLOCK_ROWS
+    lines = ["中", "a" * 1025] + ["a"] * (rows - 2)
+    page._stream_controller._append_lines([(line, "I", 1) for line in lines])
+    _query_in_first_slice(page, "中", monkeypatch)
+    assert batches == [(rows - 2, 1)]
+    assert page.search.total == 1 and page.search._row == 0
+
+
+@pytest.mark.parametrize("failure", ["separator", "expansion", "encoding", "length", "offset"])
+def test_search_prefix_falls_back_once_per_rebuild_across_slices(
+    page, qt_application, monkeypatch, failure,
+):
+    from itertools import accumulate
+
+    from gui.features.logcat import search
+
+    batches = []
+    split = []
+
+    def prefix(text, query, rows, previous):
+        batches.append((query, previous))
+        if len(batches) == 2:
+            if failure == "length":
+                return [previous]
+            if failure == "offset":
+                return [previous - 1] * rows
+            if failure == "encoding":
+                raise UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogate")
+        parts = text.split("\0")
+        if len(parts) != rows or "ß" in text:
+            return None
+        return list(accumulate((line.lower().count(query) for line in parts), initial=previous))[1:]
+
+    def counts(lines, query):
+        split.append(lines[0])
+        return [None if "ß" in line else line.lower().count(query) for line in lines]
+
+    native = SimpleNamespace(log_prefix=prefix, log_counts=counts)
+    monkeypatch.setattr(search, "native_backend", lambda: native)
+    monkeypatch.setattr(page.search, "_IMMEDIATE_SECONDS", 0)
+    monkeypatch.setattr(page.search, "_SLICE_SECONDS", 0)
+    size = page.search._BLOCK_ROWS
+    lines = ["日志"] * (size * 3)
+    lines[0] = "第一 S s"
+    lines[size] = {"separator": "第\0二 SS", "expansion": "第二 ßS"}.get(failure, "第二 SS")
+    lines[-1] = "末尾 S"
+    stream = page._stream_controller
+    stream._append_lines([(line, "I", 1) for line in lines])
+    page.keyword_input.setText("s")
+    assert page.search.indexing and page.search.total == 2
+    page.search.find_next()
+    wait_until(qt_application, lambda: not page.search.indexing)
+    assert batches == [("s", 0), ("s", 2)]
+    assert split[0] == lines[size] and len(split) >= 2
+    assert (page.search.total, page.search.current, page.search._occurrence) == (5, 2, 1)
+    assert stream.visible_lines() == (lines[0], lines[size], lines[-1])
+    page.keyword_input.setText("末尾")
+    wait_until(qt_application, lambda: not page.search.indexing)
+    assert batches[2] == ("末尾", 0)
+    assert page.search.total == 1 and page.search._row == len(lines) - 1
+
+
 @pytest.mark.parametrize("backend", ["native", "missing", "partial"])
 def test_medium_search_yields_without_losing_appended_or_pending_entries(
     page, qt_application, monkeypatch, backend,

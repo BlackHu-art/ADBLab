@@ -75,7 +75,7 @@ flowchart LR
 | 调用位置 | 传入和返回 | Python 保留的职责 |
 | --- | --- | --- |
 | [结果线程](../../services/perf_chart_data.py) | `MetricReader.feed` 返回已消费的物理行数，`add_sample` 接收兼容记录，`take` 交付坐标 | 打开文件、解析表头、取消、错误标注、归档与界面交付 |
-| [日志页面](../../gui/features/logcat/search.py) | `log_counts` 返回与原行一一对应的计数，`None` 表示需要逐行复核 | 筛选、索引、原文定位、绘制和导出快照 |
+| [日志页面](../../gui/features/logcat/search.py) | `log_prefix` 按原行返回累计命中数，`log_counts` 提供逐行计数和需要复核的行 | 筛选、索引、原文定位、绘制和导出快照 |
 | [任务与诊断正文](../../services/tasks/result_search.py) | `result_find` 只接收当前原文块和 ASCII 查找词，返回字符起点、`-1` 或 `None` | 近端查找、边界重叠、回绕、正则复核、预览和 Qt 坐标 |
 | [采集子进程](../../mobileperf/android/excel_stream.py) | `report_batch` 接收字段，`report_csv_batch` 接收普通物理行。两者返回行与图表片段，后者还返回消费行数、最大列数和进程名位置 | 表头、复杂 CSV 解析、工作表登记、文件句柄、样式、封装、校验和发布 |
 | [目录服务](../../services/file_explorer.py) | `directory_listing` 返回文件名、尺寸、修改时间、目录标志和链接目标。可选的 `directory_with_sizes` 在同一次解析中附带大小显示列 | 读取事务、协议错误提示、条目对象、名称与类型、排序、取消与失效处理 |
@@ -97,10 +97,12 @@ flowchart LR
   I/O 失败保留已消费的采样并标注异常，主动取消丢弃部分曲线。归档交付、真实线程退出和
   最新代次仍由[结果加载器](../../gui/features/performance/result_tasks.py)确认。
 - 日志页把大批查找中的原始行和已折叠的查找词交给[无状态函数](../../native/crates/adblab-core/src/search.rs)。
-  每行返回独立的非重叠命中数或空值，只有空值对应的行需要 Python 复核。
+  重建短行索引时，`log_prefix` 从已提交的命中数继续累计，不跨越行边界。
+  分隔数量不符、折叠不确定或累计值溢出时，整个批次不提交，重新把各行交给 `log_counts`。
+  逐行返回独立的非重叠命中数或空值，只有空值对应的行需要 Python 复核。
   日志和任务正文可直接处理既有单位、状态图符、变体选择符 U+FE0F、框线与替换字符 U+FFFD。
   Rust 只在遇到这组新符号后扩展后文检查，保留每个原文位置。旧 API 8 扩展仍按原字符范围回退。
-  隐藏页收到的日志也可使用同一函数，在本次接收结束前完成计数，不等待后续信号。
+  隐藏页收到的日志也可使用 `log_counts`，在本次接收结束前完成计数，不等待后续信号。
   索引及原文 UTF-16 位置归 [LogcatSearch](../../gui/features/logcat/search.py) 管理。
   定位只换算当前命中及相邻区间，折叠扩展按原字符越过，保留可见区内的提前停止。
   释放 GIL 不会让 GUI 线程自动让出事件循环，仍须遵守[分片预算](UI_IMPLEMENTATION.md)。

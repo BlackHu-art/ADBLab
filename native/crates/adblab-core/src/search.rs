@@ -74,29 +74,25 @@ pub fn result_find(text: &str, query: &str) -> Option<isize> {
     Some(pos.map_or(-1, |byte| text[..byte].chars().count() as isize))
 }
 
-/// 每批判断一次关键词。只有含 ASCII 字母的多字节关键词需要折叠缓冲，所有分支都先验证整行。
-fn log_counter(query: &str) -> impl FnMut(&str) -> Option<usize> + '_ {
+/// 输入已通过字符集检查。只有含 ASCII 字母的多字节关键词需要折叠缓冲。
+fn log_counter(query: &str) -> impl FnMut(&str) -> usize + '_ {
     let fold = query.bytes().any(|b| b.is_ascii_alphabetic());
     let mut folded = String::new();
     move |line| {
-        if query.is_empty() || !supports_ascii_fold(line) {
-            return None;
-        }
         // 单字节只可能是 ASCII。UTF-8 多字节中的任一字节都不会被误算成命中。
         if let [key] = query.as_bytes() {
-            return Some(
-                line.bytes()
-                    .filter(|b| b.to_ascii_lowercase() == *key)
-                    .count(),
-            );
+            return line
+                .bytes()
+                .filter(|b| b.to_ascii_lowercase() == *key)
+                .count();
         }
         if !fold {
-            return Some(line.matches(query).count());
+            return line.matches(query).count();
         }
         folded.clear();
         folded.push_str(line);
         folded.make_ascii_lowercase();
-        Some(folded.matches(query).count())
+        folded.matches(query).count()
     }
 }
 
@@ -107,20 +103,25 @@ pub fn counts<T: AsRef<[u8]>>(lines: &[Option<T>], query: &str) -> Vec<Option<us
         .iter()
         .map(|line| {
             let text = std::str::from_utf8(line.as_ref()?.as_ref()).ok()?;
-            count(text)
+            (!query.is_empty() && supports_ascii_fold(text)).then(|| count(text))
         })
         .collect()
 }
 
 /// 输入以空字符分隔。行数不符说明原文含分隔符，不能使用本次结果。
 pub fn prefix(text: &str, query: &str, rows: usize, mut total: usize) -> Option<Vec<usize>> {
+    if query.is_empty() {
+        return None;
+    }
+    // 整段 ASCII 只需查验一次。混排时逐行检查，以免一行密集中文拖慢后续的纯 ASCII 行。
+    let ascii = text.is_ascii();
     let mut count = log_counter(query);
     let mut result = Vec::with_capacity(rows.min(512));
     for line in text.split('\0') {
-        if result.len() == rows {
+        if result.len() == rows || (!ascii && !supports_ascii_fold(line)) {
             return None;
         }
-        total = total.checked_add(count(line)?)?;
+        total = total.checked_add(count(line))?;
         result.push(total);
     }
     (result.len() == rows).then_some(result)
@@ -209,6 +210,11 @@ mod tests {
 
     #[test]
     fn distinct_original_lines_and_non_overlapping_hits() {
+        assert_eq!(prefix("A\0", "", 2, 7), None);
+        assert_eq!(prefix("\0AaA\0", "aa", 3, 7), Some(vec![7, 8, 8]));
+        assert_eq!(prefix("a\0a", "aa", 2, 7), Some(vec![7, 7]));
+        assert_eq!(prefix("a\0a", "a", 3, 7), None);
+        assert_eq!(prefix("a\0a", "a", 2, usize::MAX - 1), None);
         assert_eq!(prefix("AAa\0\0🔋中文 AA", "aa", 3, 4), Some(vec![5, 5, 6]));
         assert_eq!(
             prefix("电量：95％，充电（USB）！", "usb", 1, 0),

@@ -152,6 +152,7 @@ class LogcatSearch(QObject):
         self._first = 0
         self._remaining: deque[_Entry] | None = None
         self._keep: tuple[_Entry, int] | None = None
+        self._split_counts = False
         self._native_retry_at = 0.0
         self._steps = 0
         self._index_timer = QTimer(self)
@@ -272,6 +273,7 @@ class LogcatSearch(QObject):
     def _reset_index(self, prefix: list[int]) -> None:
         """新关键词和筛选重建都应撤销上一轮导航及高亮。"""
         self.stop()
+        self._split_counts = False
         self._prefix = prefix
         self._first = self.current = 0
         self._painted = None
@@ -393,9 +395,15 @@ class LogcatSearch(QObject):
             if width > self._BLOCK_CHARS // limit:
                 limit = max(self._MIN_BLOCK_ROWS, self._BLOCK_CHARS // width)
         lines = list(map(itemgetter(0), islice(remaining, limit)))
-        while sum(map(len, lines)) > self._BLOCK_CHARS:
+        while (chars := sum(map(len, lines))) > self._BLOCK_CHARS:
             del lines[len(lines) // 2:]
         previous = self._prefix[-1]
+        if (backend is not None and remaining is self._remaining and not self._split_counts
+                and len(lines) >= self._MIN_BLOCK_ROWS and chars <= len(lines) * 256):
+            if self._extend_prefix(backend, lines, previous, chars):
+                self._commit_block(remaining, previous, len(lines))
+                return backend
+            self._split_counts = True
         counts = None
         if backend is not None:
             try:
@@ -423,19 +431,44 @@ class LogcatSearch(QObject):
                     break
         totals = accumulate(cast(list[int], counts), initial=previous)
         self._prefix.extend(islice(totals, 1, None))
+        self._commit_block(remaining, previous, len(counts))
+        return backend
+
+    def _extend_prefix(
+        self, backend: NativeBackend, lines: list[str], previous: int, chars: int,
+    ) -> bool:
+        """重建短行时尝试直接取累计数。失败后本轮按原行复核，避免每批重复编码。"""
+        batch = getattr(backend, "log_prefix", None)
+        if batch is None:
+            return False
+        # 少数宽字符会放大整批中间串。裁短后已重查行数下限，拼接不会直接借用单条原串。
+        text = "\0".join(lines)
+        if not text.isascii() and sum(map(str.isascii, lines)) * 2 > len(lines):
+            return False
+        try:
+            totals = batch(text, self.query, len(lines), previous)
+        except UnicodeEncodeError:
+            return False
+        if (totals is None or len(totals) != len(lines)
+                or not previous <= totals[0] <= totals[-1] <= previous + chars):
+            return False
+        self._prefix.extend(totals)
+        return True
+
+    def _commit_block(self, remaining: deque[_Entry], previous: int, size: int) -> None:
+        """按已提交前缀归还原记录，两种计数入口共用选择恢复规则。"""
         if previous == self._prefix[self._first] and self.total:
             self._select(1)
         if self._keep is None:
-            for _ in counts:
+            for _ in range(size):
                 remaining.popleft()
         else:
             # 只消费已确认的行。原目标可能在首批内，须在默认首项选定后再恢复。
             target, occurrence = self._keep
             end = len(self._prefix) - 1
-            for start in range(end - len(counts), end):
+            for start in range(end - size, end):
                 if remaining.popleft() is target and self._keep is not None:
                     self._restore_occurrence(start, occurrence)
-        return backend
 
     def _finish_index(self) -> None:
         self._keep = None
