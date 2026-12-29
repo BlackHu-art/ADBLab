@@ -97,6 +97,8 @@ flowchart LR
   最新代次仍由[结果加载器](../../gui/features/performance/result_tasks.py)确认。
 - 日志页把大批查找中的原始行和已折叠的查找词交给[无状态函数](../../native/crates/adblab-core/src/search.rs)。
   每行返回独立的非重叠命中数或空值，只有空值对应的行需要 Python 复核。
+  日志和任务正文可直接处理既有单位、状态图符、变体选择符 U+FE0F、框线与替换字符 U+FFFD。
+  Rust 只在遇到这组新符号后扩展后文检查，保留每个原文位置。旧 API 8 扩展仍按原字符范围回退。
   隐藏页收到的日志也可使用同一函数，在本次接收结束前完成计数，不等待后续信号。
   索引及原文 UTF-16 位置归 [LogcatSearch](../../gui/features/logcat/search.py) 管理。
   定位只换算当前命中及相邻区间，折叠扩展按原字符越过，保留可见区内的提前停止。

@@ -13,9 +13,25 @@ fn stable_with_units(c: char) -> bool {
     ascii_fold_suffices(c) || matches!(c, '°' | '±' | '×' | '÷' | '℃' | '℉')
 }
 
+fn status_symbol(c: char) -> bool {
+    matches!(
+        c,
+        '⏱' | '⚠' | '✅' | '❌' | '\u{fe0f}' | '\u{fffd}' | '\u{2500}'..='\u{257f}'
+    )
+}
+
+/// 普通中英文和单位先沿用短判断。若遇到状态标记，只对剩余部分启用扩展字符集。
+fn supports_ascii_fold(text: &str) -> bool {
+    let Some((c, tail)) = first_unsupported(text, stable_with_units) else {
+        return true;
+    };
+    status_symbol(c)
+        && first_unsupported(tail, |c| stable_with_units(c) || status_symbol(c)).is_none()
+}
+
 /// 设备日志多为时间戳和包名夹杂少量非 ASCII 文字。只跨过确认全为 ASCII 的完整块，
 /// 其余按字符解码。密集非 ASCII 文本直接检查余文，避免每个字符都重新探测块边界。
-fn supports_ascii_fold(mut text: &str) -> bool {
+fn first_unsupported(mut text: &str, allowed: impl Fn(char) -> bool) -> Option<(char, &str)> {
     const WIDTH: usize = 16;
     let mut previous_mixed = false;
     while text.len() >= WIDTH {
@@ -26,16 +42,20 @@ fn supports_ascii_fold(mut text: &str) -> bool {
             .count()
             * WIDTH;
         if bytes == 0 && previous_mixed {
-            return text.chars().all(stable_with_units);
+            break;
         }
         previous_mixed = bytes == 0;
-        let mut chars = text[bytes..].chars();
-        if !chars.by_ref().take(WIDTH).all(stable_with_units) {
-            return false;
+        text = &text[bytes..];
+        let mut chars = text.chars();
+        if !chars.by_ref().take(WIDTH).all(&allowed) {
+            // 仅回看当前最多 16 个字符，进入统一的尾段处理以确定未识别字符及后文。
+            break;
         }
         text = chars.as_str();
     }
-    text.chars().all(stable_with_units)
+    let mut tail = text.chars();
+    let c = tail.find(|&c| !allowed(c))?;
+    Some((c, tail.as_str()))
 }
 
 /// 正文采用正则忽略大小写的字面匹配。仅在安全字符集内返回原文字符起点，未命中返回 -1。
@@ -119,6 +139,22 @@ mod tests {
             let line = format!("{tail}{letter}");
             assert_eq!(result_find(&line, "k"), None);
             assert_eq!(super::prefix(&line, "s", 1, 0), None);
+        }
+    }
+
+    #[test]
+    fn status_marks_preserve_offsets_without_masking_case_expansions() {
+        let header = "╔══ 🎯 ✅ ❌ ⏱️ ⚠️ \u{fffd} ══╗";
+        let pos = header.chars().count() as isize;
+        assert_eq!(result_find(&format!("{header}End"), "end"), Some(pos));
+        assert_eq!(prefix(header, "⚠️", 1, 2), Some(vec![3]));
+        let short_tail = format!("⚠{}K", "a".repeat(16));
+        assert_eq!(result_find(&short_tail, "k"), None);
+        assert_eq!(prefix(&short_tail, "k", 1, 0), None);
+        for symbol in ['ß', 'İ', 'K', 'ſ', 'ﬃ', 'Ａ'] {
+            let text = format!("{header}{symbol}end");
+            assert_eq!(result_find(&text, "end"), None);
+            assert_eq!(prefix(&text, "end", 1, 0), None);
         }
     }
 

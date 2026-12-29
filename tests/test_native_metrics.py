@@ -274,6 +274,24 @@ def test_native_search_handles_unit_symbols_without_expanding_case_rules(rust):
         assert rust.log_prefix(row, unit, 1, 0) == [2]
 
 
+def test_native_search_preserves_task_symbols_and_text_offsets(rust):
+    import re
+
+    # 控制器的状态标记、框线和解码替换符。逐个验证两种搜索规则及 UTF-8 块边界。
+    symbols = "⏱⚠✅❌\ufe0f\ufffd" + "".join(map(chr, range(0x2500, 0x2580)))
+    for i, mark in enumerate(symbols):
+        assert mark.casefold() == mark and not re.search("[a-z]", mark, re.IGNORECASE)
+        prefix = "a" * (i % 32) + "🔋中" + mark + "\ufe0f"
+        row = prefix + "End" + mark
+        assert rust.result_find(row, "end") == len(prefix)
+        assert rust.log_prefix(row, "end", 1, 0) == [1]
+        assert rust.log_counts([row], mark) == [row.casefold().count(mark)]
+    for letter in "ßİıſKﬃµＡ":
+        text = "⚠️ " + letter + " " + "═" * 40
+        assert rust.result_find(text, "i") is None
+        assert rust.log_prefix(text, "s", 1, 0) is None
+
+
 def test_only_ambiguous_log_rows_need_python_casefold(rust):
     assert rust.log_counts(["→App: SS", "Straße", "ss\0ss", "K", "Ａ", "\ud800", "SSSS"], "ss") == [
         1, None, 2, None, None, None, 2,
