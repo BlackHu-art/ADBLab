@@ -252,7 +252,8 @@ def test_one_capture_button_and_filtered_export(page, qt_application, monkeypatc
     try:
         wait_until(qt_application, lambda: page.worker is not None and page.worker.isRunning())
         assert button.accessibleName() == "停止采集"
-        process.stdout.feed("first\n")
+        # 首条 threadtime 记录确认采集，后续仅无行头的续行命中关键词。
+        process.stdout.feed("08-25 12:00:00.000 8 9 I Tag: first\n")
         process.stdout.feed("visible\n")
         wait_until(qt_application, lambda: len(page.entries) == 2)
         assert page._stream_controller.visible_lines() == ("visible",)
