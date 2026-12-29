@@ -124,6 +124,45 @@ def test_chart_reduction_preserves_short_peak_valley_and_endpoints():
     assert len(reduced) <= 2000
 
 
+def test_chart_summary_keeps_first_tie_in_each_bucket_and_input_order():
+    from services.perf_chart_data import reduce_extrema
+
+    samples = list(enumerate([9, 4, 4, 2, 2, 7, 7, 7, 7, 0]))
+    assert reduce_extrema(samples, 6) == [(0, 9), (1, 4), (3, 2), (5, 7), (9, 0)]
+
+
+def test_mixed_timestamps_share_utc_origin_and_keep_fractional_seconds(tmp_path):
+    _write(tmp_path / "cpuinfo.csv", "datetime,device_cpu_rate%\n"
+           "2026_12_31_23_59_58,10\n2026-12-31 23-59-59.250,11\n"
+           "2027-01-01T08:00:00+08:00,12\n2027_02_29_00_00_00,13\n"
+           "2027_01_ 1_00_00_01,14\n")
+    assert load_result_metrics(str(tmp_path))["cpu"].values == [
+        (0, 10), (1.25, 11), (2, 12), (3, 14),
+    ]
+
+
+def test_background_python_reader_yields_between_records_and_honors_cancellation(
+    tmp_path, monkeypatch,
+):
+    from threading import Event
+
+    from services import perf_chart_data as charts
+
+    _write(tmp_path / "fps.csv", 'datetime,activity window,fps\n1,"two\nlines",50\n'
+           '2,next,51\n3,last,52\n')
+    monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", "python")
+    monkeypatch.setattr(charts, "_PYTHON_BATCH_ROWS", 2)
+    stopped = Event()
+    monkeypatch.setattr(charts, "sleep", lambda _delay: stopped.set())
+    expected = charts.load_result_metrics(str(tmp_path))
+    assert not stopped.is_set()
+    assert charts.load_result_metrics(str(tmp_path), cancelled=stopped) == {}
+    assert stopped.is_set()
+    monkeypatch.setattr(charts, "sleep", lambda _delay: None)
+    assert charts.load_result_metrics(str(tmp_path), cancelled=Event()) == expected
+    assert expected["fps"].values == [(0, 50), (1, 51), (2, 52)]
+
+
 def test_streaming_metrics_open_each_csv_once_and_bound_summary_memory(result_dir, monkeypatch):
     from pathlib import Path
 
@@ -165,6 +204,43 @@ def test_missing_time_column_reports_error_instead_of_inventing_seconds(tmp_path
     assert series.values == []
     assert series.error == "time column missing"
     assert load_result_metrics(str(tmp_path)) == {}
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("fallback", [None, "no_numpy", "unsupported_binding"])
+def test_chart_ranges_use_displayed_points_without_reading_them_back(
+    monkeypatch, qt_application, fallback,
+):
+    from PySide6.QtCharts import QLineSeries
+    from PySide6.QtCore import Qt
+
+    from gui.widgets.perf_chart_view import PerfChartView
+
+    def unexpected_readback(_series):
+        pytest.fail("坐标范围应复用绘制数据")
+
+    def unsupported_binding(series, _xs, _ys):
+        series.append(0, 0)
+        raise TypeError("当前绑定不支持 NumPy")
+
+    data = {"mem_free": [(9, 42), (1, -20)], "mem_total": [(3, 100), (2, 42)]}
+    view = PerfChartView()
+    try:
+        with monkeypatch.context() as patch:
+            if fallback == "no_numpy":
+                patch.setattr("gui.widgets.perf_chart_view.np", None)
+            elif fallback == "unsupported_binding":
+                patch.setattr(QLineSeries, "replaceNp", unsupported_binding, raising=False)
+            patch.setattr(QLineSeries, "points", unexpected_readback)
+            view.set_series(data)
+        x_axis, = view._chart.axes(Qt.Orientation.Horizontal)
+        y_axis, = view._chart.axes(Qt.Orientation.Vertical)
+        assert x_axis.min() <= 1 and x_axis.max() >= 9
+        assert y_axis.min() <= -20 and y_axis.max() >= 100
+        for series in view._chart.series():
+            assert [(pt.x(), pt.y()) for pt in series.points()] == data[series.name()]
+    finally:
+        view.deleteLater()
 
 
 @pytest.mark.ui

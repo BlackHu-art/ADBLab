@@ -4,12 +4,22 @@ from __future__ import annotations
 
 import csv
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from itertools import chain, islice
 from pathlib import Path
+from threading import Event
+from time import sleep
+from typing import TextIO
+
+from core.native_backend import native_backend
 
 MAX_METRIC_POINTS = 2000
+_CHUNK_CHARS = 256 * 1024
+_PYTHON_BATCH_ROWS = 2048
+_UTC_EPOCH = datetime(1970, 1, 1)
+_Cancellation = Callable[[], bool] | Event | None
 METRIC_UNITS = {
     "cpu": "%", "mem_total": "MB", "mem_free": "MB", "fps": "FPS",
     "jank": "count", "traffic_total": "KB", "traffic_rx": "KB", "traffic_tx": "KB",
@@ -46,9 +56,19 @@ def reduce_extrema(points: list[tuple[float, float]], limit: int) -> list[tuple[
     result = [points[0]]
     for start in range(1, len(points) - 1, width):
         end = min(len(points) - 1, start + width)
-        low = min(range(start, end), key=lambda i: points[i][1])
-        high = max(range(start, end), key=lambda i: points[i][1])
-        result.extend(points[i] for i in sorted({low, high}))
+        # 严格比较保留并列极值的首次出现，按原序写入，平坦桶只保留一个点。
+        low = high = start
+        for i in range(start + 1, end):
+            value = points[i][1]
+            if value < points[low][1]:
+                low = i
+            elif value > points[high][1]:
+                high = i
+        if low > high:
+            low, high = high, low
+        result.append(points[low])
+        if high != low:
+            result.append(points[high])
     result.append(points[-1])
     return result
 
@@ -65,30 +85,98 @@ def _timestamp(value: str) -> float | None:
     text = value.strip()
     # 兼容模式 FPS 写入下划线日期；float 也接受下划线，必须先排除日期歧义。
     if text.count("_") == 5:
-        try:
-            return datetime.strptime(text, "%Y_%m_%d_%H_%M_%S").replace(
-                tzinfo=timezone.utc,
-            ).timestamp()
-        except (ValueError, OverflowError):
-            return None
-    numeric = _number(text)
-    if numeric is not None:
-        return numeric
+        if (len(text) == 19 and text[4::3] == "_____" and text.isascii()
+                and text.replace("_", "").isdigit()):
+            text = text[:10].replace("_", "-") + " " + text[11:].replace("_", ":")
+        else:
+            try:
+                return datetime.strptime(text, "%Y_%m_%d_%H_%M_%S").replace(
+                    tzinfo=timezone.utc,
+                ).timestamp()
+            except (ValueError, OverflowError):
+                return None
     # 旧版 MobilePerf 时间部分使用横线，日期与时区仍按日期时间解析。
     if len(text) >= 19 and text[13] == "-" and text[16] == "-":
         text = text[:11] + text[11:19].replace("-", ":") + text[19:]
+    elif len(text) < 19 or text[4] != "-" or text[7] != "-":
+        numeric = _number(text)
+        if numeric is not None:
+            return numeric
     try:
         stamp = datetime.fromisoformat(text)
         if stamp.tzinfo is None:
-            stamp = stamp.replace(tzinfo=timezone.utc)
+            return (stamp - _UTC_EPOCH).total_seconds()
         return stamp.timestamp()
     except (ValueError, OverflowError):
         return None
 
 
-def _read_file(path: Path, columns: dict[str, str], cancelled: Callable[[], bool]):
+def _read_prefix(
+    stream: TextIO, time_index: int, indices: dict[str, int], result: dict[str, MetricSeries],
+    cancelled: Callable[[], bool],
+) -> Iterable[list[str]]:
+    """批量交付完整物理行。遇到复杂 CSV 时从未消费的原行续读，不重开文件。"""
+    backend = native_backend()
+    if backend is None or not indices:
+        return csv.reader(stream)
+    positions = list(indices.values())
+    parser = backend.metric_reader(time_index, positions, MAX_METRIC_POINTS, csv.field_size_limit())
+    tail = []
+    try:
+        while not cancelled():
+            lines = stream.readlines(_CHUNK_CHARS)
+            if not lines:
+                break
+            if len(lines[-1]) > _CHUNK_CHARS:
+                # readlines 的提示值不会截断单行。超长行由 csv.reader 直接检查字段上限。
+                tail = lines
+                break
+            consumed = parser.feed("".join(lines))
+            if consumed == len(lines) or cancelled():
+                continue
+            # 同一批最多重新交给 Rust 一次。偶发引号、坏值不拖慢整份报告，同时避免
+            # 在密集的特殊记录上反复拼接剩余文本。跨批次的引号由标准库继续读取。
+            reader = csv.reader(chain(islice(lines, consumed, None), stream))
+            row = next(reader)
+            if time_index < len(row) and (stamp := _timestamp(row[time_index])) is not None:
+                parser.add_sample(stamp, [
+                    _number(row[i]) if i < len(row) else None for i in positions
+                ])
+            consumed += reader.line_num
+            if consumed < len(lines) and not cancelled():
+                consumed += parser.feed("".join(lines[consumed:]))
+            if consumed < len(lines):
+                tail = lines[consumed:]
+                break
+    finally:
+        # I/O 错误由外层标注，已消费的批次与原读取器一样保留。主动取消不取回任何点。
+        if not cancelled():
+            for name, points in zip(indices, parser.take(not tail), strict=True):
+                result[name].values = points
+    return csv.reader(chain(tail, stream)) if tail and not cancelled() else ()
+
+
+def _cooperative_rows(rows: Iterable[list[str]]) -> Iterable[list[str]]:
+    """只在结果线程走 Python 解析时让出 GIL，保留同一 CSV 读取器和逐行取消检查。"""
+    iterator = iter(rows)
+    yield from islice(iterator, _PYTHON_BATCH_ROWS)
+    for row in iterator:
+        # 热文件连续短读会反复抢回解释器，macOS 上 sleep(0) 仍可能让 Qt 等待数百毫秒。
+        sleep(0.000001)
+        yield row
+        yield from islice(iterator, _PYTHON_BATCH_ROWS - 1)
+
+
+def _cancel_check(cancelled: _Cancellation) -> Callable[[], bool]:
+    if isinstance(cancelled, Event):
+        return cancelled.is_set
+    return cancelled if cancelled is not None else (lambda: False)
+
+
+def _read_file(path: Path, columns: dict[str, str], cancelled: _Cancellation = None):
     """每个 CSV 只遍历一次，多列同时提取；缓存从不超过每序列两倍绘制预算。"""
     result = {name: MetricSeries(name) for name in columns}
+    stopped = _cancel_check(cancelled)
     try:
         with path.open(encoding="utf-8", errors="replace", newline="") as stream:
             reader = csv.reader(stream)
@@ -105,8 +193,12 @@ def _read_file(path: Path, columns: dict[str, str], cancelled: Callable[[], bool
                 for series in result.values():
                     series.error = series.error or "time column missing"
                 return result
-            for row in reader:
-                if cancelled():
+            rows = (reader if callable(cancelled)
+                    else _read_prefix(stream, time_index, indices, result, stopped))
+            if isinstance(cancelled, Event):
+                rows = _cooperative_rows(rows)
+            for row in rows:
+                if stopped():
                     return {}
                 if time_index >= len(row):
                     continue
@@ -142,7 +234,7 @@ def _relative(metrics: dict[str, MetricSeries]) -> dict[str, MetricSeries]:
 
 
 def _parse_source(result_dir: str, filename: str) -> dict[str, MetricSeries]:
-    return _relative(_read_file(Path(result_dir) / filename, _SOURCES[filename], lambda: False))
+    return _relative(_read_file(Path(result_dir) / filename, _SOURCES[filename]))
 
 
 def parse_cpu_series(result_dir: str) -> dict[str, MetricSeries]:
@@ -166,16 +258,17 @@ def parse_traffic_series(result_dir: str) -> dict[str, MetricSeries]:
 
 
 def load_result_metrics(
-    result_dir: str, *, cancelled: Callable[[], bool] = lambda: False,
+    result_dir: str, *, cancelled: Callable[[], bool] | Event | None = None,
 ) -> dict[str, MetricSeries]:
-    """读取本次结果，所有指标使用共同起点；取消后不交付部分曲线。"""
+    """事件可在各批次间取消。既有逐行回调仍逐行执行，取消后不交付部分曲线。"""
     if not result_dir:
         return {}
+    stopped = _cancel_check(cancelled)
     metrics = {}
     for filename, columns in _SOURCES.items():
-        if cancelled():
+        if stopped():
             return {}
         metrics.update(_read_file(Path(result_dir) / filename, columns, cancelled))
-    if cancelled():
+    if stopped():
         return {}
     return _relative({name: series for name, series in metrics.items() if not series.is_empty()})

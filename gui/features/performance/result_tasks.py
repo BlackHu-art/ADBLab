@@ -60,7 +60,7 @@ class PerformanceResultWorker(QThread):
             return
         try:
             self.metrics = load_result_metrics(
-                self.artifacts.result_dir, cancelled=self.cancelled.is_set,
+                self.artifacts.result_dir, cancelled=self.cancelled,
             )
             self.chart_error = not self.metrics and not self.cancelled.is_set()
         except (OSError, ValueError, RuntimeError):

@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import cast
 
 from PySide6.QtCharts import QChart, QChartView, QLineSeries, QValueAxis
@@ -20,12 +21,42 @@ from gui.styles.material import ensure_material_observer
 from gui.styles.tokens import RAW_PALETTE
 from services.perf_chart_data import METRIC_UNITS, reduce_extrema
 
+try:
+    import numpy as np
+except ImportError:
+    # 精简环境仍然可以使用普通 Qt Charts 写入路径。
+    np = None
+
 # 单序列点数上限：超出按峰谷抽稀，避免万点级曲线卡顿并保留异常尖峰。
 MAX_POINTS_PER_SERIES = 2000
 
 
 def _decimate(points: list[tuple[float, float]], limit: int) -> list[tuple[float, float]]:
     return reduce_extrema(points, limit)
+
+
+def _fill_series(
+    series: QLineSeries, points: list[tuple[float, float]],
+) -> tuple[float, float, float, float]:
+    """从同一份抽稀结果写入曲线并计算范围，避免从 Qt 再读回两组点。"""
+    xs, ys = zip(*points)
+    if np is not None and hasattr(series, "replaceNp"):
+        # PySide 批量接口需要两个独立、连续的双精度数组。
+        x = np.asarray(xs, dtype=np.float64)
+        y = np.asarray(ys, dtype=np.float64)
+        # 绑定声明写作 Sequence，但运行时按 NumPy 的连续数组接口读取。
+        try:
+            series.replaceNp(cast(Sequence[float], x), cast(Sequence[float], y))
+        except (TypeError, NotImplementedError):
+            # 部分绑定暴露了方法但没有可用的 NumPy 重载，清除可能的部分写入。
+            series.clear()
+        else:
+            if series.count() == len(points):
+                return float(x.min()), float(x.max()), float(y.min()), float(y.max())
+            series.clear()
+    for x_value, y_value in points:
+        series.append(float(x_value), float(y_value))
+    return min(xs), max(xs), min(ys), max(ys)
 
 
 class PerfChartView(QWidget):
@@ -70,21 +101,21 @@ class PerfChartView(QWidget):
             axis.deleteLater()
         self._series_names = []
         palette = RAW_PALETTE["CHART_SERIES"]
+        ranges = {}
         for index, (name, points) in enumerate(metrics.items()):
             if not points:
                 continue
             series = QLineSeries(self._chart)
             series.setName(name)
-            for x_value, y_value in _decimate(points, MAX_POINTS_PER_SERIES):
-                series.append(float(x_value), float(y_value))
+            ranges[name] = _fill_series(series, _decimate(points, MAX_POINTS_PER_SERIES))
             series.setColor(palette[index % len(palette)])
             self._chart.addSeries(series)
             self._series_names.append(name)
         if self._series_names:
-            self._attach_axes()
+            self._attach_axes(ranges)
         self._sync_theme_state()
 
-    def _attach_axes(self) -> None:
+    def _attach_axes(self, ranges: dict[str, tuple[float, float, float, float]]) -> None:
         """统一时间范围，按物理单位分轴并显式计算范围，防止后加曲线被裁掉。"""
         axis_x = QValueAxis(self._chart)
         axis_x.setTitleText(tr("Elapsed time (s)"))
@@ -107,10 +138,11 @@ class PerfChartView(QWidget):
                 unit_values[unit] = []
             series.attachAxis(axis_x)
             series.attachAxis(unit_axes[unit])
-            time_values.extend(point.x() for point in series.points())
-            unit_values[unit].extend(point.y() for point in series.points())
-        axis_x.setRange(min(time_values), max(time_values) if len(set(time_values)) > 1
-                        else min(time_values) + 1)
+            start, end, low, high = ranges[series.name()]
+            time_values.extend((start, end))
+            unit_values[unit].extend((low, high))
+        first, last = min(time_values), max(time_values)
+        axis_x.setRange(first, last if last > first else first + 1)
         axis_x.applyNiceNumbers()
         for unit, values in unit_values.items():
             low, high = min(values), max(values)
