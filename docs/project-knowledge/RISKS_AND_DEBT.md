@@ -46,6 +46,18 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 
 ## 性能数据完整性
 
+### 跨用户进程和长时曲线
+
+- **跨用户同名进程，Open。** 对调两份同名进程的行序会改变
+  [CPU 合计](../../mobileperf/android/cpu_top.py)和[进程状态](../../mobileperf/android/process_status.py)选择的 PID。
+  第六阶段对内存明细的约束无法替代其他采集器的目标核对。需要在同一采样中按明确的用户和进程身份消歧，
+  无法区分时留空并保留真实零。见[采样反例](../memory/2026-12-29/rust-stage-7-review-memory-2026-12-29.md#采样与曲线)。
+- **历史峰谷，Open。** [Python](../../services/perf_chart_data.py)和
+  [Rust](../../native/crates/adblab-core/src/metrics.rs)在长序列中反复抽取已压缩的历史点。
+  周期性样本在结果页出现过大的时间间隔。合成数据的整机与进程 CPU 刻意设为相同数值。
+  原始 CSV 完整，结果页读取整机 CPU，Excel 的进程 CPU 曲线仍有全部 7,200 点。
+  两端需要逐列对照原始时间顺序、点数上限及极值，不能只比较两个后端彼此一致。
+
 ### 多段进程输出与带 BOM 的报告
 
 2026-12-29 [离线复核](../memory/2026-12-29/rust-stage-6-review-memory-2026-12-29.md#复现的边界)
@@ -101,6 +113,20 @@ Windows 源码运行时在应用管理选设备后报告 `0xC0000005`，尚缺�
 已复现并修复表格原生模型可能比视图晚释放、读取线程未启动后仍处于忙碌的问题。
 这些结果尚不能证明访问冲突已消失。按[启动说明](../guides/BUILD_AND_RUN.md#启动)检查
 本次进程的 `windows-ui-*.log`，在原 Windows 环境重复选设备、刷新、切页、收放侧栏和关会话。
+
+### 应用与文件会话
+
+- **远端文件身份，Open。** 在 Windows 路径规则下，[粘贴](../../gui/features/file_explorer/ops.py)
+  将 Android 文件名中的反斜杠误认成目录分隔符，同批两个源文件可能指向同一个目标，返回父目录也可能算错。
+  远端按 POSIX 解析，提交前校验整批目标。本地保存仍用宿主规则并拒绝非法名称。
+  单项下载在选择本地位置后还需复核原目录、设备操作资格和 Root 代次，上传结束后只刷新原上下文。
+- **线程启动不完整，Open。** 模拟启动无效时，[应用批次](../../gui/features/app_manager/batch.py)、
+  [应用详情](../../gui/features/app_manager/details.py)、目录刷新、文件变更和提权临时文件清理仍有忙碌或登记残留。
+  启动后才抛错还可能使后续应用任务提前开始。按[启动复核](../../gui/adapters/thread_lifecycle.py)
+  区分未运行、已结束与仍运行，保持写操作只提交一次。
+- **应用加载提示，Open。** [详情完成](../../gui/features/app_manager/views.py)发布总数时，
+  [图标控制器](../../gui/features/app_manager/icons.py)可能只加载了首屏。
+  建议分别报告总数和当前可见图标状态，避免承诺全部图标就绪。
 
 ### 优先保护用户数据
 
