@@ -41,6 +41,21 @@ def test_incompatible_extension_falls_back_only_in_auto_mode(monkeypatch):
         native_backend._resolve.cache_clear()
 
 
+def test_old_chart_algorithm_is_not_used_even_if_all_methods_exist(rust, monkeypatch):
+    import _adblab_native
+
+    monkeypatch.setattr(_adblab_native, "API_VERSION", 7)
+    native_backend._resolve.cache_clear()
+    try:
+        monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", "auto")
+        assert native_backend.native_backend() is None
+        monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", "rust")
+        with pytest.raises(RuntimeError, match="Rust"):
+            native_backend.native_backend()
+    finally:
+        native_backend._resolve.cache_clear()
+
+
 def test_result_find_returns_character_offsets_and_rejects_ambiguous_folding(rust):
     assert rust.result_find("🔋中\0AbC", "aBc") == 3
     assert rust.result_find("🔋中", "x") == -1

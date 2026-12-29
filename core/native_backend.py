@@ -49,7 +49,7 @@ def _resolve(mode: str) -> NativeBackend | None:
         import _adblab_native as native
 
         reader = getattr(native, "MetricReader", None)
-        if (getattr(native, "API_VERSION", None) != 7 or not callable(reader)
+        if (getattr(native, "API_VERSION", None) != 8 or not callable(reader)
                 or not callable(getattr(reader, "feed", None))
                 or not callable(getattr(reader, "add_sample", None))
                 or not callable(getattr(reader, "take", None))
@@ -90,6 +90,9 @@ def check_backend() -> str:
     parser = backend.metric_reader(0, [1], 4, 1024)
     consumed = parser.feed("1970_01_01_00_00_01,7\n")
     parser.add_sample(2.0, [8.0])
+    # 小上限下越过多次归并，确认加载的扩展使用原始样本区间。
+    history = backend.metric_reader(0, [1], 8, 1024)
+    history_rows = history.feed("".join(f"{i},{i}\n" for i in range(48)))
     sheet = backend.report_batch(1, [["t&", "7"]], [False, True], [0, 1])
     csv_sheet = backend.report_csv_batch(
         1, ["t&,7\r\n", '"t,2",1\n'], [False, True], [0, 1], [(0, "t")], (10, 2, 32, 32),
@@ -100,6 +103,8 @@ def check_backend() -> str:
     headers = backend.threadtime_headers("12-07 10:00:00.123  18  19 E Test\0other", 2)
     order = backend.directory_order(b"\x02\x00\x02", False, [9, 0, 2], None)
     if (consumed != 1 or parser.take(True) != [[(1.0, 7.0), (2.0, 8.0)]]
+            or history_rows != 48
+            or history.take(True) != [[(i, i) for i in (0, 1, 20, 21, 40, 41, 46, 47)]]
             or listing != (["a"], [7], ["2026-01-01 01:02:03"], [False], ["b"])
             or order != [1, 2, 0]
             or headers != [("E", 18), None]

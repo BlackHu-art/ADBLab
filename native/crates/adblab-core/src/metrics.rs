@@ -8,7 +8,7 @@ pub struct MetricReader {
     indices: Vec<usize>,
     limit: usize,
     field_limit: usize,
-    samples: Vec<Vec<Point>>,
+    samples: Vec<Series>,
     pending: Vec<Option<f64>>,
 }
 
@@ -26,7 +26,7 @@ impl MetricReader {
             time_index,
             limit,
             field_limit,
-            samples: vec![Vec::new(); indices.len()],
+            samples: vec![Series::default(); indices.len()],
             pending: vec![None; indices.len()],
             indices,
         })
@@ -103,23 +103,23 @@ impl MetricReader {
     fn commit(&mut self, x: f64) {
         for (series, y) in self.samples.iter_mut().zip(&self.pending) {
             if let Some(y) = y {
-                series.push((x, *y));
-                if series.len() == self.limit * 2 {
-                    reduce(series, self.limit);
+                series.points.push((x, *y));
+                if series.points.len() == self.limit * 2 {
+                    series.compact(self.limit);
                 }
             }
         }
     }
 
-    /// 兼容读取还会追加数据，只允许在真正到达文件末尾时做最后一次压缩。
+    /// 两种交付都会取走并重置当前列。只有到达文件末尾时才归并最后的原始尾段。
     pub fn take(&mut self, eof: bool) -> Vec<Vec<Point>> {
         self.samples
             .iter_mut()
-            .map(|points| {
+            .map(|series| {
                 if eof {
-                    reduce(points, self.limit);
+                    series.compact(self.limit);
                 }
-                std::mem::take(points)
+                std::mem::take(series).points
             })
             .collect()
     }
@@ -164,32 +164,69 @@ fn timestamp(text: &str) -> Option<f64> {
     crate::calendar_seconds(bytes.try_into().ok()?).map(|seconds| seconds as f64)
 }
 
-/// 原地保留首末点和每个桶中首次出现的峰谷。与 Python 端使用完全相同的桶宽。
-fn reduce(points: &mut Vec<Point>, limit: usize) {
-    if points.len() <= limit {
-        return;
-    }
-    let last = points.len() - 1;
-    let width = (last - 1).div_ceil((limit - 2) / 2);
-    let mut write = 1;
-    for start in (1..last).step_by(width) {
-        let (mut low, mut high) = (start, start);
-        for i in start + 1..last.min(start + width) {
-            if points[i].1 < points[low].1 {
-                low = i;
-            } else if points[i].1 > points[high].1 {
-                high = i;
+/// 首点和当前末点始终独立保留。每列只按本列有效样本计数，不按时间戳重排。
+#[derive(Default, Clone)]
+struct Series {
+    points: Vec<Point>,
+    /// 已归并的原始内部点数，不包括两端。
+    packed: usize,
+    width: usize,
+    /// 每个已归并桶在 points 中的右开边界。尾段仍按原样存放。
+    ends: Vec<usize>,
+}
+
+impl Series {
+    fn compact(&mut self, limit: usize) {
+        if self.packed == 0 && self.points.len() <= limit {
+            return;
+        }
+        let first_raw = self.ends.last().copied().unwrap_or(1);
+        let last = self.points.len() - 1;
+        if first_raw == last {
+            return;
+        }
+        let total = self.packed + (last - first_raw);
+        let needed = total.div_ceil((limit - 2) / 2);
+        let mut width = if self.width == 0 { needed } else { self.width };
+        while width < needed {
+            width = width.saturating_mul(2);
+        }
+        let buckets = total.div_ceil(width);
+        if self.ends.len() < buckets {
+            self.ends.resize(buckets, 0);
+        }
+        let (mut start, mut write) = (1, 1);
+        for bucket in 0..buckets {
+            let stop = (bucket + 1).saturating_mul(width).min(total);
+            // 只倍增桶宽，历史边界恰好对齐。先读后写，不覆盖尚未读取的旧桶。
+            let end = if stop < self.packed {
+                self.ends[stop / self.width - 1]
+            } else {
+                first_raw + (stop - self.packed)
+            };
+            let (mut low, mut high) = (start, start);
+            for i in start + 1..end {
+                if self.points[i].1 < self.points[low].1 {
+                    low = i;
+                } else if self.points[i].1 > self.points[high].1 {
+                    high = i;
+                }
             }
-        }
-        points[write] = points[low.min(high)];
-        write += 1;
-        if low != high {
-            points[write] = points[low.max(high)];
+            self.points[write] = self.points[low.min(high)];
             write += 1;
+            if low != high {
+                self.points[write] = self.points[low.max(high)];
+                write += 1;
+            }
+            self.ends[bucket] = write;
+            start = end;
         }
+        self.points[write] = self.points[last];
+        self.points.truncate(write + 1);
+        self.ends.truncate(buckets);
+        self.width = width;
+        self.packed = total;
     }
-    points[write] = points[last];
-    points.truncate(write + 1);
 }
 
 #[cfg(test)]
@@ -236,12 +273,35 @@ mod tests {
     }
 
     #[test]
+    fn flat_tail_is_merged_by_raw_position_and_take_resets_both_columns() {
+        let mut reader = MetricReader::new(0, vec![1, 2], 8, 256).unwrap();
+        for eof in [false, true, true] {
+            for i in 0..18 {
+                if i % 5 == 0 {
+                    assert!(reader.add_sample(i as f64, &[Some(4.), Some(0.)]));
+                } else {
+                    assert_eq!(reader.feed(&format!("{i},4,\n")), 1);
+                }
+            }
+            let data = reader.take(eof);
+            let times: Vec<_> = data[0].iter().map(|p| p.0 as usize).collect();
+            if eof {
+                assert_eq!(times, [0, 1, 11, 17]);
+            } else {
+                assert_eq!(times, [0, 1, 6, 11, 15, 16, 17]);
+            }
+            assert_eq!(data[1], [(0., 0.), (5., 0.), (10., 0.), (15., 0.)]);
+        }
+    }
+
+    #[test]
     fn summary_is_bounded_even_across_partial_batches() {
         let mut reader = MetricReader::new(0, vec![1], 2000, 131072).unwrap();
         for i in 0..20001 {
             let value = if i == 17 { 500 } else { i % 100 };
             assert_eq!(reader.feed(&format!("{i},{value}\n")), 1);
-            assert!(reader.samples[0].len() < 4000);
+            assert!(reader.samples[0].points.len() < 4000);
+            assert!(reader.samples[0].ends.len() <= 999);
         }
         let series = reader.take(true);
         assert!(series[0].len() <= 2000);

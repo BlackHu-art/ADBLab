@@ -52,11 +52,9 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
   中按行序选错进程的问题已修复。CPU、进程状态及 Android 10 起的流量 PID
   按[采样口径](DATA_FLOW.md#性能指标口径)处理歧义。现有配置和预检仍未传递 Android 用户身份，
   无法指定采集某一份工作资料。单条记录也只说明本轮查询可见一个候选，不能证明其所属资料。
-- **历史峰谷，Open。** [Python](../../services/perf_chart_data.py)和
-  [Rust](../../native/crates/adblab-core/src/metrics.rs)在长序列中反复抽取已压缩的历史点。
-  周期性样本在结果页出现过大的时间间隔。合成数据的整机与进程 CPU 刻意设为相同数值。
-  原始 CSV 完整，结果页读取整机 CPU，Excel 的进程 CPU 曲线仍有全部 7,200 点。
-  两端需要逐列对照原始时间顺序、点数上限及极值，不能只比较两个后端彼此一致。
+- **历史峰谷，已修正。** 原来反复压缩历史点，导致前段样本逐渐消失。两端现按
+  [原始样本区间](DATA_FLOW.md#性能指标口径)归并，已对照[独立参考与实际图表](../memory/2026-12-29/rust-stage-7-metric-history-memory-2026-12-29.md)。
+  显示上限仍为每列 2,000 点，同一区间内的多个局部峰值不一定全部可见，需要逐个采样时查看原始 CSV。
 
 ### 多段进程输出与带 BOM 的报告
 

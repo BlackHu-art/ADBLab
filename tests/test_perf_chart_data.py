@@ -142,6 +142,45 @@ def test_chart_summary_keeps_first_tie_in_each_bucket_and_input_order():
     assert reduce_extrema(samples, 6) == [(0, 9), (1, 4), (3, 2), (5, 7), (9, 0)]
 
 
+@pytest.mark.parametrize(("count", "times"), [
+    (15, [0, 1, 6, 11, 14]), (16, [0, 1, 6, 11, 15]),
+    (17, [0, 1, 6, 11, 16]), (18, [0, 1, 11, 17]), (33, [0, 1, 21, 32]),
+])
+def test_flat_chart_keeps_first_sample_of_original_ranges(tmp_path, monkeypatch, count, times):
+    from services import perf_chart_data as charts
+
+    monkeypatch.setattr(charts, "MAX_METRIC_POINTS", 8)
+    _write(tmp_path / "fps.csv", "datetime,fps,jank\n" + "".join(
+        f"{i},60,{0 if i % 5 == 0 else ''}\n" for i in range(count)
+    ))
+    metrics = charts.load_result_metrics(str(tmp_path), cancelled=lambda: False)
+    assert metrics["fps"].values == [(i, 60) for i in times]
+    assert metrics["jank"].values == [(i, 0) for i in range(0, count, 5)]
+
+
+@pytest.mark.parametrize("compatible", [False, True])
+def test_long_chart_retains_periodic_peaks_before_and_after_multiple_reductions(
+    tmp_path, compatible,
+):
+    from threading import Event
+
+    # 51,840 个有效点的内部区间宽度为 80。周期 120 的各次峰谷均有独立代表。
+    peaks = list(range(23, 51_840, 120))
+    valleys = list(range(25, 51_840, 120))
+    values = {23: 98, 25: 25}
+    _write(tmp_path / "cpuinfo.csv", "datetime,device_cpu_rate%\n" + "".join(
+        f"{i},{values.get(i % 120, 50)}\n" for i in range(51_840)
+    ))
+    cancel = (lambda: False) if compatible else Event()
+    metrics = load_result_metrics(str(tmp_path), cancelled=cancel)
+    points = metrics["cpu"].values
+    assert len(points) <= 2000
+    assert points[0] == (0, 50) and points[-1] == (51_839, 50)
+    assert [x for x, y in points if y == 98] == peaks
+    assert [x for x, y in points if y == 25] == valleys
+    assert all(0 < b[0] - a[0] <= 160 for a, b in zip(points, points[1:]))
+
+
 def test_mixed_timestamps_share_utc_origin_and_keep_fractional_seconds(tmp_path):
     _write(tmp_path / "cpuinfo.csv", "datetime,device_cpu_rate%\n"
            "2026_12_31_23_59_58,10\n2026-12-31 23-59-59.250,11\n"
@@ -174,7 +213,10 @@ def test_background_python_reader_yields_between_records_and_honors_cancellation
     assert expected["fps"].values == [(0, 50), (1, 51), (2, 52)]
 
 
-def test_streaming_metrics_open_each_csv_once_and_bound_summary_memory(result_dir, monkeypatch):
+@pytest.mark.parametrize("compatible", [False, True])
+def test_streaming_metrics_open_each_csv_once_and_bound_summary_memory(
+    result_dir, monkeypatch, compatible,
+):
     from pathlib import Path
 
     from services import perf_chart_data as module
@@ -182,6 +224,7 @@ def test_streaming_metrics_open_each_csv_once_and_bound_summary_memory(result_di
     opened = []
     sizes = []
     real_reduce = module.reduce_extrema
+    real_compact = module._ExtremaHistory.compact
     _write(result_dir / "traffic.csv", "datetime,device_total(KB),device_receive(KB),"
            "device_transport(KB)\n" + "".join(f"{i},{i},1,2\n" for i in range(20000)))
 
@@ -193,11 +236,22 @@ def test_streaming_metrics_open_each_csv_once_and_bound_summary_memory(result_di
         sizes.append(len(points))
         return real_reduce(points, limit)
 
+    def compact(history, points, limit):
+        sizes.append(len(points))
+        values = real_compact(history, points, limit)
+        assert len(history.ends) <= (limit - 2) // 2
+        assert len(values) <= limit
+        return values
+
     monkeypatch.setattr(Path, "open", open_file)
     monkeypatch.setattr(module, "reduce_extrema", reduce)
-    metrics = load_result_metrics(str(result_dir))
+    monkeypatch.setattr(module._ExtremaHistory, "compact", compact)
+    cancel = (lambda: False) if compatible else None
+    metrics = load_result_metrics(str(result_dir), cancelled=cancel)
     assert sorted(opened) == ["cpuinfo.csv", "fps.csv", "meminfo.csv", "traffic.csv"]
     assert max(sizes) <= module.MAX_METRIC_POINTS * 2
+    if compatible:
+        assert module.MAX_METRIC_POINTS * 2 in sizes
     assert all(len(series.values) <= module.MAX_METRIC_POINTS for series in metrics.values())
 
 

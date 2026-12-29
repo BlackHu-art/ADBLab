@@ -170,7 +170,7 @@ fn threadtime_headers(
 
 #[pymodule]
 fn _adblab_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add("API_VERSION", 7)?;
+    module.add("API_VERSION", 8)?;
     module.add_function(wrap_pyfunction!(result_find, module)?)?;
     module.add_function(wrap_pyfunction!(directory_order, module)?)?;
     module.add_function(wrap_pyfunction!(directory_listing, module)?)?;

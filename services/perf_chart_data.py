@@ -45,32 +45,61 @@ class MetricSeries:
         return not self.values
 
 
+@dataclass(slots=True)
+class _ExtremaHistory:
+    """每列独立记录已归并的原始内部点数、桶宽和各桶在当前数组中的右开边界。"""
+
+    packed: int = 0
+    width: int = 0
+    ends: list[int] = field(default_factory=list)
+
+    def compact(self, points: list[tuple[float, float]], limit: int) -> list[tuple[float, float]]:
+        """只合并完整旧桶。上一轮末点和未满尾桶会随本轮新增样本重新参与比较。"""
+        first_raw = self.ends[-1] if self.ends else 1
+        last = len(points) - 1
+        if first_raw == last:
+            return points
+        total = self.packed + last - first_raw
+        buckets = (limit - 2) // 2
+        needed = (total + buckets - 1) // buckets
+        width = self.width or needed
+        while width < needed:
+            width *= 2
+
+        result = [points[0]]
+        ends = []
+        start = 1
+        for offset in range(0, total, width):
+            stop = min(offset + width, total)
+            # 宽度只翻倍，历史区间始终对齐旧桶。进入原始尾段后才逐点计算下标。
+            end = (self.ends[stop // self.width - 1] if stop < self.packed
+                   else first_raw + stop - self.packed)
+            low = high = start
+            for i in range(start + 1, end):
+                value = points[i][1]
+                if value < points[low][1]:
+                    low = i
+                elif value > points[high][1]:
+                    high = i
+            if low > high:
+                low, high = high, low
+            result.append(points[low])
+            if high != low:
+                result.append(points[high])
+            ends.append(len(result))
+            start = end
+        result.append(points[last])
+        self.packed, self.width, self.ends = total, width, ends
+        return result
+
+
 def reduce_extrema(points: list[tuple[float, float]], limit: int) -> list[tuple[float, float]]:
-    """有界分桶保留首末点及每桶峰谷，保持原时间顺序。"""
+    """保留首末点及每桶首次峰谷，按原序返回，不修改绘图调用方持有的点列。"""
     if len(points) <= limit:
         return points
     if limit < 4:
         return points[:1] + points[-1:] if limit >= 2 else points[:limit]
-    buckets = max(1, (limit - 2) // 2)
-    width = math.ceil((len(points) - 2) / buckets)
-    result = [points[0]]
-    for start in range(1, len(points) - 1, width):
-        end = min(len(points) - 1, start + width)
-        # 严格比较保留并列极值的首次出现，按原序写入，平坦桶只保留一个点。
-        low = high = start
-        for i in range(start + 1, end):
-            value = points[i][1]
-            if value < points[low][1]:
-                low = i
-            elif value > points[high][1]:
-                high = i
-        if low > high:
-            low, high = high, low
-        result.append(points[low])
-        if high != low:
-            result.append(points[high])
-    result.append(points[-1])
-    return result
+    return _ExtremaHistory().compact(points, limit)
 
 
 def _number(value: str) -> float | None:
@@ -188,6 +217,7 @@ def _cancel_check(cancelled: _Cancellation) -> Callable[[], bool]:
 def _read_file(path: Path, columns: dict[str, str], cancelled: _Cancellation = None):
     """每个 CSV 只遍历一次，多列同时提取；缓存从不超过每序列两倍绘制预算。"""
     result = {name: MetricSeries(name) for name in columns}
+    histories: dict[str, _ExtremaHistory] = {}
     stopped = _cancel_check(cancelled)
     try:
         with path.open(encoding="utf-8-sig", errors="replace", newline="") as stream:
@@ -224,17 +254,21 @@ def _read_file(path: Path, columns: dict[str, str], cancelled: _Cancellation = N
                     values = result[name].values
                     values.append((stamp, value))
                     if len(values) >= MAX_METRIC_POINTS * 2:
-                        result[name].values = reduce_extrema(values, MAX_METRIC_POINTS)
+                        history = histories.setdefault(name, _ExtremaHistory())
+                        result[name].values = history.compact(values, MAX_METRIC_POINTS)
     except FileNotFoundError:
         for series in result.values():
             series.error = "file missing"
     except (OSError, csv.Error) as exc:
         for series in result.values():
             series.error = type(exc).__name__
-    for series in result.values():
+    for name, series in result.items():
         if not series.values:
             series.error = series.error or "no valid samples"
-        series.values = reduce_extrema(series.values, MAX_METRIC_POINTS)
+        if name in histories:
+            series.values = histories[name].compact(series.values, MAX_METRIC_POINTS)
+        else:
+            series.values = reduce_extrema(series.values, MAX_METRIC_POINTS)
     return result
 
 
