@@ -649,6 +649,96 @@ def test_memory_gaps_keep_real_zero_and_chart_positions(monkeypatch, tmp_path, q
     ]
 
 
+@pytest.mark.parametrize("fields, expected", [
+    ("Java Heap:\n 8192K: other\nNative Heap:\t\r\n 4096\nSystem:\n 2048", ("", "", "")),
+    ("Java Heap: 512.5\nNative Heap: 1,,024\nSystem: 256junk", ("", "", "")),
+    ("Java Heap: " + "9" * 310 + "\nNative Heap: 512\nSystem: 0", ("", 0.5, 0.0)),
+    ("Other Java Heap: 512\nOther Native Heap: 1024\nOther System: 256", ("", "", "")),
+    (" Java Heap:\t512  4096\r\n\tNative Heap: 1024  8192\r\n System: 256", (0.5, 1.0, 0.25)),
+    ("Java Heap:512K\nNative Heap: 1,024 kB\nSystem:\t256KB", (0.5, 1.0, 0.25)),
+], ids=["line-break", "invalid-number", "overflow", "other-label", "pss-and-rss", "units"])
+def test_process_memory_details_require_complete_values(fields, expected):
+    from mobileperf.android.meminfos import MemInfoPackage
+
+    sample = MemInfoPackage("  TOTAL   2048   0   1536   512\n" + fields)
+    assert (sample.totalPSS, sample.totalAllocHeap) == (2.0, 1.5)
+    assert (sample.javaHeap, sample.nativeHeap, sample.system) == expected
+
+
+@pytest.mark.parametrize("details, expected", [
+    (
+        ["", "Java Heap: 0\nNative Heap: 0\nSystem: 0",
+         "Java Heap: 512\nNative Heap: 1024\nSystem: 256"],
+        [["", "", ""], ["0.0", "0.0", "0.0"], ["0.5", "1.0", "0.25"]],
+    ),
+    (
+        ["Java Heap:\n 8192K: other\nNative Heap: 512\nSystem: 256",
+         "Java Heap: 0\nNative Heap: 0\nSystem:\r 2048",
+         "Java Heap: 512\nNative Heap: 1024\nSystem: 0"],
+        [["", "0.5", "0.25"], ["0.0", "0.0", ""], ["0.5", "1.0", "0.0"]],
+    ),
+], ids=["all-missing-then-zero", "staggered"])
+def test_process_memory_gaps_reach_excel(monkeypatch, tmp_path, details, expected):
+    """真实采集循环跳过无效 TOTAL，在有效样本内分别保留各指标的空位和真实零。"""
+    from mobileperf.android import meminfos
+
+    package = "com.example.app"
+    start = "2026_09_29_10_00_00"
+    clock = [meminfos.TimeUtils.getTimeStamp(start, meminfos.TimeUtils.UnderLineFormatter)]
+    monkeypatch.setattr(meminfos, "time", SimpleNamespace(time=lambda: clock[0]))
+    samples = [
+        "Java Heap: 512", "TOTAL 0\nSystem: 256", "TOTAL\n 8192K: other",
+        "TOTAL 2048junk", "SUBTOTAL 3072", "TOTAL " + "9" * 310,
+    ]
+    samples.extend(f" TOTAL 2048\n{fields}" for fields in details)
+    snapshots = iter(samples)
+
+    def respond(command):
+        if command == "dumpsys meminfo":
+            return f"Total RAM: 4096K\n 2048K: {package} (pid 42)"
+        if command.startswith("dumpsys meminfo "):
+            return f"** MEMINFO in pid 42 [{package}] **\n{next(snapshots)}\n"
+        return ""
+
+    adb = SimpleNamespace(
+        run_shell_cmd=respond, cleanup_owned_heapdumps=lambda *args: None,
+        dumpheap=lambda *args: None,
+    )
+    collector = meminfos.MemInfoPackageCollector(
+        SimpleNamespace(adb=adb), [package], interval=1, timeout=len(samples),
+    )
+    collector._stop_event.wait = lambda delay: clock.__setitem__(0, clock[0] + delay)
+    RuntimeData.begin_run()
+    RuntimeData.package_save_path = str(tmp_path)
+    RuntimeData.config_dic = {"dumpheap_freq": 3600, "pid_change_focus_package": []}
+    collector._collect_memory_thread(start)
+
+    path = tmp_path / f"pss_{package}.csv"
+    with path.open(encoding="utf-8", newline="") as stream:
+        header, *rows = csv.reader(stream)
+    assert header == ["datatime", "package", "pid", "pss", "java_heap", "native_heap", "system"]
+    assert [row[1:] for row in rows] == [[package, "42", "2.0", *values] for values in expected]
+
+    Report(str(tmp_path), [package])
+    caches = {}
+    with zipfile.ZipFile(next(tmp_path.glob("summary_*.xlsx"))) as archive:
+        for name in archive.namelist():
+            if not name.startswith("xl/charts/chart"):
+                continue
+            for series in ET.fromstring(archive.read(name)).findall(".//{*}ser/{*}val"):
+                sheet, cells = series.findtext(".//{*}f").split("!")
+                if sheet.strip("'") == path.stem:
+                    assert series.find(".//{*}ptCount").get("val") == "3"
+                    caches[cells] = [(int(p.get("idx")), float(p.findtext("{*}v")))
+                                     for p in series.findall(".//{*}pt")]
+    assert caches["$D$2:$D$4"] == [(0, 2.0), (1, 2.0), (2, 2.0)]
+    ranges = ("$E$2:$E$4", "$F$2:$F$4", "$G$2:$G$4")
+    for cells, values in zip(ranges, zip(*expected), strict=True):
+        assert caches[cells] == [
+            (index, float(value)) for index, value in enumerate(values) if value != ""
+        ]
+
+
 def test_child_pss_files_keep_full_identity_and_all_reach_report(monkeypatch, tmp_path):
     from mobileperf.android import meminfos
 

@@ -3,6 +3,7 @@
 """
 
 import csv
+import math
 import os
 import re
 import threading
@@ -15,26 +16,34 @@ from mobileperf.android.tools.androiddevice import AndroidDevice, _shq, require_
 from mobileperf.common.log import logger
 from mobileperf.common.utils import TimeUtils
 
+_KB_NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
+
 
 class MemInfoPackage:
     RE_PROCESS = re.compile(r"\*\* MEMINFO in pid (\d+) \[(\S+)] \*\*")
-    RE_TOTAL_PSS = re.compile(r"TOTAL\s+(\d+)")
-    RE_JAVA_HEAP = re.compile(r"Java Heap:\s+(\d+)")
-    RE_Native_HEAP = re.compile(r"Native Heap:\s+(\d+)")
-    RE_System = re.compile(r"System:\s+(\d+)")
+    # 只读取字段所在行的首个完整数值。后续列可能是 RSS，不能跨行或截取损坏的数字。
+    _VALUE = rf"({_KB_NUMBER})(?:[kK]B?)?(?=[ \t\r\n]|$)"
+    RE_TOTAL_PSS = re.compile(r"^[ \t]*TOTAL[ \t]+" + _VALUE, re.MULTILINE)
+    RE_JAVA_HEAP = re.compile(r"^[ \t]*Java Heap:[ \t]*" + _VALUE, re.MULTILINE)
+    RE_Native_HEAP = re.compile(r"^[ \t]*Native Heap:[ \t]*" + _VALUE, re.MULTILINE)
+    RE_System = re.compile(r"^[ \t]*System:[ \t]*" + _VALUE, re.MULTILINE)
 
     pid = 0
     processName = ""
     datetime = ""
-    totalPSS = 0
     totalAllocHeap = 0
-    javaHeap = 0
-    nativeHeap = 0
-    system = 0
 
     def __init__(self, dump):
-        self.dump = dump
+        # 保持单独的回车所代表的行边界，避免把下一行数字拼进前一项。
+        self.dump = dump.replace("\r\n", "\n").replace("\r", "\n")
         self._parse()
+
+    def _pss_mb(self, field: re.Pattern[str]) -> float | str:
+        match = field.search(self.dump)
+        if not match:
+            return ""
+        value = float(match.group(1).replace(",", ""))
+        return round(value / 1024, 2) if math.isfinite(value) else ""
 
     def _parse(self):
         """从进程级 dumpsys meminfo 输出中提取稳定的内存指标。
@@ -46,21 +55,11 @@ class MemInfoPackage:
         if match:
             self.pid = match.group(1)
             self.processName = match.group(2)
-        match = self.RE_TOTAL_PSS.search(self.dump)
-        if match:
-            self.totalPSS = round(float(match.group(1)) / 1024, 2)
-
-        match = self.RE_JAVA_HEAP.search(self.dump)
-        if match:
-            self.javaHeap = round(float(match.group(1)) / 1024, 2)
-
-        match = self.RE_Native_HEAP.search(self.dump)
-        if match:
-            self.nativeHeap = round(float(match.group(1)) / 1024, 2)
-
-        match = self.RE_System.search(self.dump)
-        if match:
-            self.system = round(float(match.group(1)) / 1024, 2)
+        # 采集器只接受非零 TOTAL。明细缺样独立留空，实测零仍是有效数据点。
+        self.totalPSS = self._pss_mb(self.RE_TOTAL_PSS) or 0
+        self.javaHeap = self._pss_mb(self.RE_JAVA_HEAP)
+        self.nativeHeap = self._pss_mb(self.RE_Native_HEAP)
+        self.system = self._pss_mb(self.RE_System)
 
         result = self.dump.split("\n")  # 按行解析 TOTAL 汇总记录。
 
@@ -83,7 +82,6 @@ class MemInfoDevice:
     """
 
     # 部分系统不缩进或以 Tab 对齐。只在字段所在行取数，空字段不能借用下一行的值。
-    _KB_NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
     _RAM_VALUE = rf":[ \t]*({_KB_NUMBER})(?=[ \t\r\nKk(]|$)"
     RE_TOTAL_MEMORY = re.compile(r"^[ \t]*Total RAM" + _RAM_VALUE, re.MULTILINE)
     RE_FREE_MEMORY = re.compile(r"^[ \t]*Free RAM" + _RAM_VALUE, re.MULTILINE)
@@ -210,7 +208,6 @@ class MemInfoPackageCollector:
 
         passedtime = time.time() - time_old  # 记录进程级 meminfo 命令耗时。
         logger.debug("dumpsys meminfo package time consume:" + str(passedtime))
-        out = out.replace("\r", "")
         return MemInfoPackage(dump=out)
 
     def _collect_memory_thread(self, start_time, owner: threading.Event | None = None):
