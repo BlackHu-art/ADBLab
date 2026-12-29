@@ -63,7 +63,7 @@ flowchart LR
 ## 可选原生计算边界
 
 [适配器](../../core/native_backend.py)按进程、按模式缓存解析结果。`_resolve()` 检查
-[接口版本](glossary.md#项目专有概念)为 6 并核对所需方法是否可调用。`check_backend()`
+[接口版本](glossary.md#项目专有概念)为 7 并核对所需方法是否可调用。`check_backend()`
 在扩展可用时执行曲线、查找、工作簿两种输入、目录解析、目录排序与日志头样本。自动模式按需加载。显式指定 Rust 或非法配置时，
 [GUI 入口](../../main.py)在创建 Qt 应用前调用自检。MobilePerf 在隔离进程中独立加载，
 不会与主窗口共享解析器或内存。开关和制品验证见[构建指南](../guides/BUILD_AND_RUN.md#可选-rust-计算扩展)。
@@ -76,6 +76,7 @@ flowchart LR
 | --- | --- | --- |
 | [结果线程](../../services/perf_chart_data.py) | `MetricReader.feed` 返回已消费的物理行数，`add_sample` 接收兼容记录，`take` 交付坐标 | 打开文件、解析表头、取消、错误标注、归档与界面交付 |
 | [日志页面](../../gui/features/logcat/search.py) | `log_counts` 返回与原行一一对应的计数，`None` 表示需要逐行复核 | 筛选、索引、原文定位、绘制和导出快照 |
+| [任务与诊断正文](../../services/tasks/result_search.py) | `result_find` 只接收当前原文块和 ASCII 查找词，返回字符起点、`-1` 或 `None` | 近端查找、边界重叠、回绕、正则复核、预览和 Qt 坐标 |
 | [采集子进程](../../mobileperf/android/excel_stream.py) | `report_batch` 接收字段，`report_csv_batch` 接收普通物理行。两者返回行与图表片段，后者还返回消费行数、最大列数和进程名位置 | 表头、复杂 CSV 解析、工作表登记、文件句柄、样式、封装、校验和发布 |
 | [目录服务](../../services/file_explorer.py) | `directory_listing` 接收完整字节串，按列返回文件名、尺寸、修改时间、目录标志和链接目标 | 读取事务、协议错误提示、条目对象、取消与失效处理 |
 | [目录排序线程](../../gui/workers/file_explorer.py) | `directory_order` 接收分组、方向和一列大小或日期，返回稳定排序的原行号 | 保管快照、校验行号、处理不兼容输入、提交到当前列表和恢复选区 |
@@ -96,11 +97,19 @@ flowchart LR
   每行返回独立的非重叠命中数或空值，只有空值对应的行需要 Python 复核。
   隐藏页收到的日志也可使用同一函数，在本次接收结束前完成计数，不等待后续信号。
   索引及原文 UTF-16 位置归 [LogcatSearch](../../gui/features/logcat/search.py) 管理。
+  定位只换算当前命中及相邻区间，折叠扩展按原字符越过，保留可见区内的提前停止。
   释放 GIL 不会让 GUI 线程自动让出事件循环，仍须遵守[分片预算](UI_IMPLEMENTATION.md)。
+- [结果阅读器](../../gui/widgets/action_result_view.py)保留 `re.IGNORECASE` 的字面匹配语义。
+  短文本、非 ASCII 词和超过 256 字符的词直接用正则。近端 2,048 字符未命中时，
+  纯 ASCII 正文分块转小写。混排文本可用数字或标点缩小候选范围，剩余部分按 131,072
+  字符分块，额外覆盖查找词长度减一。扩展拒绝不确定的大小写映射，无法编码的块和
+  未通过正则复核的候选都从本块起点改用正则。原文保持不变，定位时才换算换行与 UTF-16。
 - MobilePerf 子进程用标准 CSV 读取器确定表头。普通行块可在[报告内核](../../native/crates/adblab-core/src/report.rs)
   直接拆分、校验并编码。引号所在记录从未消费的位置交回标准读取器，后续字段继续用原生编码。
   自动模式下仅 macOS arm64 非冻结进程采用行块。其余宿主安装匹配扩展后沿用字段接口，
   通过强制 Rust 模式独立验证行块。两种接口返回 `None` 时仅当前工作表改走兼容写入器。
+  macOS arm64 的两种输入共用按浮点位模式索引的小数缓存。每批至多 128 个结果，
+  命中稀少时停止查询。整数走原编码路径，其他平台保留原先逐值编码。
   工作簿边界和文件归属见[数据流](DATA_FLOW.md#excel-汇总报告)。
 - [目录解析器](../../native/crates/adblab-core/src/directory.rs)只接收已去掉本次完成标记、大小在
   32 KiB 至 8 MiB 之间的完整快照，按 UTF-8 检查 NUL 三元组、重名、元数据和链接。

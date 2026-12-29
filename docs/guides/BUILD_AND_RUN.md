@@ -80,7 +80,7 @@ try {
 }
 ```
 
-检查成功输出 `rust`。本分支要求扩展接口第 6 版。第 5 版及更早版本缺少 `report_csv_batch`，
+检查成功输出 `rust`。本分支要求扩展接口第 7 版。第 6 版及更早版本缺少 `result_find`，
 自动模式会将所有计算切回 Python。修改 Rust 源文件、从旧分支切入或切回时，
 重新构建并重启正在使用该解释器的程序。扩展通过本地路径安装，构建读取 `native/Cargo.lock`。
 不要从其他架构复制 `.so` 或 `.pyd`。macOS 沿用工作区的 `strip = "none"`，避免重复剥离后
@@ -245,6 +245,14 @@ AAPT2 版本命令成功只证明工具可启动，不能证明它能读取指�
 ./.venv/Scripts/python.exe scripts/prepare_runtime_tools.py
 ./.venv/Scripts/python.exe main.py
 ```
+
+Windows 在 PyCharm 或终端启动源码界面时会临时记录操作阶段。若在应用管理选择设备后退出，
+按修改时间检查 `%LOCALAPPDATA%\ADBLab\logs\windows-ui-*.log`。先看文件开头的绑定版本、
+最后的 `apps.`、`sidebar.` 或 `navigation.` 阶段和控制台退出码。
+`-1073741819 (0xC0000005)` 表示访问冲突，仅凭退出码不能确定故障模块。
+`fault_log=1` 时，本次进程还尝试将致命异常发生时的 Python 线程栈写入同一文件。
+`fault_log=0` 时，已有的故障处理器仍使用原输出位置，或本次启用失败，请同时检查控制台。
+正常退出且未发生未捕获异常时清理本次文件。若需分享，先遮盖堆栈里的本地路径和用户名。
 
 离线准备及只读校验：
 

@@ -226,8 +226,12 @@ done
     先核对 `received` 与 `dropped` 再比较耗时。丢行时整页处理量不同，应比较保留率和首屏，
     不能用少绘制的耗时计算整页加速比。
 - `report` 使用双进程六张表，每 600 条采样产生一次 PID 变更。`report_ms` 从进入 `Report`
-  到工作簿校验、原子发布和暂存清理完成，排除输入准备、基准脚本的额外核验和 Qt 结果查看。首轮检查 ZIP、
-  表数和图数，两种实现的 `charts_sha256` 应相等。另用相同查看器检查打开、图例和绘图位置。
+  到工作簿校验、原子发布和暂存清理完成，排除输入准备、基准脚本的额外核验和 Qt 结果查看。
+  `report_cpu_ms` 记录同一过程的进程 CPU 时间。每轮复核 ZIP、表数、图数和 XML 摘要稳定性。
+  使用 `--report-values` 指定样本。`integer` 为默认值，`steady` 和 `varied` 分别模拟低波动和
+  高变化的内存小数，`gaps` 在两个进程中交错写入缺样与零，`multiline`、`formula` 验证末行兼容。
+  例如 `python -m scripts.benchmark_hotpaths report --sampled-memory --report-values steady --rows 43200 --rounds 20`。
+  两种实现的 `charts_sha256` 应相等。另用相同查看器检查打开、图例和绘图位置。
   `--sampled-memory` 只在第 1、10、20 等轮写整机内存，其他高频表保持原采样数。
   对比同一写入器的压缩策略时，核对 `sheets_sha256`、`charts_sha256` 和 `xlsx_bytes`。
   Python 与 Rust 的字符串存储形式不同，跨写入器需读回比较单元格内容。

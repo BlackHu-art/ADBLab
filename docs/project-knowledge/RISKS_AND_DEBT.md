@@ -49,13 +49,12 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 ### 多段进程输出与带 BOM 的报告
 
 2026-12-29 [离线复核](../memory/2026-12-29/rust-stage-6-review-memory-2026-12-29.md#复现的边界)
-复现下列两项。设备实际返回多段的频率尚未确定。
+发现的两项均已修正。设备实际返回多段的频率尚未确定。
 
-- **进程内存归属，Partial。** [采集器](../../mobileperf/android/meminfos.py)已保留单段缺样。
-  一次输出包含多个进程时，堆明细仍可能取自其他进程。按本次查询能确认的进程段读取所有列，
-  覆盖顺序颠倒、同名歧义、单 CR 和非有限值。
-- **结果页曲线，Open。** 起始含 UTF-8 BOM 的 CPU 文件可以生成工作表，
-  [曲线读取](../../services/perf_chart_data.py)可能找不到时间列。对照两种后端的普通和可取消读取。
+- [进程采集](../../mobileperf/android/meminfos.py)按完整进程名选出本轮唯一可确认的段。
+  损坏的进程头也会截断前段，同名歧义拒绝采样。单 CR 保留换行，缺失或非有限的明细留空。
+- [曲线读取](../../services/perf_chart_data.py)在流起点识别 UTF-8 BOM，仍验证时间列。
+  两种后端、取消和逐行回调的对照见[曲线回归](../../tests/test_perf_chart_data.py)。
 
 ### 已处理的数据问题
 
@@ -88,14 +87,20 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 
 ### 日志操作与任务查找
 
-[合成输入与线程替身](../memory/2026-12-29/rust-stage-6-review-memory-2026-12-29.md#复现的边界)已复现。
+- [查询与导出](../../gui/features/logcat/stream.py)区分未启动和快速结束。已启动的线程继续等待退出。
+  采集与查询的接收对象各自随工作对象释放，避免 Qt 复用旧地址后把排队的日志和结束通知交给新会话。
+  见[切换与回收回归](../../tests/test_live_logcat_feedback.py)。
+- 两种解析器已识别的 Android `A` 记录按 `F` 的级别过滤并着色，导出仍保留原文。
+  具体设备是否产生此类日志取决于其日志工具。
+- [任务阅读器](../../gui/widgets/action_result_view.py)在当前预览片段内换算 CRLF 与 UTF-16 位置。
+  复制和保存仍使用完整原文，大小写规则与实时日志不同。
 
-- **查询和导出，Partial。** [前台应用、应用列表及导出](../../gui/features/logcat/stream.py)
-  在工作线程未启动且没有完成信号时，操作可能持续禁用。区分快速完成与启动失败，确认注销后可以重试。
-- **Android 等级，待确认。** 最低等级设为 V 时，已解析的 `A` 记录可能从显示和导出中消失。
-  需在目标工具版本核对原始输出，再确认等级映射。
-- **正文定位，Open。** [任务阅读器](../../gui/widgets/action_result_view.py)按原文换算光标。
-  输入仍带 CRLF 时，Qt 规范换行后选区可能偏移。覆盖跨预览边界、表情和回绕，保留复制导出原文。
+### Windows 应用管理退出
+
+Windows 源码运行时在应用管理选设备后报告 `0xC0000005`，尚缺故障模块及现场线程栈。
+已复现并修复表格原生模型可能比视图晚释放、读取线程未启动后仍处于忙碌的问题。
+这些结果尚不能证明访问冲突已消失。按[启动说明](../guides/BUILD_AND_RUN.md#启动)检查
+本次进程的 `windows-ui-*.log`，在原 Windows 环境重复选设备、刷新、切页、收放侧栏和关会话。
 
 ### 优先保护用户数据
 

@@ -23,10 +23,12 @@ related: [ARCHITECTURE.md, BUSINESS_FLOW.md, DEPENDENCY_MAP.md, UI_IMPLEMENTATIO
 | 滚轮、触控板、掉帧、滚动条、重排 | [滚动手势](../../gui/widgets/settings_scroll.py)和[响应式协调](../../gui/widgets/responsive_coordinator.py) | `test_scroll_reflow_efficiency.py` 或对应页面的滚动节点 |
 | 设备列表、性能监控、滚动重画、贴边轨道 | [滚动正文](../../gui/widgets/workspace_scroll.py)、[工作区装配](../../gui/workspace_builder.py) | `test_page_scroll_edges.py` 中的正文重画和性能页切换节点 |
 | 任务中心、时间线、任务卡、未读、快速翻页、状态图标 | [任务页](../../gui/pages/tasks_page.py)、[卡片复用](../../gui/widgets/task_table.py)、[导航状态](../../gui/widgets/task_navigation.py) | `test_task_timeline.py` 或 `test_task_session_busy.py` |
+| 任务正文、应用诊断全文查找、回绕、换行定位 | [结果阅读器](../../gui/widgets/action_result_view.py)、[分块查找](../../services/tasks/result_search.py) | `test_action_feedback.py` 与 `test_native_metrics.py` 的查找和选区用例 |
 | 首页、浅色、字号、背景图、图标、支持作者、二维码 | [首页](../../gui/pages/home.py)、[主题预览](../../gui/widgets/theme_presets.py)、[关于](../../gui/features/about.py) | `test_home_banner.py` 或 `test_settings_typography.py` |
 | 更多、右键、菜单、焦点、Python 意外退出 | [菜单释放](../../gui/widgets/transient_menu.py)、[窗口退出](../../gui/close_controller.py) | 先核对崩溃栈，再选 `test_transient_menu.py` 或对应的退出检查 |
 | 设备列表、掉线、配对、连接、选错设备 | [设备概览](../../gui/pages/device_hub.py)、[连接](../../gui/widgets/device_connection.py)、[设备目录](../../services/devices/device_catalog.py) | `test_device_hub_page.py` 或 `test_device_connection.py` |
 | APK、安装、应用列表、改名、搜索、图标加载 | [应用与诊断](../../gui/panels/app_panel.py)、[应用管理](../../gui/features/app_manager/page.py) | `test_app_manager_metadata.py` 或具体安装流程 |
+| Windows 源码、应用管理选设备闪退、列表加载慢 | [窗口诊断](../../core/startup_diagnostics.py)、[应用列表交付](../../gui/features/app_manager/views.py)、[现场记录](../guides/BUILD_AND_RUN.md#启动) | `test_startup_diagnostics.py` 与 `test_app_manager_activation.py` |
 | 应用搜索、多出字符、输入法、重复筛选 | [搜索框](../../gui/features/app_manager/form.py)、[视图筛选](../../gui/features/app_manager/views.py) | `test_app_manager_visual.py` 中的搜索按钮和连续输入节点 |
 | 文件浏览、目录排序、大列表、传输、预览 | [文件页](../../gui/features/file_explorer/page.py)、[目录填充](../../gui/features/file_explorer/list.py)、[排序线程](../../gui/workers/file_explorer.py) | `test_file_explorer_population.py`、`test_file_modified_sort.py` 或 `test_file_explorer_transfers.py` |
 | 截图、录屏、停止、保存失败 | [媒体页](../../gui/features/media/__init__.py)、[录屏会话](../../services/screen_record.py) | `test_screenshot_page.py` 或 `test_recording_ownership.py` |
