@@ -51,7 +51,17 @@ impl Listing<'_> {
                 }
                 size /= 1024.0;
             }
-            write!(labels, "{size:.1} {unit}").ok()?;
+            // 不超过 2^50 字节时，十倍字节数可用 53 位二进制有效位精确表示。换算单位只移动二进制指数。
+            if (0..=(1_i64 << 50)).contains(&bytes) {
+                let tenths = (size * 10.0).round_ties_even() as u32;
+                write!(labels, "{}", tenths / 10).ok()?;
+                labels.push('.');
+                labels.push(char::from(b'0' + (tenths % 10) as u8));
+                labels.push(' ');
+                labels.push_str(unit);
+            } else {
+                write!(labels, "{size:.1} {unit}").ok()?;
+            }
         }
         Some(labels)
     }
@@ -171,6 +181,11 @@ pub fn parse(raw: &[u8]) -> Option<Listing<'_>> {
             _ if target.is_empty() => None,
             _ => return None,
         };
+        // 先确认有 128 条完整记录，再按混合目录约 80 字节一项预留去重表。
+        // 快照上限约束预留量，长名称与稠密小文件仍按原始记录逐项校验。
+        if names.len() == 128 {
+            names.reserve((data.len() / 80).saturating_sub(names.len()));
+        }
         entries.names.push(name);
         entries.sizes.push(size);
         entries.modified.push(modified);
@@ -240,6 +255,24 @@ mod tests {
         assert!(order(&[2], true, None, Some("2026-02-28 10:10:10\0")).is_none());
         assert!(order(&[2], true, Some(vec![-1]), None).is_none());
         assert!(order(&[3], false, Some(vec![1]), None).is_none());
+    }
+
+    #[test]
+    fn reservation_keeps_names_across_long_records_and_rejects_late_duplicates() {
+        let mut raw = String::from("ADBLAB_LIST_V1\0");
+        for i in 0..129 {
+            write!(raw, "图{i}\0-rw-r--r--|1|2026-12-15 10:01:09 +0000\n\0\0").unwrap();
+        }
+        let entry = format!(
+            "链接\0lrwxrwxrwx|1|2026-12-15 10:01:09 +0000\n\0{}\n\0",
+            "x".repeat(32_768)
+        );
+        raw.push_str(&entry);
+        let listing = parse(raw.as_bytes()).unwrap();
+        assert_eq!(listing.names.len(), 130);
+        assert_eq!(listing.names.last(), Some(&"链接"));
+        raw.push_str("图0\0-rw-r--r--|2|2026-12-15 10:01:09 +0000\n\0\0");
+        assert!(parse(raw.as_bytes()).is_none());
     }
 
     #[test]

@@ -193,7 +193,12 @@ def test_large_directory_labels_preserve_python_rounding_and_source_identity(rus
         return f"{name}\0{mode}rwxr-xr-x|{size}|2026-01-02 03:04:05 +0000\n\0{target}\0".encode()
 
     edges = [0, 1, 1280, 1792, 2**63 - 1]
-    edges.extend(2**bits + offset for bits in (10, 20, 30, 40, 53) for offset in (-1, 0, 1))
+    edges.extend(2**bits + offset for bits in (10, 20, 30, 40, 50, 53) for offset in (-1, 0, 1))
+    # 覆盖中间值向偶数舍入、前后一个字节及转换为浮点数后丢失末位的超大值。
+    for bits in (10, 20, 30, 40):
+        for quarters in (5, 7, 4093, 4095):
+            edges.extend((quarters << (bits - 2)) + offset for offset in (-1, 0, 1))
+    edges.extend([2**51 + (2**40 // 20) + 1, 2**53 + 2**38 + 1, 2**53 + 3 * 2**38 - 1])
     raw = (files.DIRECTORY_LIST_PREFIX
            + row("a.ß", 1280) + row("A.ß", 1792) + row("目录.mp3", 123, "d")
            + row("链接.txt", 7, "l", "a.ß\n") + row(".env", 4) + row("name.", 5)
