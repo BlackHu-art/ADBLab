@@ -69,6 +69,7 @@
 
 ## 重构设计与验收索引
 
+[第八阶段批次 10–12 提案](reviews/2026-12-30-rust-stage-8-batches-10-12.md)列出采样和选区修正、应用冷启动、Rust 解析对照、桌面遗留与跨平台交付条件。
 [第八阶段批次 8–9 验收](reviews/2026-12-30-rust-stage-8-batches-8-9-acceptance.md)汇总 API 11、性能曲线、Excel、预览、截图单列、图标调度与日志专项。
 [第八阶段批次 8–9 与桌面操作提案](reviews/2026-12-30-rust-stage-8-batches-8-9.md)列出曲线与报告的实测、双击预览、截图单栏、应用调度和日志遗留。
 [第八阶段批次 6–7 验收](reviews/2026-12-30-rust-stage-8-batches-6-7-acceptance.md)汇总 API 10、字符差分、渲染性能、体积和待验平台。

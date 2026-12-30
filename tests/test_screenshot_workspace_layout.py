@@ -172,12 +172,53 @@ def test_duration_menu_uses_original_device_controls_and_is_keyboard_accessible(
     page.set_device_tools(apps.text_screen_tools, apps.text_screen_tools_parking)
     page.resize(480, 540)
     page.show()
+    page.activateWindow()
     combo = apps.record_duration
     changed = QSignalSpy(combo.currentIndexChanged)
+
+    def check_duration_text():
+        # 仅检查 currentData 和控件宽度无法发现主题刷新后箭头内距挤掉文字。
+        window = page.windowHandle()
+        combo.clearFocus()
+        QTest.mouseMove(window, QPoint(12, 12))
+        wait_until(qt_application, lambda: not combo.underMouse())
+        image = combo.grab().toImage()
+        scale = image.devicePixelRatio()
+        inset = round(3 * scale)
+        assert image.pixelColor(inset, image.height() // 2).alpha() == 0
+        ink = [x for x in range(image.width())
+               if any(image.pixelColor(x, y).alpha() > 128 for y in range(image.height()))]
+        width = combo.fontMetrics().horizontalAdvance(combo.currentText()) * scale
+        assert ink and ink[-1] - ink[0] >= width * 0.75
+        target = combo.mapTo(page, combo.rect().center())
+        assert page.childAt(target) is combo
+        QTest.mouseMove(window, target)
+        wait_until(qt_application, combo.underMouse)
+        hovered = combo.grab().toImage()
+        assert hovered.pixelColor(inset, hovered.height() // 2).alpha() > 0
+        QTest.mouseMove(window, QPoint(12, 12))
+        wait_until(qt_application, lambda: not combo.underMouse())
+
     try:
         wait_for_stable_geometry(qt_application, (page, combo))
         assert combo.currentData() == "30s"
-        combo.setFocus(Qt.FocusReason.TabFocusReason)
+        refresh_fluent_widget_style(combo)
+        check_duration_text()
+        apps.btn_screenshot.setEnabled(True)
+        camera = apps.btn_screenshot.grab().toImage()
+        inset = round(5 * camera.devicePixelRatio())
+        assert camera.pixelColor(inset, inset).alpha() == 0
+        assert any(camera.pixelColor(x, camera.height() // 2).alpha() > 128
+                   for x in range(inset, camera.width() - inset))
+        record = apps.btn_screen_record
+        record.setEnabled(True)
+        record.setFocus(Qt.FocusReason.MouseFocusReason)
+        QTest.keyClick(record, Qt.Key.Key_Tab)
+        assert combo.hasFocus() and combo.property("adblabKeyboardFocus")
+        QTest.keyClick(combo, Qt.Key.Key_Backtab, Qt.KeyboardModifier.ShiftModifier)
+        assert record.hasFocus()
+        QTest.keyClick(record, Qt.Key.Key_Tab)
+        assert combo.hasFocus()
         QTest.keyClick(combo, Qt.Key.Key_Space)
         wait_until(qt_application, lambda: combo.dropMenu and combo.dropMenu.isVisible())
         menu = combo.dropMenu
@@ -186,8 +227,10 @@ def test_duration_menu_uses_original_device_controls_and_is_keyboard_accessible(
         menu.view.setCurrentRow(combo.findData("300s"))
         QTest.keyClick(menu.view, Qt.Key.Key_Return)
         wait_until(qt_application, lambda: not combo.dropMenu)
+        assert page.focusWidget() is combo
         assert combo.currentData() == "300s" and changed.count() == 1
         assert combo.width() > combo.fontMetrics().horizontalAdvance(combo.currentText())
+        check_duration_text()
         assert apps.btn_screen_record.parentWidget() is combo.parentWidget()
     finally:
         close_screenshot_page(page)

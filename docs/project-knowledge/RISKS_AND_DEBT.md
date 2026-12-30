@@ -46,6 +46,22 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 2026-11-08 的镜像关联测试另复现 9 项既有失败，逐项 HEAD 对照及本轮验证范围见
 [UI 修复验证记录](../reviews/2026-11-08-ui-refinements-validation.md#既有失败与基线对照)。
 
+## API 11 离线复现待修项
+
+以下用合成输入在 `b776a3b7` 复现。真实设备的发生频率尚未测量。修复顺序、样本和验收条件见
+[批次 10–12 提案](../reviews/2026-12-30-rust-stage-8-batches-10-12.md)。
+
+- **进程识别，Open。** [进程表读取](../../mobileperf/android/tools/androiddevice.py)按字段数猜测列位置。
+  带参数的八列表可能把命令参数当进程名，或漏掉另一资料下的同名进程。
+  下游即使拒绝多个候选，也可能只看到一个错误候选并读取其进程状态。
+- **旧版流量，Open。** Android 10 之前的 [UID 流量采集](../../mobileperf/android/trafficstats.py)
+  可能把 UID 查询失败记成零流量，把无效首轮之后的开机累计当作本轮增量，或在计数器回绕后长时间显示零。
+- **应用列表，Open。** [列表与图标视图](../../gui/features/app_manager/views.py)遇到重复包名只索引最后一行。
+  先勾选第一行再取消第二行可出现可见勾选与批量操作目标不一致。异常包名也可能导致[同批元数据](../../services/app_metadata.py)未读。
+- **日志阅读，Open。** 在 [日志呈现](../../gui/features/logcat/stream.py)中，取消跟随后切换换行会丢失无选区时的阅读位置。
+  初始换行下队列排空时末条可能尚不可见。[分窗](../../gui/features/logcat/window.py)首次写入可能超过普通路径的字符预算，
+  满容量持续替换时也有超过阈值仍维持整篇文档的情况。
+
 ## 性能数据完整性
 
 ### 跨用户进程和长时曲线

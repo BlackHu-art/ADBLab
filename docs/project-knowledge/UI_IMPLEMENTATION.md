@@ -65,7 +65,7 @@ flowchart TD
 | 应用管理、文件管理 | [AppManagerPage](../../gui/features/app_manager/page.py)、[FileExplorerPage](../../gui/features/file_explorer/page.py) | 工具栏与主列表；列表保留自身滚动、选择、右键和传输/批次反馈 |
 | 实时日志 | [LiveLogcatPage](../../gui/features/logcat/page.py)、[表单与日志视口](../../gui/features/logcat/form.py) | Android 按包名筛选，iOS 可选择已安装应用、读取前台应用或手输进程。两者共用等级筛选、关键词查找、换行、跟随和空态。采集按钮原位切换状态。保存图标导出筛选结果，有关键词时仅保存命中行。[设备操作](../guides/LOG_EXPORT.md)与五个图标同排，窄窗先隐藏按钮文字，再用原生溢出菜单 |
 | 性能采集 | [PerformancePage](../../gui/features/performance/page.py)、[采集状态](../../gui/widgets/performance_sessions.py) | 配置、当前设备会话、指标/输出与归档入口分别组织；多选目标不等于自动批量启动 |
-| 截图与屏幕 | [ScreenshotPage](../../gui/features/media/__init__.py)、[查看器](../../gui/features/media/ui.py) | 画布右侧只有一列操作，先放截图、录屏与时长，再放图片工具和结果操作；释放时归还共用工具及其原内距。文本输入位于应用与诊断页 |
+| 截图与屏幕 | [ScreenshotPage](../../gui/features/media/__init__.py)、[查看器](../../gui/features/media/ui.py)、[共用操作](../../gui/panels/app_panel.py) | 画布右侧一列，先放截图、录屏与时长，再放图片工具和结果操作。截图和录屏使用透明图标按钮。时长常显当前秒数，悬停显示底色，键盘导航显示焦点。释放时归还共用工具及其原内距。文本输入位于应用与诊断页 |
 | 任务中心 | [TaskCenterPage](../../gui/pages/tasks_page.py)、[时间线](../../gui/widgets/task_table.py)、[协调器](../../gui/task_feedback.py) | 按日期分组，用真实控件增量更新卡片。页头只提供文字搜索，卡内展开共享结果 |
 | 设置与关于 | [SettingsPage](../../gui/pages/fluent_pages.py)、[About](../../gui/features/about.py)、[ADB 设置卡](../../gui/widgets/adb_client_card.py) | 设置卡组置于页面滚动区；字体、主题和运行时探测各走自己的更新入口 |
 

@@ -21,9 +21,7 @@ from qfluentwidgets import (
     HeaderCardWidget,
     InfoBadge,
     InfoLevel,
-    PrimaryToolButton,
     TransparentToolButton,
-    setCustomStyleSheet,
 )
 
 from core.tasks.cancellation import CancellationToken
@@ -32,7 +30,12 @@ from gui.dialogs.lifecycle import is_qobject_alive
 from gui.i18n import tr
 from gui.panels.base_panel import BasePanel
 from gui.styles import BaseStyles, FontRole
-from gui.styles.fluent import apply_label_role, configure_fluent_control, set_function_tooltip
+from gui.styles.fluent import (
+    apply_focus_indicator,
+    apply_label_role,
+    configure_fluent_control,
+    set_function_tooltip,
+)
 from gui.styles.icon_loader import cached_fluent_icon, get_fluent_icon
 from gui.widgets.category_stack import AdaptiveCategoryStack
 from gui.widgets.collapsible_tools import ContentReveal
@@ -53,14 +56,21 @@ class _RecordingDuration(ComboBox):
 
     def __init__(self):
         super().__init__()
-        configure_fluent_control(self, ensure_height=False)
+        configure_fluent_control(self, focus=False, ensure_height=False)
         self.setProperty("adblabMenuLeft", True)
         self.setProperty("adblabKeyboardMenu", True)
         self.setAccessibleName(tr("录屏时长"))
         set_function_tooltip(self, tr("选择录屏时长"))
-        style = ("QPushButton { padding: 0px; text-align: center; border-radius: 7px; "
-                 "background-color: transparent; }")
-        setCustomStyleSheet(self, style, style)
+        # 让居中规则随焦点样式一起刷新，避免切换主题后恢复下拉箭头占用的内距。
+        apply_focus_indicator(
+            self, selector="ComboBox", keyboard_only=True,
+            content_qss=(
+                "ComboBox { padding: 0px; text-align: center; }"
+                "ComboBox:!hover, ComboBox:disabled { background: transparent; }"
+                "ComboBox:enabled:hover:!pressed { background: rgba(128, 128, 128, 36); }"
+            ),
+        )
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         for duration in ("10s", "20s", "30s", "60s", "120s", "180s", "300s"):
             self.addItem(tr(duration), userData=duration)
@@ -86,10 +96,13 @@ class _RecordingDuration(ComboBox):
         QPushButton.paintEvent(self, event)
 
 
-def _capture_button(title: str, icon_name: str, hint: str, *, primary: bool = False):
+def _capture_button(title: str, icon_name: str, hint: str):
     """设备操作使用原按钮实例和信号，移入截图页时不复制按钮或状态。"""
-    button = PrimaryToolButton() if primary else TransparentToolButton()
-    configure_fluent_control(button, ensure_height=False)
+    button = TransparentToolButton()
+    configure_fluent_control(button, focus=False, ensure_height=False)
+    # 和右侧命令列一致，避免 macOS 的默认按钮焦点策略让 Shift+Tab 跳过录屏。
+    button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+    apply_focus_indicator(button, keyboard_only=True)
     button.setIcon(cached_fluent_icon(get_fluent_icon(icon_name)))
     button.setProperty("iconName", icon_name)
     button.setProperty("captureTool", True)
@@ -182,7 +195,7 @@ class AppPanel(BasePanel):
             wide_columns=2,
         )
         self.btn_screenshot = _capture_button(
-            tr("截图"), "capture-camera.svg", tr("截取所选设备屏幕"), primary=True,
+            tr("截图"), "capture-camera.svg", tr("截取所选设备屏幕"),
         )
         self.record_duration = _RecordingDuration()
         self.btn_screen_record = _capture_button(
