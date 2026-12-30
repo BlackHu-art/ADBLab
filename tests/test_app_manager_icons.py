@@ -1,11 +1,13 @@
 """应用图标的后台加载、视图缓存和会话生命周期回归。"""
 
 import pytest
-from PySide6.QtCore import QPoint, Qt, QTimer
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QBuffer, QIODevice, QPoint, Qt, QTimer
+from PySide6.QtGui import QColor, QImage
 from PySide6.QtTest import QSignalSpy, QTest
 
 from gui.features.app_manager import AppManagerPage
+from gui.features.app_manager.icons import _decode_icon_png
+from services.app_icons import MAX_PNG_BYTES
 from tests.app_manager_helpers import MetadataWorker, png
 from tests.ui_geometry_helpers import wait_for_stable_geometry, wait_until
 
@@ -282,6 +284,41 @@ def test_refresh_discards_old_icon_results_and_requests_new_generation(page, qt_
     workers[1].app_icon_loaded.emit("example.app0", png("#36a960"), "")
     wait_until(qt_application, lambda: item.icon(0).pixmap(48, 48).toImage().pixelColor(24, 24)
                == QColor("#36a960"))
+
+
+@pytest.mark.parametrize("width,height", [(96, 96), (256, 256), (257, 96), (96, 257)])
+def test_icon_png_preserves_pixels_and_enforces_bounds(width, height):
+    original = QImage(width, height, QImage.Format.Format_ARGB32)
+    original.fill(QColor(11, 22, 33, 123))
+    original.setPixelColor(width - 1, height - 1, QColor("#36a960"))
+    buffer = QBuffer()
+    assert buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+    assert original.save(buffer, "PNG")
+    data = bytes(buffer.data())
+    result = _decode_icon_png(data)
+    if width > 256 or height > 256:
+        assert result.isNull()
+    else:
+        assert result == QImage.fromData(data) == original
+        assert _decode_icon_png(data[:len(data) // 2]).isNull()
+        assert _decode_icon_png(data.ljust(MAX_PNG_BYTES + 1, b"\0")).isNull()
+
+
+def test_non_png_icon_preserves_label_and_placeholder(page, qt_application):
+    """即使 Qt 能解码其他格式，也只接收约定的 PNG 图标。"""
+    window, workers = page
+    populate(window)
+    wait_until(qt_application, lambda: bool(workers))
+    item = window.icon_list.topLevelItem(0)
+    original = item.icon(0).cacheKey()
+    assert item.text(1) == "应用 0"
+    workers[0].app_icon_loaded.emit("example.app0", b"P6\n1 1\n255\n\xff\x00\x00", "")
+    workers[0].finish()
+    wait_until(qt_application, lambda: window._icons_controller._worker is None)
+    assert item.text(1) == "应用 0"
+    assert item.icon(0).cacheKey() == original
+    assert "重试" in item.toolTip(0)
+    assert "example.app0" not in window._icons_controller.cache
 
 
 def test_failed_icon_keeps_placeholder_and_refresh_allows_retry(page, qt_application):

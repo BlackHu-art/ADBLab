@@ -142,6 +142,43 @@ def test_chart_summary_keeps_first_tie_in_each_bucket_and_input_order():
     assert reduce_extrema(samples, 6) == [(0, 9), (1, 4), (3, 2), (5, 7), (9, 0)]
 
 
+def test_plot_uses_one_native_reduction_instead_of_streaming(monkeypatch):
+    from types import SimpleNamespace
+
+    from services import perf_chart_data as charts
+
+    samples = [(i, 4) for i in range(18)]
+    calls = []
+    original = charts.native_backend().reduce_extrema
+
+    def reduce(points, limit):
+        calls.append((points, limit))
+        return original(points, limit)
+
+    monkeypatch.setattr(charts, "native_backend", lambda: SimpleNamespace(reduce_extrema=reduce))
+    assert charts.reduce_extrema(samples, 8) == [(i, 4) for i in (0, 1, 7, 13, 17)]
+    assert samples == [(i, 4) for i in range(18)]
+    assert charts.reduce_extrema(samples, 18) is samples
+    for limit, expected in [(-1, samples[:-1]), (0, []), (1, samples[:1]),
+                            (2, samples[::17]), (3, samples[::17])]:
+        assert charts.reduce_extrema(samples, limit) == expected
+    assert calls == [(samples, 8)]
+
+
+@pytest.mark.parametrize("limit", [4, 5, 8, 19, 2000])
+def test_plot_and_stream_match_independent_raw_sample_ranges(limit):
+    from services import perf_chart_data as charts
+    from tests.metric_reference import plot_reference, stream_reference
+
+    # 非单调的横坐标和重复峰值，确保抽稀保持输入顺序且不会按时间重排。
+    samples = [((i * 7) % 23, (i * 13) % 17) for i in range(5 * limit + 11)]
+    assert charts.reduce_extrema(samples, limit) == plot_reference(samples, limit)
+    parser = charts.native_backend().metric_reader(0, [1], limit, 1024)
+    for stamp, value in samples:
+        parser.add_sample(stamp, [value])
+    assert parser.take(True) == [stream_reference(samples, limit)]
+
+
 @pytest.mark.parametrize(("count", "times"), [
     (15, [0, 1, 6, 11, 14]), (16, [0, 1, 6, 11, 15]),
     (17, [0, 1, 6, 11, 16]), (18, [0, 1, 11, 17]), (33, [0, 1, 21, 32]),
@@ -200,12 +237,14 @@ def test_background_python_reader_yields_between_records_and_honors_cancellation
 
     _write(tmp_path / "fps.csv", 'datetime,activity window,fps\n1,"two\nlines",50\n'
            '2,next,51\n3,last,52\n')
-    monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", "python")
     monkeypatch.setattr(charts, "_PYTHON_BATCH_ROWS", 2)
     stopped = Event()
     monkeypatch.setattr(charts, "sleep", lambda _delay: stopped.set())
     expected = charts.load_result_metrics(str(tmp_path))
     assert not stopped.is_set()
+    # 引号使第二次普通块读取也在首行停下，剩余三条逻辑记录由标准库连续解码。
+    _write(tmp_path / "fps.csv", 'datetime,activity window,fps\n1,"two\nlines",50\n'
+           '2,next,"51"\n3,last,52\n4,missing,\n')
     assert charts.load_result_metrics(str(tmp_path), cancelled=stopped) == {}
     assert stopped.is_set()
     monkeypatch.setattr(charts, "sleep", lambda _delay: None)
@@ -218,13 +257,15 @@ def test_streaming_metrics_open_each_csv_once_and_bound_summary_memory(
     result_dir, monkeypatch, compatible,
 ):
     from pathlib import Path
+    from types import SimpleNamespace
 
     from services import perf_chart_data as module
+    from tests.metric_reference import stream_reference
+
     real_open = Path.open
     opened = []
-    sizes = []
-    real_reduce = module.reduce_extrema
-    real_compact = module._ExtremaHistory.compact
+    native = module.native_backend()
+    calls = {"feed": 0, "add_sample": 0, "take": 0}
     _write(result_dir / "traffic.csv", "datetime,device_total(KB),device_receive(KB),"
            "device_transport(KB)\n" + "".join(f"{i},{i},1,2\n" for i in range(20000)))
 
@@ -232,26 +273,40 @@ def test_streaming_metrics_open_each_csv_once_and_bound_summary_memory(
         opened.append(path.name)
         return real_open(path, *args, **kwargs)
 
-    def reduce(points, limit):
-        sizes.append(len(points))
-        return real_reduce(points, limit)
+    class ObservedReader:
+        def __init__(self, time_index, positions, limit, field_limit):
+            assert limit == module.MAX_METRIC_POINTS
+            self.reader = native.metric_reader(time_index, positions, limit, field_limit)
 
-    def compact(history, points, limit):
-        sizes.append(len(points))
-        values = real_compact(history, points, limit)
-        assert len(history.ends) <= (limit - 2) // 2
-        assert len(values) <= limit
-        return values
+        def feed(self, lines):
+            consumed = self.reader.feed(lines)
+            calls["feed"] += consumed
+            return consumed
+
+        def add_sample(self, stamp, values):
+            calls["add_sample"] += 1
+            self.reader.add_sample(stamp, values)
+
+        def take(self, eof):
+            assert eof
+            calls["take"] += 1
+            series = self.reader.take(eof)
+            assert all(len(values) <= module.MAX_METRIC_POINTS for values in series)
+            return series
 
     monkeypatch.setattr(Path, "open", open_file)
-    monkeypatch.setattr(module, "reduce_extrema", reduce)
-    monkeypatch.setattr(module._ExtremaHistory, "compact", compact)
+    backend = SimpleNamespace(metric_reader=ObservedReader)
+    monkeypatch.setattr(module, "native_backend", lambda: backend)
     cancel = (lambda: False) if compatible else None
     metrics = load_result_metrics(str(result_dir), cancelled=cancel)
     assert sorted(opened) == ["cpuinfo.csv", "fps.csv", "meminfo.csv", "traffic.csv"]
-    assert max(sizes) <= module.MAX_METRIC_POINTS * 2
-    if compatible:
-        assert module.MAX_METRIC_POINTS * 2 in sizes
+    # 每次归并前后的实际缓存上限由 Rust compatible_samples_use_the_same_bounded_storage_as_batches
+    # 和 summary_is_bounded_even_across_partial_batches 在累积器内逐点检查。
+    assert calls == {"feed": 0 if compatible else 20006,
+                     "add_sample": 20006 if compatible else 0, "take": 4}
+    assert metrics["traffic_total"].values == stream_reference(
+        [(i, i) for i in range(20000)], module.MAX_METRIC_POINTS,
+    )
     assert all(len(series.values) <= module.MAX_METRIC_POINTS for series in metrics.values())
 
 
@@ -261,6 +316,38 @@ def test_cancelled_streaming_load_does_not_publish_partial_metrics(result_dir):
         calls[0] += 1
         return calls[0] > 3
     assert load_result_metrics(str(result_dir), cancelled=cancelled) == {}
+
+
+def test_callback_cancellation_checks_logical_rows_and_never_takes_partial_values(
+    tmp_path, monkeypatch,
+):
+    from types import SimpleNamespace
+
+    from services import perf_chart_data as charts
+
+    path = tmp_path / "fps.csv"
+    _write(path, 'datetime,window,fps\n1,"a\nb",51\nbad,test,80\n2,x,60\n3,x,59\n')
+    seen = []
+    checks = []
+    native = charts.native_backend()
+
+    def reader(*args):
+        parser = native.metric_reader(*args)
+
+        def add(stamp, values):
+            seen.append((stamp, values))
+            parser.add_sample(stamp, values)
+
+        return SimpleNamespace(add_sample=add, take=lambda _: pytest.fail("取消后不交付部分点列"))
+
+    def cancelled():
+        checks.append(len(seen))
+        return len(checks) == 3
+
+    monkeypatch.setattr(charts, "native_backend", lambda: SimpleNamespace(metric_reader=reader))
+    assert charts._read_file(path, {"fps": "fps"}, cancelled) == {}
+    assert checks == [0, 1, 1]
+    assert seen == [(1, [51])]
 
 
 def test_missing_time_column_reports_error_instead_of_inventing_seconds(tmp_path):

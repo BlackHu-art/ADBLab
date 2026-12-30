@@ -67,13 +67,15 @@ def test_unparseable_times_stay_after_all_dates(qt_application, descending):
 
     page = FileExplorerPage(device_ip="")
     try:
-        page.table.setSortingEnabled(False)
-        page.table.setRowCount(3)
-        for row, (name, modified) in enumerate([
-            ("unknown", "unsupported"), ("month", "Sep 09 12:00"), ("dated", "2026-09-09 12:00"),
-        ]):
-            page._list_controller._set_file_row(row, name, "File", "0", modified)
-        page.table.setSortingEnabled(True)
+        entries = tuple(
+            service.FileEntry(name, "File", "0", modified, 0, False)
+            for name, modified in [
+                ("unknown", "unsupported"), ("month", "Sep 09 12:00"),
+                ("dated", "2026-09-09 12:00"),
+            ]
+        )
+        page.current_path = "/"
+        page._on_ls_result(service.DirectoryListing(entries, {}), False)
         page.table.sortByColumn(
             page.MODIFIED_COL,
             Qt.SortOrder.DescendingOrder if descending else Qt.SortOrder.AscendingOrder,

@@ -1,18 +1,22 @@
-"""按进程选择计算后端。仅显式验证原生构建时强制要求扩展可用。"""
+"""加载与当前应用匹配的 Rust 计算模块，缺失或不完整时在业务开始前明确报错。"""
 
 from __future__ import annotations
 
-import logging
 import os
 import platform
 import sys
+import sysconfig
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
+from importlib.machinery import EXTENSION_SUFFIXES
+from importlib.util import find_spec
+from pathlib import Path
+from sys import modules
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from _adblab_native import DirectoryColumns, MetricReader, ReportBatch, ReportCsvBatch
+    from _adblab_native import DirectorySnapshot, MetricReader, ReportBatch, ReportCsvBatch
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,6 +24,7 @@ class NativeBackend:
     """整套接口匹配后才启用原生路径，避免同一进程使用不兼容的计算结果。"""
 
     metric_reader: type[MetricReader]
+    reduce_extrema: Callable[[list[tuple[float, float]], int], list[tuple[float, float]]]
     log_prefix: Callable[[str, str, int, int], list[int] | None]
     log_counts: Callable[[list[str], str], list[int | None]]
     report_batch: Callable[[int, list[list[str]], list[bool], list[int]], ReportBatch | None]
@@ -27,72 +32,112 @@ class NativeBackend:
         [int, list[str], list[bool], list[int], list[tuple[int, str]], tuple[int, int, int, int]],
         ReportCsvBatch | None,
     ]
-    directory_listing: Callable[[bytes], DirectoryColumns | None]
-    directory_order: Callable[[bytes, bool, list[int] | None, str | None], list[int] | None]
+    directory_snapshot: type[DirectorySnapshot]
+    directory_modified_key: Callable[[str], tuple[int, list[int], str]]
+    directory_size_label: Callable[[float], str]
+    directory_extension: Callable[[str], str]
     threadtime_headers: Callable[[str, int], list[tuple[str, int] | None] | None]
     result_find: Callable[[str, str], int | None]
     use_csv_blocks: bool
-    directory_with_sizes: Callable[
-        [bytes], tuple[DirectoryColumns, str | None] | None,
-    ] | None = None
 
 
-def native_backend() -> NativeBackend | None:
-    """首次使用时再加载扩展，普通 GUI 启动、设备收发和辅助进程不初始化 Rust。"""
+API_VERSION = 9
+
+
+class NativeLoadError(RuntimeError):
+    """加载扩展或核对接口失败，主窗口可在业务启动前给出恢复提示。"""
+
+
+class NativeModeError(ValueError):
+    """启动环境保留了失效的后端选择。"""
+
+
+@lru_cache(maxsize=1)
+def native_backend() -> NativeBackend:
+    """共用进程内已核对的扩展。纯命令行帮助与外部工具启动器不依赖计算模块。"""
     return _resolve(os.environ.get("ADBLAB_NATIVE_BACKEND", "auto").strip().lower())
 
 
-@lru_cache(maxsize=3)
-def _resolve(mode: str) -> NativeBackend | None:
-    if mode == "python":
-        return None
+def _resolve(mode: str, *, module_root: Path | None = None) -> NativeBackend:
     if mode not in ("auto", "rust"):
-        raise ValueError("ADBLAB_NATIVE_BACKEND 仅支持 auto、python 或 rust")
+        raise NativeModeError(
+            "请移除 ADBLAB_NATIVE_BACKEND 环境变量后重新启动。当前版本需要 Rust 扩展。"
+        )
+    detail = "找不到扩展，或其架构、动态库与当前环境不兼容"
     try:
+        bundle = getattr(sys, "_MEIPASS", None)
+        root = Path(bundle or module_root or sysconfig.get_path("platlib")).resolve()
+        if not bundle:
+            spec = find_spec("_adblab_native")
+            if spec is None or not spec.origin:
+                raise ImportError(detail)
+            if Path(spec.origin).resolve() != root / "_adblab_native" / "__init__.py":
+                detail = "扩展不属于当前解释器，请检查项目目录及 PYTHONPATH"
+                raise ImportError(detail)
         import _adblab_native as native
 
-        reader = getattr(native, "MetricReader", None)
-        if (getattr(native, "API_VERSION", None) != 8 or not callable(reader)
-                or not callable(getattr(reader, "feed", None))
-                or not callable(getattr(reader, "add_sample", None))
-                or not callable(getattr(reader, "take", None))
-                or not callable(getattr(native, "log_prefix", None))
-                or not callable(getattr(native, "log_counts", None))
-                or not callable(getattr(native, "result_find", None))
-                or not callable(getattr(native, "report_batch", None))
-                or not callable(getattr(native, "report_csv_batch", None))
-                or not callable(getattr(native, "directory_listing", None))
-                or not callable(getattr(native, "directory_order", None))
-                or not callable(getattr(native, "threadtime_headers", None))):
-            raise ImportError("原生计算接口版本不匹配")
-        # API 8 的可选显示列与旧五列兼容，缺少该能力时仍可复用原生解析器。
-        has_sizes = callable(getattr(native, "directory_with_sizes", None))
-        return NativeBackend(
-            native.MetricReader, native.log_prefix, native.log_counts, native.report_batch,
-            native.report_csv_batch, native.directory_listing, native.directory_order,
-            native.threadtime_headers, native.result_find,
-            # 仅在已实测的源码环境默认采用普通行块。强制模式供其他目标制品离线验收。
-            use_csv_blocks=mode == "rust" or (
-                sys.platform == "darwin" and not getattr(sys, "frozen", False)
-                and platform.machine() == "arm64"
-            ),
-            directory_with_sizes=native.directory_with_sizes if has_sizes else None,
-        )
-    except (ImportError, OSError) as exc:
-        if mode == "rust":
-            raise RuntimeError("无法加载指定的 Rust 计算模块") from exc
-        if not isinstance(exc, ModuleNotFoundError) or exc.name != "_adblab_native":
-            logging.getLogger(__name__).warning(
-                "原生计算模块不可用，使用 Python 解析（%s）", type(exc).__name__,
+        version = getattr(native, "API_VERSION", None)
+        if version != API_VERSION:
+            detail = (
+                f"已安装 API {version}" if isinstance(version, int) else "无法识别已安装的接口版本"
             )
-        return None
+            raise ImportError(detail)
+        detail = "已安装的扩展不完整或来自旧构建"
+        if not getattr(native, "BUILD_ID", None):
+            raise ImportError("原生计算模块缺少构建标识")
+        # PyInstaller 可从归档导入包入口，实际动态库仍必须属于当前应用或指定解释器。
+        binary = modules.get("_adblab_native._adblab_native")
+        location = getattr(binary, "__file__", None)
+        path = Path(location).resolve() if location else None
+        if (
+            not path or not path.name.endswith(tuple(EXTENSION_SUFFIXES))
+            or (not path.is_relative_to(root) if bundle else path.parent != root / "_adblab_native")
+        ):
+            detail = "动态库不属于当前应用包" if bundle else "动态库不属于当前解释器"
+            raise ImportError(detail)
+        for name in (
+            "MetricReader", "reduce_extrema", "log_prefix", "log_counts", "result_find",
+            "report_batch", "report_csv_batch", "DirectorySnapshot", "directory_modified_key",
+            "directory_extension", "directory_size_label", "threadtime_headers",
+        ):
+            if not callable(getattr(native, name, None)):
+                raise ImportError(f"原生计算接口缺少 {name}")
+        for name in (
+            "parse", "from_entries", "count", "folder_count", "links", "same_snapshot",
+            "with_parent", "rows", "names", "names_at", "positions", "filtered_indices",
+            "permuted", "ordered",
+        ):
+            if not callable(getattr(native.DirectorySnapshot, name, None)):
+                raise ImportError(f"原生计算接口缺少 DirectorySnapshot.{name}")
+        for name in ("feed", "add_sample", "take"):
+            if not callable(getattr(native.MetricReader, name, None)):
+                raise ImportError(f"原生计算接口缺少 MetricReader.{name}")
+    except (ImportError, OSError) as exc:
+        action = (
+            "请重新安装与本机架构匹配的完整应用"
+            if getattr(sys, "frozen", False)
+            else "请在项目根目录用当前解释器重新安装扩展，运行\n"
+            "python scripts/build_native.py --build --install --verify"
+        )
+        message = f"无法加载 Rust 计算模块 API {API_VERSION}。{detail}。{action}"
+        raise NativeLoadError(message) from exc
+    return NativeBackend(
+        native.MetricReader, native.reduce_extrema, native.log_prefix, native.log_counts,
+        native.report_batch, native.report_csv_batch, native.DirectorySnapshot,
+        native.directory_modified_key, native.directory_size_label, native.directory_extension,
+        native.threadtime_headers, native.result_find,
+        # 其他目标先按逻辑行解码 CSV，再由同一 Rust 编码器生成工作表。
+        use_csv_blocks=mode == "rust" or (
+            sys.platform == "darwin" and not getattr(sys, "frozen", False)
+            and platform.machine() == "arm64"
+        ),
+    )
 
 
-def check_backend() -> str:
+def check_backend(*, module_root: Path | None = None) -> str:
     """实际执行曲线、日志、报告、目录和正文查找，避免冻结包仅能导入模块。"""
-    backend = native_backend()
-    if backend is None:
-        return "python"
+    # 只有独立构建探针传入隔离安装目录。业务进程始终核对自身解释器或冻结包。
+    backend = native_backend() if module_root is None else _resolve("rust", module_root=module_root)
     parser = backend.metric_reader(0, [1], 4, 1024)
     consumed = parser.feed("1970_01_01_00_00_01,7\n")
     parser.add_sample(2.0, [8.0])
@@ -104,16 +149,22 @@ def check_backend() -> str:
         1, ["t&,7\r\n", '"t,2",1\n'], [False, True], [0, 1], [(0, "t")], (10, 2, 32, 32),
     )
     raw = b"ADBLAB_LIST_V1\0a\0lrwxrwxrwx|7|2026-01-01 01:02:03 +0000\n\0b\n\0"
-    listing = backend.directory_listing(raw)
-    if backend.directory_with_sizes and backend.directory_with_sizes(raw) != (listing, None):
+    listing = backend.directory_snapshot.parse(raw)
+    view = listing.with_parent(True).ordered("size", True)
+    if (listing.links() != [("a", "b")] or listing.count() != 1
+            or listing.rows(0, 1) != [("a", "Link", "7.0 B", "2026-01-01 01:02:03", 7, False, True)]
+            or view.names() != ["..", "a"] or view.filtered_indices("z") != [0]
+            or view.permuted([1, 0]).names_at([0]) != ["a"]
+            or backend.directory_extension("a.ß") != "SS"
+            or backend.directory_size_label(1280) != "1.2 KB"
+            or backend.directory_modified_key("Feb 29 1:02")[0] != 1):
         raise RuntimeError("原生目录计算模块结果异常")
     headers = backend.threadtime_headers("12-07 10:00:00.123  18  19 E Test\0other", 2)
-    order = backend.directory_order(b"\x02\x00\x02", False, [9, 0, 2], None)
     if (consumed != 1 or parser.take(True) != [[(1.0, 7.0), (2.0, 8.0)]]
+            or backend.reduce_extrema([(i, 4) for i in range(18)], 8)
+            != [(i, 4) for i in (0, 1, 7, 13, 17)]
             or history_rows != 48
             or history.take(True) != [[(i, i) for i in (0, 1, 20, 21, 40, 41, 46, 47)]]
-            or listing != (["a"], [7], ["2026-01-01 01:02:03"], [False], ["b"])
-            or order != [1, 2, 0]
             or headers != [("E", 18), None]
             or backend.result_find("中🔋\0Error", "ERROR") != 3
             or backend.result_find("K", "K") is not None

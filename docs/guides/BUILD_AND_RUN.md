@@ -40,7 +40,7 @@ Fluent Widgets 使用同版本的 `[full]` 依赖，提供覆盖导航菜单的 
 SciPy、Pillow 与 ColorThief 的版本由 `constraints.txt` 固定。安装基础包时上游仍可导入，
 但覆盖菜单会退回实色。补齐依赖后须重新启动应用，模块导入时缓存的能力状态才会更新。
 
-只运行源码时可以改装 `requirements.txt`；执行本地打包时安装 `requirements-build.txt`。开发、
+源码运行需安装下节的原生扩展，Python 依赖可以只装 `requirements.txt`；执行本地打包时安装 `requirements-build.txt`。开发、
 测试和提交前检查统一安装 `requirements-dev.txt`。项目没有根级 `setup.py`/`setup.cfg`、
 Poetry、PDM 或 npm 构建入口。
 
@@ -48,87 +48,47 @@ Poetry、PDM 或 npm 构建入口。
 PyCharm 等 IDE 执行 `pip install -r requirements.txt` 时会报 `No module named pip`。此时运行
 `.venv\Scripts\python.exe -m ensurepip --upgrade` 补种 pip 即可。
 
-### 可选 Rust 计算扩展
+<a id="可选-rust-计算扩展"></a>
 
-按上面的 Python 依赖即可运行。要启用[原生计算](../project-knowledge/ARCHITECTURE.md#可选原生计算边界)，请在项目根目录为
-**当前 PyCharm 解释器**单独安装本地扩展。构建使用 Rust 2024 edition，工作区声明最低
-Rust 1.85，本次构建使用 1.91.1。需要与解释器架构匹配的链接工具。Mac 使用 Xcode
-Command Line Tools，Windows x64 使用 MSVC C++ 工具和 Windows SDK。
-构建环境参考 [Rust 官方安装说明](https://rust-lang.github.io/rustup/installation/other.html)、
-[maturin 配置](https://www.maturin.rs/config.html)和 [PyO3 构建说明](https://pyo3.rs/main/building-and-distribution.html)。
-运行已含扩展的应用不需要本机 Rust 工具链。
+### Rust 计算扩展
 
-macOS 在 Apple Silicon 和 Intel 解释器中分别构建。此命令只安装到项目虚拟环境。
+主窗口和 MobilePerf 需要 [API 9](../architecture/adr/0010-required-native-compute.md)。在项目根目录使用 PyCharm 运行配置中选中的同一 Python 3.11 虚拟环境。安装 Python 依赖后，选择本地构建或安装已经核验的同版制品。运行已打包应用不需要 Rust 工具链。
+
+[构建脚本](../../scripts/build_native.py)自举仅依赖标准库。构建使用 Rust、Cargo 1.91.1 和 [maturin 1.17.3](../../native/crates/adblab-python/pyproject.toml)。工作区使用 2024 edition，声明的最低 Rust 版本为 1.85，复现构建以锁定版本为准。Windows x64 需要 MSVC C++ 工具和 Windows SDK，macOS 需要 Xcode Command Line Tools，Ubuntu x64 需要本地链接工具。macOS arm64 与 Intel 分开构建，保留 `strip = "none"`，避免损坏 LINKEDIT。准备工具链可参考 [Rust 安装说明](https://rust-lang.github.io/rustup/installation/other.html)。
+
+macOS 示例已在 arm64 验证。Ubuntu 使用相同命令，原生复验待完成。若环境尚未准备 maturin，可先在构建环境运行 `python -m pip install maturin==1.17.3`。
 
 ```sh
-.venv/bin/python -m pip install --no-deps --force-reinstall ./native/crates/adblab-python
-ADBLAB_NATIVE_BACKEND=rust .venv/bin/python -c 'from core.native_backend import check_backend; print(check_backend())'
+.venv/bin/python scripts/build_native.py --check
+.venv/bin/python scripts/build_native.py --build --install --verify
+.venv/bin/python main.py --mobileperf-worker --self-check-report
 ```
 
-Windows x64 PowerShell 对应命令如下，原生环境待确认。先退出正在使用旧扩展的程序。
+Windows PowerShell 示例待原生复验。安装前先退出正在加载旧 `.pyd` 的应用、Python Console 和调试会话。
 
 ```powershell
-$savedBackend = $env:ADBLAB_NATIVE_BACKEND
-try {
-    .\.venv\Scripts\python.exe -m pip install --no-deps --force-reinstall .\native\crates\adblab-python
-    if ($LASTEXITCODE) { throw "Native extension installation failed" }
-    $env:ADBLAB_NATIVE_BACKEND = "rust"
-    .\.venv\Scripts\python.exe -c "from core.native_backend import check_backend; print(check_backend())"
-    if ($LASTEXITCODE) { throw "Native extension check failed" }
-} finally {
-    $env:ADBLAB_NATIVE_BACKEND = $savedBackend
-}
+.\.venv\Scripts\python.exe scripts/build_native.py --check
+if ($LASTEXITCODE) { throw "Check the native build environment" }
+.\.venv\Scripts\python.exe scripts/build_native.py --build --install --verify
+if ($LASTEXITCODE) { throw "Native extension setup failed" }
+.\.venv\Scripts\python.exe main.py --mobileperf-worker --self-check-report
 ```
 
-检查成功输出 `rust`。本分支要求扩展接口第 8 版。第 7 版及更早版本的[长时曲线](../project-knowledge/DATA_FLOW.md#性能指标口径)
-归并规则不同，自动模式会将所有计算切回 Python。修改 Rust 源文件、从旧分支切入或切回时，
-重新构建并重启正在使用该解释器的程序。扩展通过本地路径安装，构建读取 `native/Cargo.lock`。
-不要从其他架构复制 `.so` 或 `.pyd`。macOS 沿用工作区的 `strip = "none"`，避免重复剥离后
-动态库的 LINKEDIT 字符串表对齐错误。构建后应实际导入并运行上述检查。
+- `--check` 核对当前解释器、目标与工具版本。`--build` 在独立临时目录用 `native/Cargo.lock` 构建、预装并执行自检。默认保留在 `build/native/` 下的唯一子目录，`--out` 可指定其他目录。检查阶段不修改现有扩展。安装仅更新本项目扩展，不拉取其余依赖。
+- 已有可信本地 wheel 时，让同名 `.whl.json` 清单与之同目录。运行 `python scripts/build_native.py --install --wheel <实际文件.whl> --verify`。wheel 要匹配源码、架构与 ABI。清单用于防止误配，不能证明下载来源可信。不能跨架构复制动态库。
+- 切分支、修改 Rust 源码或更换解释器后，先运行 `python scripts/build_native.py --verify`。无需编译器，能发现 API 相同但源码已变化的扩展。加 `--wheel <实际文件.whl>` 还能逐字节核验已装模块。若报错，使用该项目解释器重建并重启。恢复旧版要使用匹配旧源码的原制品和清单。
+- 正常启动按进程缓存检查结果，只核验来源、版本、构建标识和接口。不会自动编译、下载或遍历源码。若提示 API 8 或其他旧版本，请核对 PyCharm 解释器和 `PYTHONPATH`，移除同名遮蔽包。冻结包报错应重装匹配架构的完整应用。
+- 未设置 `ADBLAB_NATIVE_BACKEND` 或设为 `auto`、`rust` 时都要求扩展。旧 `python` 模式和其他值须从启动环境移除。`rust` 仍可用于验收 Excel 普通行块。跨行 CSV、复杂字符和兼容工作表的现状见[计算边界](../project-knowledge/ARCHITECTURE.md#原生计算边界)。
 
-| 当前进程的 `ADBLAB_NATIVE_BACKEND` | 用途 |
-| --- | --- |
-| `auto` 或未设置 | 按需加载，缺少扩展或接口不匹配时继续使用 Python |
-| `python` | 不导入扩展，用于对照和回退 |
-| `rust` | 要求可用的扩展。GUI 在 Qt 初始化前校验，打包自检失败会返回非零退出码 |
+[制品检查器](../../scripts/check_build_artifacts.py)的 `native --wheel <实际文件.whl>` 比对真实动态库和 wheel 内成员并执行计算样本。构建清单另记 Git 基线、工作区状态、目标、工具版本、源码和制品摘要。检查器不更新应用版本。`ADBLab.spec` 要求原生包存在，[资源清单](../../scripts/packaging_manifest.py)收集原生许可文件。仅发现许可文件不足以验证模块可用。
 
-强制模式验证整套接口可用，并可在目标平台验收 Excel 普通行块。安装匹配扩展后，
-`auto` 在 macOS arm64 源码运行时采用该路径，其他平台与冻结环境仍用原生字段接口。
-小目录、短批次和特殊输入仍按
-[兼容边界](../project-knowledge/ARCHITECTURE.md#可选原生计算边界)交由 Python 处理。
-MobilePerf 子进程继承该设置。源码运行无需另装 Excel 或工作簿依赖。
-
-若需保留构建证据，在仓库根使用目标架构的项目解释器，每轮指定独立的输出目录。
-
-1. `python -m pip wheel --no-deps --wheel-dir <输出目录> ./native/crates/adblab-python`
-2. `python -m pip install --no-index --no-deps --force-reinstall <该轮生成的.whl>`
-3. 在同一环境设置 `ADBLAB_NATIVE_BACKEND=rust`，运行
-   `python scripts/check_build_artifacts.py native --wheel <该轮生成的.whl>`。
-
-检查器先运行计算样本，再比对当前加载的 `.so` 或 `.pyd` 与 wheel 内成员，输出主机、架构、
-解释器、接口版本和三个 SHA-256（模块、wheel、当前源码的 `Cargo.lock`）。同时记录代码提交和工作区差异。
-此命令验证的是解释器内扩展，完整应用须另验冻结产物。
-
-现有 PyInstaller 入口可收集构建解释器中的扩展。[发布工作流](#build-工作流)只安装 Python 清单，
-尚未自动构建扩展。[资源清单](../../scripts/packaging_manifest.py)始终收集许可文本，
-仅发现该文件无法判断程序是否支持 Rust。
-
-验收含扩展的制品时，按 [Windows](#主应用构建)或 [macOS](#macos-工具发现) 示例填写实际入口。
-在无源码与开发虚拟环境的隔离目录分别运行两次，完整制品待目标系统确认。
+授权完整打包后，在独立于源码与开发环境的目录核验真实入口。当前 CLI 示例的目标系统冻结包待验。
 
 ```text
-python scripts/check_build_artifacts.py frozen --executable <实际入口> --timeout 60 --report-backend rust
-python scripts/check_build_artifacts.py frozen --executable <实际入口> --timeout 60 --report-backend python
+python scripts/check_build_artifacts.py frozen --executable <实际入口> --timeout 60 --report-backend default
 ```
 
-[检查器](../../scripts/check_build_artifacts.py)只为本组子进程设置指定后端。基础三项验证资源、
-工作进程帮助和错误参数的 UTF-8 输出。加 `--report-backend` 后，第四项通过
-`--mobileperf-worker --self-check-report` 在临时目录生成[合成报告](../../mobileperf/android/report_check.py)，
-核对扩展归属、实际写入器和缺样、零值、正常样本的图表缓存。整个过程无需设备。
-Windows 无控制台入口按退出码判断，工作进程还须通过管道返回匹配的后端。
-`--self-check packaging` 以独占临时文件测试目录可写性，关闭后只清理本次文件。
-若有输出，强制 Rust 时应见 `OK runtime:compute-rust` 和 `OK resource:native-license`。
-范围见[风险账本](../project-knowledge/RISKS_AND_DEBT.md)和[对照验证](TESTING_GUIDE.md#计算后端与性能对照)。
+`default` 清除继承的模式覆盖，按默认配置执行资源、计算、worker 帮助、UTF-8 错误管道及独立[报告](../../mobileperf/android/report_check.py)验证。`rust` 可另测行块路径。自检应实际生成并读回临时 XLSX，核对缓存里的缺样、零和正常值。Windows 无控制台主入口按退出码判断，报告子进程仍要在管道中返回 `mobileperf-report: rust ok`。`--self-check packaging` 成功时含 `OK runtime:compute-rust` 和 `OK resource:native-license`。平台进度见[风险账本](../project-knowledge/RISKS_AND_DEBT.md)。
 
 ### PyCharm 导入与解释器
 
@@ -460,6 +420,9 @@ Ruff 的规则、排除项和逐文件例外只以 `ruff.toml` 为准。
 .\.venv\Scripts\python.exe scripts/build_scrcpy_adb_bridge.py
 & .\build\runtime-helpers\adblab-adb-bridge\adblab-adb-bridge.exe --self-check
 ```
+
+macOS 和 Ubuntu 的源码环境可运行 `.venv/bin/python scripts/build_scrcpy_adb_bridge.py`，
+随后用 `.venv/bin/python main.py --self-check packaging` 核对辅助程序、运行资源和计算扩展。
 
 构建只写项目 `build/`，使用 console onedir 保留标准流并避免逐命令解压；不安装系统工具。
 构建脚本通过文件锁拒绝并发执行，在 `build/adb-bridge-staging/` 的独立候选目录生成产物，

@@ -44,11 +44,11 @@ def test_file_list_items_have_no_hover_tip_and_keep_accessible_data(tooltip_page
     for row in range(page.table.rowCount()):
         name = page._file_name_at(row)
         assert page._file_type_at(row) == expected[name]
-        type_item = page.table.item(row, page.TYPE_COL)
+        type_item = page.table.model().index(row, page.TYPE_COL)
         assert type_item.data(Qt.ItemDataRole.AccessibleTextRole)
-        assert not type_item.icon().isNull()
+        assert not type_item.data(Qt.ItemDataRole.DecorationRole).isNull()
         for column in range(page.table.columnCount()):
-            item = page.table.item(row, column)
+            item = page.table.model().index(row, column)
             assert not item.data(Qt.ItemDataRole.ToolTipRole), (name, column)
 
 
@@ -58,8 +58,8 @@ def test_file_list_help_event_does_not_show_a_tip(tooltip_page, qt_application, 
     row = next(
         row for row in range(page.table.rowCount()) if page._file_name_at(row) == "Documents"
     )
-    item = page.table.item(row, column)
-    point = page.table.visualItemRect(item).center()
+    item = page.table.model().index(row, column)
+    point = page.table.visualRect(item).center()
     viewport = page.table.viewport()
     assert viewport.rect().contains(point)
     event = QHelpEvent(QEvent.Type.ToolTip, point, viewport.mapToGlobal(point))

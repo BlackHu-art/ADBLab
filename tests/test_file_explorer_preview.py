@@ -512,8 +512,8 @@ def test_file_row_keeps_raw_metadata_independent_of_rounded_size(qt_application)
         "-rw-r--r-- 1 shell shell 102401 2026-09-13 12:30 photo.png", False,
     )
     row = next(i for i in range(page.table.rowCount()) if page._file_name_at(i) == "photo.png")
-    assert page.table.item(row, page.SIZE_COL).text() == "100.0 KB"
-    entry = page.table.item(row, page.NAME_COL).data(Qt.ItemDataRole.UserRole)
+    assert page.table.model().index(row, page.SIZE_COL).data() == "100.0 KB"
+    entry = page.table.model().index(row, page.NAME_COL).data(Qt.ItemDataRole.UserRole)
     assert entry.size == 102401
 
 

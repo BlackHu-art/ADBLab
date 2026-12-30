@@ -96,8 +96,8 @@ class FileExplorerView:
             add(tr("View"), lambda: self._frame._view_file(name, ext in self._frame.IMAGE_EXTS))
         menu.exec(
             self._frame.table.mapToGlobal(
-                self._frame.table.visualItemRect(
-                    self._frame.table.item(row, self._frame.NAME_COL)
+                self._frame.table.visualRect(
+                    self._frame.table.model().index(row, self._frame.NAME_COL)
                 ).center()
             )
         )
@@ -111,6 +111,8 @@ class FileExplorerView:
         if is_image:
             self._view_image(name, full)
         else:
+            if self._frame._protect_text_preview():
+                return
             request_id = self._frame._begin_preview_request(name)
             self._text_request_id = request_id
             generation = self._cache_generation
@@ -146,7 +148,7 @@ class FileExplorerView:
             self._frame._transfers.enqueue(w, preview=True)
 
     def _view_image(self, name: str, full_path: str):
-        if not self._frame._can_operate():
+        if not self._frame._can_operate() or self._frame._protect_text_preview():
             return
         if not explorer_service.safe_name(name):
             self._frame._show_preview_error(

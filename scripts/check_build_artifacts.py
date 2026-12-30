@@ -99,10 +99,18 @@ def run_frozen_check(
         sys.path.insert(0, str(ROOT))
     from core.process_utils import kill_process_tree
 
+    env = None
+    if backend is not None:
+        env = os.environ.copy()
+        if backend == "default":
+            # 正式打包必须覆盖用户首次启动的默认路径，不继承构建机上的强制开关。
+            env.pop("ADBLAB_NATIVE_BACKEND", None)
+        else:
+            env["ADBLAB_NATIVE_BACKEND"] = backend
     process = subprocess.Popen(
         list(command), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         start_new_session=os.name != "nt",
-        env=dict(os.environ, ADBLAB_NATIVE_BACKEND=backend) if backend else None,
+        env=env,
     )
     try:
         try:
@@ -133,17 +141,23 @@ def run_frozen_check(
             raise CheckError(f"{name} is missing the expected argument token")
 
 
-def check_native(wheel: Path) -> None:
-    """对照构建时的 wheel 和当前解释器实际加载的扩展，避免同版本旧文件混入验收。"""
+def check_native_runtime(*, module_root: Path | None = None) -> None:
+    """在准备外部工具前，确认当前构建解释器能执行本版所有原生计算。"""
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     from core.native_backend import check_backend
 
     try:
-        if check_backend() != "rust":
+        backend = check_backend() if module_root is None else check_backend(module_root=module_root)
+        if backend != "rust":
             raise CheckError("Rust backend is not active")
     except (ValueError, RuntimeError, TypeError) as error:
         raise CheckError(f"Rust backend check failed: {error}") from error
+
+
+def check_native(wheel: Path, *, module_root: Path | None = None) -> None:
+    """对照构建时的 wheel 和当前解释器实际加载的扩展，避免同版本旧文件混入验收。"""
+    check_native_runtime(module_root=module_root)
     # PyO3 包入口是 __init__.py，须核对其加载的动态库。
     native = sys.modules.get("_adblab_native._adblab_native")
     if native is None or not native.__file__:
@@ -187,10 +201,12 @@ def check_frozen(executable: Path, timeout: float, report_backend: str | None = 
         ("worker help", ["--mobileperf-worker", "--help"], 0, "--config", None),
         ("worker UTF-8", ["--mobileperf-worker", "--编码验证"], 2, None, "--编码验证"),
     ]
-    if report_backend:
+    if report_backend is not None:
+        if report_backend not in {"default", "rust"}:
+            raise CheckError("expected default or rust for the worker report")
         checks.append((
             f"worker report {report_backend}", ["--mobileperf-worker", "--self-check-report"],
-            0, f"mobileperf-report: {report_backend} ok", None,
+            0, "mobileperf-report: rust ok", None,
         ))
     for label, arguments, returncode, stdout_token, stderr_token in checks:
         try:
@@ -398,8 +414,8 @@ def main(argv: list[str] | None = None) -> int:
     frozen = commands.add_parser("frozen", help="wait for frozen executable smoke checks")
     frozen.add_argument("--executable", required=True, type=Path)
     frozen.add_argument("--timeout", required=True, type=_timeout)
-    frozen.add_argument("--report-backend", choices=["python", "rust"],
-                        help="require this backend and verify an offline worker workbook")
+    frozen.add_argument("--report-backend", choices=["default", "rust"],
+                        help="verify a Rust workbook in the default or forced runtime mode")
     release = commands.add_parser("release", help="validate the five downloaded release artifacts")
     release.add_argument("--directory", required=True, type=Path)
     release.add_argument("--version", required=True)

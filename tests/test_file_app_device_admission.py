@@ -3,7 +3,7 @@
 from unittest.mock import Mock
 
 import pytest
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPersistentModelIndex, QPoint, Qt
 from PySide6.QtGui import QContextMenuEvent, QFont
 from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QPushButton, QWidget
@@ -121,7 +121,10 @@ def test_cached_file_rows_remain_scrollable_without_operation_access(
     try:
         table = page.table
         table.setCurrentCell(0, page.NAME_COL)
-        cached_items = tuple(table.item(row, page.NAME_COL) for row in range(table.rowCount()))
+        cached_items = tuple(
+            QPersistentModelIndex(table.model().index(row, page.NAME_COL))
+            for row in range(table.rowCount())
+        )
         assert len(cached_items) == 101
         host.set_device_context(selected, connected)
         submitted_workers.clear()
@@ -139,11 +142,11 @@ def test_cached_file_rows_remain_scrollable_without_operation_access(
         qt_application.processEvents()
         assert table.currentRow() == table.rowCount() - 1
         assert table.verticalScrollBar().value() > 0
-        assert table.viewport().rect().intersects(table.visualItemRect(cached_items[-1]))
+        assert table.viewport().rect().intersects(table.visualRect(cached_items[-1]))
         assert page._file_name_at(table.currentRow()) == "folder-099"
 
-        point = table.visualItemRect(cached_items[-1]).center()
-        double_clicked = QSignalSpy(table.cellDoubleClicked)
+        point = table.visualRect(cached_items[-1]).center()
+        double_clicked = QSignalSpy(table.doubleClicked)
         context_requested = QSignalSpy(table.customContextMenuRequested)
         QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, pos=point)
         QTest.mouseDClick(table.viewport(), Qt.MouseButton.LeftButton, pos=point)
@@ -163,9 +166,9 @@ def test_cached_file_rows_remain_scrollable_without_operation_access(
         assert not page.path_field.isEnabled()
         assert not page.refresh_action.isEnabled()
         assert all(not action.isEnabled() for action in page.command_bar.actions())
-        assert tuple(table.item(row, page.NAME_COL) for row in range(table.rowCount())) == (
-            cached_items
-        )
+        assert tuple(
+            table.model().index(row, page.NAME_COL) for row in range(table.rowCount())
+        ) == cached_items
         page._set_directory_loading(True)
         assert not table.isEnabled()
         page._set_directory_loading(False)
@@ -283,9 +286,8 @@ def test_open_context_menu_rechecks_before_action_trigger(
     menu = page._create_context_menu()
     monkeypatch.setattr(page, "_create_context_menu", lambda: menu)
     if isinstance(page, FileExplorerPage):
-        page.table.setRowCount(1)
-        page._set_file_row(0, "note.txt", "TXT", "1", "-")
-        monkeypatch.setattr(page.table, "indexAt", lambda _pos: page.table.model().index(0, 0))
+        page._on_ls_result("-rw-r--r-- 1 shell shell 1 Sep 05 note.txt", False)
+        monkeypatch.setattr(page.table, "indexAt", lambda _pos: page.table.model().index(1, 0))
         action_text = "Delete"
     else:
         monkeypatch.setattr(page.tree, "indexAt", lambda _pos: page.proxy.index(0, 0))
@@ -387,9 +389,8 @@ def test_double_click_does_not_start_unselected_session_and_reselection_restores
     host.set_device_context([], ["device-a", "device-b"])
     submitted_workers.clear()
     if isinstance(page, FileExplorerPage):
-        page.table.setRowCount(1)
-        page._set_file_row(0, "folder", "Folder", "-", "-")
-        page.table.cellDoubleClicked.emit(0, 0)
+        page._on_ls_result("drwxr-xr-x 2 shell shell 4096 Sep 05 folder", False)
+        page.table.doubleClicked.emit(page.table.model().index(1, 0))
     else:
         page.close_details()
         page._icon_double_click(page.icon_list.topLevelItem(0))

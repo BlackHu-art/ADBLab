@@ -144,10 +144,9 @@ def _run_mobileperf_worker(argv: list[str]) -> int:
     parser.add_argument("--config", default=None, help="Path to mobileperf config file")
     args = parser.parse_args(argv)
 
-    from mobileperf.android.startup import StartUp
+    from mobileperf.android.startup import run_collection
 
-    startup = StartUp(config_path=args.config)
-    return startup.run()
+    return run_collection(args.config)
 
 
 def _run_self_check(argv: list[str]) -> int:
@@ -230,13 +229,11 @@ def _self_check_packaging() -> int:
     from core.native_backend import check_backend
 
     try:
-        backend = check_backend()
-        check(f"runtime:compute-{backend}", True)
-        if backend == "rust":
-            check("resource:native-license", any(Path(resource_path(name)).is_file() for name in (
-                "licenses/native/THIRD_PARTY_LICENSES.txt",
-                "native/crates/adblab-python/THIRD_PARTY_LICENSES.txt",
-            )))
+        check("runtime:compute-rust", check_backend() == "rust")
+        check("resource:native-license", any(Path(resource_path(name)).is_file() for name in (
+            "licenses/native/THIRD_PARTY_LICENSES.txt",
+            "native/crates/adblab-python/THIRD_PARTY_LICENSES.txt",
+        )))
     except (ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
         check("runtime:compute", False, type(exc).__name__)
 
@@ -476,8 +473,35 @@ def _configure_console_logging(settings) -> None:
     logging.getLogger().setLevel(stdlib_level(applied))
 
 
+def _report_native_failure(message: str) -> None:
+    """无控制台时也显示恢复步骤。只创建错误对话框，避免启动设备服务。"""
+    if sys.stderr is not None:
+        try:
+            print(message, file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            # 关闭的标准错误管道不应妨碍桌面提示。
+            pass
+    win32 = getattr(ctypes, "windll", None)
+    if win32 is not None:
+        win32.user32.MessageBoxW(None, message, APP_NAME, 0x10)
+        return
+    if (
+        os.environ.get("QT_QPA_PLATFORM") in {"offscreen", "minimal"}
+        or sys.platform == "linux" and not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY"))
+    ):
+        return
+    configure_gui_platform(sys.argv)
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    # 保持应用对象存活到模态对话框结束。
+    application = QApplication.instance() or QApplication(sys.argv)
+    QMessageBox.critical(None, APP_NAME, message)
+    del application
+
+
 def _run_gui(*, handoff=None) -> int:
     """覆盖设置与 Qt 尚未就绪的失败，原始异常优先于清理及诊断落盘异常。"""
+    from core.native_backend import NativeLoadError, NativeModeError
     from core.startup_diagnostics import StartupDiagnostics, windows_ui_diagnostics
 
     trace = StartupDiagnostics(started_at=_ENTRY_STARTED_AT)
@@ -492,16 +516,18 @@ def _run_gui(*, handoff=None) -> int:
             trace.save_failure()
         except Exception as diagnostic_error:
             error.add_note(f"startup diagnostics write failed: {type(diagnostic_error).__name__}")
+        if isinstance(error, (NativeLoadError, NativeModeError)):
+            _report_native_failure(str(error))
+            return 1
         raise
 
 
 def _run_gui_session(trace, *, handoff=None) -> int:
     """创建 QApplication、加载主题并进入主界面事件循环。"""
-    if os.environ.get("ADBLAB_NATIVE_BACKEND", "auto").strip().lower() not in ("auto", "python"):
-        # 强制验证原生模块时在进入 Qt 前报告配置错误，防止分片查找在槽内异常中断。
-        from core.native_backend import check_backend
+    from core.native_backend import native_backend
 
-        check_backend()
+    # 启动只查接口和来源，计算样例由打包、构建和报告自检执行。
+    native_backend()
     automatic_platform = configure_gui_platform(sys.argv)
     if sys.platform == "win32":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(windows_app_user_model_id())

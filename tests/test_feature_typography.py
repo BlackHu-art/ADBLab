@@ -4,14 +4,13 @@ from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPersistentModelIndex, Qt
 from PySide6.QtGui import QFont, QFontDatabase, QFontMetrics
 from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
     QStyleOptionViewItem,
-    QTableWidgetItem,
 )
 from qfluentwidgets import HeaderCardWidget
 
@@ -361,10 +360,10 @@ def test_file_labels_and_preview_actions_follow_font_settings_without_losing_sta
     BaseStyles.reload_from_settings()
     page = FileExplorerPage(device_ip="test-device")
     page.resize(1500, 850)
-    page.table.setRowCount(1)
-    selected = QTableWidgetItem("notes.txt")
-    page.table.setItem(0, page.NAME_COL, selected)
-    page.table.selectRow(0)
+    page._on_ls_result("-rw-r--r-- 1 shell shell 1 Sep 05 notes.txt", False)
+    selected = QPersistentModelIndex(page.table.model().index(1, page.NAME_COL))
+    assert selected.data() == "notes.txt"
+    page.table.selectRow(1)
     page.table.setColumnWidth(page.NAME_COL, 320)
     page._show_text_preview("notes.txt", "original", "/storage/emulated/0/notes.txt")
     page.preview_text_edit.appendPlainText("unsaved change")
@@ -392,8 +391,8 @@ def test_file_labels_and_preview_actions_follow_font_settings_without_losing_sta
                 assert button.isEnabled()
             assert page.current_path == "/storage/emulated/0"
             assert page.table.columnWidth(page.NAME_COL) == 320
-            assert page.table.item(0, page.NAME_COL) is selected
-            assert selected.isSelected()
+            assert page.table.model().index(1, page.NAME_COL) == selected
+            assert page.table.selectionModel().isSelected(selected)
             assert page.preview_text_edit.document() is document
             assert document.isModified()
             assert page.preview_text_edit.toPlainText() == "original\nunsaved change"

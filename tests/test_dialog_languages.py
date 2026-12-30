@@ -212,16 +212,15 @@ def test_translated_file_type_keeps_directory_navigation_key(
     monkeypatch.setattr(FileExplorerPage, "_refresh", Mock())
     dialog_language(language)
     page = FileExplorerPage(device_ip="demo-device")
-    page.table.setRowCount(1)
     try:
-        page._set_file_row(0, "example", "Folder", "-", "-")
-        item = page.table.item(0, page.TYPE_COL)
-        assert item.text() == tr("Folder")
+        page._on_ls_result("drwxr-xr-x 2 shell shell 4096 Sep 05 example", False)
+        item = page.table.model().index(1, page.TYPE_COL)
+        assert item.data() == tr("Folder")
         assert item.data(Qt.ItemDataRole.UserRole) == "Folder"
-        assert page._file_type_at(0) == "Folder"
+        assert page._file_type_at(1) == "Folder"
         navigate = Mock()
         page._list_controller._navigate = navigate
-        page._list_controller._on_double_click(0, page.NAME_COL)
+        page._list_controller._on_double_click(1, page.NAME_COL)
         navigate.assert_called_once_with(page.current_path.rstrip("/") + "/example")
     finally:
         page.close()

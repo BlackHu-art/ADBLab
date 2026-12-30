@@ -472,6 +472,8 @@ def main():
     )
     actions.add_argument("--directory-filter", action="store_true",
                          help="在已就绪的目录页依次筛选、换词、清空")
+    actions.add_argument("--from-rows", type=int,
+                         help="从指定行数的目录用路径栏回车往返到 --rows，按方向分别统计")
     parser.add_argument("--every", type=int, choices=(2, 100), help="ios-filter 每 N 行命中一次")
     args = parser.parse_args()
     default_rows = 50000 if args.case in ("logs", *live) else 7200
@@ -502,6 +504,8 @@ def main():
         parser.error("--order 只用于 directory")
     if args.directory_filter and (args.case != "directory" or rows < 3):
         parser.error("--directory-filter 只用于至少 3 项的 directory")
+    if args.from_rows is not None and (args.case != "directory" or args.from_rows < 1):
+        parser.error("--from-rows 只用于 directory，起始行数必须为正整数")
     if args.rate is not None and (args.case not in replays or args.rate < 0
                                   or 0 < args.rate < rows / 25):
         parser.error("--rate 只用于 android-replay 和 ios-replay，定速回放须能在 25 秒内送完一轮")
@@ -540,14 +544,14 @@ def main():
                 from scripts import benchmark_live_views as views
 
                 if args.case == "directory":
-                    if rows > views.max_directory_rows():
+                    if max(rows, args.from_rows or 0) > views.max_directory_rows():
                         parser.error("目录回放超过协议容量")
                     if args.directory_filter:
                         report = views.directory_filter(app, rows, args.rounds)
                     elif args.order:
                         report = views.directory_order(app, rows, args.rounds, args.order)
                     else:
-                        report = views.directory(app, rows, args.rounds)
+                        report = views.directory(app, rows, args.rounds, from_rows=args.from_rows)
                 elif args.case in replays:
                     rate = 20000 if args.rate is None else args.rate
                     if args.case == "ios-replay":

@@ -95,6 +95,28 @@ def test_macos_cli_rejects_onefile_before_preparing_tools(monkeypatch, capsys):
     assert "onedir" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("entry", ["cli", "spec"])
+def test_build_rejects_missing_native_module_before_preparing_tools(monkeypatch, entry, capsys):
+    """扩展缺失时两种构建入口都必须在准备工具及调用打包器前失败。"""
+    from scripts import build_app
+    from scripts.check_build_artifacts import CheckError
+
+    def unavailable():
+        raise RuntimeError("请安装 Rust 扩展")
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("构建预检失败后仍启动了子进程")
+
+    monkeypatch.setattr("core.native_backend.check_backend", unavailable)
+    monkeypatch.setattr(subprocess, "run", unexpected)
+    if entry == "cli":
+        assert build_app.main(["--onedir"]) == 1
+        assert "请安装 Rust 扩展" in capsys.readouterr().err
+    else:
+        with pytest.raises(CheckError, match="请安装 Rust 扩展"):
+            runpy.run_path(str(ROOT / "ADBLab.spec"), init_globals={"SPECPATH": str(ROOT)})
+
+
 def test_manifest_change_reaches_both_real_consumers(monkeypatch):
     from scripts import build_app, packaging_manifest
 
@@ -120,6 +142,8 @@ import json, platform, runpy, sys, types, subprocess
 from pathlib import Path
 # 隔离解释器不继承 x64_host fixture，宿主探测也不属于构建行为。
 platform.machine = lambda: "x86_64"
+# -I 不继承测试运行器临时安装的原生模块，此处只验证路径与调用顺序。
+sys.modules["core.native_backend"] = types.SimpleNamespace(check_backend=lambda: "rust")
 hooks = types.ModuleType("PyInstaller.utils.hooks")
 hooks.collect_submodules = lambda package: [package + ".included"]
 sys.modules["PyInstaller.utils.hooks"] = hooks
@@ -212,7 +236,7 @@ import importlib.abc, platform, runpy, subprocess, sys
 platform.machine = lambda: "x86_64"
 class BlockBuildImports(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.split(".")[0] in {"PySide6", "PyInstaller"}:
+        if fullname.split(".")[0] in {"PySide6", "PyInstaller", "_adblab_native"}:
             raise AssertionError("dry-run imported " + fullname)
 sys.meta_path.insert(0, BlockBuildImports())
 def no_subprocess(*args, **kwargs):

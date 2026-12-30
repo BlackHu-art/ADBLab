@@ -4,18 +4,35 @@ import re
 from collections import OrderedDict
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QElapsedTimer, QEvent, QObject, Qt, QTimer, Slot
-from PySide6.QtGui import QIcon, QImage, QPixmap
+from PySide6.QtCore import QBuffer, QElapsedTimer, QEvent, QIODevice, QObject, Qt, QTimer, Slot
+from PySide6.QtGui import QIcon, QImage, QImageReader, QPixmap
 
 from core.startup_diagnostics import record_ui_phase
 from gui.i18n import tr
 from gui.styles.fluent import _fluent_scroll_delegate
+from services.app_icons import MAX_PNG_BYTES
 
 from .rows import refresh_row_description
 from .views import _visible_row_indexes
 
 if TYPE_CHECKING:
     from gui.workers.app_manager import AppManagerWorker
+
+
+def _decode_icon_png(data: bytes) -> QImage:
+    """服务已校验 PNG 块和像素流，界面只用 PNG 解码器并在分配前限制画布。"""
+    if not data or len(data) > MAX_PNG_BYTES:
+        return QImage()
+    buffer = QBuffer()
+    buffer.setData(data)
+    if not buffer.open(QIODevice.OpenModeFlag.ReadOnly):
+        return QImage()
+    reader = QImageReader(buffer, b"png")
+    reader.setAutoDetectImageFormat(False)
+    size = reader.size()
+    if size.isEmpty() or size.width() > 256 or size.height() > 256:
+        return QImage()
+    return reader.read()
 
 
 def _safe_failure_reason(error: str) -> str:
@@ -362,10 +379,8 @@ class AppManagerIcons(QObject):
         ):
             return
         self._pending.discard(package)
-        image = QImage()
-        if not error and len(data) <= 256 * 1024:
-            image = QImage.fromData(data)
-        if image.isNull() or image.width() > 256 or image.height() > 256:
+        image = QImage() if error else _decode_icon_png(data)
+        if image.isNull():
             if self._prefetching:
                 self._prefetch_misses.add(package)
                 return

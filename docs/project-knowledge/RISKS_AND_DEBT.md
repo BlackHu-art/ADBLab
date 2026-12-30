@@ -13,7 +13,7 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 
 | 等级 | 未闭环事项 | 当前保护与剩余工作 | 状态 |
 | --- | --- | --- | --- |
-| Medium | 可选 Rust 扩展缺少全平台冻结验收 | [强制自检](../guides/BUILD_AND_RUN.md#可选-rust-计算扩展)会运行[计算样本](ARCHITECTURE.md#可选原生计算边界)并检查随包许可。发布工作流尚未构建扩展。启用前需逐架构安装、在完整冻结程序运行强制自检，并在 Windows 复核性能、Excel 打开与清理、原生工具启动路径。交叉检查和 Rosetta 不能替代目标系统验收 | Partial |
+| Medium | 必需 Rust 扩展缺少全平台冻结验收 | [强制自检](../guides/BUILD_AND_RUN.md#rust-计算扩展)会运行[计算样本](ARCHITECTURE.md#原生计算边界)并检查随包许可。工作区的发布流程草稿仍直接执行 `pip wheel`，尚未接入统一构建身份和清单验证。发布前需经授权接入、逐架构安装、在完整冻结程序运行强制自检，并在 Windows 复核性能、Excel 打开与清理、原生工具启动路径。交叉检查和 Rosetta 不能替代目标系统验收 | Partial |
 | Medium | 外部进程在已有文件最终复核与替换之间改写同一目标 | [下载](../../services/file_download.py)和[应用备份](../../services/apps/archives.py)已检查名称、文件身份并防止进程内并发写。已有文件仍未跨进程互斥。新文件独占发布，POSIX 目标卷不支持硬链接时明确提示另选位置。录屏和 APK 校验长度无法识别等长内容损坏 | Partial |
 | Medium | Windows 开发环境的进程文件读取视图不一致阻塞 APK 与 onedir 验收 | 已确认同一 APK 和 `base_library.zip` 在开发解释器与冻结进程中长度、文件头和摘要不同，资源中的 `encodings` 成员完整且可由开发解释器导入；需要环境管理员核对原生工具、主程序和 helper 的文件访问授权，再复验指定 APK 与实际产物。处理边界见 [构建指南](../guides/BUILD_AND_RUN.md#文件访问策略与解析失败) | 待确认 |
 | Medium | 内置 AAPT2 尚缺 Ubuntu 实际解析验收 | Linux x86_64 官方归档、ELF 依赖与执行权限链已静态核对；仍需目标 Ubuntu 的版本命令、APK 解析及实际冻结产物验证，不能把 AAPT2 的 glibc 符号要求当作整个应用的最低系统版本。兼容范围见 [Linux 本地开发](../guides/BUILD_AND_RUN.md#linux-本地开发) | 待确认 |
@@ -126,12 +126,8 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 
 ### 应用与文件会话
 
-- **编辑中导航失败后无法继续保存，Open。** [切换目录](../../gui/features/file_explorer/list.py)在结果返回前
-  [关闭预览](../../gui/features/file_explorer/page.py)，清掉原路径和正文来源。离线编辑后回车进入无权限目录，
-  两次均恢复原目录和列表，隐藏编辑器仍有文字，但预览已无可保存的内容。保存期间同样导航，两次失败信号
-  均被[预览代次检查](../../gui/features/file_explorer/ops.py)挡在页面回调之外，不导航的对照可收到失败。
-  未发现设备文件被删除或写错目标。修复应保护草稿和原操作反馈，同时保留新预览拒收过期结果的
-  [现有回归](../../tests/test_file_explorer_text.py)。见[第八阶段方案](../reviews/2026-12-30-rust-stage-8.md#文件管理路径切换)。
+- **编辑中导航和保存结算，离线已修复。** [预览](../../gui/features/file_explorer/page.py)保留已确认基线和当前草稿。未保存及在途提交时阻止替换正文或目标，普通导航仅在目标成功后移交。设备晚到回执只推进原文件基线。另存副本不改变设备状态。[回归](../../tests/test_file_explorer_text.py)覆盖连续键入、撤销、空格、BOM、Root 和连接代次。原生系统选择框、真实输入法及设备写入仍待验证。
+
 - **远端文件身份，已处理。** [文件操作](../../gui/features/file_explorer/ops.py)已分开处理 Android 和宿主路径。
   [队列与目标回归](../../tests/test_file_explorer_mutations.py)覆盖 Windows 路径规则模拟、冲突阻止、
   选择框返回复核、失选、取消与重叠写入。Windows 原生文件选择框和设备实际挂载卷仍待现场验证。

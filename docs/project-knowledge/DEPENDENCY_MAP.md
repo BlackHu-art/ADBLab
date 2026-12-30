@@ -42,9 +42,9 @@ PySide6、执行基础设施及业务服务；gui/workers 和 gui/adapters 包�
 `adblab-core` 用 chrono 校验日历日期，不读取本机时区。`adblab-native` 通过 PyO3
 导出 CPython 3.11 起的稳定 ABI 模块。构建工具版本见
 [pyproject.toml](../../native/crates/adblab-python/pyproject.toml)，许可见
-[第三方说明](../../THIRD_PARTY_NOTICES.md#可选-rust-计算模块)。Python 侧只有
+[第三方说明](../../THIRD_PARTY_NOTICES.md#rust-计算模块)。Python 侧只有
 [适配器](../../core/native_backend.py)加载扩展，类型边界见[接口声明](../../typings/_adblab_native.pyi)。
-安装和切换见[可选 Rust 计算扩展](../guides/BUILD_AND_RUN.md#可选-rust-计算扩展)。
+安装、源码构建标识和四个目标的校验见[Rust 计算扩展](../guides/BUILD_AND_RUN.md#rust-计算扩展)。
 
 ## 第三方 Python 依赖
 
@@ -114,7 +114,7 @@ ADBLab 不提供 HTTP/REST/WebSocket/RPC 服务。桌面 GUI 由 `main.py` 启�
 `main.py --self-check packaging` 检查依赖、资源及运行时工具，
 `main.py --self-check gui` 启动最小窗口检查 Qt 显示后端和事件循环。
 `--mobileperf-worker --config <path>` 运行性能采集子进程。单独使用 `--mobileperf-worker --self-check-report`
-在临时目录离线验证报告写入器及图表数据，见[制品检查](../guides/BUILD_AND_RUN.md#可选-rust-计算扩展)。
+在临时目录离线验证报告写入器及图表数据，见[制品检查](../guides/BUILD_AND_RUN.md#rust-计算扩展)。
 `--startup-splash <server_name>`
 运行启动画面子进程，通过 `QLocalServer`/`QLocalSocket` 与主进程通信。
 `--ios-mirror-worker` 进入 `gui.workers.ios_mirror_preview.run_worker()`，与主窗口通过标准流交换控制和状态。

@@ -73,12 +73,13 @@ def _exercise_app_page(page, app, *, table):
 
 
 def _exercise_file_page(page, app):
+    from PySide6.QtCore import Qt
     from PySide6.QtGui import QPixmap
 
     page._on_ls_result("-rw-r--r-- 1 shell shell 2048 Sep 05 demo.png", False)
     app.processEvents()
     row = next(i for i in range(page.table.rowCount()) if page._file_name_at(i) == "demo.png")
-    icon = page.table.item(row, page.TYPE_COL).icon()
+    icon = page.table.model().index(row, page.TYPE_COL).data(Qt.ItemDataRole.DecorationRole)
     assert not icon.pixmap(page.table.iconSize()).isNull()
     preview = QPixmap(80, 60)
     preview.fill()

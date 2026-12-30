@@ -47,7 +47,7 @@ def _search(
 ) -> re.Match[str] | None:
     if len(query) > _MAX_QUERY or len(text) - start <= 4096:
         return pattern.search(text, start)
-    # 近端连按不加载扩展。每块额外覆盖一个查找词的尾部，跨边界匹配只归属起点所在块。
+    # 近端连按直接核对原文。每块额外覆盖一个查找词的尾部，跨边界匹配只归属起点所在块。
     overlap = len(query) - 1
     pos = start + _NEAR
     hit = pattern.search(text, start, pos + overlap)
@@ -56,9 +56,7 @@ def _search(
     if not query.isascii():
         return _mixed_search(text, query, pos, pattern)
 
-    ascii_text = text.isascii()
-    backend = None
-    if not ascii_text:
+    if not text.isascii():
         # 数字和标点不受忽略大小写影响。稀疏时可以跳读，密集时限制候选复核次数。
         anchor = next((i for i, char in enumerate(query) if not char.isalpha()), -1)
         if anchor >= 0:
@@ -71,22 +69,16 @@ def _search(
                 if hit:
                     return hit
                 pos += 1
-        backend = native_backend()
-        if backend is None:
-            return pattern.search(text, pos)
-
+    backend = native_backend()
     lower = query.lower()
     previous_unsupported = False
     while pos < len(text):
         part = text[pos:pos + _BLOCK + overlap]
-        if backend is None:
-            offset = part.lower().find(lower)
-        else:
-            try:
-                offset = backend.result_find(part, lower)
-            except UnicodeEncodeError:
-                # 孤立代理码无法转换为 UTF-8，保留原文从本块开始复核。
-                offset = None
+        try:
+            offset = backend.result_find(part, lower)
+        except UnicodeEncodeError:
+            # 孤立代理码无法转换为 UTF-8，保留原文从本块开始复核。
+            offset = None
         if offset is None and not previous_unsupported:
             # 罕见折叠字符只影响本块。连续两块都无法处理，再交给原正则搜索所有余文。
             hit = pattern.search(text, pos, pos + _BLOCK + overlap)

@@ -192,7 +192,7 @@ def test_refresh_drops_missing_selection_and_current_item(
     qt_application.processEvents()
 
     assert _selected_names(page) == selected
-    assert page.table.currentItem() is None
+    assert not page.table.currentIndex().isValid()
 
 
 def test_refresh_keeps_unselected_current_item_without_selecting_it(refresh_page, qt_application):
@@ -226,7 +226,7 @@ def test_navigation_clears_selection_only_when_new_directory_is_committed(
     if failed:
         assert page._file_name_at(page.table.currentRow()) == "bravo.txt"
     else:
-        assert page.table.currentItem() is None
+        assert not page.table.currentIndex().isValid()
 
 
 def test_stale_navigation_result_does_not_clear_newer_refresh_selection(

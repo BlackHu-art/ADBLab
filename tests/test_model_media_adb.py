@@ -14,7 +14,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QObject, QSize, Qt, Signal
-from PySide6.QtGui import QFont, QIcon, QImage, QPixmap, QPixmapCache
+from PySide6.QtGui import QFont, QImage, QPixmap, QPixmapCache
 from PySide6.QtWidgets import QApplication, QDialog, QVBoxLayout, QWidget
 from qfluentwidgets import CommandBar, HorizontalFlipView, HorizontalPipsPager
 
@@ -1091,58 +1091,35 @@ def test_transfer_worker_pre_aborted_does_not_start_process(tmp_path):
 
 
 def test_file_explorer_ls_result_prefills_rows_without_insert_loop():
-    from PySide6.QtWidgets import QLineEdit
-    from qfluentwidgets import TableWidget
+    from PySide6.QtTest import QSignalSpy
 
     _app = QApplication.instance() or QApplication([])
-    dialog = SimpleNamespace()
+    dialog = FileExplorerPage(device_ip="synthetic")
     dialog.current_path = "/sdcard"
-    dialog.TYPE_COL = FileExplorerPage.TYPE_COL
-    dialog.NAME_COL = FileExplorerPage.NAME_COL
-    dialog.SIZE_COL = FileExplorerPage.SIZE_COL
-    dialog.MODIFIED_COL = FileExplorerPage.MODIFIED_COL
-    table = TableWidget()
-    table.setColumnCount(4)
-    dialog.table = Mock(wraps=table)
-    dialog.search_field = QLineEdit()
     dialog.search_field.setText("readme")
-    dialog.status_bar = Mock()
-    dialog.symlink_targets = {}
-    dialog._file_type_icon = Mock(return_value=QIcon())
-    dialog._set_file_row = lambda row, name, file_type, size, modified: (
-        FileExplorerPage._set_file_row(dialog, row, name, file_type, size, modified)
-    )
-    output = """
+    model = dialog.table.model()
+    reset = QSignalSpy(model.modelReset)
+    inserts = QSignalSpy(model.rowsInserted)
+    changes = QSignalSpy(model.dataChanged)
+    try:
+        dialog._on_ls_result("""
 total 8
 drwxr-xr-x 2 shell shell 4096 May 30 DCIM
 -rw-r--r-- 1 shell shell 1024 May 30 readme.txt
-"""
-
-    FileExplorerPage._on_ls_result(dialog, output, "")
-
-    dialog.table.setUpdatesEnabled.assert_any_call(False)
-    dialog.table.setUpdatesEnabled.assert_any_call(True)
-    dialog.table.setSortingEnabled.assert_any_call(False)
-    dialog.table.setSortingEnabled.assert_any_call(True)
-    dialog.table.setRowCount.assert_called_once_with(3)
-    dialog.table.insertRow.assert_not_called()
-    assert dialog.table.setItem.call_count == 12
-    first_row_calls = dialog.table.setItem.call_args_list[:4]
-    assert [call_.args[1] for call_ in first_row_calls] == [
-        FileExplorerPage.TYPE_COL,
-        FileExplorerPage.NAME_COL,
-        FileExplorerPage.SIZE_COL,
-        FileExplorerPage.MODIFIED_COL,
-    ]
-    type_item = first_row_calls[0].args[2]
-    assert type_item.text() == "Folder"
-    assert type_item.data(Qt.ItemDataRole.AccessibleTextRole) == "Folder"
-    assert first_row_calls[1].args[2].text() == ".."
-    assert {
-        dialog.table.item(row, dialog.NAME_COL).text()
-        for row in range(dialog.table.rowCount()) if not dialog.table.isRowHidden(row)
-    } == {"..", "readme.txt"}
-    dialog.status_bar.setText.assert_called_once_with("/sdcard  |  1 folders, 1 files")
+""", False)
+        assert reset.count() == 1
+        assert inserts.count() == changes.count() == 0
+        assert model.rowCount() == 3 and model.columnCount() == 4
+        assert dialog.table.updatesEnabled() and dialog.table.isEnabled()
+        assert dialog.table.horizontalHeader().isSortIndicatorShown()
+        assert [model.index(0, col).data() for col in range(4)] == ["Folder", "..", "-", "-"]
+        assert model.index(0, 0).data(Qt.ItemDataRole.AccessibleTextRole) == "Folder"
+        assert {model.index(row, dialog.NAME_COL).data()
+                for row in range(model.rowCount()) if not dialog.table.isRowHidden(row)
+                } == {"..", "readme.txt"}
+        assert dialog.status_bar.text() == "/sdcard  |  1 folders, 1 files"
+    finally:
+        dialog.close()
 
 
 def test_file_explorer_table_moves_type_first_and_hides_row_numbers():
@@ -1151,8 +1128,8 @@ def test_file_explorer_table_moves_type_first_and_hides_row_numbers():
         dialog = FileExplorerPage(device_ip="device-1")
 
     try:
-        assert dialog.table.horizontalHeaderItem(0).text() == "Type"
-        assert dialog.table.horizontalHeaderItem(1).text() == "Name"
+        assert dialog.table.model().headerData(0, Qt.Orientation.Horizontal) == "Type"
+        assert dialog.table.model().headerData(1, Qt.Orientation.Horizontal) == "Name"
         assert dialog.table.verticalHeader().isVisible() is False
         assert dialog.NAME_COL == 1
         assert dialog._file_type_icon_name("demo.apk", "APK") == "android-logo.svg"

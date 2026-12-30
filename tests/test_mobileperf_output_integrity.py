@@ -77,10 +77,26 @@ def test_report_success_publishes_complete_workbook(tmp_path):
     assert len(list(tmp_path.iterdir())) == 2
 
 
+def test_direct_excel_uses_native_rows_and_releases_temporary_files(tmp_path, monkeypatch):
+    import tempfile
+
+    from mobileperf.android.excel import Excel
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    _write_cpu_csv(tmp_path)
+    target = tmp_path / "example.xlsx"
+    writer = Excel(str(target))
+    writer.csv_to_xlsx(str(tmp_path / "cpuinfo.csv"), "cpu", "time", "%", ["pid_cpu%"])
+    writer.save()
+    with zipfile.ZipFile(target) as archive:
+        assert b"inlineStr" in archive.read("xl/worksheets/sheet1.xml")
+        assert b"<c:ptCount val=" in archive.read("xl/charts/chart1.xml")
+        assert archive.testzip() is None
+    assert set(tmp_path.iterdir()) == {target, tmp_path / "cpuinfo.csv"}
+
+
 def test_report_compression_is_scoped_to_each_report(tmp_path, monkeypatch):
     """流式工作簿单独调节压缩。含兼容表或独立创建的工作簿保留默认策略。"""
-    from core.native_backend import native_backend
-
     opened = []
 
     def capture(*args, **kwargs):
@@ -98,8 +114,7 @@ def test_report_compression_is_scoped_to_each_report(tmp_path, monkeypatch):
     standalone = workbook.Workbook(tmp_path / "other.xlsx")
     standalone.add_worksheet()
     standalone.close()
-    expected = 2 if native_backend() is not None else None
-    assert [archive.compresslevel for archive in opened] == [expected, None, None]
+    assert [archive.compresslevel for archive in opened] == [2, None, None]
     assert all(archive.fp is None for archive in opened)
 
 
@@ -114,9 +129,10 @@ def test_report_rejects_incomplete_sheet_and_keeps_original_files(tmp_path, monk
         # 用含表头的三行模拟越过上限，避免生成百万行文件。
         monkeypatch.setattr(excel, "_MAX_SHEET_ROWS", 2, raising=False)
     elif overflow == "writer":
-        monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", "python")
         monkeypatch.setattr(workbook.Worksheet, "write", lambda *args: -3)
-    extra = {"text": "长" * 32768, "columns": "," * 16382 + "end"}.get(overflow, "")
+    extra = {
+        "text": "长" * 32768, "columns": "," * 16382 + "end", "writer": "=1+1",
+    }.get(overflow, "")
     (tmp_path / "meminfo.csv").write_text(
         f"datetime,total_pss(MB),note\nt,2,{extra}\n", encoding="utf-8",
     )

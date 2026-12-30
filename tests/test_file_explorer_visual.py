@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from PySide6.QtCore import QAbstractAnimation, QPoint, QSize, Qt
+from PySide6.QtCore import QAbstractAnimation, QPersistentModelIndex, QPoint, QSize, Qt
 from PySide6.QtGui import QFont, QFontMetrics, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QScrollArea, QStyleOptionViewItem
@@ -63,7 +63,7 @@ def file_menu_page(qt_application, monkeypatch, tmp_path):
 
 def _open_file_menu(page, name, qt_application):
     row = next(row for row in range(page.table.rowCount()) if page._file_name_at(row) == name)
-    point = page.table.visualItemRect(page.table.item(row, page.NAME_COL)).center()
+    point = page.table.visualRect(page.table.model().index(row, page.NAME_COL)).center()
     QTest.mouseClick(page.table.viewport(), Qt.MouseButton.LeftButton, pos=point)
     QTest.mouseDClick(page.table.viewport(), Qt.MouseButton.LeftButton, pos=point)
     QTest.mouseRelease(page.table.viewport(), Qt.MouseButton.LeftButton, pos=point)
@@ -216,7 +216,7 @@ def test_file_list_font_changes_keep_readable_rows_widths_and_selection(
             page.table.setColumnWidth(column, width)
         row = next(row for row in range(page.table.rowCount())
                    if page._file_name_at(row) == "notes.txt")
-        selected = page.table.item(row, page.NAME_COL)
+        selected = QPersistentModelIndex(page.table.model().index(row, page.NAME_COL))
         page.table.selectRow(row)
         original_height = None
         for font_size in (12, 22, 12):
@@ -231,8 +231,8 @@ def test_file_list_font_changes_keep_readable_rows_widths_and_selection(
             assert page.table.rowHeight(row) >= QFontMetrics(option.font).height() + 12
             assert option.fontMetrics.height() == QFontMetrics(option.font).height()
             assert tuple(page.table.columnWidth(column) for column in range(3)) == widths
-            assert page.table.item(row, page.NAME_COL) is selected
-            assert selected.isSelected()
+            assert page.table.model().index(row, page.NAME_COL) == selected
+            assert page.table.selectionModel().isSelected(selected)
             assert header.length() == page.table.viewport().width()
             if original_height is None:
                 original_height = page.table.rowHeight(row)
@@ -359,13 +359,13 @@ def test_file_explorer_theme_round_trip_refreshes_icons_without_replacing_rows(q
     row = next(row for row in range(page.table.rowCount())
                if page._file_name_at(row) == "notes.txt")
     page.table.selectRow(row)
-    item = page.table.item(row, page.TYPE_COL)
+    item = QPersistentModelIndex(page.table.model().index(row, page.TYPE_COL))
     names = [page._file_name_at(index) for index in range(page.table.rowCount())]
     try:
         for theme in ("Light", "Dark", "Light"):
             BaseStyles.switch_theme(theme)
             qt_application.processEvents()
-            icons = [page.windowIcon(), item.icon()]
+            icons = [page.windowIcon(), item.data(Qt.ItemDataRole.DecorationRole)]
             icons.extend(button.icon() for button in (
                 page.back_btn, page.fwd_btn, page.up_btn, page.refresh_action, page.mkdir_action,
                 page.touch_action, page.pull_action, page.push_action, page.delete_action,
@@ -374,8 +374,8 @@ def test_file_explorer_theme_round_trip_refreshes_icons_without_replacing_rows(q
             for icon in icons:
                 lightness = _icon_lightness(icon)
                 assert lightness > 0.8 if theme == "Dark" else lightness < 0.2
-            assert page.table.item(row, page.TYPE_COL) is item
-            assert item.isSelected()
+            assert page.table.model().index(row, page.TYPE_COL) == item
+            assert page.table.selectionModel().isSelected(item)
             assert [page._file_name_at(index) for index in range(page.table.rowCount())] == names
             assert page._file_type_at(row) == "TXT"
     finally:
@@ -398,14 +398,16 @@ def test_localized_file_type_icons_survive_style_refresh(
         page.show()
         qt_application.processEvents()
         items = {
-            page._file_name_at(row): page.table.item(row, page.TYPE_COL)
+            page._file_name_at(row): QPersistentModelIndex(
+                page.table.model().index(row, page.TYPE_COL)
+            )
             for row in range(page.table.rowCount())
         }
         selected_row = next(row for row in range(page.table.rowCount())
                             if page._file_name_at(row) == "Documents")
         page.table.selectRow(selected_row)
-        assert items["Documents"].text() != "Folder"
-        assert items["alias"].text() != "Link"
+        assert items["Documents"].data() != "Folder"
+        assert items["alias"].data() != "Link"
         if refresh_kind == "theme":
             BaseStyles.switch_theme("Light" if BaseStyles.current_theme() == "Dark" else "Dark")
         else:
@@ -421,12 +423,12 @@ def test_localized_file_type_icons_survive_style_refresh(
             ("notes.txt", "file-txt.svg", "TXT"),
         ):
             item = items[name]
-            assert page.table.item(item.row(), page.TYPE_COL) is item
+            assert page.table.model().index(item.row(), page.TYPE_COL) == item
             assert item.data(Qt.ItemDataRole.UserRole) == raw_type
-            actual = item.icon().pixmap(QSize(24, 24)).toImage()
+            actual = item.data(Qt.ItemDataRole.DecorationRole).pixmap(QSize(24, 24)).toImage()
             expected = file_explorer_icon(icon_name).pixmap(QSize(24, 24)).toImage()
             assert not actual.isNull() and actual == expected
-        assert items["Documents"].isSelected()
+        assert page.table.selectionModel().isSelected(items["Documents"])
         assert page.current_path == "/storage/emulated/0"
         assert page.history == [] and page.forward_stack == []
     finally:
@@ -473,11 +475,11 @@ def test_file_explorer_icon_types_preserve_string_sort_and_accessibility(qt_appl
     assert types == sorted(["Folder", "Folder", "APK", "PNG", "TXT"],
                            reverse=order == Qt.SortOrder.DescendingOrder)
     for row, file_type in enumerate(types):
-        item = page.table.item(row, page.TYPE_COL)
+        item = QPersistentModelIndex(page.table.model().index(row, page.TYPE_COL))
         assert _paint_option(page, row, page.TYPE_COL).text == ""
         assert _paint_option(page, row, page.NAME_COL).text == page._file_name_at(row)
-        assert not item.icon().isNull()
-        assert not item.toolTip()
+        assert not item.data(Qt.ItemDataRole.DecorationRole).isNull()
+        assert not item.data(Qt.ItemDataRole.ToolTipRole)
         assert item.data(Qt.ItemDataRole.AccessibleTextRole) == file_type
     page.close()
 
@@ -532,10 +534,10 @@ def test_file_explorer_type_icons_stay_visible_in_narrow_theme_and_font_changes(
     assert page.table.columnWidth(page.TYPE_COL) < 92
     assert page.table.columnWidth(page.TYPE_COL) >= page.table.iconSize().width() + 16
     assert page.table.columnWidth(page.TYPE_COL) >= header.fontMetrics().horizontalAdvance("Type")
-    item = page.table.item(0, page.TYPE_COL)
-    cell = page.table.visualItemRect(item)
+    item = page.table.model().index(0, page.TYPE_COL)
+    cell = page.table.visualRect(item)
     assert page.table.viewport().rect().contains(cell)
-    assert not item.icon().pixmap(page.table.iconSize()).isNull()
+    assert not item.data(Qt.ItemDataRole.DecorationRole).pixmap(page.table.iconSize()).isNull()
     assert _paint_option(page, 0, page.TYPE_COL).text == ""
     assert workspace.width() == 480
     right = page.table.mapTo(workspace.viewport(), cell.topRight()).x()

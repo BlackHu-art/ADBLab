@@ -3,6 +3,7 @@
 import threading
 from collections import deque
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from PySide6.QtCore import Qt, QThread, QTimer
@@ -581,8 +582,9 @@ def test_changing_level_keeps_selected_text_and_current_occurrence(
     assert page.output.textCursor().positionInBlock() == len(f"entry {next_row} ")
 
 
+@pytest.mark.parametrize("settled", [False, True])
 def test_identical_ios_continuations_do_not_reuse_another_process_selection(
-    qt_application, monkeypatch,
+    qt_application, monkeypatch, settled,
 ):
     """两个 iOS 进程的同文续行仍是不同记录。切换后应回到第一处。"""
     page = LiveLogcatPage(device_ip="synthetic", ios_udid="a" * 40)
@@ -592,6 +594,8 @@ def test_identical_ios_continuations_do_not_reuse_another_process_selection(
         stream._apply_ios_process_filter("First")
         for sender in ("First", "Second"):
             stream._append_lines([("hit hit", "I", 0)] * 512, [sender] * 512)
+        if settled:
+            _finish(page, qt_application)
         _query_in_first_slice(page, "hit", monkeypatch)
         page.search.find_previous()
         assert page.search.current == 1024
@@ -1347,6 +1351,173 @@ def test_hidden_backlog_yields_before_all_records_reach_document(page, qt_applic
     assert page.output.verticalScrollBar().value() == page.output.verticalScrollBar().maximum()
 
 
+def test_long_live_first_slice_yields_then_drains_without_losing_rows(page, qt_application):
+    """长行先交还事件循环，后续批次恢复正常预算，原文和命中不能少。"""
+    page.keyword_input.setText("record")
+    lines = _feed(page, 200, width=1024)
+    page._flush_pending_lines()
+    first = len(page._rendered_visible_entries)
+    assert 0 < first < 100 and page._line_flush_timer.isActive()
+    assert page.search.total == 200 and page._stream_controller.visible_lines() == tuple(lines)
+    _finish(page, qt_application)
+    assert page.output.toPlainText() == "\n".join(lines)
+    assert not page._pending_visible_entries and not page._pending_visible_lines
+
+
+def test_search_layout_cache_tracks_viewport_and_releases_on_clear(page, qt_application):
+    """横向长行的字形缓存仅保留在当前阅读区，滚动和退出搜索后回收。"""
+    _feed(page, 140, width=1024)
+    _finish(page, qt_application)
+    page.keyword_input.setText("record")
+    document = page.output.document()
+
+    def cached_rows():
+        return [i for i in range(document.blockCount())
+                if document.findBlockByNumber(i).layout().cacheEnabled()]
+
+    first = cached_rows()
+    assert 0 in first and len(first) < 64
+    page.output.verticalScrollBar().setValue(90)
+    page.search.refresh()
+    second = cached_rows()
+    assert 90 in second and not set(first).intersection(second)
+    page.keyword_input.clear()
+    assert not cached_rows()
+
+
+def test_short_search_releases_cache_when_follow_changes_without_scrolling(page, qt_application):
+    """短文档没有滚动事件，跟随动作本身也应切换字形缓存。"""
+    page._on_line("hit", "W")
+    page._flush_pending_lines()
+    page.keyword_input.setText("hit")
+    qt_application.processEvents()
+    first = page.output.document().firstBlock()
+    assert page.output.verticalScrollBar().maximum() == 0
+    assert not page.follow_action.isChecked() and first.layout().cacheEnabled()
+    for follow in (True, False, True):
+        page.follow_action.trigger()
+        qt_application.processEvents()
+        assert page.follow_action.isChecked() == follow
+        assert first.layout().cacheEnabled() != follow
+        assert page.search.counter.text() == "1/1"
+        assert [mark.cursor.selectedText() for mark in page.output.extraSelections()] == ["hit"]
+
+
+def test_identical_filter_keeps_document_navigation_and_unread(page, qt_application, monkeypatch):
+    """新条件不改变已有记录时，保留选区与计数，后续新行仍按新条件准入。"""
+    field = page.keyword_input
+    _feed(page, 100, prefix="hit", level="E")
+    _finish(page, qt_application)
+    field.setText("hit")
+    field.setFocus()
+    qt_application.processEvents()
+    QTest.keyClick(field, Qt.Key.Key_F3)
+    assert page.search.current == 2
+    cursor = page.output.textCursor()
+    cursor.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor, 3)
+    page.output.setTextCursor(cursor)
+    page._on_line("new hit", "E")
+    page._flush_pending_lines()
+    assert page._unseen_lines == 1
+    document = page.output.document()
+    revision = document.revision()
+    top = page.output.firstVisibleBlock()
+    with monkeypatch.context() as guard:
+        clear = Mock(wraps=page.output.clear)
+        append = Mock(wraps=page.output.appendPlainText)
+        reindex = Mock(wraps=page.search.reindex)
+        guard.setattr(page.output, "clear", clear)
+        guard.setattr(page.output, "appendPlainText", append)
+        guard.setattr(page.search, "reindex", reindex)
+        page.level_combo.setCurrentIndex(page.level_combo.findData("W"))
+        clear.assert_not_called()
+        append.assert_not_called()
+        reindex.assert_not_called()
+        assert page.output.document() is document and document.revision() == revision
+        assert not page._line_flush_timer.isActive()
+    assert page.output.firstVisibleBlock() == top
+    assert page.output.textCursor().selectedText() == "hit"
+    assert page.search.counter.text() == "2/101"
+    assert not page.follow_action.isChecked() and page._unseen_lines == 1
+    page._on_line("filtered hit", "I")
+    page._on_line("accepted hit", "W")
+    page._flush_pending_lines()
+    assert page.search.counter.text() == "2/102" and page.export_action.isEnabled()
+    assert page._stream_controller.visible_lines()[-2:] == ("new hit", "accepted hit")
+    QTest.keyClick(field, Qt.Key.Key_F3, Qt.KeyboardModifier.ShiftModifier)
+    assert page.search.current == 1
+    QTest.keyClick(field, Qt.Key.Key_Escape)
+    assert not field.text() and not page.output.extraSelections()
+
+
+def test_prefix_filter_only_changes_tail_and_preserves_selection(page, qt_application, monkeypatch):
+    """仅变更短尾部时，旧块应仍然有效，命中和原始行同步增减。"""
+    lines = _feed(page, 120, prefix="hit", level="W")
+    page._on_line("tail hit\nhit", "I")
+    _finish(page, qt_application)
+    page.keyword_input.setText("hit")
+    page.search.find_next()
+    cursor = page.output.textCursor()
+    cursor.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor, 3)
+    page.output.setTextCursor(cursor)
+    first = page.output.document().firstBlock()
+    writes = []
+    append = page.output.appendPlainText
+
+    def record(text):
+        writes.append(text)
+        append(text)
+
+    monkeypatch.setattr(page.output, "appendPlainText", record)
+    page.level_combo.setCurrentIndex(page.level_combo.findData("W"))
+    _finish(page, qt_application)
+    assert not writes and first.isValid()
+    assert page.search.counter.text() == "2/120"
+    assert page._stream_controller.visible_lines() == tuple(lines)
+    page.level_combo.setCurrentIndex(0)
+    _finish(page, qt_application)
+    assert writes == ["tail hit\u2028hit"] and first.isValid()
+    assert page.search.counter.text() == "2/122"
+    assert page.output.textCursor().selectedText() == "hit"
+    assert page._stream_controller.visible_lines() == (*lines, "tail hit\nhit")
+    assert page.output.document().blockCount() == 121
+
+
+def test_blank_prefix_keeps_its_own_block_on_tail_and_live_append(page):
+    """一条空日志和空文档在 Qt 中外观相同，补尾时仍须保留原行号。"""
+    page._on_line("", "W")
+    page._on_line("hit", "I")
+    page._flush_pending_lines()
+    page.level_combo.setCurrentIndex(page.level_combo.findData("W"))
+    page.level_combo.setCurrentIndex(0)
+    assert page.output.toPlainText() == "\nhit"
+    page.level_combo.setCurrentIndex(page.level_combo.findData("W"))
+    page._on_line("next hit", "W")
+    page._flush_pending_lines()
+    assert page.output.toPlainText() == "\nnext hit"
+    page.keyword_input.setText("hit")
+    assert page.output.textCursor().blockNumber() == 1
+    assert page._stream_controller.visible_lines() == ("next hit",)
+
+
+def test_paused_filter_and_clear_do_not_restore_old_tail(page, qt_application):
+    page._on_line("hit", "W")
+    page._on_line("old tail", "I")
+    page._flush_pending_lines()
+    page.keyword_input.setText("hit")
+    page.deactivate()
+    page.level_combo.setCurrentIndex(page.level_combo.findData("W"))
+    assert len(page._pending_visible_entries) == 1 and not page._line_flush_timer.isActive()
+    page._clear()
+    assert not page.search.total and not page.export_action.isEnabled()
+    page._on_line("dropped hit", "I")
+    page._on_line("new hit", "W")
+    page.activate()
+    _finish(page, qt_application)
+    assert page.output.toPlainText() == "new hit"
+    assert page._stream_controller.visible_lines() == ("new hit",)
+
+
 def test_level_rebuild_yields_and_replaces_cancelled_filter_work(page, qt_application):
     info = _feed(page, 900, prefix="info", level="I")
     errors = _feed(page, 900, prefix="error", level="E")
@@ -1721,7 +1892,9 @@ def test_package_switch_during_level_rebuild_keeps_history_but_drops_pending_dup
 ):
     start_confirmed_logcat(page, monkeypatch)
     page._clear()
-    history = _feed(page, 600, prefix="history")
+    history = _feed(page, 300, prefix="history")
+    page._on_line("excluded on level change", "D")
+    history += _feed(page, 300, prefix="history second")
     _finish(page, qt_application)
     page.keyword_input.setText("history")
     assert not page._line_flush_timer.isActive()
@@ -1738,7 +1911,9 @@ def test_package_switch_during_level_rebuild_keeps_history_but_drops_pending_dup
 
 
 def test_user_scroll_during_rebuild_supersedes_saved_reading_position(page, qt_application):
-    _feed(page, 1800, level="E")
+    expected = _feed(page, 900, level="E")
+    page._on_line("excluded on level change", "D")
+    expected += _feed(page, 900, prefix="second", level="E")
     page._flush_pending_lines()
     _finish(page, qt_application)
     page.output.verticalScrollBar().setValue(1400)
@@ -1749,8 +1924,9 @@ def test_user_scroll_during_rebuild_supersedes_saved_reading_position(page, qt_a
     cursor = QTextCursor(page.output.document().findBlockByNumber(5))
     cursor.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor, 8)
     page.output.setTextCursor(cursor)
-    _feed(page, 3, prefix="arrived during rebuild", level="E")
+    expected += _feed(page, 3, prefix="arrived during rebuild", level="E")
     _finish(page, qt_application)
+    assert page.output.toPlainText().splitlines() == expected
     assert page.output.firstVisibleBlock().text() == anchor
     assert page.output.textCursor().selectedText() == "record 0"
     assert page._unseen_lines == 3

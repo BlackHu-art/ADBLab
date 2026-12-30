@@ -173,7 +173,6 @@ class LiveLogcatStream(QObject):
     def _rebuild(self):
         if self._frame._closing:
             return
-        reading = self._rebuild_reading or self._capture_rebuild_reading()
         minimum = self._min_level()
         entries = self._frame.entries
         process = self._ios_process
@@ -189,6 +188,23 @@ class LiveLogcatStream(QObject):
             visible_entries = [
                 entry for entry in entries if LEVEL_ORDER.get(entry[1], -1) >= minimum
             ]
+        frame = self._frame
+        rendered = frame._rendered_visible_entries
+        delta = len(visible_entries) - len(rendered)
+        # 只比较已稳定的文档。内容相同的两条日志仍可能属于不同进程或采集代次。
+        reuse = (
+            not self._render_paused and not frame._updating_output and not frame.search.indexing
+            and not self._rebuild_remaining and self._rebuild_reading is None
+            and not frame._pending_visible_entries and not frame._pending_visible_lines
+            and not frame._pending_evicted_visible and not frame._line_flush_timer.isActive()
+            and frame.output.blockCount() == max(1, len(rendered))
+            and abs(delta) <= self.RENDER_BATCH_LINES
+            and all(old is new for old, new in zip(rendered, visible_entries))
+        )
+        if reuse and delta == 0:
+            self._update_content_actions()
+            return
+        reading = self._rebuild_reading or self._capture_rebuild_reading()
         # 仅保存阅读点和选区两端的位置，避免每绘制一片就重新扫描此前的全部记录。
         targets = {
             id(reading[key][0]) for key in ("top", "cursor", "anchor") if reading[key] is not None
@@ -197,6 +213,8 @@ class LiveLogcatStream(QObject):
             id(entry): row for row, entry in enumerate(visible_entries) if id(entry) in targets
         }
         reading["evicted"] = 0
+        if reuse and self._patch_tail(visible_entries, delta, reading):
+            return
         # 换掉旧队列前，查找器仍可按原记录身份换算新编号。
         self._frame.search.reindex(filtered=visible_entries)
         self._cancel_render()
@@ -216,6 +234,60 @@ class LiveLogcatStream(QObject):
         self._flush_pending_lines()
         if self._render_paused:
             self._update_content_actions()
+
+    def _patch_tail(self, visible, delta: int, reading) -> bool:
+        """同一非空前缀仅修改一小片尾行。丢失阅读点、选区或当前命中时仍走完整重建。"""
+        frame = self._frame
+        output = frame.output
+        rendered = frame._rendered_visible_entries
+        if (not visible or not rendered
+                or output.lineWrapMode() != QPlainTextEdit.LineWrapMode.NoWrap
+                or output.verticalScrollBar().isSliderDown()
+                or output.horizontalScrollBar().isSliderDown()):
+            return False
+        search = frame.search
+        if delta > 0:
+            tail = visible[-delta:]
+            # 新行也要计算命中，长文本仍由可中断的分片索引负责。
+            if sum(len(entry[0]) + 1 for entry in tail) > 16 * 1024:
+                return False
+            for entry in tail:
+                search.append(entry)
+                frame._pending_visible_entries.append(entry)
+                frame._pending_visible_lines.append(entry[0])
+            self._rebuild_remaining = delta
+            self._rebuild_reading = reading
+            frame._unseen_lines = 0
+            self._flush_pending_lines()
+            return True
+
+        cursor = output.textCursor()
+        top = reading["top"]
+        if (not frame.follow_btn.isChecked() and (top is None or id(top[0]) not in reading["rows"])
+                or search.current and search._row >= len(visible)):
+            return False
+        document = output.document()
+        start = document.findBlockByNumber(len(visible)).position() - 1
+        if (cursor.selectionEnd() > start and (cursor.hasSelection() or not cursor.atEnd())
+                or document.characterCount() - start > self.RENDER_BATCH_CHARS):
+            return False
+        search.discard_tail(-delta)
+        for _ in range(-delta):
+            rendered.pop()
+        frame._unseen_lines = 0
+        self._rebuild_reading = reading
+        frame._updating_output = True
+        try:
+            trim = QTextCursor(document)
+            trim.setPosition(start)
+            trim.movePosition(QTextCursor.MoveOperation.End, QTextCursor.MoveMode.KeepAnchor)
+            trim.removeSelectedText()
+            self._restore_rebuild_reading()
+        finally:
+            frame._updating_output = False
+            self._rebuild_reading = None
+        self._update_content_actions()
+        return True
 
     def _discard_pending_capture(self) -> None:
         """切换应用时丢弃旧采集批次的未显示记录，保留队首正在重绘的历史。"""
@@ -1167,11 +1239,14 @@ class LiveLogcatStream(QObject):
             return
         generation = self._render_generation
         started = perf_counter()
-        # USB 长行先让出首屏，后续恢复常规批量，避免反复排版拖慢整页。历史重绘另按耗时调节。
+        # 长行先让出首屏，后续恢复常规批量，避免反复排版拖慢整页。历史重绘另按耗时调节。
         budget = self.RENDER_BATCH_CHARS
-        if (self._frame.ios_udid is not None and not self._frame._rendered_visible_entries
-                and not self._rebuild_remaining):
-            budget = 16 * 1024
+        pending = self._frame._pending_visible_lines
+        if not self._frame._rendered_visible_entries and not self._rebuild_remaining:
+            if self._frame.ios_udid is not None:
+                budget = 16 * 1024
+            elif pending and len(pending[0]) > 512:
+                budget = 32 * 1024
         limit = self.RENDER_BATCH_LINES
         if self._fast_history and self._rebuild_remaining >= 2 * limit:
             limit *= 2
@@ -1190,14 +1265,14 @@ class LiveLogcatStream(QObject):
             block = block.next()
         self._frame._pending_evicted_visible -= evicted
         if not self._frame._pending_evicted_visible:
-            while self._frame._pending_visible_lines and len(lines) + evicted < limit:
-                size = len(self._frame._pending_visible_lines[0]) + 1
+            while pending and len(lines) + evicted < limit:
+                size = len(pending[0]) + 1
                 if (lines or evicted) and char_count + size > budget:
                     break
                 char_count += size
                 # Qt 会把段落符与内部框架分隔符拆成多个文本块，导致后续查找和淘汰错行。
                 # 仅显示层用等长的软换行，保留缓存中的原文供导出。
-                text = self._frame._pending_visible_lines.popleft()
+                text = pending.popleft()
                 lines.append(
                     text.replace("\r", "\u2028").replace("\n", "\u2028").replace("\u2029", "\u2028")
                     .replace("\ufdd0", "\u2028").replace("\ufdd1", "\u2028")
@@ -1233,6 +1308,10 @@ class LiveLogcatStream(QObject):
                                         QTextCursor.MoveMode.KeepAnchor, evicted)
                 cursor.removeSelectedText()
             if lines:
+                # 只剩一条空日志时 Qt 把文档视为空，追加不会自动分段。补回该记录的分隔符。
+                rendered = self._frame._rendered_visible_entries
+                if len(rendered) == len(lines) + 1 and not rendered[0][0]:
+                    lines.insert(0, "")
                 output.appendPlainText("\n".join(lines))
             if generation != self._render_generation:
                 return

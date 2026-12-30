@@ -45,61 +45,13 @@ class MetricSeries:
         return not self.values
 
 
-@dataclass(slots=True)
-class _ExtremaHistory:
-    """每列独立记录已归并的原始内部点数、桶宽和各桶在当前数组中的右开边界。"""
-
-    packed: int = 0
-    width: int = 0
-    ends: list[int] = field(default_factory=list)
-
-    def compact(self, points: list[tuple[float, float]], limit: int) -> list[tuple[float, float]]:
-        """只合并完整旧桶。上一轮末点和未满尾桶会随本轮新增样本重新参与比较。"""
-        first_raw = self.ends[-1] if self.ends else 1
-        last = len(points) - 1
-        if first_raw == last:
-            return points
-        total = self.packed + last - first_raw
-        buckets = (limit - 2) // 2
-        needed = (total + buckets - 1) // buckets
-        width = self.width or needed
-        while width < needed:
-            width *= 2
-
-        result = [points[0]]
-        ends = []
-        start = 1
-        for offset in range(0, total, width):
-            stop = min(offset + width, total)
-            # 宽度只翻倍，历史区间始终对齐旧桶。进入原始尾段后才逐点计算下标。
-            end = (self.ends[stop // self.width - 1] if stop < self.packed
-                   else first_raw + stop - self.packed)
-            low = high = start
-            for i in range(start + 1, end):
-                value = points[i][1]
-                if value < points[low][1]:
-                    low = i
-                elif value > points[high][1]:
-                    high = i
-            if low > high:
-                low, high = high, low
-            result.append(points[low])
-            if high != low:
-                result.append(points[high])
-            ends.append(len(result))
-            start = end
-        result.append(points[last])
-        self.packed, self.width, self.ends = total, width, ends
-        return result
-
-
 def reduce_extrema(points: list[tuple[float, float]], limit: int) -> list[tuple[float, float]]:
     """保留首末点及每桶首次峰谷，按原序返回，不修改绘图调用方持有的点列。"""
     if len(points) <= limit:
         return points
     if limit < 4:
         return points[:1] + points[-1:] if limit >= 2 else points[:limit]
-    return _ExtremaHistory().compact(points, limit)
+    return native_backend().reduce_extrema(points, limit)
 
 
 def _number(value: str) -> float | None:
@@ -167,34 +119,15 @@ def _feed_batch(
                 break
 
 
-def _read_prefix(
-    stream: TextIO, time_index: int, indices: dict[str, int], result: dict[str, MetricSeries],
-    cancelled: Callable[[], bool],
+def _read_batches(
+    stream: TextIO, feed: Callable[[str], int], cancelled: Callable[[], bool],
 ) -> Iterable[list[str]]:
-    """批量交付完整物理行。遇到复杂 CSV 时从未消费的原行续读，不重开文件。"""
-    backend = native_backend()
-    if backend is None or not indices:
-        return csv.reader(stream)
-    positions = list(indices.values())
-    parser = backend.metric_reader(time_index, positions, MAX_METRIC_POINTS, csv.field_size_limit())
-    try:
-        while not cancelled():
-            lines = stream.readlines(_CHUNK_CHARS)
-            if not lines:
-                break
-            for row in _feed_batch(lines, stream, parser.feed, cancelled):
-                if cancelled():
-                    return ()
-                if time_index < len(row) and (stamp := _timestamp(row[time_index])) is not None:
-                    parser.add_sample(stamp, [
-                        _number(row[i]) if i < len(row) else None for i in positions
-                    ])
-    finally:
-        # I/O 错误由外层标注，已消费的批次与原读取器一样保留。主动取消不取回任何点。
-        if not cancelled():
-            for name, points in zip(indices, parser.take(True), strict=True):
-                result[name].values = points
-    return ()
+    """批量交付普通物理行。复杂记录从未消费的位置解码后送回同一个累积器。"""
+    while not cancelled():
+        lines = stream.readlines(_CHUNK_CHARS)
+        if not lines:
+            break
+        yield from _feed_batch(lines, stream, feed, cancelled)
 
 
 def _cooperative_rows(rows: Iterable[list[str]]) -> Iterable[list[str]]:
@@ -217,7 +150,8 @@ def _cancel_check(cancelled: _Cancellation) -> Callable[[], bool]:
 def _read_file(path: Path, columns: dict[str, str], cancelled: _Cancellation = None):
     """每个 CSV 只遍历一次，多列同时提取；缓存从不超过每序列两倍绘制预算。"""
     result = {name: MetricSeries(name) for name in columns}
-    histories: dict[str, _ExtremaHistory] = {}
+    indices: dict[str, int] = {}
+    parser = None
     stopped = _cancel_check(cancelled)
     try:
         with path.open(encoding="utf-8-sig", errors="replace", newline="") as stream:
@@ -225,7 +159,6 @@ def _read_file(path: Path, columns: dict[str, str], cancelled: _Cancellation = N
             header = [cell.strip() for cell in next(reader, [])]
             time_index = next((header.index(key) for key in ("datetime", "datatime")
                                if key in header), None)
-            indices = {}
             for name, column in columns.items():
                 if column in header:
                     indices[name] = header.index(column)
@@ -235,10 +168,12 @@ def _read_file(path: Path, columns: dict[str, str], cancelled: _Cancellation = N
                 for series in result.values():
                     series.error = series.error or "time column missing"
                 return result
-            rows = (reader if callable(cancelled)
-                    else _read_prefix(stream, time_index, indices, result, stopped))
-            if isinstance(cancelled, Event):
-                rows = _cooperative_rows(rows)
+            positions = list(indices.values())
+            parser = native_backend().metric_reader(
+                time_index, positions, MAX_METRIC_POINTS, csv.field_size_limit(),
+            )
+            # 逐行回调按逻辑记录触发，不能一次预先消费整批。两种输入共用峰谷历史。
+            rows = reader if callable(cancelled) else _read_batches(stream, parser.feed, stopped)
             for row in rows:
                 if stopped():
                     return {}
@@ -247,28 +182,24 @@ def _read_file(path: Path, columns: dict[str, str], cancelled: _Cancellation = N
                 stamp = _timestamp(row[time_index])
                 if stamp is None:
                     continue
-                for name, index in indices.items():
-                    value = _number(row[index]) if index < len(row) else None
-                    if value is None:
-                        continue
-                    values = result[name].values
-                    values.append((stamp, value))
-                    if len(values) >= MAX_METRIC_POINTS * 2:
-                        history = histories.setdefault(name, _ExtremaHistory())
-                        result[name].values = history.compact(values, MAX_METRIC_POINTS)
+                parser.add_sample(stamp, [
+                    _number(row[i]) if i < len(row) else None for i in positions
+                ])
     except FileNotFoundError:
         for series in result.values():
             series.error = "file missing"
     except (OSError, csv.Error) as exc:
         for series in result.values():
             series.error = type(exc).__name__
-    for name, series in result.items():
+    # 读取失败时仍交付已确认的采样。事件可能恰好在最后一批触发，取消时不取回部分点列。
+    if isinstance(cancelled, Event) and cancelled.is_set():
+        return {}
+    if parser is not None:
+        for name, points in zip(indices, parser.take(True), strict=True):
+            result[name].values = points
+    for series in result.values():
         if not series.values:
             series.error = series.error or "no valid samples"
-        if name in histories:
-            series.values = histories[name].compact(series.values, MAX_METRIC_POINTS)
-        else:
-            series.values = reduce_extrema(series.values, MAX_METRIC_POINTS)
     return result
 
 

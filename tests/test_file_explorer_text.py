@@ -423,6 +423,234 @@ def test_refresh_and_root_change_preserve_displayed_text_edits(qt_application):
 
 
 @pytest.fixture
+def text_page(qt_application, monkeypatch):
+    """保留页面、队列和线程回执，禁止目录、预览和脚本真的访问设备。"""
+    from gui.features.file_explorer import FileExplorerPage, ops
+    from gui.workers.file_explorer import DirectoryListWorker, TextReadWorker, TextSaveWorker
+
+    starts, writes, reports = [], [], []
+    replies = []
+
+    def save(worker):
+        writes.append((worker.device_ip, worker.path, worker.use_root, worker.content))
+        worker.result_ready.emit(*replies.pop(0))
+
+    monkeypatch.setattr(DirectoryListWorker, "start", lambda worker: starts.append(worker.path))
+    monkeypatch.setattr(TextReadWorker, "start", lambda worker: starts.append(worker.args))
+    monkeypatch.setattr(TextSaveWorker, "run", save)
+    monkeypatch.setattr(ops, "report_feedback", lambda *a, **kw: reports.append(kw))
+    page = FileExplorerPage(device_ip="original-device")
+    page._loaded_once = True
+    page._run_adb = lambda *_a, **_kw: starts.append("shell")
+    page.resize(1060, 640)
+    page.show()
+    qt_application.processEvents()
+    page.history = ["/older"]
+    page.forward_stack = ["/newer"]
+    page._show_text_viewer("note.txt", b"\xef\xbb\xbforiginal\r\n", False, "/folder/note.txt")
+    try:
+        yield page, starts, writes, replies, reports
+    finally:
+        page.request_dispose("test")
+        page.close()
+        qt_application.processEvents()
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("route", [
+    "path", "parent", "back", "forward", "replace", "activate", "text", "image", "script",
+])
+def test_dirty_text_blocks_navigation_and_preview_replacement(text_page, route):
+    from gui.i18n import tr
+
+    page, starts, writes, _, _ = text_page
+    page.search_field.setText("note")
+    page.preview_text_edit.insertPlainText("edited ")
+    before = page._preview_request_id
+    if route == "path":
+        page.path_field.setText("/denied")
+        page.path_field.returnPressed.emit()
+    elif route == "replace":
+        page._refresh(requested_path="/denied")
+    elif route == "activate":
+        page.activate({"path": "/denied"})
+    elif route in {"text", "image"}:
+        page._view_file("next.png" if route == "image" else "next.txt", route == "image")
+    elif route == "script":
+        page._exec_script("run.sh")
+    else:
+        getattr(page, f"_go_{route}")()
+    assert starts == writes == []
+    assert page.path_field.text() == page.current_path == "/storage/emulated/0"
+    assert page.history == ["/older"] and page.forward_stack == ["/newer"]
+    assert page.search_field.text() == "note" and page._active_refresh is None
+    assert page._preview_request_id == before
+    assert page._preview_bytes() == b"\xef\xbb\xbfedited original\r\n"
+    assert page.preview_save_device_btn.isEnabled() and page.preview_text_edit.hasFocus()
+    assert tr("未保存") in page.status_bar.text()
+
+
+@pytest.mark.ui
+def test_narrow_dirty_preview_has_visible_hint_and_explicit_exit(text_page, qt_application):
+    from gui.i18n import tr
+
+    page, starts, _, _, _ = text_page
+    page.resize(640, 540)
+    page.preview_text_edit.insertPlainText("edited ")
+    page._navigate("/other")
+    qt_application.processEvents()
+    assert not starts and not page.status_bar.isVisible()
+    assert page.preview_title.isVisible() and tr("未保存") in page.preview_title.text()
+    assert page.preview_back_btn.isVisible()
+    page.preview_back_btn.click()
+    assert not page._preview_active and page.table.isVisible()
+    page._navigate("/other")
+    assert starts == ["/other"]
+
+
+@pytest.mark.ui
+def test_failed_save_keeps_original_target_for_retry_and_clean_save_updates_bytes(
+    text_page, qt_application,
+):
+    from tests.ui_geometry_helpers import wait_until
+
+    page, starts, writes, replies, reports = text_page
+    page.root_cb.setChecked(True)
+    page.preview_text_edit.insertPlainText("edited ")
+    replies.extend([("denied", True), ("OK", False)])
+    page._save_preview_to_device()
+    page._navigate("/blocked")
+    assert not starts
+    wait_until(qt_application, lambda: not page._workers)
+    assert page.preview_text_edit.document().isModified()
+    assert "denied" in page.status_bar.text() and page.preview_save_device_btn.isEnabled()
+    page._navigate("/still-blocked")
+    assert not starts
+    page._save_preview_to_device()
+    wait_until(qt_application, lambda: not page._ops_controller.saving)
+    expected = b"\xef\xbb\xbfedited original\r\n"
+    assert writes == [("original-device", "/folder/note.txt", True, expected)] * 2
+    assert [report["level"] for report in reports] == ["error", "success"]
+    assert not page.preview_text_edit.document().isModified()
+    assert page.preview_title.text() == "note.txt"
+    assert page._preview_bytes() == expected
+    assert starts == [page.current_path]
+    page._navigate("/allowed")
+    assert starts[-1] == "/allowed" and not page._preview_active
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("edit", ["continued", "undo-before", "undo-after"])
+def test_successful_save_preserves_new_edits_and_undo_against_confirmed_bytes(
+    text_page, qt_application, edit,
+):
+    from tests.ui_geometry_helpers import wait_until
+
+    page, starts, writes, replies, reports = text_page
+    editor = page.preview_text_edit
+    editor.insertPlainText("first ")
+    replies.append(("OK", False))
+    page._save_preview_to_device()
+    if edit == "undo-before":
+        editor.undo()
+    else:
+        editor.appendPlainText("later")
+    wait_until(qt_application, lambda: not page._ops_controller.saving)
+    if edit == "undo-after":
+        editor.undo()
+        editor.undo()
+    assert len(writes) == 1 and writes[0][-1] == b"\xef\xbb\xbffirst original\r\n"
+    assert len(reports) == 1 and reports[0]["target"] == "original-device"
+    expected = b"first original\r\n\r\nlater" if edit == "continued" else b"original\r\n"
+    assert page._preview_bytes() == b"\xef\xbb\xbf" + expected
+    page._navigate("/blocked")
+    assert "/blocked" not in starts
+    assert page._preview_bytes() == b"\xef\xbb\xbf" + expected
+    if edit == "continued":
+        editor.undo()
+    else:
+        editor.redo()
+    assert page._preview_bytes() == writes[0][-1]
+    page._navigate("/allowed")
+    assert starts[-1] == "/allowed"
+
+
+@pytest.mark.ui
+def test_unedited_save_in_flight_blocks_navigation_and_rejects_old_root_receipt(
+    text_page, qt_application,
+):
+    from tests.ui_geometry_helpers import wait_until
+
+    page, starts, writes, replies, reports = text_page
+    replies.append(("OK", False))
+    page._save_preview_to_device()
+    page._go_back()
+    assert not starts and page._preview_active
+    page.root_cb.setChecked(True)
+    page.root_cb.setChecked(False)
+    page.status_bar.setText("latest")
+    wait_until(qt_application, lambda: not page._ops_controller.saving)
+    assert not starts and page.status_bar.text() == "latest"
+    assert len(writes) == 1 and writes[0][:3] == ("original-device", "/folder/note.txt", False)
+    assert len(reports) == 1 and reports[0]["target"] == "original-device"
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("change", ["preview", "path", "device"])
+def test_save_receipt_cannot_retarget_editor_or_replace_typed_path(
+    text_page, qt_application, change,
+):
+    from tests.ui_geometry_helpers import wait_until
+
+    page, starts, writes, replies, reports = text_page
+    replies.append(("OK", False))
+    page._save_preview_to_device()
+    if change == "preview":
+        page._show_text_viewer("other.txt", b"new", False, "/folder/other.txt")
+    elif change == "path":
+        page.path_field.setText("/new-path")
+    else:
+        page.device_ip = "different-device"
+    wait_until(qt_application, lambda: not page._ops_controller.saving)
+    assert not starts
+    assert len(reports) == 1 and reports[0]["target"] == "original-device"
+    if change == "preview":
+        assert page.preview_title.text() == "other.txt" and page._preview_bytes() == b"new"
+    elif change == "path":
+        assert page.path_field.text() == "/new-path" and not page._can_use_directory_snapshot()
+    else:
+        assert not page.preview_save_device_btn.isEnabled()
+        page._save_preview_to_device()
+        assert len(writes) == 1 and not page._ops_controller.saving
+
+
+@pytest.mark.ui
+def test_save_as_blocks_navigation_until_local_write_and_keeps_device_draft(
+    text_page, qt_application, monkeypatch, tmp_path,
+):
+    from gui.features.file_explorer import ops
+    from tests.ui_geometry_helpers import wait_until
+
+    page, starts, writes, _, _ = text_page
+    target = tmp_path / "copy.txt"
+    monkeypatch.setattr(
+        ops.FileExplorerOps, "_global_save_dir", staticmethod(lambda: str(tmp_path)),
+    )
+    monkeypatch.setattr(ops.QFileDialog, "getSaveFileName", lambda *_: (str(target), ""))
+    page._save_preview_as()
+    page._go_back()
+    assert not starts and page._preview_active
+    wait_until(qt_application, lambda: not page._workers)
+    assert target.read_bytes() == b"\xef\xbb\xbforiginal\r\n"
+    page.preview_text_edit.insertPlainText("edited ")
+    page._save_preview_as()
+    wait_until(qt_application, lambda: not page._workers)
+    page._navigate("/other")
+    assert target.read_bytes() == page._preview_bytes() == b"\xef\xbb\xbfedited original\r\n"
+    assert not writes and not starts
+
+
+@pytest.fixture
 def blocked_save(monkeypatch, resolved_text_target):
     from models import file_explorer_worker as workers
 
@@ -784,3 +1012,507 @@ def test_real_shell_cleanup_refuses_unowned_directory(local_shell, tmp_path):
     cleaned = local_shell(service.cleanup_text_directory_command(directory.as_posix()))
     assert cleaned.returncode != 0
     assert (directory / "upload").read_bytes() == b"belongs to someone else"
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("boundary", ["failed", "offline", "deselected", "refresh", "closed"])
+def test_clean_preview_survives_failed_navigation_without_reopening_closed_preview(
+    text_page, qt_application, boundary,
+):
+    page, starts, writes, _, _ = text_page
+    origin = page.current_path
+    editor = page.preview_text_edit
+    editor.insertPlainText("can redo ")
+    editor.undo()
+    page._go_back()
+    worker = page._active_refresh_worker
+    assert starts == ["/older"] and not page._preview_active
+    page._save_preview_to_device()
+    assert not page._ops_controller.saving and not writes
+    if boundary == "offline":
+        page.set_device_connected(False)
+        page.set_device_connected(True)
+    elif boundary == "deselected":
+        page.set_device_selected(False)
+        page.set_device_selected(True)
+    elif boundary == "refresh":
+        page._refresh()
+    elif boundary == "closed":
+        page._close_preview()
+    worker.result_ready.emit("failure", True)
+    worker.finished.emit()
+    qt_application.processEvents()
+    assert page.current_path == page.path_field.text() == origin
+    assert page.history == ["/older"] and page.forward_stack == ["/newer"]
+    if boundary == "closed":
+        assert not page._preview_active and page._preview_bytes() is None
+        return
+    assert page._preview_active and editor.isVisible()
+    assert page._preview_bytes() == b"\xef\xbb\xbforiginal\r\n"
+    editor.redo()
+    assert page._preview_bytes() == b"\xef\xbb\xbfcan redo original\r\n"
+
+
+@pytest.mark.ui
+def test_intercepted_save_updates_hint_and_undo_without_reading_translations(
+    text_page, qt_application, monkeypatch,
+):
+    from gui.features.file_explorer import page as module
+    from gui.i18n import tr
+    from tests.ui_geometry_helpers import wait_until
+
+    page, starts, writes, replies, _ = text_page
+    editor = page.preview_text_edit
+    editor.insertPlainText("submitted ")
+    replies.append(("OK", False))
+    page._save_preview_to_device()
+    page._go_forward()
+    assert tr("进行中") in page.preview_title.text()
+    editor.appendPlainText("later")
+    monkeypatch.setattr(module, "tr", lambda text: "translated " + tr(text))
+    wait_until(qt_application, lambda: not page._ops_controller.saving)
+    assert not starts and len(writes) == 1
+    assert module.tr("未保存") in page.preview_title.text()
+    assert module.tr("未保存") in page.status_bar.text()
+    assert editor.document().isModified() and editor.hasFocus()
+    editor.undo()
+    assert page._preview_bytes() == writes[0][-1]
+    assert not editor.document().isModified() and page.preview_title.text() == "note.txt"
+    assert module.tr("未保存") not in page.status_bar.text()
+    editor.undo()
+    assert editor.document().isModified() and module.tr("未保存") in page.preview_title.text()
+    page._go_back()
+    assert not starts and page._preview_bytes() == b"\xef\xbb\xbforiginal\r\n"
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("boundary", ["root", "offline", "deselected"])
+def test_stale_save_after_context_round_trip_preserves_dirty_baseline(
+    text_page, qt_application, boundary,
+):
+    from gui.i18n import tr
+    from tests.ui_geometry_helpers import wait_until
+
+    page, starts, writes, replies, reports = text_page
+    page.preview_text_edit.insertPlainText("draft ")
+    replies.append(("OK", False))
+    page.preview_save_device_btn.click()
+    page._go_forward()
+    setter = {"root": page.root_cb.setChecked, "offline": page.set_device_connected,
+              "deselected": page.set_device_selected}[boundary]
+    setter(boundary == "root")
+    setter(boundary != "root")
+    page.status_bar.setText("latest")
+    wait_until(qt_application, lambda: not page._ops_controller.saving)
+    assert not starts and len(writes) == len(reports) == 1
+    assert reports[0]["notify"] is False
+    assert page.status_bar.text() == "latest"
+    assert tr("未保存") in page.preview_title.text() and page.preview_save_device_btn.isEnabled()
+    assert page._preview_bytes() == writes[0][-1]
+    page.preview_text_edit.undo()
+    page._go_back()
+    assert starts == ["/older"]
+
+
+@pytest.fixture
+def local_copy(tmp_path, monkeypatch):
+    from gui.features.file_explorer import ops
+
+    target = tmp_path / "copy.txt"
+    target.write_bytes(b"unchanged")
+    monkeypatch.setattr(
+        ops.FileExplorerOps, "_global_save_dir", staticmethod(lambda: str(tmp_path)),
+    )
+    monkeypatch.setattr(ops.QFileDialog, "getSaveFileName", lambda *_: (str(target), ""))
+    return target
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("change", ["edit", "replace", "close", "undo", "repeat"])
+def test_save_as_rechecks_revision_after_nested_dialog(
+    text_page, local_copy, qt_application, monkeypatch, change,
+):
+    from gui.features.file_explorer import ops
+    from tests.ui_geometry_helpers import wait_until
+
+    page, _, writes, _, _ = text_page
+    dialogs = []
+
+    def choose(*_):
+        dialogs.append(True)
+        if change == "replace":
+            page._show_text_viewer("other.txt", b"replacement", False, "/other.txt")
+        elif change == "close":
+            page._close_preview()
+        elif change == "repeat":
+            if len(dialogs) == 1:
+                page._save_preview_as()
+        else:
+            page.preview_text_edit.insertPlainText("new ")
+            if change == "undo":
+                page.preview_text_edit.undo()
+        return str(local_copy), ""
+
+    monkeypatch.setattr(ops.QFileDialog, "getSaveFileName", choose)
+    page._save_preview_as()
+    wait_until(qt_application, lambda: not page._workers)
+    assert len(dialogs) == 1 and not writes
+    expected = page._preview_bytes() if change == "repeat" else b"unchanged"
+    assert local_copy.read_bytes() == expected
+    assert not page._ops_controller.saving_preview
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("failure", ["constructor", "exception", "silent", "publish"])
+def test_local_save_failure_releases_worker_and_allows_retry(
+    text_page, local_copy, qt_application, monkeypatch, failure,
+):
+    from gui.features.file_explorer import ops
+    from gui.i18n import tr
+    from services import file_operations
+    from tests.ui_geometry_helpers import wait_until
+
+    page, starts, writes, _, _ = text_page
+    page.preview_text_edit.insertPlainText("draft ")
+
+    def fail(*_):
+        raise OSError("synthetic failure")
+
+    with monkeypatch.context() as patch:
+        if failure == "constructor":
+            patch.setattr(ops, "LocalTextSaveWorker", fail)
+        elif failure == "publish":
+            patch.setattr(file_operations.os, "replace", fail)
+        else:
+            start = fail if failure == "exception" else lambda _: None
+            patch.setattr(ops.LocalTextSaveWorker, "start", start)
+        page._save_preview_as()
+        wait_until(qt_application, lambda: not page._workers, timeout_ms=500)
+    assert not page._worker_ui_bindings and not page._worker_lifecycle_handlers
+    assert not page._ops_controller.saving_preview and page.preview_save_as_btn.isEnabled()
+    assert local_copy.read_bytes() == b"unchanged"
+    assert page.status_bar.text().startswith(tr("Failed: {value0}").split("{value0}")[0])
+    page._save_preview_as()
+    wait_until(qt_application, lambda: not page._workers)
+    assert local_copy.read_bytes() == page._preview_bytes() == b"\xef\xbb\xbfdraft original\r\n"
+    page._go_back()
+    assert not starts and not writes
+
+
+@pytest.mark.ui
+def test_local_save_dispose_waits_for_cancelled_write(
+    text_page, local_copy, qt_application, monkeypatch,
+):
+    from services import file_operations
+    from tests.ui_geometry_helpers import wait_until
+
+    page, _, _, _, _ = text_page
+    entered, release = threading.Event(), threading.Event()
+    original = file_operations.save_local_text
+
+    def delayed(*args, **kwargs):
+        entered.set()
+        assert release.wait(3)
+        original(*args, **kwargs)
+
+    monkeypatch.setattr(file_operations, "save_local_text", delayed)
+    try:
+        page._save_preview_as()
+        wait_until(qt_application, entered.is_set)
+        assert not page.request_dispose("test")
+    finally:
+        release.set()
+    wait_until(qt_application, lambda: page._disposed and not page._workers)
+    assert not page._ops_controller.saving_preview and not page._worker_ui_bindings
+    assert local_copy.read_bytes() == b"unchanged"
+
+
+@pytest.mark.ui
+def test_device_save_construction_failure_keeps_draft_for_retry(
+    text_page, qt_application, monkeypatch,
+):
+    from gui.features.file_explorer import ops
+    from tests.ui_geometry_helpers import wait_until
+
+    page, starts, writes, replies, reports = text_page
+    page.preview_text_edit.insertPlainText("draft ")
+
+    def fail(*_):
+        raise OSError("synthetic failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ops, "TextSaveWorker", fail)
+        page._save_preview_to_device()
+    assert not page._workers and not page._ops_controller.saving
+    assert page.preview_save_device_btn.isEnabled() and reports[0]["level"] == "error"
+    page._go_forward()
+    assert not starts and not writes
+    replies.append(("OK", False))
+    page._save_preview_to_device()
+    wait_until(qt_application, lambda: not page._ops_controller.saving)
+    assert len(writes) == 1 and writes[0][-1] == b"\xef\xbb\xbfdraft original\r\n"
+
+
+@pytest.mark.ui
+def test_local_dialog_matching_device_receipt_keeps_unchanged_copy(
+    text_page, qt_application, local_copy, monkeypatch,
+):
+    from gui.features.file_explorer import ops
+    from tests.ui_geometry_helpers import wait_until
+
+    page, _, writes, replies, _ = text_page
+    page.preview_text_edit.insertPlainText("copy ")
+    replies.append(("OK", False))
+    page._save_preview_to_device()
+
+    def choose(*_):
+        wait_until(qt_application, lambda: not page._ops_controller.saving)
+        return str(local_copy), ""
+
+    monkeypatch.setattr(ops.QFileDialog, "getSaveFileName", choose)
+    page._save_preview_as()
+    wait_until(qt_application, lambda: not page._ops_controller.saving_local)
+    assert local_copy.read_bytes() == writes[0][-1] == b"\xef\xbb\xbfcopy original\r\n"
+
+
+@pytest.mark.ui
+def test_stale_local_receipt_keeps_disconnect_message_and_draft(
+    text_page, qt_application, local_copy,
+):
+    from tests.ui_geometry_helpers import wait_until
+
+    page, _, _, _, _ = text_page
+    page.preview_text_edit.insertPlainText("copy ")
+    page._save_preview_as()
+    page.set_device_connected(False)
+    offline_status = page.status_bar.text()
+    wait_until(qt_application, lambda: not page._workers)
+    assert page.status_bar.text() == offline_status
+    assert local_copy.read_bytes() == page._preview_bytes() == b"\xef\xbb\xbfcopy original\r\n"
+    assert page.preview_text_edit.document().isModified()
+    assert page.preview_save_as_btn.isEnabled() and not page.preview_save_device_btn.isEnabled()
+
+
+@pytest.mark.ui
+def test_local_save_failure_after_disconnect_records_local_receipt(
+    text_page, qt_application, local_copy, monkeypatch,
+):
+    from gui.features.file_explorer import ops
+    from gui.i18n import tr
+    from services import file_operations
+    from tests.ui_geometry_helpers import wait_until
+
+    page, starts, writes, _, _ = text_page
+    entered, release = threading.Event(), threading.Event()
+    notices = []
+
+    def fail(source, target):
+        entered.set()
+        if not release.wait(5):
+            raise TimeoutError("test did not release the local writer")
+        raise PermissionError(errno.EACCES, "denied", source, None, target)
+
+    monkeypatch.setattr(file_operations.os, "replace", fail)
+    monkeypatch.setattr(ops, "report_feedback", lambda *args, **kw: notices.append((args, kw)))
+    page.preview_text_edit.insertPlainText("copy ")
+    try:
+        page._save_preview_as()
+        wait_until(qt_application, entered.is_set)
+        page.set_device_connected(False)
+        offline_status = page.status_bar.text()
+    finally:
+        release.set()
+    wait_until(qt_application, lambda: not page._workers)
+    assert notices == [(
+        (page, "devices.files", tr("Save As"), tr("Failed: {value0}").format(value0="note.txt")),
+        {"level": "error", "notify": False},
+    )]
+    assert page.status_bar.text() == offline_status
+    assert local_copy.read_bytes() == b"unchanged"
+    assert not list(local_copy.parent.glob(".adblab-save-*"))
+    assert page._preview_bytes() == b"\xef\xbb\xbfcopy original\r\n"
+    assert page.preview_text_edit.document().isModified() and page.preview_save_as_btn.isEnabled()
+    assert not page.preview_save_device_btn.isEnabled() and not starts and not writes
+
+
+@pytest.mark.ui
+def test_identical_status_from_newer_operation_survives_local_receipt(
+    text_page, qt_application, local_copy,
+):
+    from tests.ui_geometry_helpers import wait_until
+
+    page, _, _, _, _ = text_page
+    page._save_preview_as()
+    page._go_back()
+    message = page.status_bar.text()
+    page.status_bar.setText(message)
+    wait_until(qt_application, lambda: not page._workers)
+    assert page.preview_title.text() == "note.txt" and page.status_bar.text() == message
+    assert local_copy.read_bytes() == b"\xef\xbb\xbforiginal\r\n"
+
+
+@pytest.mark.ui
+def test_local_save_failure_after_edit_still_reports_error(
+    text_page, qt_application, local_copy, monkeypatch,
+):
+    from services import file_operations
+    from tests.ui_geometry_helpers import wait_until
+
+    page, _, _, _, _ = text_page
+
+    def fail(*_):
+        raise OSError("synthetic publish failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(file_operations.os, "replace", fail)
+        page._save_preview_as()
+        page.preview_text_edit.insertPlainText("continued ")
+        wait_until(qt_application, lambda: not page._workers)
+    assert "synthetic publish failure" in page.status_bar.text()
+    assert local_copy.read_bytes() == b"unchanged"
+    assert page._preview_bytes() == b"\xef\xbb\xbfcontinued original\r\n"
+
+
+@pytest.mark.ui
+def test_device_save_rejects_draft_path_until_intercept_restores_directory(
+    text_page, qt_application,
+):
+    from tests.ui_geometry_helpers import wait_until
+
+    page, starts, writes, replies, _ = text_page
+    page.preview_text_edit.insertPlainText("draft ")
+    page.path_field.setText("/another")
+    assert not page.preview_save_device_btn.isEnabled() and page.preview_save_as_btn.isEnabled()
+    page._save_preview_to_device()
+    assert not page._ops_controller.saving and not writes
+    page.path_field.returnPressed.emit()
+    assert page.current_path == page.path_field.text() and not starts
+    assert page.preview_save_device_btn.isEnabled() and page.preview_text_edit.hasFocus()
+    replies.append(("OK", False))
+    page.preview_save_device_btn.click()
+    wait_until(qt_application, lambda: not page._ops_controller.saving)
+    assert [write[1] for write in writes] == ["/folder/note.txt"]
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("newer", [False, True])
+def test_manual_close_clears_only_owned_hint(text_page, newer):
+    from gui.i18n import tr
+
+    page, _, _, _, _ = text_page
+    page.preview_text_edit.insertPlainText("draft ")
+    page._go_forward()
+    assert tr("未保存") in page.status_bar.text()
+    if newer:
+        page.status_bar.setText("latest")
+    page.preview_close_btn.click()
+    assert page.status_bar.text() == ("latest" if newer else tr("Ready"))
+    assert not page._preview_active and page._preview_bytes() is None
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("original,edited", [(" ", "\u00a0"), ("\u00a0", " ")])
+def test_nonbreaking_space_edit_round_trips_save_as_device_and_undo(
+    text_page, local_copy, qt_application, original, edited,
+):
+    from PySide6.QtGui import QTextCursor
+
+    from tests.ui_geometry_helpers import wait_until
+
+    page, starts, writes, replies, _ = text_page
+
+    def payload(space):
+        return f"\ufeffa{space}b\r\nc\u00a0d\r\n".encode()
+
+    page._show_text_viewer("note.txt", payload(original), False, "/folder/note.txt")
+    editor = page.preview_text_edit
+    cursor = editor.textCursor()
+    cursor.setPosition(1)
+    cursor.setPosition(2, QTextCursor.MoveMode.KeepAnchor)
+    editor.setTextCursor(cursor)
+    editor.insertPlainText(edited)
+    assert editor.document().isModified() and page._preview_bytes() == payload(edited)
+    page._go_back()
+    assert not starts and page._preview_active
+    page._save_preview_as()
+    wait_until(qt_application, lambda: not page._workers)
+    assert local_copy.read_bytes() == payload(edited) and editor.document().isModified()
+    replies.append(("OK", False))
+    page._save_preview_to_device()
+    wait_until(qt_application, lambda: not page._ops_controller.saving)
+    assert writes == [("original-device", "/folder/note.txt", False, payload(edited))]
+    assert not editor.document().isModified() and page._preview_bytes() == payload(edited)
+    editor.undo()
+    assert editor.document().isModified() and page._preview_bytes() == payload(original)
+    editor.redo()
+    assert not editor.document().isModified() and page._preview_bytes() == payload(edited)
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("failed", [False, True])
+def test_same_line_typing_can_undo_to_submitted_text_then_original(
+    text_page, qt_application, failed,
+):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QTextCursor
+    from PySide6.QtTest import QTest
+
+    from tests.ui_geometry_helpers import wait_until
+
+    page, starts, writes, replies, _ = text_page
+    page._show_text_viewer("note.txt", b"A", False, "/folder/note.txt")
+    editor = page.preview_text_edit
+    editor.moveCursor(QTextCursor.MoveOperation.End)
+    QTest.keyClicks(editor, "B")
+    replies.append(("denied", True) if failed else ("OK", False))
+    page.preview_save_device_btn.click()
+    assert editor.document().isModified() and page._ops_controller.saving
+    QTest.keyClicks(editor, "C")
+    wait_until(qt_application, lambda: not page._ops_controller.saving)
+    assert not starts and len(writes) == 1 and writes[0][-1] == b"AB"
+    assert editor.document().isModified() and page._preview_bytes() == b"ABC"
+    QTest.keyClick(editor, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert page._preview_bytes() == b"AB" and editor.document().isModified() is failed
+    QTest.keyClick(editor, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert page._preview_bytes() == b"A" and editor.document().isModified() is not failed
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("edit", ["backspace", "insert", "ime", "nbsp"])
+def test_first_input_after_submission_keeps_undo_boundary(text_page, qt_application, edit):
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QInputMethodEvent, QKeyEvent, QTextCursor
+    from PySide6.QtTest import QTest
+
+    from tests.ui_geometry_helpers import wait_until
+
+    page, _, writes, replies, _ = text_page
+    initial = b"ABCD" if edit == "backspace" else b"A"
+    page._show_text_viewer("note.txt", initial, False, "/folder/note.txt")
+    editor = page.preview_text_edit
+    editor.moveCursor(QTextCursor.MoveOperation.End)
+    if edit == "backspace":
+        QTest.keyClick(editor, Qt.Key.Key_Backspace)
+    else:
+        QTest.keyClicks(editor, "B")
+    submitted = page._preview_bytes()
+    replies.append(("OK", False))
+    page._save_preview_to_device()
+    if edit == "backspace":
+        QTest.keyClick(editor, Qt.Key.Key_Backspace)
+    elif edit == "insert":
+        editor.insertPlainText("C")
+    elif edit == "ime":
+        event = QInputMethodEvent()
+        event.setCommitString("中")
+        qt_application.sendEvent(editor, event)
+    else:
+        qt_application.sendEvent(editor, QKeyEvent(
+            QEvent.Type.KeyPress, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier, "\u00a0",
+        ))
+    wait_until(qt_application, lambda: not page._ops_controller.saving)
+    assert writes[0][-1] == submitted and page._preview_bytes() != submitted
+    editor.undo()
+    assert page._preview_bytes() == submitted and not editor.document().isModified()
+    editor.undo()
+    assert page._preview_bytes() == initial and editor.document().isModified()

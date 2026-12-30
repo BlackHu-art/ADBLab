@@ -52,22 +52,35 @@ class ADBWorker(QThread):
 class DirectoryOrderWorker(QThread):
     """仅持有不可变目录快照，页面通过原有工作线程登记与关闭机制接管。"""
 
-    def __init__(self, rows: tuple[explorer_service.FileEntry, ...], *,
-                 by_size: bool, descending: bool):
+    def __init__(self, rows: explorer_service.DirectoryRows, *, column: str, descending: bool):
         super().__init__()
         self._rows = rows
-        self._by_size = by_size
+        self._column = column
         self._descending = descending
-        self.ordered: tuple[explorer_service.FileEntry, ...] | None = None
+        self._aborted = threading.Event()
+        self.ordered: explorer_service.DirectoryRows | None = None
+        self.error: str | None = None
 
     def abort(self) -> None:
+        self._aborted.set()
         self.requestInterruption()
 
+    @property
+    def cancelled(self) -> bool:
+        return self._aborted.is_set() or self.isInterruptionRequested()
+
     def run(self) -> None:
-        self.ordered = explorer_service.native_directory_order(
-            self._rows, by_size=self._by_size, descending=self._descending,
-            cancelled=self.isInterruptionRequested,
-        )
+        """不跨线程触碰模型或页缓存。取消后丢弃结果，仅记录失败类型。"""
+        if self.cancelled:
+            return
+        try:
+            ordered = self._rows.ordered(self._column, self._descending)
+        except (RuntimeError, TypeError, ValueError, OverflowError, MemoryError, IndexError) as exc:
+            if not self.cancelled:
+                self.error = type(exc).__name__
+            return
+        if not self.cancelled:
+            self.ordered = ordered
 
 
 class DirectoryListWorker(ADBWorker):

@@ -10,7 +10,6 @@ from itertools import chain
 from core.native_backend import NativeBackend, native_backend
 from mobileperf.android.excel_stream import ReportWorkbook, StreamSheet, _batches, write_sheet
 from mobileperf.common.log import logger
-from mobileperf.extlib import xlsxwriter
 
 _INVALID_WORKSHEET_CHARS = re.compile(r"[\[\]:*?/\\]")
 _WORKSHEET_NAME_LIMIT = 31
@@ -149,10 +148,8 @@ class Excel:
     def __init__(self, excel_file, *, temp_directory=None):
         """由调用方持有输出流及可选临时目录，报告失败时仍能统一回收文件。"""
         self.excel_file = excel_file
-        # 仅报告入口提供有明确清理责任的暂存目录，独立调用仍可直接写入文件。
-        self._backend = native_backend() if temp_directory is not None else None
-        workbook = ReportWorkbook if self._backend else xlsxwriter.Workbook
-        self.workbook = workbook(excel_file, {"tmpdir": temp_directory})
+        self._backend = native_backend()
+        self.workbook = ReportWorkbook(excel_file, {"tmpdir": temp_directory})
         self.color_list = ["blue", "green", "red", "yellow", "purple"]
         self._worksheet_names = set()
         self.has_samples = False
@@ -249,16 +246,15 @@ class Excel:
 
     def _write_table(self, stream, name, fields):
         table = _CsvTable(stream, fields)
-        if self._backend and isinstance(self.workbook, ReportWorkbook):
-            result = write_sheet(self._backend, self.workbook, name, table)
-            if result is not None:
-                worksheet, samples = result
-                self.has_samples |= samples
-                return worksheet, table
-            # 未向工作簿注册任何内容，用同一个输入句柄从表头重读特殊单元格。
-            stream.seek(0)
-            table = _CsvTable(stream, fields)
+        result = write_sheet(self._backend, self.workbook, name, table)
+        if result is not None:
+            worksheet, samples = result
+            self.has_samples |= samples
+            return worksheet, table
 
+        # 公式、链接或超宽图表需要工作簿的单元格语义，此前尚未注册本表。
+        stream.seek(0)
+        table = _CsvTable(stream, fields)
         worksheet = self.workbook.add_worksheet(name)
         for row, line in enumerate(table):
             for column, value in enumerate(line):

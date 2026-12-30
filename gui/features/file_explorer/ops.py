@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 from qfluentwidgets import BodyLabel, CheckBox, PushButton
 
 from core.log_service import LogService
+from gui.adapters.thread_lifecycle import start_checked
 from gui.dialogs.fluent_dialog import FluentDialog, FluentInputDialog, FluentMessageBox
 from gui.dialogs.lifecycle import fit_secondary_window_to_owner_screen, safe_disconnect
 from gui.feedback import report_feedback
@@ -39,11 +40,23 @@ class FileExplorerOps:
         self._mutation_batch_active = False
         self._save_worker: TextSaveWorker | None = None
         self._local_save_worker: LocalTextSaveWorker | None = None
+        self._choosing_local_path = False
+        self._local_request_id: int | None = None
+        self._device_request_id: int | None = None
 
     @property
     def saving(self) -> bool:
         """整个上传、发布和清理期间拒绝重复保存。"""
         return self._save_worker is not None
+
+    @property
+    def saving_preview(self) -> bool:
+        """设备写回和本地另存都要防止误切换正在保存的预览。"""
+        return self._frame._preview_request_id in (self._device_request_id, self._local_request_id)
+
+    @property
+    def saving_local(self) -> bool:
+        return self._local_save_worker is not None
 
     @property
     def mutating(self) -> bool:
@@ -64,59 +77,134 @@ class FileExplorerOps:
         return AppSettings.instance().save_directory
 
     def _save_as(self, name, content):
-        if self._local_save_worker is not None or self._frame._closing:
+        frame = self._frame
+        if self.saving_local or self._choosing_local_path or frame._closing:
             return
-        fp, _ = QFileDialog.getSaveFileName(
-            self._frame, tr("Save As"), default_save_path(self._global_save_dir(), name)
-        )
-        if not fp or self._frame._closing:
+        request_id = frame._preview_request_id
+        full_path = frame._preview_full_path
+        revision = frame.preview_text_edit.document().revision()
+        self._choosing_local_path = True
+        try:
+            fp, _ = QFileDialog.getSaveFileName(
+                frame, tr("Save As"), default_save_path(self._global_save_dir(), name)
+            )
+        finally:
+            self._choosing_local_path = False
+        # 系统对话框运行嵌套事件循环，同一预览也可能被继续编辑或撤销。
+        if (not fp or frame._closing or not frame._preview_request_is_current(request_id)
+                or not frame._preview_active or frame._preview_text_source is None
+                or frame._preview_name != name or frame._preview_full_path != full_path
+                or frame.preview_text_edit.document().revision() != revision):
             return
         payload = content.encode("utf-8") if isinstance(content, str) else content
-        request_id = self._frame._preview_request_id
-        worker = self._frame._track_worker(LocalTextSaveWorker(fp, payload))
-        self._local_save_worker = worker
-        self._frame.preview_save_as_btn.setEnabled(False)
+
+        status_revision = frame.status_bar.revision
 
         def completed(output, failed):
-            if self._frame._preview_request_is_current(request_id):
-                self._frame.status_bar.setText(
+            # 另存不改变设备版本。后续编辑仍需获知失败，但不能被提示为已保存。
+            if (frame._preview_request_is_current(request_id)
+                    and frame.status_bar.revision in (status_revision, frame._preview_hint_revision)
+                    and (failed or frame.preview_text_edit.document().revision() == revision)):
+                frame.status_bar.setText(
                     tr('Failed: {value0}').format(value0=output) if failed
                     else tr('Saved {value0}').format(value0=name),
                 )
-
-        def finished():
-            self._local_save_worker = None
-            if not self._frame._closing:
-                self._frame.preview_save_as_btn.setEnabled(
-                    not self._frame.preview_text_edit.isReadOnly(),
+            elif failed:
+                # 新状态保留在页面；本机写入失败仅记录原文件名，不附设备或系统路径。
+                report_feedback(
+                    frame, "devices.files", tr("Save As"),
+                    tr("Failed: {value0}").format(value0=name),
+                    level="error", notify=False,
                 )
 
-        self._frame._connect_worker_ui(worker, worker.result_ready, completed)
-        worker.finished.connect(finished, Qt.ConnectionType.QueuedConnection)
-        worker.start()
+        try:
+            worker = frame._track_worker(LocalTextSaveWorker(fp, payload))
+        except (OSError, RuntimeError, TypeError, ValueError, MemoryError) as exc:
+            LogService().log("ERROR", f"本地保存准备失败：{type(exc).__name__}")
+            completed(tr("无法启动文件传输，请重试。"), True)
+            return
+        self._local_save_worker = worker
+        self._local_request_id = request_id
+        frame.preview_save_as_btn.setEnabled(False)
+
+        def not_started():
+            if self._local_save_worker is worker:
+                completed(tr("无法启动文件传输，请重试。"), True)
+                frame._prune_worker(worker)
+
+        frame._connect_worker_ui(worker, worker.result_ready, completed)
+        start_checked(frame, worker, not_started)
+
+    def finish_local_save(self, worker) -> None:
+        """与页面共用线程退出屏障，启动失败和关闭也只结算一次。"""
+        if self._local_save_worker is not worker:
+            return
+        request_id = self._local_request_id
+        self._local_save_worker = None
+        self._local_request_id = None
+        frame = self._frame
+        if not frame._closing and request_id is not None:
+            frame._finish_text_save_hint(request_id)
+            frame.preview_save_as_btn.setEnabled(
+                frame._preview_text_source is not None and not frame.preview_text_edit.isReadOnly(),
+            )
 
     def _save_to_device(self, name, content, full_path):
-        if not self._frame._can_operate() or self.saving:
+        frame = self._frame
+        source = frame._preview_text_source
+        if (not frame._can_save_preview() or frame._preview_full_path != full_path
+                or frame._preview_name != name):
             return
         payload = content.encode("utf-8") if isinstance(content, str) else content
-        request_id = self._frame._preview_request_id
-        w = self._frame._track_worker(TextSaveWorker(
-            self._frame.device_ip, full_path, payload, self._frame.root_cb.isChecked(),
-        ))
+        request_id = frame._preview_request_id
+        generation = frame._preview_device_generation
+        revision = frame.preview_text_edit.document().revision()
+        length = frame.preview_text_edit.document().characterCount()
+        text = frame.preview_text_edit.preview_text()
+        directory = self._write_context()
+        try:
+            w = frame._track_worker(TextSaveWorker(
+                frame.device_ip, full_path, payload, frame.root_cb.isChecked(),
+            ))
+        except (OSError, RuntimeError, TypeError, ValueError, MemoryError) as exc:
+            LogService().log("ERROR", f"设备保存准备失败：{type(exc).__name__}")
+            self._on_save_result(tr("无法启动文件传输，请重试。"), True, name)
+            return
+        frame.preview_text_edit.mark_submission(revision)
         self._save_worker = w
-        self._frame._sync_directory_controls()
+        self._device_request_id = request_id
+        frame._sync_directory_controls()
 
         def completed(output, failed):
-            if (self._frame._preview_request_is_current(request_id)
-                    and self._frame.device_ip == w.device_ip and self._frame._can_operate()
-                    and self._frame.root_cb.isChecked() == w.use_root):
+            current = (
+                frame._preview_request_is_current(request_id)
+                and frame._preview_device_generation == generation
+                and frame.device_ip == w.device_ip and frame._can_operate()
+                and frame.root_cb.isChecked() == w.use_root
+                and frame._preview_full_path == full_path and frame._preview_text_source is source
+            )
+            if current and not failed:
+                # 正文和目录各自确认，不能用刷新目录覆盖用户刚输入的路径。
+                unchanged = frame._confirm_text_save(text, payload, revision, length)
+                current = (unchanged and directory == self._write_context()
+                           and frame.path_field.text() == frame.current_path)
+            if current:
                 self._on_save_result(output, failed, name)
+                return
+            # 任务记录仍归提交时的设备。旧回执不能刷新新页面或提示新稿已经保存。
+            report_feedback(
+                frame, "devices.files", tr("文件管理"),
+                str(output) if failed else tr('Saved {value0}').format(value0=name),
+                level="error" if failed else "success", notify=False, target=w.device_ip,
+            )
 
         def finished():
             if self._save_worker is w:
                 self._save_worker = None
-                if not self._frame._closing:
-                    self._frame._sync_directory_controls()
+                self._device_request_id = None
+                if not frame._closing:
+                    frame._finish_text_save_hint(request_id)
+                    frame._sync_directory_controls()
 
         self._frame._connect_worker_ui(
             w, w.result_ready, completed,
@@ -255,8 +343,7 @@ class FileExplorerOps:
         """从已提交视图取名，保留原名与当前顺序，排除父项和空行。"""
         table = self._frame.table
         if isinstance(table, DirectoryTable) and table.entries:
-            entries = table.entries
-            names = (entries[row].name for row in table.visible_selected_rows())
+            names = table.entries.names_at(list(table.visible_selected_rows()))
         else:
             rows = sorted({index.row() for index in table.selectedIndexes()})
             names = (self._frame._file_name_at(row) for row in rows)

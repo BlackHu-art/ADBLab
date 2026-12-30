@@ -334,21 +334,56 @@ def test_frozen_timeout_reports_unconfirmed_cleanup(monkeypatch):
         )
 
 
-def test_report_probe_runs_without_device_or_user_files(tmp_path):
-    env = dict(os.environ, ADBLAB_NATIVE_BACKEND="python",
-               MOBILEPERF_LOG_DIR=str(tmp_path / "logs"))
+@pytest.mark.parametrize("backend", [None, "auto", "rust", "python"])
+def test_report_probe_runs_without_device_or_user_files(tmp_path, backend):
+    env = dict(os.environ, MOBILEPERF_LOG_DIR=str(tmp_path / "logs"))
+    if backend is None:
+        env.pop("ADBLAB_NATIVE_BACKEND", None)
+    else:
+        env["ADBLAB_NATIVE_BACKEND"] = backend
     result = subprocess.run(
         [sys.executable, str(SCRIPT.parents[1] / "main.py"),
          "--mobileperf-worker", "--self-check-report"],
         cwd=tmp_path, env=env, capture_output=True, timeout=10,
     )
-    assert result.returncode == 0 and result.stdout.strip() == b"mobileperf-report: python ok"
+    if backend == "python":
+        assert result.returncode == 1 and b"mobileperf-report: failed ValueError" in result.stderr
+        assert not result.stdout and b"remove ADBLAB_NATIVE_BACKEND" in result.stderr
+    else:
+        assert result.returncode == 0 and result.stdout.strip() == b"mobileperf-report: rust ok"
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("origin", ["external", "missing", "absent_root"])
+def test_worker_report_rejects_module_outside_frozen_bundle(tmp_path, monkeypatch, capsys, origin):
+    """冻结应用必须使用包内真实二进制，拒绝宿主开发环境提供的同名模块。"""
+    from mobileperf.android import report_check
+    from mobileperf.common.log import logger
+
+    root = tmp_path / "app"
+    root.mkdir()
+    module = root / "_adblab_native.so"
+    if origin == "external":
+        module = tmp_path / module.name
+        module.write_bytes(b"external")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", None if origin == "absent_root" else str(root),
+                        raising=False)
+    monkeypatch.setitem(sys.modules, "_adblab_native._adblab_native",
+                        SimpleNamespace(__file__=str(module)))
+    monkeypatch.setattr(report_check, "check_backend", lambda: "rust")
+    monkeypatch.setattr(report_check, "_verify_sheet", lambda *_: pytest.fail("不应开始写报告"))
+    monkeypatch.setattr(logger, "disabled", False)
+    monkeypatch.delenv("MOBILEPERF_LOG_DIR", raising=False)
+    assert report_check.check_worker_report() == 1
+    assert "mobileperf-report: failed" in capsys.readouterr().err
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Windows 不直接执行带 shebang 的 Python 测试程序")
-@pytest.mark.parametrize("backend", [None, "python", "rust"])
-def test_frozen_cli_checks_all_three_contracts(tmp_path, backend):
+@pytest.mark.parametrize("backend", [None, "default", "rust", "python"])
+@pytest.mark.parametrize("actual", ["rust", "python"])
+def test_frozen_cli_checks_runtime_and_real_report(tmp_path, backend, actual):
+    expected_env = "rust" if backend == "rust" else None
     executable = tmp_path / "fake app"
     executable.write_text(
         f"#!{sys.executable}\n"
@@ -362,8 +397,8 @@ def test_frozen_cli_checks_all_three_contracts(tmp_path, backend):
         "    sys.stderr.buffer.write('--编码验证'.encode('utf-8'))\n"
         "    sys.exit(2)\n"
         "if sys.argv[1:] == ['--mobileperf-worker', '--self-check-report']:\n"
-        "    assert os.environ['ADBLAB_NATIVE_BACKEND'] in ('python', 'rust')\n"
-        "    print('mobileperf-report: python ok')\n"
+        f"    assert os.environ.get('ADBLAB_NATIVE_BACKEND') == {expected_env!r}\n"
+        f"    print('mobileperf-report: {actual} ok')\n"
         "    sys.exit(0)\n"
         "sys.exit(99)\n",
         encoding="utf-8",
@@ -373,10 +408,12 @@ def test_frozen_cli_checks_all_three_contracts(tmp_path, backend):
     result = subprocess.run(
         [sys.executable, str(SCRIPT), "frozen", "--executable", str(executable), "--timeout", "2",
          *(["--report-backend", backend] if backend else [])],
-        env=dict(os.environ, ADBLAB_NATIVE_BACKEND="auto"), capture_output=True, timeout=10,
+        env=dict(os.environ, ADBLAB_NATIVE_BACKEND="python"), capture_output=True, timeout=10,
     )
 
-    if backend == "rust":
+    if backend == "python":
+        assert result.returncode == 2 and b"--report-backend" in result.stderr
+    elif backend and actual != "rust":
         assert result.returncode != 0 and b"worker report" in result.stderr
     else:
         assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")

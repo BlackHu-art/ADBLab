@@ -62,6 +62,7 @@ class LiveLogcatPage(QWidget):
     output: PlainTextEdit
     start_action: QAction
     stop_action: QAction
+    follow_action: QAction
 
     def __init__(
         self,

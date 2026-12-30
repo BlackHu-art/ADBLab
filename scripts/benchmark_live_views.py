@@ -53,23 +53,31 @@ def max_directory_rows() -> int:
     return capacity // len(_directory_record("目录A", 0))
 
 
-def directory(app, rows, rounds) -> dict[str, object]:
+def directory(app, rows, rounds, *, from_rows=None) -> dict[str, object]:
     """只替换设备向临时文件的写入，交替返回不同文件名，防止旧画面误计为新首屏。"""
+    from PySide6.QtTest import QTest
+
     from core.exec import CommandResult, CommandRunner
     from gui.features.file_explorer import FileExplorerPage
     from gui.workers.file_explorer import ADBWorker, TransferWorker
     from services import file_explorer as files
 
     prefixes = ("目录A", "目录B")
+    navigating = from_rows is not None
+    counts = (from_rows if navigating else rows, rows)
+    paths = ("/test/a", "/test/b")
     inputs = [
         files.DIRECTORY_LIST_PREFIX + b"".join(
-            _directory_record(prefix, i) for i in reversed(range(rows))
-        ) for prefix in prefixes
+            _directory_record(prefix, i) for i in reversed(range(n))
+        ) for prefix, n in zip(prefixes, counts, strict=True)
     ]
     parse, paint, ready, gap, complete = [], [], [], [], []
     original = files.parse_directory_listing
 
     def capture(command, output_path, **kwargs):
+        assert command[1:4] == ["-s", "synthetic", "exec-out"]
+        if navigating:
+            assert target in command[-1]
         marker = re.search(r"ADBLAB_LIST_END_[a-f0-9]+", command[-1])[0].encode()
         Path(output_path).write_bytes(payload + marker)
         return CommandResult(success=True)
@@ -88,7 +96,8 @@ def directory(app, rows, rounds) -> dict[str, object]:
             return False
 
     def settled():
-        if len(ready) == turn and page._can_use_directory_snapshot():
+        matched = not navigating or page.current_path == page.path_field.text() == target
+        if len(ready) == turn and matched and page._can_use_directory_snapshot():
             ready.append(1000 * (perf_counter() - start))
         return len(ready) > turn and len(paint) > turn
 
@@ -106,24 +115,45 @@ def directory(app, rows, rounds) -> dict[str, object]:
         probe = PaintProbe()
         page.table.viewport().installEventFilter(probe)
         try:
-            for turn in range(rounds + 1):
+            for turn in range((rounds + 1) * (2 if navigating else 1)):
                 prefix, payload = prefixes[turn % 2], inputs[turn % 2]
+                target = paths[turn % 2]
+                count = counts[turn % 2]
                 first = f"{prefix}-000000.txt"
+                if navigating:
+                    page.path_field.setFocus()
+                    page.path_field.setText(target)
+                    app.processEvents()
                 start = perf_counter()
-                page._refresh()
+                if navigating:
+                    QTest.keyClick(page.path_field, Qt.Key.Key_Return)
+                else:
+                    page._refresh()
                 gap.append(_wait_ready(start, settled))
                 assert len(parse) == turn + 1 and page._file_name_at(1) == first
-                assert page._file_name_at(rows) == f"{prefix}-{rows - 1:06d}.txt"
+                assert page._file_name_at(count) == f"{prefix}-{count - 1:06d}.txt"
                 assert not page.grab().isNull()
                 complete.append(1000 * (perf_counter() - start))
+                if navigating:
+                    assert not page._ops_controller._selected_names()
+                    page.table.selectRow(1)
+                    assert page._ops_controller._selected_names() == [first]
+                    assert page._dpath(page.current_path, first) == f"{target}/{first}"
         finally:
             page.table.viewport().removeEventFilter(probe)
             page.request_dispose("benchmark")
             page.close()
             app.processEvents()
-    return {"bytes": len(inputs[0]), "parse_ms": _samples(parse), "paint_ms": _samples(paint),
-            "ready_ms": _samples(ready), "complete_ms": _samples(complete),
-            "gap_ms": _samples(gap)}
+    def summary(direction):
+        values = {"parse_ms": parse, "paint_ms": paint, "ready_ms": ready,
+                  "complete_ms": complete, "gap_ms": gap}
+        return {"bytes": len(inputs[direction]),
+                **{k: _samples(v[direction::2] if navigating else v) for k, v in values.items()}}
+
+    # 首轮单列。起始目录的第一轮是冷进入，反向稳态只取已选过目标目录的轮次。
+    if navigating:
+        return {"from_rows": from_rows, "forward": summary(1), "reverse": summary(0)}
+    return summary(0)
 
 
 def directory_filter(app, rows, rounds) -> dict[str, object]:
@@ -207,7 +237,7 @@ def directory_order(app, rows, rounds, kind) -> dict[str, object]:
     from gui.features.file_explorer import FileExplorerPage
     from gui.features.file_explorer.list import FileExplorerItemDelegate
     from gui.workers.file_explorer import ADBWorker, TransferWorker
-    from services.file_explorer import DirectoryListing, FileEntry, modified_sort_key
+    from services.file_explorer import DirectoryListing, DirectoryRows, FileEntry, modified_sort_key
 
     indices = list(range(rows))
     random.Random(20261229).shuffle(indices)
@@ -246,7 +276,7 @@ def directory_order(app, rows, rounds, kind) -> dict[str, object]:
         return ["..", *(entry.name for entry in sorted(data, key=key, reverse=descending))]
 
     names = {direction: expected(direction) for direction in (False, True)}
-    snapshot = DirectoryListing(data, {})
+    snapshot = DirectoryListing(DirectoryRows.from_entries(data), {})
     ready, gaps = [], []
     with ExitStack() as stack:
         for worker in (ADBWorker, TransferWorker):
@@ -263,13 +293,10 @@ def directory_order(app, rows, rounds, kind) -> dict[str, object]:
             app.processEvents()
             for turn in range(rounds + 1):
                 # 每次从相同的乱序输入开始，避免只测已经排好序的反转。
-                if not table.entries:
-                    table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
-                    page._on_ls_result(snapshot, False)
-                    if not page._can_use_directory_snapshot():
-                        _wait_ready(perf_counter(), page._can_use_directory_snapshot)
-                else:
-                    table.entries = (parent, *data)
+                table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+                page._on_ls_result(snapshot, False)
+                if not page._can_use_directory_snapshot():
+                    _wait_ready(perf_counter(), page._can_use_directory_snapshot)
                 chosen = min(9, rows)
                 flags = QItemSelectionModel.SelectionFlag
                 table.setCurrentCell(chosen, column, flags.ClearAndSelect | flags.Rows)
@@ -292,8 +319,9 @@ def directory_order(app, rows, rounds, kind) -> dict[str, object]:
                 assert [page._file_name_at(i) for i in range(rows + 1)] == names[descending]
                 assert page._file_name_at(table.currentRow()) == data[chosen - 1].name
                 if kind == "size-all":
-                    span, = table.selectedRanges()
-                    assert (span.topRow(), span.bottomRow()) == (0, rows)
+                    span, = table.selectionModel().selection().toList()
+                    assert (span.top(), span.bottom()) == (0, rows)
+                    assert (span.left(), span.right()) == (0, table.columnCount() - 1)
                     delegate = table.itemDelegate()
                     assert isinstance(delegate, FileExplorerItemDelegate)
                     assert delegate.selectedRows == set(range(rows + 1))
@@ -480,6 +508,7 @@ def _replay(app, raw, rounds, rate, *, render, keyword_case=None, ios_udid=None,
             self.start = None
             self.closed = False
             self.stdout = self
+            self.last_read = None
 
         def readline(self):
             if self.position >= rows:
@@ -492,6 +521,8 @@ def _replay(app, raw, rounds, rate, *, render, keyword_case=None, ios_udid=None,
                     sleep(delay)
             line = raw[self.position]
             self.position += 1
+            if self.position == rows:
+                self.last_read = perf_counter()
             return line + "\r\n"
 
         def close(self):
@@ -505,6 +536,13 @@ def _replay(app, raw, rounds, rate, *, render, keyword_case=None, ios_udid=None,
         paint = 0.
         dropped = 0
         ended = False
+        batches = 0
+        acknowledged = 0
+        peak_pending = 0
+
+        def acknowledge(self):
+            acknowledge_batch()
+            self.acknowledged += 1
 
         def eventFilter(self, obj, event):
             if (not self.paint and event.type() == QEvent.Type.Paint
@@ -516,8 +554,10 @@ def _replay(app, raw, rounds, rate, *, render, keyword_case=None, ios_udid=None,
         def receive(self, batch):
             if not self.first:
                 self.first = perf_counter()
+            self.batches += 1
             self.dropped += batch.dropped_before
             page._on_lines(worker, batch)
+            self.peak_pending = max(self.peak_pending, len(page._pending_visible_entries))
 
         @Slot(int)
         def drop(self, count):
@@ -545,11 +585,13 @@ def _replay(app, raw, rounds, rate, *, render, keyword_case=None, ios_udid=None,
     if keyword_case:
         page.keyword_input.setText("render")
     first, paint, elapsed, gap, dropped, cpu = [], [], [], [], [], []
+    drain, pending, batches, rendered = [], [], 0, 0
     try:
         for _ in range(rounds + 1):
             page._stream_controller._clear()
             pipe = Replay()
             worker = IOSLogWorker(ios_udid) if ios_udid else LogcatWorker("synthetic")
+            acknowledge_batch = worker.acknowledge_batch
             receiver = Receiver()
             page.worker = worker
             page._capture_terminated = False
@@ -560,15 +602,23 @@ def _replay(app, raw, rounds, rate, *, render, keyword_case=None, ios_udid=None,
             worker.terminated.connect(receiver.terminate)
             with patch.object(worker._process_runner, "start", lambda *a, **kw: pipe), \
                  patch.object(worker, "_capture_command", lambda: ["synthetic"]), \
+                 patch.object(worker, "acknowledge_batch", receiver.acknowledge), \
                  patch.object(worker, "_refresh_filter_pids", _no_device):
                 cpu_start = process_time()
                 start = perf_counter()
                 worker.start()
                 gap.append(_wait_ready(start, settled))
-                elapsed.append(1000 * (perf_counter() - start))
+                end = perf_counter()
+                elapsed.append(1000 * (end - start))
                 cpu.append(1000 * (process_time() - cpu_start))
                 assert worker.wait(1000) and pipe.closed and not worker._inflight_batches
-            assert pipe.position == rows and receiver.first
+            assert pipe.position == rows and receiver.first and pipe.last_read is not None
+            assert receiver.batches == receiver.acknowledged
+            batches += receiver.acknowledged
+            pending.append(receiver.peak_pending)
+            # 主动暂停的页面保留待绘队列。此时只计到采集结束，不能视为前台绘制已完成。
+            drain.append(1000 * (end - pipe.last_read))
+            rendered += len(page._rendered_visible_entries)
             assert len(page.entries) + receiver.dropped == rows
             # 被丢弃的区间不一定在队尾，验证幸存记录仍按完整原文顺序到达。
             received = tuple(entry[0] for entry in page.entries)
@@ -603,5 +653,7 @@ def _replay(app, raw, rounds, rate, *, render, keyword_case=None, ios_udid=None,
     return {"rate": rate, "render": render, **({"paint_ms": _samples(paint)} if render else {}),
             "first_batch_ms": _samples(first), "ready_ms": _samples(elapsed),
             "gap_ms": _samples(gap), "cpu_ms": _samples(cpu), "submitted": submitted,
+            "after_last_read_ms": _samples(drain), "pending_peak": max(pending),
+            "acknowledged_batches": batches, "rendered": rendered,
             "received": submitted - sum(dropped), "dropped": sum(dropped),
             "first_dropped": dropped[0], "max_dropped": max(dropped)}

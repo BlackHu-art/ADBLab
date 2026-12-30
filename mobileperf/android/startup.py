@@ -702,10 +702,21 @@ class App:
         self.version = version
 
 
+def run_collection(config_path: str | None) -> int:
+    """源码和冻结入口共用采集准入，扩展缺失时不创建会话或接触设备。"""
+    from core.native_backend import native_backend
+
+    try:
+        native_backend()
+    except (RuntimeError, ValueError) as error:
+        print(str(error), file=sys.stderr, flush=True)
+        return 1
+    return StartUp(config_path=config_path).run()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run mobileperf collection")
     parser.add_argument("--config", default=None, help="Path to mobileperf config file")
     args = parser.parse_args()
-    startup = StartUp(config_path=args.config)
-    if exit_code := startup.run():
+    if exit_code := run_collection(args.config):
         sys.exit(exit_code)

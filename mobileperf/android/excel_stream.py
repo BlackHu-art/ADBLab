@@ -77,9 +77,8 @@ class ReportWorkbook(Workbook):
 
     def sheet_directory(self) -> Path:
         """每张表独占暂存目录。无图表或提前回退的剩余片段随工作簿关闭清理。"""
-        folder = Path(tempfile.mkdtemp(dir=self.tmpdir))
-        self._fragments.callback(shutil.rmtree, folder)
-        return folder
+        # 独立导出没有外层报告目录，未完成的工作簿也须能归还暂存空间。
+        return Path(self._fragments.enter_context(tempfile.TemporaryDirectory(dir=self.tmpdir)))
 
     def close(self):
         with self._fragments:

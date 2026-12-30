@@ -37,10 +37,15 @@ logcat、dumpsys、Monkey、文件管理和性能采集能力整合到统一界�
 
 ## 快速启动
 
+源码版先按[原生构建指南](docs/guides/BUILD_AND_RUN.md#rust-计算扩展)准备工具链。已有匹配的 wheel 和清单可直接安装，发行包用户无需准备编译环境。
+
 ```powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pip install maturin==1.17.3
+.\.venv\Scripts\python.exe scripts/build_native.py --build --install --verify
+if ($LASTEXITCODE) { throw "Native extension setup failed" }
 .\.venv\Scripts\python.exe main.py
 ```
 
@@ -56,8 +61,7 @@ py -3.11 -m venv .venv
 供快速投屏与打包自检使用，未构建时源码投屏采用原生兼容模式。
 上述平台的发行包内置 Android 所需的 ADB/scrcpy，macOS 使用 onedir `.app`。iOS 各项功能的主机依赖需另行准备。
 
-普通源码启动无需安装 Rust 工具链。需要加速大批量数据处理时，按[可选 Rust 计算扩展](docs/guides/BUILD_AND_RUN.md#可选-rust-计算扩展)
-为当前解释器构建并自检。扩展缺失或版本不匹配时，默认使用 Python。两种路径共用同一套界面和操作。
+切换分支后用当前项目解释器运行 `python scripts/build_native.py --verify`，检查扩展接口和源码是否匹配。PyCharm 应选择同一 `.venv`。
 
 ## 项目结构
 
@@ -69,7 +73,7 @@ py -3.11 -m venv .venv
 | `models/` | ADB 模型、设备存储及原 worker 兼容入口 |
 | `services/` | 应用用例、业务操作状态、文件、Remote、MobilePerf 等服务 |
 | `core/` | 命令、进程、设置、日志和任务资源监督基础设施 |
-| `native/` | [Rust 计算内核与 PyO3 绑定](docs/project-knowledge/ARCHITECTURE.md#可选原生计算边界)，负责性能曲线、Excel 编码、大目录解析、Android 日志头解析和关键词计数 |
+| `native/` | [Rust 计算内核与 PyO3 绑定](docs/project-knowledge/ARCHITECTURE.md#原生计算边界)，负责性能曲线、Excel 编码、大目录解析、Android 日志头解析和关键词计数 |
 | `mobileperf/` | 随项目移植的 MobilePerf 内核 |
 | `resources/` | 运行所需配置、图标及辅助工具 |
 | `tests/` | 单元、UI、集成及生命周期回归测试 |

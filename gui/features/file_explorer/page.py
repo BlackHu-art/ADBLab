@@ -1,6 +1,8 @@
 """提供设备文件浏览、传输、编辑和管理页。"""
 
 import weakref
+from contextlib import contextmanager
+from dataclasses import replace
 
 from PySide6.QtCore import QItemSelectionModel, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QPainter
@@ -72,10 +74,66 @@ from .view import FileExplorerView
 __all__ = ["FileExplorerPage"]
 
 
+class _PreviewTextEdit(PlainTextEdit):
+    """保存后的首次输入单独成组，避免连续键入越过提交点一起撤销。"""
+
+    _submitted_revision: int | None = None
+
+    def preview_text(self) -> str:
+        """Qt 的普通文本接口会把不换行空格替换为空格。只还原段落边界。"""
+        return self.document().toRawText().replace("\u2029", "\n")
+
+    def mark_submission(self, revision: int) -> None:
+        self._submitted_revision = revision
+
+    @contextmanager
+    def _separate_input(self):
+        revision = self._submitted_revision
+        self._submitted_revision = None
+        if revision is None or revision != self.document().revision():
+            yield
+            return
+        # 不在等待回执期间清空修改标记，也不跨事件循环持有编辑块。
+        cursor = self.textCursor()
+        cursor.beginEditBlock()
+        try:
+            yield
+        finally:
+            cursor.endEditBlock()
+            if self.document().revision() == revision:
+                self._submitted_revision = revision
+
+    def keyPressEvent(self, event):
+        if (self._submitted_revision is None
+                or (event.text() < " "
+                    and event.key() not in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete))
+                or event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            return super().keyPressEvent(event)
+        with self._separate_input():
+            super().keyPressEvent(event)
+
+    def inputMethodEvent(self, event):
+        if not event.commitString():
+            return super().inputMethodEvent(event)
+        with self._separate_input():
+            super().inputMethodEvent(event)
+
+    def insertFromMimeData(self, source):
+        with self._separate_input():
+            super().insertFromMimeData(source)
+
+    def insertPlainText(self, text: str) -> None:
+        with self._separate_input():
+            super().insertPlainText(text)
+
+
 class _FileExplorerStatusLabel(CaptionLabel):
     """状态保持单行，完整目录和操作信息留给悬停与辅助技术读取。"""
 
+    revision = 0
+
     def setText(self, text: str) -> None:
+        self.revision += 1
         super().setText(text)
         self.setToolTip(text)
         self.setAccessibleDescription(text)
@@ -151,6 +209,8 @@ class FileExplorerPage(QWidget):
         self._view_controller = FileExplorerView(self)
         self._ops_controller = FileExplorerOps(self)
         self._preview_text_source: explorer_service.TextPreview | None = None
+        self._preview_text_device = ""
+        self._preview_device_generation = 0
         self.device_ip = device_ip
         self._device_connected = bool(device_ip)
         self._device_selected = bool(device_ip)
@@ -180,6 +240,11 @@ class FileExplorerPage(QWidget):
         self._active = False
         self._shutdown_registered = False
         self._preview_active = False
+        self._preview_suspended = False
+        self._preview_hint_revision: int | None = None
+        self._preview_track_hint = False
+        self._preview_clean_length = 0
+        self._preview_dirty = False
         self._preview_request_id = 0
         self._preview_full_path = ""
         self._preview_name = ""
@@ -381,9 +446,7 @@ class FileExplorerPage(QWidget):
         self.table.setItemDelegate(FileExplorerItemDelegate(self.table))
         self.table.setFrameShape(QFrame.Shape.NoFrame)
         self.table.setIconSize(QSize(16, 16))
-        self.table.setColumnCount(4)
         self.table.setFont(BaseStyles.font_for_role(FontRole.UI))
-        self.table.setHorizontalHeaderLabels([tr("Type"), tr("Name"), tr("Size"), tr("Modified")])
         self.table.verticalHeader().setVisible(False)
         for i in (self.TYPE_COL, self.NAME_COL, self.SIZE_COL, self.MODIFIED_COL):
             self.table.horizontalHeader().setSectionResizeMode(
@@ -393,7 +456,9 @@ class FileExplorerPage(QWidget):
         self.table.setSelectionBehavior(TableWidget.SelectionBehavior.SelectRows)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._context_menu)
-        self.table.cellDoubleClicked.connect(self._on_double_click)
+        self.table.doubleClicked.connect(
+            lambda index: self._on_double_click(index.row(), index.column())
+        )
         self.table.horizontalHeader().sectionClicked.connect(self._header_clicked)
         type_header = self.table.horizontalHeader()
         type_header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
@@ -496,8 +561,9 @@ class FileExplorerPage(QWidget):
         self.preview_text_page = QWidget(self.preview_stack)
         text_layout = QVBoxLayout(self.preview_text_page)
         text_layout.setContentsMargins(0, 0, 0, 0)
-        self.preview_text_edit = PlainTextEdit(self.preview_text_page)
+        self.preview_text_edit = _PreviewTextEdit(self.preview_text_page)
         apply_reading_surface(self.preview_text_edit)
+        self.preview_text_edit.textChanged.connect(self._text_edited)
         self.preview_text_edit.setAccessibleName(tr("File text preview"))
         text_layout.addWidget(self.preview_text_edit, 1)
         text_actions = QHBoxLayout()
@@ -536,6 +602,9 @@ class FileExplorerPage(QWidget):
         self._sync_preview_layout()
 
     def _begin_preview_request(self, title: str) -> int:
+        self._preview_suspended = False
+        self._preview_hint_revision = None
+        self._preview_track_hint = False
         self._view_controller.cancel_preview()
         self._preview_request_id += 1
         self._preview_text_source = None
@@ -558,17 +627,24 @@ class FileExplorerPage(QWidget):
         self._preview_active = True
         self._preview_name = name
         self._preview_full_path = full_path
-        self._preview_text_source = source or explorer_service.decode_text_preview(
+        source = source or explorer_service.decode_text_preview(
             content.encode("utf-8"), len(content.encode("utf-8")),
         )
+        self._preview_text_source = None
+        self._preview_hint_revision = None
+        self._preview_track_hint = False
+        self._preview_dirty = False
+        self._preview_suspended = False
         self.preview_title.setText(name)
         self.preview_text_edit.setPlainText(content)
+        self._preview_clean_length = self.preview_text_edit.document().characterCount()
         self.preview_text_edit.document().setModified(False)
+        # Qt 展示会归一换行和段落分隔符。以实际显示的正文判断变化，未编辑时仍保存原始字节。
+        self._preview_text_source = replace(source, text=self.preview_text_edit.preview_text())
+        self._preview_text_device = self.device_ip
         self.preview_text_edit.setReadOnly(not editable)
-        self.preview_save_as_btn.setEnabled(editable)
-        self.preview_save_device_btn.setEnabled(
-            editable and self._can_operate() and not self._ops_controller.saving,
-        )
+        self.preview_save_as_btn.setEnabled(editable and not self._ops_controller.saving_local)
+        self.preview_save_device_btn.setEnabled(self._can_save_preview())
         self.preview_stack.setCurrentWidget(self.preview_text_page)
         self._sync_preview_layout()
         if not editable:
@@ -618,9 +694,36 @@ class FileExplorerPage(QWidget):
         self.status_bar.setText(tr('Preview failed: {value0}').format(value0=title))
         self._sync_preview_layout()
 
+    def _suspend_preview(self) -> None:
+        """浏览时暂时收起已展示内容，保留编辑器、撤销栈及图像，加载中的请求仍取消。"""
+        if not self._preview_active:
+            return
+        if self.preview_stack.currentWidget() is self.preview_loading_page:
+            self._close_preview()
+            return
+        self._preview_suspended = True
+        self._preview_active = False
+        self._sync_preview_layout()
+
+    def _finish_preview_navigation(self, *, committed: bool) -> None:
+        """当前导航成功才释放旧预览，失败或取消则恢复，用户主动关闭后不再打开。"""
+        if not self._preview_suspended:
+            return
+        if committed:
+            self._close_preview()
+        else:
+            self._preview_suspended = False
+            self._preview_active = True
+            self._sync_preview_layout()
+
     def _close_preview(self) -> None:
         """收起预览并使在途结果失效，释放图片后把焦点还给文件列表。"""
 
+        if self._preview_hint_revision == self.status_bar.revision:
+            self.status_bar.setText(tr("Ready"))
+        self._preview_suspended = False
+        self._preview_hint_revision = None
+        self._preview_track_hint = False
         self._view_controller.cancel_preview()
         self._preview_request_id += 1
         self.preview_image.release_image_source()
@@ -639,20 +742,100 @@ class FileExplorerPage(QWidget):
         if self._preview_name and content is not None:
             self._save_as(self._preview_name, content)
 
+    def _text_edited(self) -> None:
+        """按设备最后确认的正文判断撤销和重做。长度不同的普通键入不复制整份文档。"""
+        source = self._preview_text_source
+        if source is None or not source.editable:
+            return
+        document = self.preview_text_edit.document()
+        dirty = (document.characterCount() != self._preview_clean_length
+                 or self.preview_text_edit.preview_text() != source.text)
+        if document.isModified() != dirty:
+            document.setModified(dirty)
+        if self._preview_dirty != dirty:
+            self._preview_dirty = dirty
+            if self._preview_track_hint and not self._ops_controller.saving_preview:
+                self._render_text_hint()
+
+    def _render_text_hint(self, *, saving: bool = False) -> None:
+        """进度和未保存提示归当前预览；其他任务接管状态栏后只更新标题。"""
+        if saving:
+            state = tr("进行中")
+            message = tr("该操作正在进行，请等待完成。")
+        elif self._preview_dirty:
+            state = tr("未保存")
+            message = f"{state} · {tr('Save to Device')} / {tr('Save As…')}"
+        else:
+            state = ""
+            message = tr('Previewing {value0}').format(value0=self._preview_name)
+        self.preview_title.setText(
+            f"{state} · {self._preview_name}" if state else self._preview_name,
+        )
+        if self._preview_hint_revision == self.status_bar.revision:
+            self.status_bar.setText(message)
+            self._preview_hint_revision = self.status_bar.revision
+
+    def _protect_text_preview(self) -> bool:
+        """拦截替换正文的导航，显式关闭预览仍可放弃当前编辑。"""
+        source = self._preview_text_source
+        if (not self._preview_active or source is None or not source.editable
+                or self.preview_text_edit.isReadOnly()):
+            return False
+        saving = self._ops_controller.saving_preview
+        if not saving and self.preview_text_edit.preview_text() == source.text:
+            return False
+        self._preview_track_hint = True
+        self._preview_hint_revision = self.status_bar.revision
+        self._render_text_hint(saving=saving)
+        self.preview_text_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+        return True
+
+    def _finish_text_save_hint(self, request_id: int) -> None:
+        """仅当前预览的最后一项保存结束后清除进度。"""
+        if (self._preview_request_is_current(request_id) and self._preview_text_source is not None
+                and self._preview_track_hint and not self._ops_controller.saving_preview):
+            self._render_text_hint()
+
+    def _confirm_text_save(self, text: str, content: bytes, revision: int, length: int) -> bool:
+        """确认提交的快照，保留提交后继续编辑的正文及撤销历史。"""
+        source = self._preview_text_source
+        if source is None:
+            return False
+        self._preview_text_source = replace(source, raw=content, text=text)
+        self._preview_clean_length = length
+        document = self.preview_text_edit.document()
+        unchanged = document.revision() == revision or self.preview_text_edit.preview_text() == text
+        self._preview_dirty = not unchanged
+        document.setModified(not unchanged)
+        # 未拦截过导航时仅跟踪标题，不接管其他操作的状态栏。
+        self._preview_track_hint = True
+        return unchanged
+
     def _preview_bytes(self) -> bytes | None:
         """只允许完整正文保存；未编辑时返回读取快照，避免 Qt 换行转换。"""
         source = self._preview_text_source
-        if (source is None or not source.editable or self.preview_text_edit.isReadOnly()
+        if (not self._preview_active or source is None or not source.editable
+                or self.preview_text_edit.isReadOnly()
                 or self.preview_stack.currentWidget() is not self.preview_text_page):
             return None
-        return source.encode(
-            self.preview_text_edit.toPlainText(),
-            modified=self.preview_text_edit.document().isModified(),
+        text = self.preview_text_edit.preview_text()
+        return source.encode(text, modified=text != source.text)
+
+    def _can_save_preview(self) -> bool:
+        """写回固定预览目标，路径栏有其他未提交路径时暂停写入。"""
+        return (
+            self._can_operate() and self._preview_active and bool(self._preview_full_path)
+            and self._preview_text_device == self.device_ip
+            and self.path_field.text() == self.current_path
+            and self._preview_text_source is not None and self._preview_text_source.editable
+            and not self.preview_text_edit.isReadOnly() and not self._ops_controller.saving
         )
 
     def _save_preview_to_device(self) -> None:
+        if not self._can_save_preview():
+            return
         content = self._preview_bytes()
-        if self._preview_name and self._preview_full_path and content is not None:
+        if self._preview_name and content is not None:
             self._save_to_device(
                 self._preview_name,
                 content,
@@ -692,6 +875,7 @@ class FileExplorerPage(QWidget):
 
     def _sync_directory_actions(self) -> None:
         """筛选分批更新时只锁定目录命令，搜索、浏览和替换刷新仍可使用。"""
+        self.preview_save_device_btn.setEnabled(self._can_save_preview())
         interactive = self._can_use_directory_snapshot() and not self._ops_controller.mutating
         for action in self.command_bar.actions():
             if action is not self.refresh_action:
@@ -715,10 +899,6 @@ class FileExplorerPage(QWidget):
         self.refresh_action.setEnabled(available)
         # 失选和离线仍可滚动查看缓存，设备操作由各入口继续复核准入。
         self.table.setEnabled(not (self._directory_loading or self._closing or self._disposing))
-        self.preview_save_device_btn.setEnabled(
-            available and bool(self._preview_full_path) and not self.preview_text_edit.isReadOnly()
-            and not self._ops_controller.saving
-        )
         self.operation_availability_changed.emit(available)
 
     def _reflow_top_controls(self) -> None:
@@ -780,12 +960,6 @@ class FileExplorerPage(QWidget):
         ):
             button.setIcon(file_explorer_icon(name))
         self.table.refresh_icons()
-        if self.table.entries:
-            return
-        for row in range(self.table.rowCount()):
-            item = self.table.item(row, self.TYPE_COL)
-            if item is not None:
-                item.setIcon(self._file_type_icon(self._file_name_at(row), self._file_type_at(row)))
 
     def _apply_table_style(self) -> None:
         """保留焦点边框，将嵌入列表的内容右边界与工具行对齐。"""
@@ -896,6 +1070,7 @@ class FileExplorerPage(QWidget):
             return
         if not self._transfers.worker_finished(worker):
             return
+        self._ops_controller.finish_local_save(worker)
         self._disconnect_worker_ui(worker)
         lifecycle_handler = self._worker_lifecycle_handlers.pop(worker, None)
         if lifecycle_handler is not None:
@@ -1007,12 +1182,6 @@ class FileExplorerPage(QWidget):
             requested_path=requested_path,
         )
 
-    def _set_file_row(self, row: int, name: str, file_type: str, size: str, modified: str):
-        controller = getattr(self, "_list_controller", None)
-        if controller is None:
-            controller = FileExplorerList(self)
-        return controller._set_file_row(row, name, file_type, size, modified)
-
     def _file_name_at(self, row: int) -> str:
         return self._list_controller._file_name_at(row)
 
@@ -1082,7 +1251,10 @@ class FileExplorerPage(QWidget):
             error=error,
         )
 
-    def _show_text_viewer(self, name: str, content: str, error: bool, full_path: str):
+    def _show_text_viewer(
+        self, name: str, content: str | bytes | explorer_service.TextPreview,
+        error: bool, full_path: str,
+    ):
         return self._view_controller._show_text_viewer(name, content, error, full_path)
 
     # ── 文件操作控制器委托 wrapper ──────────────────────────────────────
@@ -1254,7 +1426,7 @@ class FileExplorerPage(QWidget):
         w.start()
 
     def _exec_script(self, name: str):
-        if not self._can_use_directory_snapshot():
+        if not self._can_use_directory_snapshot() or self._protect_text_preview():
             return
         full = self._dpath(self.current_path, name)
         cmd = explorer_service.script_command(full, self.root_cb.isChecked())
@@ -1392,6 +1564,7 @@ class FileExplorerPage(QWidget):
     def _invalidate_device_context(self) -> None:
         """设备资格或 Root 变化后，待执行动作、链接探测和预览都不得复用旧上下文。"""
         self._directory_generation += 1
+        self._preview_device_generation += 1
         self._list_controller.cancel_link_requests()
         self._view_controller.invalidate_cache()
 

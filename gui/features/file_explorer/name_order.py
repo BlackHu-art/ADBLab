@@ -9,8 +9,6 @@ from itertools import chain, islice
 from PySide6.QtCore import QCollator, QLocale
 from PySide6.QtWidgets import QTableWidgetItem
 
-from services.file_explorer import FileEntry
-
 
 class _NameMergeKey:
     """即使本地化规则忽略了部分字符，Qt 比较相等的原名也要保持输入顺序。"""
@@ -29,13 +27,13 @@ class _NameMergeKey:
 
 
 def _collation_hint(
-    rows: Sequence[FileEntry], descending: bool,
+    rows: Sequence[str], descending: bool,
 ) -> Generator[None, None, Iterator[int] | None]:
     """仅对乱序大目录用本地化键预排。按实际项比较重新排好每段后才能提交。"""
     if len(rows) < 4096:
         return None
     # 开头基本有序或逆序时，直接交给稳定排序利用已有顺序。取样只影响开销。
-    sample = [QTableWidgetItem(row.name) for row in rows[:64]]
+    sample = [QTableWidgetItem(row) for row in rows[:64]]
     increases = sum(left < right for left, right in zip(sample, sample[1:]))
     if not 8 <= increases <= 55:
         return None
@@ -47,7 +45,7 @@ def _collation_hint(
 
         # 只在当前分片和归并头部保留区域排序键，大目录取消时也无需集中回收。
         def sort_key(i: int):
-            return collator.sortKey(rows[i].name)
+            return collator.sortKey(rows[i])
 
         runs = []
         for start in range(0, len(rows), 512):
@@ -69,17 +67,17 @@ def _collation_hint(
 
 
 def sorted_names(
-    rows: Sequence[FileEntry], descending: bool,
-) -> Generator[None, None, tuple[FileEntry, ...]]:
+    rows: Sequence[str], descending: bool,
+) -> Generator[None, None, list[int]]:
     """每片和跨片都以平台表格的比较为准。只保留段内与归并头部用到的 Qt 对象。"""
     if not rows:
-        return ()
+        return []
     hint = yield from _collation_hint(rows, descending)
     # 降序归并也会反转用于打破平局的顺序，先把原行号取反抵消。
     sign = -1 if descending else 1
 
     def item(i: int) -> QTableWidgetItem:
-        return QTableWidgetItem(rows[i].name)
+        return QTableWidgetItem(rows[i])
 
     def ranked(i: int) -> _NameMergeKey:
         return _NameMergeKey(item(i), sign * i)
@@ -102,13 +100,14 @@ def sorted_names(
                 break
         else:
             groups.append(deque([run]))
-        yield
+        if len(rows) > 129:
+            yield
     positions = chain.from_iterable(groups[0]) if len(groups) == 1 else heapq.merge(
         *(chain.from_iterable(group) for group in groups), key=ranked, reverse=descending,
     )
     ordered = []
     for i in positions:
-        ordered.append(rows[i])
+        ordered.append(i)
         if len(ordered) % 512 == 0:
             yield
-    return tuple(ordered)
+    return ordered

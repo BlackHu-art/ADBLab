@@ -5,59 +5,27 @@ UI 层只负责交互和展示；这里的函数必须保持无 Qt 依赖，方�
 
 from __future__ import annotations
 
-import logging
 import posixpath
 import re
-from collections.abc import Callable, Iterator
+from collections import OrderedDict
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
 from functools import lru_cache
+from typing import TYPE_CHECKING, overload
 
 from core.native_backend import native_backend
 
+if TYPE_CHECKING:
+    from _adblab_native import DirectorySnapshot
+
 SHELL_DANGER = re.compile(r'[;&|`$(){}!<>"\'\n\r]')
 _VALID_MODE = re.compile(r"^[0-7]{3,4}$")
-_FIXED_TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}")
-_MONTH_NUMBERS = {name: month for month, name in enumerate(
-    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1,
-)}
 
 
 def modified_sort_key(value: str) -> tuple[int, tuple[int, ...], str]:
-    """完整日期、缺年日期、未知格式分组；缺年仅比较月日，不推断当前年份。"""
-    value = value.strip()
-    # 设备快照通常精确到秒。限定分隔符后才可用更宽松的 ISO 解析器验证日历。
-    if _FIXED_TIMESTAMP.fullmatch(value):
-        try:
-            dt = datetime.fromisoformat(value)
-        except ValueError:
-            return 2, (), value
-        return 0, (dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second), value
-    iso = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2}) (\d{1,2}):(\d{2})(?::(\d{2}))?", value)
-    month = re.fullmatch(
-        r"([A-Za-z]{3})\s+(\d{1,2})(?:\s+(\d{4}|\d{1,2}:\d{2}(?::\d{2})?))?", value,
-    )
-    group = 0
-    if iso:
-        parts = tuple(int(part or 0) for part in iso.groups())
-    elif month and month[1].lower() in _MONTH_NUMBERS:
-        suffix = month[3] or ""
-        has_year = suffix.isdigit() and len(suffix) == 4
-        group = 0 if has_year else 1
-        time_parts = [int(part) for part in suffix.split(":")] if ":" in suffix else []
-        time_parts += [0] * (3 - len(time_parts))
-        parts = (int(suffix) if has_year else 0, _MONTH_NUMBERS[month[1].lower()],
-                 int(month[2]), *time_parts)
-    else:
-        return 2, (), value.casefold()
-    try:
-        # 2000 仅用于校验未知年份的月日（允许 2 月 29 日），绝不进入排序键。
-        datetime(
-            parts[0] if group == 0 else 2000, parts[1], parts[2], parts[3], parts[4], parts[5],
-        )
-    except ValueError:
-        return 2, (), value.casefold()
-    return group, parts, value.casefold()
+    """旧调用者仍取元组键，日历、缺年和未知格式与快照使用同一规则。"""
+    group, parts, label = native_backend().directory_modified_key(value)
+    return group, tuple(parts), label
 
 
 @dataclass(frozen=True)
@@ -111,59 +79,104 @@ class FileEntry:
     is_symlink: bool = False
 
 
+class DirectoryRows(Sequence[FileEntry]):
+    """只在读取可见行时构造显示对象。页缓存随本次排列一起释放。"""
+
+    PAGE_SIZE = 128
+
+    def __init__(self, snapshot: DirectorySnapshot):
+        self._snapshot = snapshot
+        self._count = snapshot.count()
+        self._pages: OrderedDict[int, tuple[FileEntry, ...]] = OrderedDict()
+
+    @classmethod
+    def from_entries(cls, rows: Sequence[FileEntry]) -> DirectoryRows:
+        """适配既有结构化调用者。设备 V1 字节只由 parse_directory_listing 接收。"""
+        if isinstance(rows, cls):
+            return rows
+        return cls(native_backend().directory_snapshot.from_entries([
+            (r.name, r.file_type, r.size_text, r.modified, r.size, r.is_dir, r.is_symlink)
+            for r in rows
+        ]))
+
+    def __len__(self) -> int:
+        return self._count
+
+    def __eq__(self, other: object) -> bool:
+        if self is other:
+            return True
+        if not isinstance(other, Sequence):
+            return NotImplemented
+        return len(self) == len(other) and all(a == b for a, b in zip(self, other))
+
+    @overload
+    def __getitem__(self, index: int) -> FileEntry: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> tuple[FileEntry, ...]: ...
+
+    def __getitem__(self, index: int | slice) -> FileEntry | tuple[FileEntry, ...]:
+        if isinstance(index, slice):
+            return tuple(self[i] for i in range(*index.indices(self._count)))
+        if index < 0:
+            index += self._count
+        if not 0 <= index < self._count:
+            raise IndexError(index)
+        start = index - index % self.PAGE_SIZE
+        page = self._pages.get(start)
+        if page is None:
+            count = min(self.PAGE_SIZE, self._count - start)
+            raw = self._snapshot.rows(start, count)
+            if (not isinstance(raw, list) or len(raw) != count
+                    or any(not isinstance(row, tuple) or len(row) != 7 for row in raw)):
+                raise ValueError("原生目录返回的记录数不完整。")
+            page = tuple(FileEntry(*row) for row in raw)
+            self._pages[start] = page
+            if len(self._pages) > 3:
+                self._pages.popitem(last=False)
+        else:
+            self._pages.move_to_end(start)
+        return page[index - start]
+
+    @property
+    def folder_count(self) -> int:
+        return self._snapshot.folder_count()
+
+    def same_snapshot(self, other: DirectoryRows) -> bool:
+        return self._snapshot.same_snapshot(other._snapshot)
+
+    def with_parent(self, include: bool) -> DirectoryRows:
+        return DirectoryRows(self._snapshot.with_parent(include))
+
+    def ordered(self, column: str, descending: bool) -> DirectoryRows:
+        return DirectoryRows(self._snapshot.ordered(column, descending))
+
+    def permuted(self, positions: list[int]) -> DirectoryRows:
+        return DirectoryRows(self._snapshot.permuted(positions))
+
+    def names(self) -> list[str]:
+        return self._snapshot.names()
+
+    def names_at(self, positions: list[int]) -> list[str]:
+        return self._snapshot.names_at(positions)
+
+    def positions(self, names: Iterable[str]) -> list[int]:
+        return self._snapshot.positions(list(names))
+
+    def filtered_indices(self, query: str) -> list[int]:
+        return self._snapshot.filtered_indices(query)
+
+
 @dataclass(frozen=True)
 class DirectoryListing:
     """完整校验后交付的目录快照，名称来自独立原始字段而非展示文本。"""
 
-    entries: tuple[FileEntry, ...]
+    entries: Sequence[FileEntry]
     symlink_targets: dict[str, str]
-
-
-def native_directory_order(
-    rows: tuple[FileEntry, ...], *, by_size: bool, descending: bool, cancelled: Callable[[], bool],
-) -> tuple[FileEntry, ...] | None:
-    """只按当前快照重排。特殊日期或不完整的排列交还原分片算法，不重新读取设备。"""
-    backend = native_backend()
-    if backend is None or cancelled():
-        return None
-    # 旧式日期通常在前几行就能识别。先确认列宽，避免为整列分配无用的跨语言副本。
-    if not by_size and any(len(row.modified) != 19 and row.name != ".." for row in rows):
-        return None
-    groups = bytes(0 if row.name == ".." else 1 if row.is_dir else 2 for row in rows)
-    sizes = [row.size for row in rows] if by_size else None
-    dates = None if by_size else "\0".join(row.modified for row in rows)
-    if cancelled():
-        return None
-    try:
-        order = backend.directory_order(groups, descending, sizes, dates)
-    except (UnicodeEncodeError, OverflowError):
-        return None
-    except (TypeError, ValueError, RuntimeError) as exc:
-        logging.getLogger(__name__).warning(
-            "原生目录排序失败，改用分片排序（%s）", type(exc).__name__,
-        )
-        return None
-    if order is None or cancelled():
-        return None
-    # 返回值是文件操作目标的索引。提交前要确认每一行都恰好出现一次。
-    seen = bytearray(len(rows))
-    ordered = []
-    for index in order:
-        if type(index) is not int or not 0 <= index < len(rows) or seen[index]:
-            break
-        seen[index] = 1
-        ordered.append(rows[index])
-    else:
-        if len(ordered) == len(rows):
-            return tuple(ordered)
-    logging.getLogger(__name__).warning("原生目录排序返回无效行号，改用分片排序")
-    return None
 
 
 DIRECTORY_LIST_PREFIX = b"ADBLAB_LIST_V1\0"
 DIRECTORY_LIST_LIMIT = 8 * 1024 * 1024
-# 小目录扫描只需零点几毫秒，避免在首次浏览时为它加载整个原生模块。
-_NATIVE_DIRECTORY_BYTES = 32 * 1024
 
 # 正式读取后不重试。状态、尾部和完整路径都要匹配，外层 find 即使吞掉子命令失败，
 # 连续空字段也会使整份 V1 数据无效。路径始终来自位置参数，不拼入脚本源码。
@@ -228,77 +241,10 @@ def directory_list_command(path: str) -> str:
     )
 
 
-_DIRECTORY_STAT = re.compile(
-    r"([bcdlps-][rwxSsTt-]{9})\|(\d+)\|"
-    r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:\.\d+)? [+-]\d{4}\n"
-)
-
-
-def _directory_rows(raw: bytes) -> Iterator[tuple[str, int, str, bool, str | None]]:
-    """兼容路径保留原有错误分类和 Unicode 数字语义，任何一项失败都不交付快照。"""
-    if not raw.endswith(b"\0") or raw.count(b"\0") % 3 != 1:
-        raise ValueError("设备目录列表不完整。")
-    fields = iter(raw.split(b"\0"))
-    next(fields)  # 协议头已验证，末尾空字段不组成记录。
-    names: set[str] = set()
-    for encoded_name, encoded_stat, encoded_target in zip(fields, fields, fields):
-        name = encoded_name.decode()
-        metadata = encoded_stat.decode()
-        target = encoded_target.decode()
-        if (not name or name in {".", ".."} or name in names
-                or "/" in name or "\r" in name or "\n" in name):
-            raise ValueError("目录包含无法安全操作的文件名，请在设备端重命名后刷新。")
-        match = _DIRECTORY_STAT.fullmatch(metadata)
-        if match is None:
-            raise ValueError("设备不支持所需的文件元数据格式。")
-        mode, size_text, modified = match.groups()
-        if len(size_text) > 19 or (size := int(size_text)) > (1 << 63) - 1:
-            raise ValueError("设备返回的文件尺寸超出支持范围。")
-        if mode[0] == "l":
-            if not target.endswith("\n") or len(target) <= 1:
-                raise ValueError("设备返回的链接信息不完整。")
-        elif target:
-            raise ValueError("设备返回的文件类型不一致，请刷新后重试。")
-        names.add(name)
-        yield name, size, modified, mode[0] == "d", target[:-1] if target else None
-
-
 def parse_directory_listing(raw: bytes) -> DirectoryListing:
-    """整份严格解码后才交付，名称、链接、分组和大小写比较统一遵循 Python 语义。"""
-    if len(raw) > DIRECTORY_LIST_LIMIT or not raw.startswith(DIRECTORY_LIST_PREFIX):
-        raise ValueError("设备目录列表格式不受支持或过大。")
-    folders: list[FileEntry] = []
-    files: list[FileEntry] = []
-    targets: dict[str, str] = {}
-    backend = native_backend() if len(raw) >= _NATIVE_DIRECTORY_BYTES else None
-    size_labels = None
-    if backend and backend.directory_with_sizes:
-        prepared = backend.directory_with_sizes(raw)
-        parsed, labels = prepared if prepared is not None else (None, None)
-        if labels is not None and parsed is not None:
-            # 显示列异常只撤回格式化结果，复用已校验的原始字段，不重读设备。
-            values = labels.split("\0") if isinstance(labels, str) else []
-            if len(values) == len(parsed[0]):
-                size_labels = iter(values)
-            else:
-                logging.getLogger(__name__).warning("原生目录大小显示列不完整，改用本地格式化")
-    else:
-        parsed = backend.directory_listing(raw) if backend else None
-    records = zip(*parsed, strict=True) if parsed is not None else _directory_rows(raw)
-    for name, size, modified, is_dir, target in records:
-        is_symlink = target is not None
-        if target is not None:
-            targets[name] = target
-        size_text = next(size_labels) if size_labels is not None else None
-        rows = folders if is_dir or is_symlink else files
-        rows.append(FileEntry(
-            name, "Folder" if is_dir else "Link" if is_symlink else extension_label(name),
-            "-" if is_dir else size_text or _format_bytes(size), modified, size, is_dir, is_symlink,
-        ))
-    folders.sort(key=lambda item: item.name.lower())
-    files.sort(key=lambda item: item.name.lower())
-    folders.extend(files)
-    return DirectoryListing(tuple(folders), targets)
+    """所有 V1 数据使用同一解析器。失败时整份拒绝，不重读设备或切换解析算法。"""
+    snapshot = native_backend().directory_snapshot.parse(raw)
+    return DirectoryListing(DirectoryRows(snapshot), dict(snapshot.links()))
 
 
 @dataclass(frozen=True)
@@ -401,7 +347,7 @@ def parse_ls_line(line: str) -> dict[str, str] | None:
 
 
 def extension_label(name: str) -> str:
-    return name.rsplit(".", 1)[-1].upper() if "." in name else "File"
+    return native_backend().directory_extension(name)
 
 
 def safe_int(value: str | int) -> int:
@@ -420,12 +366,7 @@ def format_size(value: str | int) -> str:
 @lru_cache(maxsize=256)
 def _format_bytes(value: int) -> str:
     """只复用已验证的字节数，缓存不持有路径、名称或目录快照。"""
-    size = float(value)
-    for unit in ("B", "KB", "MB", "GB"):
-        if size < 1024:
-            return f"{size:.1f} {unit}"
-        size /= 1024
-    return f"{size:.1f} TB"
+    return native_backend().directory_size_label(value)
 
 
 def _is_size_token(value: str) -> bool:

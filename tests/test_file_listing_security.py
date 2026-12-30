@@ -26,31 +26,34 @@ def framed(*records):
     return bytes(raw)
 
 
-@pytest.mark.parametrize("labels", [None, "11.0 B\0-", "13.0 B\0-\0wrong\0extra", 1])
-def test_incomplete_display_columns_reuse_original_directory_fields(monkeypatch, labels):
+@pytest.mark.parametrize("bad_page", [None, [], [None] * 4, 1])
+def test_incomplete_display_page_never_reparses_or_replaces_directory_fields(monkeypatch, bad_page):
     raw = framed(
         ("a.txt", "-rw-r--r--", ""), ("目录", "drwxr-xr-x", ""), ("b", "lrwxrwxrwx", "a.txt"),
     )
     expected = explorer.parse_directory_listing(raw)
-    columns = (
-        ["a.txt", "目录", "b"], [12] * 3, ["2026-09-29 12:00:00"] * 3,
-        [False, True, False], [None, None, "a.txt"],
-    )
+    assert [(r.name, r.size, r.size_text) for r in expected.entries] == [
+        ("b", 12, "12.0 B"), ("目录", 12, "-"), ("a.txt", 12, "12.0 B"),
+    ]
+    assert expected.symlink_targets == {"b": "a.txt"}
     calls = []
 
-    def display(payload):
-        calls.append(payload)
-        return columns, labels
+    class Snapshot:
+        @staticmethod
+        def parse(payload):
+            calls.append(payload)
+            return SimpleNamespace(
+                count=lambda: 3, rows=lambda start, size: bad_page, links=lambda: [("b", "a.txt")],
+            )
 
-    monkeypatch.setattr(explorer, "_NATIVE_DIRECTORY_BYTES", 1)
-    backend = SimpleNamespace(
-        directory_with_sizes=display,
-        directory_listing=lambda _: pytest.fail("不应重复调用原生解析器"),
-    )
+    backend = SimpleNamespace(directory_snapshot=Snapshot)
     monkeypatch.setattr(explorer, "native_backend", lambda: backend)
-    monkeypatch.setattr(explorer, "_directory_rows", lambda _: pytest.fail("不应重复解码"))
-    assert explorer.parse_directory_listing(raw) == expected
+    listing = explorer.parse_directory_listing(raw)
+    with pytest.raises(ValueError, match="不完整"):
+        _ = listing.entries[0]
     assert calls == [raw]
+    assert listing.symlink_targets == expected.symlink_targets
+    assert [row.name for row in expected.entries] == ["b", "目录", "a.txt"]
 
 
 def test_legacy_symlink_parser_rejects_overlapping_arrow_separators():

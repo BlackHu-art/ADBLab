@@ -37,6 +37,36 @@ def test_worker_prepares_streams_before_argument_parser(monkeypatch):
     assert error.value.code == 0
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize("entry", ["source", "worker"])
+@pytest.mark.parametrize("failure", ["RuntimeError", "ValueError"])
+def test_worker_checks_native_before_opening_run(tmp_path, entry, failure):
+    """源码 -m 与冻结 CLI 都在建会话、读配置及接触设备前给出可操作的错误。"""
+    code = """
+import runpy, sys
+from core import native_backend
+from mobileperf.android.globaldata import RuntimeData
+def unavailable():
+    raise {failure}("请重新安装 Rust 扩展")
+def forbidden():
+    raise AssertionError("不能在扩展检查前创建采集会话")
+native_backend.native_backend = unavailable
+RuntimeData.begin_run = staticmethod(forbidden)
+if sys.argv[1] == "worker":
+    import main
+    raise SystemExit(main._run_mobileperf_worker(["--config", "missing"]))
+sys.argv = ["startup", "--config", "missing"]
+runpy.run_module("mobileperf.android.startup", run_name="__main__")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code.format(failure=failure), entry],
+        cwd=Path(__file__).resolve().parents[1], timeout=10, capture_output=True,
+        env=dict(os.environ, PYTHONIOENCODING="utf-8", MOBILEPERF_LOG_DIR=str(tmp_path)),
+    )
+    assert result.returncode == 1
+    assert result.stderr.decode("utf-8").strip() == "请重新安装 Rust 扩展"
+
+
 class _WindowsPipeHandles:
     """用真实 POSIX/CRT 管道观察句柄转交和关闭，仅替换 Windows 系统调用。"""
 
@@ -236,7 +266,7 @@ def test_worker_cli_uses_utf8_before_parsing_without_starting_collection(
     arguments, code, channel, expected,
 ):
     root = Path(__file__).resolve().parents[1]
-    environment = dict(os.environ, PYTHONIOENCODING="gbk")
+    environment = dict(os.environ, PYTHONIOENCODING="gbk", ADBLAB_NATIVE_BACKEND="python")
     result = subprocess.run(
         [sys.executable, str(root / "main.py"), "--mobileperf-worker", *arguments],
         cwd=root, env=environment, capture_output=True, timeout=15, check=False,

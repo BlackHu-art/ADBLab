@@ -2,6 +2,27 @@
 
 type Point = (f64, f64);
 
+/// 绘图时已持有完整点列，只按最终样本数分桶一次。逐点送入流式读取器会改变桶宽和峰谷位置。
+pub fn reduce_extrema(mut points: Vec<Point>, limit: usize) -> Vec<Point> {
+    if points.len() <= limit {
+        return points;
+    }
+    if limit < 4 {
+        if limit >= 2 {
+            points.drain(1..points.len() - 1);
+        } else {
+            points.truncate(limit);
+        }
+        return points;
+    }
+    let mut series = Series {
+        points,
+        ..Series::default()
+    };
+    series.compact(limit);
+    series.points
+}
+
 /// 单个文件的有界曲线，列顺序来自调用方已经解析的表头。
 pub struct MetricReader {
     time_index: usize,
@@ -238,6 +259,56 @@ impl Series {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plot_reduces_once_even_if_the_input_exceeds_two_budgets() {
+        let points: Vec<_> = (0..18).map(|i| (i as f64, 4.)).collect();
+        assert_eq!(reduce_extrema(points.clone(), 18), points);
+        assert_eq!(reduce_extrema(points.clone(), 0), []);
+        assert_eq!(reduce_extrema(points.clone(), 1), [points[0]]);
+        assert_eq!(reduce_extrema(points.clone(), 3), [points[0], points[17]]);
+        assert_eq!(
+            reduce_extrema(points, 8),
+            [(0., 4.), (1., 4.), (7., 4.), (13., 4.), (17., 4.)]
+        );
+        let ties: Vec<_> = [9., 4., 4., 2., 2., 7., 7., 7., 7., 0.]
+            .into_iter()
+            .enumerate()
+            .map(|(i, y)| (i as f64, y))
+            .collect();
+        assert_eq!(
+            reduce_extrema(ties, 6),
+            [(0., 9.), (1., 4.), (3., 2.), (5., 7.), (9., 0.)]
+        );
+    }
+
+    #[test]
+    fn compatible_samples_use_the_same_bounded_storage_as_batches() {
+        let limit = 2000;
+        let mut reader = MetricReader::new(0, vec![1, 2, 3], limit, 131072).unwrap();
+        let mut reaches_limit = [false; 3];
+        for i in 0..20000 {
+            let x = i as f64;
+            assert!(reader.add_sample(x, &[Some(x), Some(1.), Some(2.)]));
+            for (series, reached) in reader.samples.iter().zip(&mut reaches_limit) {
+                if i + 1 == limit * 2 {
+                    assert_eq!(series.packed, limit * 2 - 2);
+                    *reached = true;
+                }
+                assert!(series.points.len() < limit * 2);
+                assert!(series.ends.len() <= (limit - 2) / 2);
+                if series
+                    .ends
+                    .last()
+                    .is_some_and(|end| *end + 1 == series.points.len())
+                {
+                    assert!(series.points.len() <= limit);
+                }
+            }
+        }
+        assert_eq!(reaches_limit, [true; 3]);
+        assert!(reader.take(true).iter().all(|series| series.len() <= limit));
+    }
 
     #[test]
     fn dates_are_utc_and_unhandled_forms_stop_at_the_original_row() {

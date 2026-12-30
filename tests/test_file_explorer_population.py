@@ -5,14 +5,14 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from PySide6.QtCore import QItemSelectionModel, QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QItemSelectionModel, QObject, QPersistentModelIndex, Qt, QTimer, Signal
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QStyleOptionViewItem
 
 from gui.features.file_explorer import FileExplorerPage
 from gui.i18n import tr
 from models.file_explorer_worker import ADBWorker, DirectoryListWorker, TransferWorker
-from services.file_explorer import DirectoryListing, FileEntry
+from services.file_explorer import DirectoryListing, DirectoryRows, FileEntry
 from tests.ui_geometry_helpers import wait_until
 
 pytestmark = pytest.mark.ui
@@ -150,18 +150,18 @@ def test_large_directory_icon_style_reads_each_role_once(page, qt_application, m
     """大目录滚动每格只需一次样式数据，类型列保留图标与辅助文本。"""
     respond(page, listing(256))
     drain(qt_application, lambda: not page._directory_loading)
-    cell = page.table.item(201, page.TYPE_COL)
-    index = page.table.indexFromItem(cell)
+    model = page.table.model()
+    index = model.index(201, page.TYPE_COL)
     roles = []
-    original = type(cell).data
+    original = type(model).data
 
-    def record(self, role):
+    def record(self, cell, role):
         roles.append(role)
-        return original(self, role)
+        return original(self, cell, role)
 
     option = QStyleOptionViewItem()
     with monkeypatch.context() as patch:
-        patch.setattr(type(cell), "data", record)
+        patch.setattr(type(model), "data", record)
         page.table.itemDelegate().initStyleOption(option, index)
     assert option.text == "" and not option.icon.isNull()
     assert index.data(Qt.ItemDataRole.AccessibleTextRole) == "TXT"
@@ -178,33 +178,36 @@ def test_large_directory_paints_before_actions_open_and_reuses_rows(page, qt_app
     assert page.table.updatesEnabled()
     assert page.table.model().index(1, page.NAME_COL).data() == "file-00000.txt"
     assert page.table.model().index(1, page.TYPE_COL).data(Qt.ItemDataRole.AccessibleTextRole)
-    first = page.table.item(1, page.NAME_COL)
+    first = QPersistentModelIndex(page.table.model().index(1, page.NAME_COL))
     drain(qt_application, lambda: not page._directory_loading)
     assert page._file_name_at(4096) == "file-04095.txt"
-    assert not page.table.item(4096, page.TYPE_COL).icon().isNull()
-    assert page.table.item(4096, page.NAME_COL).data(Qt.ItemDataRole.UserRole).size == 1024
+    icon = page.table.model().index(4096, page.TYPE_COL).data(Qt.ItemDataRole.DecorationRole)
+    assert not icon.isNull()
+    assert page.table.model().index(4096, page.NAME_COL).data(Qt.ItemDataRole.UserRole).size == 1024
     respond(page, listing(4096, "new"))
     assert page.table.updatesEnabled() and page._directory_loading
     drain(qt_application, lambda: not page._directory_loading)
-    assert page.table.item(1, page.NAME_COL) is first
+    assert not first.isValid()
     assert page._file_name_at(1) == "new-00000.txt"
 
 
 def test_large_directory_publishes_complete_ranges_and_returns_to_small_table(page, qt_application):
     """交付新行时按完整区间通知视图，不能每个单元格触发一次刷新或跨事件阻塞模型。"""
     model = page.table.model()
+    resets = []
+    model.modelReset.connect(lambda: resets.append(model.rowCount()))
     changes = []
     model.dataChanged.connect(lambda first, last, *_: changes.append((first.row(), last.row())))
     respond(page, listing(129))
     assert not model.signalsBlocked()
     drain(qt_application, lambda: not page._directory_loading)
-    assert 0 < len(changes) < 129
-    assert {row for start, end in changes for row in range(start, end + 1)} == set(range(130))
+    assert resets == [130] and not changes
     assert model.index(129, page.NAME_COL).data() == "file-00128.txt"
     respond(page, listing(128, "small"))
     drain(qt_application, lambda: not page._directory_loading)
     assert not model.signalsBlocked()
     assert model.index(128, page.NAME_COL).data() == "small-00127.txt"
+    assert resets == [130, 129] and not changes
 
 
 def test_large_sort_yields_and_selection_follows_new_order_and_actions(
@@ -292,19 +295,21 @@ def test_background_order_is_scoped_to_current_snapshot(
     entered, release = Event(), Event()
     thread_ids = []
 
-    def order(groups, descending, sizes, dates):
+    def order(rows, column, descending):
+        assert column == "size"
         thread_ids.append(get_ident())
         if action == "restart" and len(thread_ids) == 2:
             assert descending
-            return list(range(len(groups)))
+            return rows.permuted(list(range(len(rows))))
         entered.set()
         release.wait(10)
         if action == "error":
             raise RuntimeError("synthetic order failure")
-        return [0] * len(groups) if action == "invalid" else list(reversed(range(len(groups))))
+        if action == "invalid":
+            return rows.permuted([0] * len(rows))
+        return rows.permuted(list(reversed(range(len(rows)))))
 
-    backend = SimpleNamespace(directory_order=order)
-    monkeypatch.setattr("core.native_backend._resolve", lambda mode: backend)
+    monkeypatch.setattr(DirectoryRows, "ordered", order)
     respond(page, listing(4096))
     drain(qt_application, page._can_use_directory_snapshot)
     select(page, "file-00004.txt")
@@ -315,7 +320,7 @@ def test_background_order_is_scoped_to_current_snapshot(
         assert not page._can_use_directory_snapshot()
         if action == "replace":
             respond(page, listing(3, "new"), path="/new")
-            # 原目录仍保留数千个 Qt 单元格，进入小目录时会分片回收。
+            # 新目录按原先已提交的表头交付，不等待旧排序线程。
             drain(qt_application, page._can_use_directory_snapshot)
             assert page.current_path == "/new"
         elif action == "restart":
@@ -336,7 +341,9 @@ def test_background_order_is_scoped_to_current_snapshot(
     if action in ("invalid", "error"):
         assert page._file_name_at(1) == "file-00000.txt"
         assert visible(page) == {"..", "file-00004.txt"} and selected(page) == {"file-00004.txt"}
-        assert "改用分片排序" in caplog.text and "synthetic order failure" not in caplog.text
+        assert "保留原快照" in caplog.text and "synthetic order failure" not in caplog.text
+        assert page.table.horizontalHeader().sortIndicatorSection() == -1
+        assert page.status_bar.toolTip() == tr("Directory loading failed")
     elif action == "restart":
         assert page._file_name_at(0) == ".." and selected(page) == {"file-00004.txt"}
         assert page._sort_order == Qt.SortOrder.DescendingOrder
@@ -347,7 +354,6 @@ def test_background_order_is_scoped_to_current_snapshot(
 def test_sort_start_failure_releases_worker_and_uses_snapshot(page, qt_application, monkeypatch):
     from gui.workers.file_explorer import DirectoryOrderWorker
 
-    monkeypatch.setattr("core.native_backend._resolve", lambda mode: object())
     start = Mock(side_effect=RuntimeError("synthetic thread start failure"))
     monkeypatch.setattr(DirectoryOrderWorker, "start", start)
     respond(page, listing(4096))
@@ -362,7 +368,6 @@ def test_sort_start_failure_releases_worker_and_uses_snapshot(page, qt_applicati
 def test_sort_start_exception_after_dispatch_waits_for_worker(page, qt_application, monkeypatch):
     from gui.workers.file_explorer import DirectoryOrderWorker
 
-    monkeypatch.setattr("core.native_backend._resolve", lambda mode: object())
     starts = []
     running = [True]
 
@@ -479,10 +484,12 @@ def test_inactive_page_pauses_population_and_resumes_same_request(page, qt_appli
     respond(page, listing(2048))
     assert page._directory_loading
     page.deactivate()
-    populated = sum(page.table.item(row, page.NAME_COL) is not None for row in range(2049))
+    pending = page.table.entries
+    pages = tuple(pending._pages)
     for _ in range(50):
         qt_application.processEvents()
-    assert sum(page.table.item(row, page.NAME_COL) is not None for row in range(2049)) == populated
+    assert page.table.entries is pending and tuple(pending._pages) == pages
+    assert not page._can_use_directory_snapshot()
     assert page._directory_loading
     page.activate()
     drain(qt_application, lambda: not page._directory_loading)
@@ -494,8 +501,8 @@ def test_shrinking_rows_releases_paint_on_pause_replace_and_close(page, qt_appli
     respond(page, listing(6200))
     drain(qt_application, lambda: not page._directory_loading)
     respond(page, listing(6), path="/small")
-    assert page._directory_loading and 7 < table.rowCount() < 6201
-    assert not table.updatesEnabled()
+    assert page._directory_loading and table.rowCount() == 6201
+    assert table.updatesEnabled()
     page.deactivate()
     assert table.updatesEnabled() and table.viewport().updatesEnabled()
     old_count = table.rowCount()
@@ -509,7 +516,7 @@ def test_shrinking_rows_releases_paint_on_pause_replace_and_close(page, qt_appli
     assert page.current_path == "/latest"
     assert page._file_name_at(1) == "latest-00000.txt"
     respond(page, listing(3), path="/cancel")
-    assert not table.updatesEnabled()
+    assert table.updatesEnabled() and table.rowCount() == 1601
     page.request_dispose("test")
     assert table.updatesEnabled() and table.viewport().updatesEnabled()
 
@@ -518,24 +525,20 @@ def test_shrinking_rows_restores_only_own_paint_lock(page, qt_application, monke
     table = page.table
     respond(page, listing(4096))
     drain(qt_application, lambda: not page._directory_loading)
-    original = table.setRowCount
-    calls = []
-
-    def fail_after_first(count):
-        calls.append(table.updatesEnabled())
-        if len(calls) == 2:
-            raise ValueError("synthetic shrink failure")
-        original(count)
-
-    controller = page._list_controller
-    monkeypatch.setattr(table, "setRowCount", fail_after_first)
-    work = controller._populate(listing(3), "/small", None, restoring=True, reordering=False)
-    next(work)
-    with pytest.raises(ValueError, match="synthetic shrink failure"):
+    old_rows = table.entries
+    original = table.directory_model.replace
+    with monkeypatch.context() as patch:
+        fail = Mock(side_effect=ValueError("synthetic shrink failure"))
+        patch.setattr(table.directory_model, "replace", fail)
+        work = page._list_controller._populate(
+            listing(3), "/small", None, restoring=False, reordering=False,
+        )
         next(work)
-    assert calls == [False, False]
+        with pytest.raises(ValueError, match="synthetic shrink failure"):
+            next(work)
+        fail.assert_called_once()
+    assert table.entries is old_rows and table.directory_model.replace == original
     assert table.updatesEnabled() and table.viewport().updatesEnabled()
-    monkeypatch.setattr(table, "setRowCount", original)
     table.setUpdatesEnabled(False)
     try:
         respond(page, listing(8))
@@ -546,22 +549,18 @@ def test_shrinking_rows_restores_only_own_paint_lock(page, qt_application, monke
 
 
 @pytest.mark.parametrize("descending", [False, True])
-def test_type_order_groups_are_stable_and_bounded(page, monkeypatch, descending):
-    """同类型应保留快照次序，末行才超限时须用原始完整快照回退。"""
-    from gui.features.file_explorer import list as directory
-
+def test_type_order_groups_are_stable_and_bounded(page, qt_application, descending):
+    """类型数跨过旧分组上限时同样按原名稳定排列，始终保持有界页缓存。"""
     order = Qt.SortOrder.DescendingOrder if descending else Qt.SortOrder.AscendingOrder
-    merge = Mock(wraps=directory.heapq.merge)
-    monkeypatch.setattr(directory.heapq, "merge", merge)
 
     def check(rows):
-        task = page._list_controller._sorted_entries(rows, page.TYPE_COL, order)
-        next(task)
-        with pytest.raises(StopIteration) as done:
-            while True:
-                next(task)
+        respond(page, DirectoryListing(rows[1:], {}))
+        wait_until(qt_application, page._can_use_directory_snapshot)
+        page.table.sortByColumn(page.TYPE_COL, order)
+        wait_until(qt_application, page._can_use_directory_snapshot)
         expected = sorted(rows, key=lambda entry: entry.file_type, reverse=descending)
-        assert done.value.value == tuple(expected)
+        assert page.table.entries == tuple(expected)
+        assert len(page.table.entries._pages) <= 3
 
     kinds = ["Folder", "Link", "APk", "APK", "é", "e\u0301", ""]
     kinds.extend(str(i) for i in range(256 - len(kinds)))
@@ -572,10 +571,8 @@ def test_type_order_groups_are_stable_and_bounded(page, monkeypatch, descending)
             f"row-{9000 - index}", kind, "-", "-", 0, kind == "Folder", kind == "Link",
         ))
     check(tuple(rows))
-    assert merge.call_count == 0
     rows.append(FileEntry("last", "NEW", "-", "-", 0, False))
     check(tuple(rows))
-    assert merge.call_count == 1
 
 
 def test_reordered_type_filter_keeps_original_copy_target(page, qt_application):
@@ -599,15 +596,14 @@ def test_reordered_type_filter_keeps_original_copy_target(page, qt_application):
 def test_ordered_name_runs_skip_merge_only_at_strict_boundaries(page, monkeypatch, descending):
     from PySide6.QtWidgets import QTableWidgetItem
 
-    from gui.features.file_explorer import list as directory
+    from gui.features.file_explorer import name_order as directory
 
     def ordered(entries):
-        order = Qt.SortOrder.DescendingOrder if descending else Qt.SortOrder.AscendingOrder
-        work = page._list_controller._sorted_entries(entries, page.NAME_COL, order)
+        work = directory.sorted_names([entry.name for entry in entries], descending)
         with pytest.raises(StopIteration) as result:
             while True:
                 next(work)
-        return result.value.value
+        return tuple(entries[i] for i in result.value.value)
 
     merge = Mock(wraps=directory.heapq.merge)
     monkeypatch.setattr(directory.heapq, "merge", merge)
@@ -635,7 +631,9 @@ def test_ordered_name_runs_skip_merge_only_at_strict_boundaries(page, monkeypatc
 def _ordered_names(page, rows, descending):
     order = Qt.SortOrder.DescendingOrder if descending else Qt.SortOrder.AscendingOrder
     with pytest.raises(StopIteration) as result:
-        work = page._list_controller._sorted_entries(rows, page.NAME_COL, order)
+        work = page._list_controller._sorted_entries(
+            DirectoryRows.from_entries(rows), page.NAME_COL, order,
+        )
         while True:
             next(work)
     return result.value.value
@@ -864,7 +862,7 @@ def test_filter_blocks_partial_selection_then_uses_only_visible_files(
     page._delete_selected()
     page._pull_selected()
     page._copy_items(False)
-    page._context_menu(page.table.visualItemRect(page.table.item(3, page.NAME_COL)).center())
+    page._context_menu(page.table.visualRect(page.table.model().index(3, page.NAME_COL)).center())
     assert not queued and page.clipboard == ["/keep.txt"]
     picker.assert_not_called()
     create_menu.assert_not_called()
@@ -968,7 +966,7 @@ def test_whole_directory_selection_stays_contiguous_across_repeated_sort(
         drain(qt_application, lambda: page._can_use_directory_snapshot())
         assert selected(page) == visible(page)
         # 逐行分片会令 Qt 下次查询 selectedRows() 退化成平方级别的逐区间匹配。
-        assert len(page.table.selectedRanges()) == 1
+        assert len(page.table.selectionModel().selection()) == 1
 
 
 @pytest.mark.parametrize("change", [
@@ -987,7 +985,7 @@ def test_context_menu_uses_only_the_original_visible_file(
     monkeypatch.setattr(menu, "exec", Mock())
     monkeypatch.setattr(page._ops_controller, "_enqueue_batch", lambda *args: queued.append(args))
     page.table.setCurrentCell(2, page.NAME_COL)
-    page._context_menu(page.table.visualItemRect(page.table.item(1, page.NAME_COL)).center())
+    page._context_menu(page.table.visualRect(page.table.model().index(1, page.NAME_COL)).center())
     origin = page.current_path
     if change == "navigate":
         respond(page, listing(2048), path="/other")
@@ -1088,7 +1086,7 @@ def test_filtered_cached_directory_skips_hidden_rows_on_keyboard_jumps(
         assert page._file_name_at(table.currentRow()) == expected
         assert selected(page) == {expected}
         assert table.currentColumn() == page.SIZE_COL
-        assert table.viewport().rect().intersects(table.visualItemRect(table.currentItem()))
+        assert table.viewport().rect().intersects(table.visualRect(table.currentIndex()))
     assert table.isEnabled() and not page._can_use_directory_snapshot()
 
 
@@ -1228,3 +1226,149 @@ def test_failed_refresh_finishes_interrupted_empty_query_on_cached_snapshot(page
     assert page.search_field.text() == ""
     assert selected(page) == {"file-00007.txt"}
     assert "denied" in page.status_bar.toolTip()
+
+
+def test_snapshot_model_reads_only_visible_pages_and_releases_old_view(page, qt_application):
+    """按需取数和替换快照都不能展开整份文件对象。"""
+    import weakref
+
+    from PySide6.QtCore import QAbstractTableModel
+    from qfluentwidgets import TableView
+
+    assert isinstance(page.table, TableView)
+    model = page.table.model()
+    assert isinstance(model, QAbstractTableModel)
+    respond(page, listing(4096))
+    drain(qt_application, page._can_use_directory_snapshot)
+    rows = page.table.entries
+    assert isinstance(rows, DirectoryRows)
+    assert len(rows._pages) <= 1
+    first = QPersistentModelIndex(model.index(1, page.NAME_COL))
+    for row in (1, 1800, 3500, 4096):
+        assert model.index(row, page.NAME_COL).data() == f"file-{row - 1:05}.txt"
+    assert len(rows._pages) == 3
+    assert all(len(records) <= rows.PAGE_SIZE for records in rows._pages.values())
+    previous = weakref.ref(rows)
+    del rows
+    respond(page, listing(8, "other"), path="/other")
+    drain(qt_application, page._can_use_directory_snapshot)
+    assert not first.isValid() and previous() is None
+    assert page.table.model() is model
+
+
+@pytest.mark.parametrize("broken", [[0, 1], [1, 1, 2], [0, 1, 3]])
+def test_invalid_name_permutation_keeps_snapshot_header_and_target(page, monkeypatch, broken):
+    def invalid(names, descending):
+        assert names == ["..", "file-00001.txt", "file-00000.txt"]
+        yield from ()
+        return broken
+
+    respond(page, listing(2))
+    page.table.sortByColumn(page.NAME_COL, Qt.SortOrder.DescendingOrder)
+    page.table.sortByColumn(page.SIZE_COL, Qt.SortOrder.AscendingOrder)
+    select(page, "file-00001.txt")
+    before = page.table.entries
+    header = page.table.horizontalHeader()
+    monkeypatch.setattr("gui.features.file_explorer.list.sorted_names", invalid)
+    page.table.sortByColumn(page.NAME_COL, Qt.SortOrder.AscendingOrder)
+    assert page._can_use_directory_snapshot()
+    assert page.table.entries is before
+    assert header.sortIndicatorSection() == page.SIZE_COL
+    assert header.sortIndicatorOrder() == Qt.SortOrder.AscendingOrder
+    assert selected(page) == {"file-00001.txt"}
+    assert page.status_bar.toolTip()
+    page._copy_items(False)
+    assert page.clipboard == [f"{page.current_path}/file-00001.txt"]
+
+
+def test_painting_header_after_select_all_does_not_walk_every_cell(
+    page, qt_application, monkeypatch,
+):
+    page.show()
+    respond(page, listing(2048))
+    drain(qt_application, page._can_use_directory_snapshot)
+    table = page.table
+    model = table.model()
+    count = 0
+    row_count = type(model).rowCount
+
+    def counting(self, *args):
+        nonlocal count
+        count += 1
+        return row_count(self, *args)
+
+    header = table.horizontalHeader().viewport()
+    original = header.grab().toImage()
+    table.selectAll()
+    with monkeypatch.context() as patch:
+        patch.setattr(type(model), "rowCount", counting)
+        selected_header = header.grab().toImage()
+    assert not original.isNull() and selected_header == original
+    assert count < table.rowCount()
+    assert list(table.visible_selected_rows()) == list(range(2049))
+    page._copy_items(False)
+    assert len(page.clipboard) == 2048
+    assert page.clipboard[-1] == f"{page.current_path}/file-02047.txt"
+
+
+def test_sort_failure_keeps_unsubmitted_path_and_blocks_old_selection(page, monkeypatch):
+    def invalid(names, descending):
+        yield from ()
+        return [1, 1, 2]
+
+    respond(page, listing(2), path="/current")
+    select(page, "file-00001.txt")
+    page.clipboard = ["/keep.txt"]
+    queued = Mock()
+    monkeypatch.setattr(page._ops_controller, "_enqueue_batch", queued)
+    monkeypatch.setattr("gui.features.file_explorer.list.sorted_names", invalid)
+    page.path_field.setText("/unsubmitted")
+    page.table.sortByColumn(page.NAME_COL, Qt.SortOrder.AscendingOrder)
+    assert page.status_bar.toolTip()
+    assert page.current_path == "/current" and page.path_field.text() == "/unsubmitted"
+    assert selected(page) == {"file-00001.txt"}
+    assert not page._can_use_directory_snapshot()
+    page._copy_items(False)
+    page._delete_selected()
+    assert page.clipboard == ["/keep.txt"]
+    queued.assert_not_called()
+
+
+@pytest.mark.parametrize("redirect", [False, True])
+def test_header_click_keeps_keyboard_selection_without_stealing_search_focus(
+    page, qt_application, redirect,
+):
+    from PySide6.QtCore import QPoint
+
+    page.resize(960, 640)
+    page.show()
+    respond(page, listing(2048))
+    drain(qt_application, page._can_use_directory_snapshot)
+    table = page.table
+    table.setFocus()
+    qt_application.processEvents()
+    assert table.hasFocus()
+
+    def click(row, modifier=Qt.KeyboardModifier.NoModifier):
+        point = table.visualRect(table.model().index(row, page.NAME_COL)).center()
+        QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton, modifier, point)
+
+    click(1)
+    click(3, Qt.KeyboardModifier.ShiftModifier)
+    click(2, Qt.KeyboardModifier.ControlModifier)
+    assert selected(page) == {"file-00000.txt", "file-00002.txt"}
+    header = table.horizontalHeader()
+    point = QPoint(header.sectionViewportPosition(page.NAME_COL) + 16, header.height() // 2)
+    QTest.mouseClick(header.viewport(), Qt.MouseButton.LeftButton, pos=point)
+    assert not page._can_use_directory_snapshot()
+    if redirect:
+        page.search_field.setFocus()
+    drain(qt_application, page._can_use_directory_snapshot)
+    assert selected(page) == {"file-00000.txt", "file-00002.txt"}
+    assert page.search_field.hasFocus() if redirect else table.hasFocus()
+    assert header.sortIndicatorSection() == page.NAME_COL
+    assert header.sortIndicatorOrder() == Qt.SortOrder.AscendingOrder
+    page._copy_items(True)
+    assert page.clipboard == [
+        f"{page.current_path}/file-00000.txt", f"{page.current_path}/file-00002.txt",
+    ]

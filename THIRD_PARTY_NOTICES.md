@@ -31,9 +31,11 @@ ADBLab 直接引用已安装的 `HorizontalFlipView`、`HorizontalPipsPager`、`
 [上游 LICENSE](https://github.com/zhiyiYo/PyQt-Fluent-Widgets/blob/356665d9db87090db43305b98ac6cde2071d8f4d/LICENSE)。
 分发应用或构建产物前，必须选择并遵守适用的 GPL-3.0 或商业许可条款。
 
-## 可选 Rust 计算模块
+<a id="可选-rust-计算模块"></a>
 
-性能报告和实时日志可使用本地构建的 `_adblab_native` 扩展。运行时用到的 PyO3、pyo3-ffi、
+## Rust 计算模块
+
+应用使用与平台匹配的 `_adblab_native` 扩展。运行时用到的 PyO3、pyo3-ffi、
 libc、once_cell、chrono 和 num-traits 版本见 [Cargo.lock](native/Cargo.lock)。
 [随附 MIT 许可文本](native/crates/adblab-python/THIRD_PARTY_LICENSES.txt)来源于锁定版本的
 crate，分别收集到扩展 wheel 与应用的 `licenses/native/`。maturin 只用于构建。

@@ -114,31 +114,33 @@ Build 和本地 pre-commit 均不运行 pytest。按上述条件选择本地测�
 
 ### 计算后端与性能对照
 
-从[扩展安装](BUILD_AND_RUN.md#可选-rust-计算扩展)准备当前平台的 release 模块。
-先在 Rust 工作区检查内核和绑定，再用同一解释器在独立进程里对照。以下命令以 macOS 为例。
+先[安装本机扩展](BUILD_AND_RUN.md#rust-计算扩展)，再用相同解释器检查实际加载的模块。
+API 9 的业务入口要求 Rust，历史 `auto` 和 `rust` 配置都不会自动退回 Python。为复核旧算法，
+在独立目录用对应提交与匹配的 wheel 运行相同样本。保留输入摘要、首轮、原始计时和退出状态。
+不要在日常虚拟环境反复切换 API 版本。以下命令以 macOS 为例，按改动范围选取相关组。
 
 ```sh
+.venv/bin/python scripts/build_native.py --verify
 cargo fmt --all --manifest-path native/Cargo.toml --check
 cargo test --locked --manifest-path native/Cargo.toml -p adblab-core
 PYO3_PYTHON="$PWD/.venv/bin/python" cargo clippy --locked --manifest-path native/Cargo.toml --workspace --all-targets -- -D warnings
-ADBLAB_NATIVE_BACKEND=rust .venv/bin/python -m pytest -q tests/test_native_metrics.py tests/test_perf_chart_data.py tests/test_performance_result_loading.py tests/test_live_logcat_render_batches.py
-ADBLAB_NATIVE_BACKEND=python .venv/bin/python -m pytest -q tests/test_perf_chart_data.py tests/test_performance_result_loading.py tests/test_live_logcat_render_batches.py
-for mode in python rust; do
-  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m pytest -q tests/test_mobileperf_output_integrity.py tests/test_model_mobileperf.py::test_mobileperf_excel_truncates_long_csv_sheet_names_for_report
-  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m pytest -q tests/test_file_listing_security.py tests/test_file_explorer_population.py tests/test_file_modified_sort.py
-  QT_QPA_PLATFORM=cocoa ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m pytest -q tests/test_phase2_live_logcat_gate.py tests/test_ios_live_log_worker.py tests/test_live_logcat_render_batches.py
-done
+.venv/bin/python -m pytest -q tests/test_build_native.py tests/test_native_metrics.py tests/test_gui_bootstrap.py
+.venv/bin/python -m pytest -q tests/test_perf_chart_data.py tests/test_performance_result_loading.py
+.venv/bin/python -m pytest -q tests/test_mobileperf_output_integrity.py tests/test_model_mobileperf.py::test_mobileperf_excel_truncates_long_csv_sheet_names_for_report
+.venv/bin/python -m pytest -q tests/test_directory_snapshot.py tests/test_file_listing_security.py tests/test_file_explorer_population.py tests/test_file_modified_sort.py tests/test_file_explorer_text.py
+QT_QPA_PLATFORM=cocoa .venv/bin/python -m pytest -q tests/test_phase2_live_logcat_gate.py tests/test_ios_live_log_worker.py tests/test_live_logcat_render_batches.py tests/test_log_export_ui.py
 ```
 
-没有编译扩展的普通环境仍可执行 Python 行为用例。原生专用夹具在缺少扩展时跳过，
-显式要求 `rust` 时缺失即失败。要验证含原生模块的构建，不能只运行默认模式。
+缺失扩展、错误架构或版本不符应明确失败。源代码和打包环境分别核对实际导入位置，
+用专用自检验证报告子进程和工作簿。安装器和真实目标系统的验证不可用跨目标静态检查替代。
+
 图表检查同时关注缺列、混合时间、跨行字段、中途 I/O 错误、取消和归档。日志检查覆盖
 高亮与导出、查询期间追加和淘汰、重复命中、扩展大小写折叠和关闭。Excel 对照检查
 单元格的值和类型、宽度、图表缓存及位置，另测特殊单元格重读、缺失图表、CRC 异常、
 磁盘写满、封装取消、共享冲突和旧报告保留。按[输入上限](../project-knowledge/DATA_FLOW.md#excel-汇总报告)
 分别测等于与超出边界，行数可以缩小上限模拟。多目标 CPU 须区分缺样、零和有效值，覆盖反序及子进程短行。
 目录对照先按[基础约定](#基础约定)准备本地命令，检查无效尾部、同名、链接和特殊字符的整份拒绝或保留。
-针对目录排序，用 `test_file_explorer_population.py` 核对连续点击、切换目录、关闭和异常回退，
+针对目录排序，用 `test_file_explorer_population.py` 核对连续点击、切换目录、关闭和异常时保留原快照，
 用 `test_file_modified_sort.py` 核对时间分组。整机内存还要覆盖 `Free RAM` 缺项、零值、部分与全部
 进程缺样，核对 `test_mobileperf_metric_semantics.py` 和 `test_mobileperf_output_integrity.py` 的队列与报告断言。
 
@@ -146,48 +148,47 @@ done
 固定同一平台、解释器、Qt 插件及窗口尺寸。默认离屏运行，不启动设备会话。
 
 ```sh
-for mode in python rust; do
-  for rows in 7200 259200; do
-    for task in metrics result; do
-      ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths "$task" --rows "$rows" --rounds 20
-    done
-  done
-  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths chart --rows 7200 --rounds 20
-  for rows in 8000 20000 50000; do
-    ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths logs --rows "$rows" --rounds 20
-  done
+for rows in 7200 259200; do
   for task in metrics result; do
-    ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths "$task" --wide-csv --quoted-windows adjacent --rows 43200 --rounds 20
+    .venv/bin/python -m scripts.benchmark_hotpaths "$task" --rows "$rows" --rounds 20
   done
-  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths logs --log-mix fold --rows 50000 --rounds 20
-  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths report --sampled-memory --rows 43200 --rounds 20
-  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths directory --directory-filter --rows 50000 --rounds 20
-  for order in unique repeated mixed size size-all type; do
-    ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths directory --order "$order" --rows 50000 --rounds 20
-  done
-  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths android-intake --keyword-case long --rows 8000 --rounds 20
-  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths android-replay --keyword-case long --rows 8000 --rate 20000 --render --rounds 20
-  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths report --rows 7200 --rounds 20
-  for rows in 128 129 4096 10000 50000; do
-    ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths directory --rows "$rows" --rounds 20
-  done
-  ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths android-intake --rows 50000 --rounds 20
-  for rate in 20000 100000 0; do
-    ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths android-replay --rows 8000 --rate "$rate" --rounds 20
-    ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths android-replay --rows 8000 --rate "$rate" --render --rounds 20
-  done
-  for every in 100 2; do
-    ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths ios-filter --rows 50000 --every "$every" --rounds 20
-  done
-  for rate in 0 4000; do
-    for sample in short long; do
-      ADBLAB_NATIVE_BACKEND=$mode .venv/bin/python -m scripts.benchmark_hotpaths ios-replay --ios-sample "$sample" --rows 8000 --rate "$rate" --render --rounds 20
-    done
+done
+.venv/bin/python -m scripts.benchmark_hotpaths chart --rows 7200 --rounds 20
+for rows in 8000 12000 20000 50000; do
+  .venv/bin/python -m scripts.benchmark_hotpaths logs --rows "$rows" --rounds 20
+done
+for task in metrics result; do
+  .venv/bin/python -m scripts.benchmark_hotpaths "$task" --wide-csv --quoted-windows adjacent --rows 43200 --rounds 20
+done
+.venv/bin/python -m scripts.benchmark_hotpaths logs --log-mix fold --rows 50000 --rounds 20
+.venv/bin/python -m scripts.benchmark_hotpaths report --sampled-memory --rows 43200 --rounds 20
+.venv/bin/python -m scripts.benchmark_hotpaths directory --from-rows 24 --rows 50000 --rounds 20
+.venv/bin/python -m scripts.benchmark_hotpaths directory --directory-filter --rows 50000 --rounds 20
+for order in unique repeated mixed size size-all type; do
+  .venv/bin/python -m scripts.benchmark_hotpaths directory --order "$order" --rows 50000 --rounds 20
+done
+.venv/bin/python -m scripts.benchmark_hotpaths android-intake --keyword-case long --rows 8000 --rounds 20
+.venv/bin/python -m scripts.benchmark_hotpaths android-replay --keyword-case long --rows 8000 --rate 20000 --render --rounds 20
+.venv/bin/python -m scripts.benchmark_hotpaths report --rows 7200 --rounds 20
+for rows in 24 128 129 2048 4096 10000 50000 100000; do
+  .venv/bin/python -m scripts.benchmark_hotpaths directory --rows "$rows" --rounds 20
+done
+.venv/bin/python -m scripts.benchmark_hotpaths android-intake --rows 50000 --rounds 20
+for rate in 20000 100000 0; do
+  .venv/bin/python -m scripts.benchmark_hotpaths android-replay --rows 8000 --rate "$rate" --rounds 20
+  .venv/bin/python -m scripts.benchmark_hotpaths android-replay --rows 8000 --rate "$rate" --render --rounds 20
+done
+for every in 100 2; do
+  .venv/bin/python -m scripts.benchmark_hotpaths ios-filter --rows 50000 --every "$every" --rounds 20
+done
+for rate in 0 4000; do
+  for sample in short long; do
+    .venv/bin/python -m scripts.benchmark_hotpaths ios-replay --ios-sample "$sample" --rows 8000 --rate "$rate" --render --rounds 20
   done
 done
 ```
 
-- `metrics` 逐轮检查四份 CSV 的八条曲线。两种后端相同规模的 `curves_sha256` 必须一致。
+- `metrics` 逐轮检查四份 CSV 的八条曲线。前后版本相同规模的 `curves_sha256` 必须一致。
   `rows` 为每份文件的行数。`chart` 分别测量写入和控件抓图。
 - `metrics`、`chart` 和 `result` 可附加 `--wide-csv --rows 43200`。此组按双进程采集的列结构
   生成合成数据，包含内存表的 `datatime`、重复列和流量空值。`--quoted-windows` 控制带逗号的窗口名，
@@ -199,9 +200,11 @@ done
   大缓存的首次定位包含输入合并等待。`backend` 指可用后端，短日志仍走同步 Python 路径。
 - [目录和实时日志回放](../../scripts/benchmark_live_views.py)在同一台机器交换两组运行顺序，每组
   首轮单列，再测 20 轮。`gap_ms` 是各轮 1 毫秒 Qt 定时器观察到的最长间隔，包含调度开销。
-  `backend` 表示扩展可用性，是否调用见[输入边界](../project-knowledge/ARCHITECTURE.md#可选原生计算边界)。
+  `backend` 表示扩展可用性，是否调用见[输入边界](../project-knowledge/ARCHITECTURE.md#原生计算边界)。
   - `directory` 交替两组文件名，走目录线程、临时文件、结束标记和原始页面。分别记录解析、
     新首行首次收到绘制事件、允许操作和抓图完成的时间。设备端命令和 USB 传输不计入。
+    加 `--from-rows 24 --rows 50000` 模拟从路径栏回车往返，按 `forward` 与 `reverse`
+    分别统计两个方向。核对新首尾行、原选区失效和首项真实路径。此选项与排序及筛选互斥。
     加 `--order unique`、`repeated`、`mixed` 或 `size` 时改测互异日期、重复日期、混合格式或大小。
     `--order type` 使用八类扩展名和目录，按原始类型稳定排序，上级入口与目录同组。
     复用 1080×640 页面，每轮恢复同一乱序快照，交替升降序。`ready_ms` 从表头处理开始到重新允许
@@ -212,6 +215,9 @@ done
     `android-replay` 使用真实读取线程、协调线程、Qt 投递和回执，并向页面交付采集终态。
     对照旧版时应同步使用相同的两份回放脚本。`--rate 0` 表示不限速突发。
     每轮核对接收次序及数量。`submitted`、`received`、`dropped` 合计包含首轮。
+    `after_last_read_ms` 从读取最后一行到本轮就绪，`pending_peak` 为批次交付时采样的最大待绘行数。
+    `acknowledged_batches`、`rendered` 分别累计已回执批数和每轮结束时仍在文档中的记录数。
+    隐藏页保留记录但不绘制，不能用 `rendered` 判断丢失。
     默认隐藏页面以分离投递成本。`--render` 启用可见页面，记录首批内容的绘制事件，
     等待文档排空并逐字核对保留的全部原文。两种场景的 `ready_ms` 终点不同。
     定速回放应对照首批延迟、丢弃数和进程 CPU 时间，墙钟时间受输入速率约束。
@@ -232,10 +238,10 @@ done
   使用 `--report-values` 指定样本。`integer` 为默认值，`steady` 和 `varied` 分别模拟低波动和
   高变化的内存小数，`gaps` 在两个进程中交错写入缺样与零，`multiline`、`formula` 验证末行兼容。
   例如 `python -m scripts.benchmark_hotpaths report --sampled-memory --report-values steady --rows 43200 --rounds 20`。
-  两种实现的 `charts_sha256` 应相等。另用相同查看器检查打开、图例和绘图位置。
+  同一输入前后版本的 `charts_sha256` 应相等。另用相同查看器检查打开、图例和绘图位置。
   `--sampled-memory` 只在第 1、10、20 等轮写整机内存，其他高频表保持原采样数。
   对比同一写入器的压缩策略时，核对 `sheets_sha256`、`charts_sha256` 和 `xlsx_bytes`。
-  Python 与 Rust 的字符串存储形式不同，跨写入器需读回比较单元格内容。
+  与旧 Python 写入器的字符串存储形式不同，跨写入器需读回比较单元格内容。
   大样本可用 `report --rows 259200 --rounds 0`，只记录首轮，不计算稳态百分位。
 - `submit_cpu_ms` 和 `first_hit_cpu_ms` 分别记录报告加载至控件抓取、查找至首次定位的进程 CPU 时间。
   计入同一进程内的多个线程，排除等待，不能解释为系统 CPU 占用率。
@@ -243,45 +249,41 @@ done
   `event_gap_ms` 记录每轮处理 Qt 事件之间的最大间隔，不能直接折算成丢帧数。
   `peak_mib` 含解释器、数据准备和 Qt。阈值判断以相同数据、同机完整路径的对照为准。
 
-Windows 在[安装扩展](BUILD_AND_RUN.md#可选-rust-计算扩展)后，可用 PowerShell 分别运行两个后端。
-以下对照及启动器命令待 Windows 原生复验。
+Windows 在[安装扩展](BUILD_AND_RUN.md#rust-计算扩展)后用 PowerShell 执行下列命令。
+旧版本对照使用独立的源码目录和对应解释器。以下命令仍待 Windows 原生复验。
 
 ```powershell
-$savedBackend = $env:ADBLAB_NATIVE_BACKEND
-try {
-    foreach ($backend in 'python', 'rust') {
-        $env:ADBLAB_NATIVE_BACKEND = $backend
-        foreach ($task in 'metrics', 'result') {
-            .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths $task --wide-csv --quoted-windows adjacent --rows 43200 --rounds 20
-            if ($LASTEXITCODE) { throw "$backend $task failed" }
-        }
-        .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths logs --log-mix fold --rows 50000 --rounds 20
-        if ($LASTEXITCODE) { throw "$backend logs failed" }
-        .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths report --rows 7200 --rounds 20
-        if ($LASTEXITCODE) { throw "$backend report failed" }
-        .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths report --sampled-memory --rows 43200 --rounds 20
-        if ($LASTEXITCODE) { throw "$backend sampled report failed" }
-        foreach ($order in 'unique', 'repeated', 'mixed', 'size', 'type') {
-            .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths directory --order $order --rows 50000 --rounds 20
-            if ($LASTEXITCODE) { throw "$backend directory $order failed" }
-        }
-        .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths android-intake --keyword-case long --rows 8000 --rounds 20
-        if ($LASTEXITCODE) { throw "$backend live keyword intake failed" }
-        .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths android-replay --keyword-case long --rows 8000 --rate 20000 --render --rounds 20
-        if ($LASTEXITCODE) { throw "$backend live keyword replay failed" }
-        foreach ($task in 'directory', 'android-intake', 'ios-filter') {
-            .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths $task --rows 50000 --rounds 20
-            if ($LASTEXITCODE) { throw "$backend $task failed" }
-        }
-        foreach ($rate in 20000, 100000, 0) {
-            .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths android-replay --rows 8000 --rate $rate --rounds 20
-            if ($LASTEXITCODE) { throw "$backend replay failed" }
-            .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths android-replay --rows 8000 --rate $rate --render --rounds 20
-            if ($LASTEXITCODE) { throw "$backend render failed" }
-        }
-    }
-} finally {
-    $env:ADBLAB_NATIVE_BACKEND = $savedBackend
+.\.venv\Scripts\python.exe scripts/build_native.py --verify
+if ($LASTEXITCODE) { throw "native verification failed" }
+foreach ($task in 'metrics', 'result') {
+    .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths $task --wide-csv --quoted-windows adjacent --rows 43200 --rounds 20
+    if ($LASTEXITCODE) { throw "$task failed" }
+}
+.\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths logs --log-mix fold --rows 50000 --rounds 20
+if ($LASTEXITCODE) { throw "logs failed" }
+.\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths report --rows 7200 --rounds 20
+if ($LASTEXITCODE) { throw "report failed" }
+.\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths report --sampled-memory --rows 43200 --rounds 20
+if ($LASTEXITCODE) { throw "sampled report failed" }
+.\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths directory --from-rows 24 --rows 50000 --rounds 20
+if ($LASTEXITCODE) { throw "directory switching failed" }
+foreach ($order in 'unique', 'repeated', 'mixed', 'size', 'size-all', 'type') {
+    .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths directory --order $order --rows 50000 --rounds 20
+    if ($LASTEXITCODE) { throw "directory $order failed" }
+}
+.\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths android-intake --keyword-case long --rows 8000 --rounds 20
+if ($LASTEXITCODE) { throw "live keyword intake failed" }
+.\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths android-replay --keyword-case long --rows 8000 --rate 20000 --render --rounds 20
+if ($LASTEXITCODE) { throw "live keyword replay failed" }
+foreach ($task in 'directory', 'android-intake', 'ios-filter') {
+    .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths $task --rows 50000 --rounds 20
+    if ($LASTEXITCODE) { throw "$task failed" }
+}
+foreach ($rate in 20000, 100000, 0) {
+    .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths android-replay --rows 8000 --rate $rate --rounds 20
+    if ($LASTEXITCODE) { throw "replay failed" }
+    .\.venv\Scripts\python.exe -m scripts.benchmark_hotpaths android-replay --rows 8000 --rate $rate --render --rounds 20
+    if ($LASTEXITCODE) { throw "render failed" }
 }
 ```
 

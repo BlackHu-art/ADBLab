@@ -1,9 +1,7 @@
-"""核对可选原生扩展的读取、回退和取消契约。强制 Rust 模式下缺少扩展即失败。"""
+"""核对必需原生扩展的计算、兼容输入和取消契约。"""
 
 import csv
-import importlib.util
 import math
-import os
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
@@ -18,42 +16,55 @@ from services import perf_chart_data as charts
 
 @pytest.fixture
 def rust(monkeypatch):
-    requested = os.environ.get("ADBLAB_NATIVE_BACKEND", "auto").strip().lower()
-    if (importlib.util.find_spec("_adblab_native") is None
-            and requested != "rust"):
-        pytest.skip("当前解释器未安装可选的原生计算扩展")
     monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", "rust")
-    backend = native_backend.native_backend()
-    assert backend is not None
-    return backend
-
-
-def test_incompatible_extension_falls_back_only_in_auto_mode(monkeypatch):
-    monkeypatch.setitem(sys.modules, "_adblab_native", SimpleNamespace(API_VERSION=-1))
-    native_backend._resolve.cache_clear()
+    native_backend.native_backend.cache_clear()
     try:
-        monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", "auto")
-        assert native_backend.native_backend() is None
-        monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", "rust")
-        with pytest.raises(RuntimeError, match="Rust"):
-            native_backend.native_backend()
+        backend = native_backend.native_backend()
+        assert backend is not None
+        yield backend
     finally:
-        native_backend._resolve.cache_clear()
+        native_backend.native_backend.cache_clear()
 
 
-def test_old_chart_algorithm_is_not_used_even_if_all_methods_exist(rust, monkeypatch):
-    import _adblab_native
+@pytest.mark.parametrize("mode", [None, "auto", "rust"])
+@pytest.mark.parametrize("broken", ["missing", "version", "method", "reader", "build"])
+def test_missing_or_incompatible_extension_always_rejected(monkeypatch, mode, broken):
+    import _adblab_native as native
 
-    monkeypatch.setattr(_adblab_native, "API_VERSION", 7)
-    native_backend._resolve.cache_clear()
+    if mode is None:
+        monkeypatch.delenv("ADBLAB_NATIVE_BACKEND", raising=False)
+    else:
+        monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", mode)
+    if broken == "missing":
+        monkeypatch.setitem(sys.modules, "_adblab_native", None)
+    elif broken == "version":
+        # 即使所有方法都存在，也不能混用旧版曲线算法与新版协议。
+        monkeypatch.setattr(native, "API_VERSION", 8)
+    elif broken == "build":
+        monkeypatch.setattr(native, "BUILD_ID", "", raising=False)
+    elif broken == "method":
+        monkeypatch.setattr(native, "reduce_extrema", None, raising=False)
+    else:
+        monkeypatch.setattr(native, "MetricReader", SimpleNamespace(feed=lambda: None))
+    native_backend.native_backend.cache_clear()
     try:
-        monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", "auto")
-        assert native_backend.native_backend() is None
-        monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", "rust")
-        with pytest.raises(RuntimeError, match="Rust"):
+        with pytest.raises(RuntimeError, match="Rust.*9.*安装"):
             native_backend.native_backend()
+        with pytest.raises(RuntimeError, match="Rust"):
+            native_backend.check_backend()
     finally:
-        native_backend._resolve.cache_clear()
+        native_backend.native_backend.cache_clear()
+
+
+def test_backend_default_and_override_use_the_checked_extension(monkeypatch):
+    for mode in ("auto", "rust"):
+        monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", mode)
+        native_backend.native_backend.cache_clear()
+        assert native_backend.check_backend() == "rust"
+    native_backend.native_backend.cache_clear()
+    monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", "python")
+    with pytest.raises(ValueError, match="ADBLAB_NATIVE_BACKEND"):
+        native_backend.native_backend()
 
 
 def test_result_find_returns_character_offsets_and_rejects_ambiguous_folding(rust):
@@ -65,12 +76,10 @@ def test_result_find_returns_character_offsets_and_rejects_ambiguous_folding(rus
         assert rust.result_find("sample", query) is None
 
 
-@pytest.mark.parametrize("backend", ["python", "rust"])
-def test_result_search_preserves_regex_positions_at_chunk_edges(request, backend, monkeypatch):
+@pytest.mark.parametrize("backend", ["auto", "rust"])
+def test_result_search_preserves_regex_positions_at_chunk_edges(backend, monkeypatch):
     from services.tasks.result_search import find_result
 
-    if backend == "rust":
-        request.getfixturevalue("rust")
     monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", backend)
     for query, token in [
         ("a.b", "A.B"), ("signal", "SiGNal"), ("s", "ſ"), ("i", "ı"), ("k", "K"),
@@ -84,6 +93,23 @@ def test_result_search_preserves_regex_positions_at_chunk_edges(request, backend
                 match = find_result(text, query, pos)
                 assert match is not None and match.span() == (start, start + len(query))
     assert find_result("中" * 5000 + "ß", "ss", 0) is None
+
+
+def test_ascii_task_search_uses_native_blocks_and_wraps(rust, monkeypatch):
+    from services.tasks import result_search as search
+
+    calls = []
+
+    def find(part, query):
+        calls.append(len(part))
+        return rust.result_find(part, query)
+
+    monkeypatch.setattr(search, "native_backend", lambda: SimpleNamespace(result_find=find))
+    start = search._NEAR + search._BLOCK - 2
+    text = "z" * start + "sIGnal" + "y" * 5000
+    for offset in (0, start + 1):
+        assert search.find_result(text, "signal", offset).span() == (start, start + 6)
+    assert calls == [search._BLOCK + 5, 5005 - search._NEAR, search._BLOCK + 5]
 
 
 def test_mixed_result_search_keeps_overlapping_suffixes_and_wraps_at_original_start():
@@ -142,22 +168,45 @@ def test_result_search_disallows_unconfirmed_native_offsets(monkeypatch, offset)
     assert match is not None and match.span() == (5000, 5006)
 
 
+def _directory_digest(listing):
+    """逐字段验证 0fe3450a 的独立快照。包括原始名称、排序、显示列和完整链接。"""
+    import hashlib
+    import json
+    from dataclasses import astuple
+
+    rows = [astuple(row) for row in listing.entries]
+    payload = json.dumps([rows, listing.symlink_targets], ensure_ascii=False,
+                         sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(payload).hexdigest()
+
+
 @pytest.mark.parametrize("descending", [False, True])
 def test_native_directory_order_preserves_groups_ties_and_rejects_partial_keys(rust, descending):
+    names = ["a", "b", "..", "d", "e", "f"]
     groups = bytes((2, 1, 0, 1, 2, 2))
     sizes = [2**63 - 1, 1, 0, 2, 0, 2**63 - 1]
     before, after = "0001-01-01 00:00:00", "2024-02-29 23:59:59"
-    dates = "\0".join([after, before, "-", after, before, after])
+    dates = [after, before, "-", after, before, after]
     expected = [2, 3, 1, 0, 5, 4] if descending else [2, 1, 3, 4, 0, 5]
-    assert rust.directory_order(groups, descending, sizes, None) == expected
-    assert rust.directory_order(groups, descending, None, dates) == expected
+    rows = [(name, "File", "-", dates[i], sizes[i], groups[i] != 2, False)
+            for i, name in enumerate(names)]
+    view = rust.directory_snapshot.from_entries(rows)
+    for column in ("size", "modified"):
+        assert view.ordered(column, descending).names() == [names[i] for i in expected]
+    # 旧的定长日期列拒绝混合格式。新接口完整保留每个字段，缺年和未知值固定放在组尾。
     for invalid in ("2025-02-29 12:00:00", "Jan 02 12:30", "2024-02-29T23:59:59", "a\0b"):
-        assert rust.directory_order(groups, descending, None, dates.replace(after, invalid)) is None
-    assert rust.directory_order(groups, descending, sizes[:-1], None) is None
-    assert rust.directory_order(groups, descending, sizes, dates) is None
+        record = (*rows[0][:3], invalid, *rows[0][4:])
+        mixed = rust.directory_snapshot.from_entries([record, *rows[1:]])
+        assert mixed.ordered("modified", descending).names()[-1] == "a"
+        assert mixed.rows(0, 1) == [record]
+    for bad in (expected[:-1], [*expected, 6], [0] * len(rows)):
+        with pytest.raises(ValueError):
+            view.permuted(bad)
+    with pytest.raises(ValueError):
+        rust.directory_snapshot.from_entries([("a", "File", "-", after, -1, False, False)])
 
 
-def test_directory_native_matches_unicode_sort_links_and_size_limits(rust, monkeypatch):
+def test_directory_native_matches_unicode_sort_links_and_size_limits(rust):
     from services import file_explorer as files
 
     def record(name, size, mode="-", target=""):
@@ -167,21 +216,22 @@ def test_directory_native_matches_unicode_sort_links_and_size_limits(rust, monke
            + record("A.ß", 0) + record("a.ß", 1280) + record(" 目录 ", 42, "d")
            + record("链接 -> 旧", 17, "l", "a\r\nb\n\n") + record("İ.TXT", 2**63 - 1)
            + b"".join(record(f"sample-{i}", i * 128) for i in range(1024)))
-    assert rust.directory_listing(raw) is not None
+    assert rust.directory_snapshot.parse(raw).count() == 1029
     parsed = files.parse_directory_listing(raw)
     assert parsed.symlink_targets == {"链接 -> 旧": "a\r\nb\n"}
     assert parsed.entries[2].name == "A.ß" and parsed.entries[2].file_type == "SS"
     assert parsed.entries[3].size_text == "1.2 KB"
-    with monkeypatch.context() as patch:
-        patch.setenv("ADBLAB_NATIVE_BACKEND", "python")
-        assert parsed == files.parse_directory_listing(raw)
-    # 不支持的元数据交给严格兼容解析器。错误尾部不能使前面的合法行成为可操作快照。
+    assert _directory_digest(parsed) == (
+        "c18efd2af6fd6e85ac7a1793d6a7447095c32b1eee233bf17fa81c40aadb9e9c"
+    )
+    # 与旧协议相同，完整接收 Unicode 十进制数，错误尾部整份拒绝。
     localized = raw + record("other", "１２")
     assert files.parse_directory_listing(localized).entries[5].size == 12
     for tail in (record("a.ß", 4), record("other", 2**63), record("..", 1), b"tail\0",
                  record("line\nbreak", 4), record("link", 4, "l"), record("file", 1, "-", "x"),
                  record("label", 1).replace(b"label", b"\xff")):
-        assert rust.directory_listing(raw + tail) is None
+        with pytest.raises(ValueError):
+            rust.directory_snapshot.parse(raw + tail)
         with pytest.raises(ValueError):
             files.parse_directory_listing(raw + tail)
 
@@ -204,24 +254,24 @@ def test_large_directory_labels_preserve_python_rounding_and_source_identity(rus
            + row("链接.txt", 7, "l", "a.ß\n") + row(".env", 4) + row("name.", 5)
            + b"".join(row(f"边界{i}.tXt", size) for i, size in enumerate(edges))
            + b"".join(row(f"sample-{i}", i * 1351) for i in range(4096)))
-    with monkeypatch.context() as patch:
-        patch.setenv("ADBLAB_NATIVE_BACKEND", "python")
-        expected = files.parse_directory_listing(raw)
-    with monkeypatch.context() as patch:
-        if rust.directory_with_sizes is not None:
-            batch = rust.directory_with_sizes(raw)
-            assert batch is not None and batch[1] is not None
-            assert len(batch[1].split("\0")) == len(expected.entries)
-            patch.setattr(files, "_format_bytes", lambda _: pytest.fail("应复用已算好的大小列"))
-        assert files.parse_directory_listing(raw) == expected
-    # 旧 API 8 只有五个原始字段，也必须保持排序、显示和链接一致。
-    old = SimpleNamespace(directory_listing=rust.directory_listing, directory_with_sizes=None)
-    monkeypatch.setattr(files, "native_backend", lambda: old)
-    assert files.parse_directory_listing(raw) == expected
+    view = rust.directory_snapshot.parse(raw)
+    assert view.count() == 4176
+    assert len(view.rows(0, 128)) == 128
+    with pytest.raises(IndexError):
+        view.rows(view.count() - 1, 2)
+    monkeypatch.setattr(files, "_format_bytes", lambda _: pytest.fail("大小列应由原生快照提供"))
+    assert _directory_digest(files.parse_directory_listing(raw)) == (
+        "e984e2f61bb6a9a8f1d3878053bf83d4d18a91751363b63eff00b0419fe7c69b"
+    )
+    monkeypatch.setattr(files, "native_backend", lambda: SimpleNamespace(directory_snapshot=None))
+    with pytest.raises(AttributeError):
+        files.parse_directory_listing(raw)
 
 
 @pytest.mark.parametrize("rows", [1999, 2000, 2001, 3999, 4000, 4001, 20001])
 def test_native_report_matches_python_across_reductions(rust, tmp_path, rows):
+    from tests.metric_reference import stream_reference
+
     directory = tmp_path / "图表 数据"
     directory.mkdir()
     (directory / "traffic.csv").write_text(
@@ -233,6 +283,15 @@ def test_native_report_matches_python_across_reductions(rust, tmp_path, rows):
     expected = charts.load_result_metrics(str(directory), cancelled=lambda: False)
     assert charts.load_result_metrics(str(directory), cancelled=Event()) == expected
     assert expected["traffic_tx"].values[0] == (2, 0)
+    # 逐行和整块共享一个原生累积器，再由独立标尺从原始有效样本计算每一列。
+    assert set(expected) == {"traffic_total", "traffic_rx", "traffic_tx", "fps"}
+    assert expected["fps"].values == [(0, 59.5)]
+    for key, samples in {
+        "traffic_total": [(i + 2, i % 47) for i in range(rows)],
+        "traffic_tx": [(i + 2, i % 23) for i in range(rows)],
+        "traffic_rx": [(i + 2, 1) for i in range(0, rows, 5)],
+    }.items():
+        assert expected[key].values == stream_reference(samples, charts.MAX_METRIC_POINTS)
 
 
 def test_fallback_resumes_before_quoted_record_without_reopening(rust, tmp_path, monkeypatch):
@@ -371,13 +430,13 @@ def test_native_xlsx_preserves_cells_missing_samples_and_complete_chart_caches(
     rust, tmp_path, monkeypatch,
 ):
     """跨批次保留名称首行、空洞、精度、重复指标列和内联文本，不复用界面抽稀数据。"""
+    from mobileperf.android import excel
     from mobileperf.android.report import Report
 
     results = {}
     for mode in ("python", "rust"):
         directory = tmp_path / f"报告 空格 {mode}"
         directory.mkdir()
-        monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", mode)
         with (directory / "cpuinfo.csv").open("w", encoding="utf-8-sig", newline="") as stream:
             writer = csv.writer(stream)
             writer.writerow(["datetime", "package", "pid", "pid_cpu%"] + [
@@ -392,7 +451,11 @@ def test_native_xlsx_preserves_cells_missing_samples_and_complete_chart_caches(
                     f"时刻 {i}", '进程 "<&>",一', 9, values[i % len(values)],
                     " worker " if i > 1200 else "", 10, i / 7, 2.5,
                 ])
-        Report(str(directory))
+        with monkeypatch.context() as patch:
+            if mode == "python":
+                # 用特殊单元格所需的兼容表写入器作独立标尺，正式入口仍要求原生后端。
+                patch.setattr(excel, "write_sheet", lambda *_: None)
+            Report(str(directory))
         path, = directory.glob("*.xlsx")
         with zipfile.ZipFile(path) as archive:
             if mode == "rust":
@@ -416,7 +479,7 @@ def test_automatic_csv_route_requires_verified_host(rust, monkeypatch, host, arc
 
     monkeypatch.setattr(native_backend, "sys", SimpleNamespace(platform=host, frozen=frozen))
     monkeypatch.setattr(native_backend, "platform", SimpleNamespace(machine=lambda: arch))
-    native_backend._resolve.cache_clear()
+    native_backend.native_backend.cache_clear()
     try:
         auto = native_backend._resolve("auto")
         assert auto.use_csv_blocks == enabled and native_backend._resolve("rust").use_csv_blocks
@@ -428,7 +491,7 @@ def test_automatic_csv_route_requires_verified_host(rust, monkeypatch, host, arc
             table.metrics, [0, 2],
         )[0]
     finally:
-        native_backend._resolve.cache_clear()
+        native_backend.native_backend.cache_clear()
 
 
 def test_csv_xml_batches_preserve_shape_budget_and_package_positions(rust):
@@ -491,12 +554,12 @@ def test_csv_xml_prefix_is_not_reparsed_at_quoted_or_plain_tail(
     )
     source = tmp_path / "cpuinfo.csv"
     source.write_bytes(data.encode("utf-8-sig"))
-    monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", "python")
-    Report(str(tmp_path))
+    with monkeypatch.context() as patch:
+        patch.setattr(excel, "write_sheet", lambda *_: None)
+        Report(str(tmp_path))
     book, = tmp_path.glob("*.xlsx")
     reference = _xlsx_contents(book)
     book.rename(tmp_path / "reference.xlsx")
-    monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", "rust")
     reader, parsed = csv.reader, []
 
     def tracked(*args, **kwargs):
@@ -676,3 +739,97 @@ def test_failed_read_preserves_completed_native_batches_with_error(rust, tmp_pat
     assert result == charts.load_result_metrics(str(tmp_path), cancelled=lambda: False)
     assert result["fps"].values == [(0, 60), (1, 58)]
     assert result["fps"].error == "OSError"
+
+
+def test_native_loader_only_resolves_once_per_process(monkeypatch):
+    monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", "auto")
+    native_backend.native_backend.cache_clear()
+    try:
+        backend = native_backend.native_backend()
+        monkeypatch.setattr(native_backend, "_resolve", lambda *_: pytest.fail("重复加载"))
+        assert native_backend.native_backend() is backend
+    finally:
+        native_backend.native_backend.cache_clear()
+
+
+def test_frozen_loader_requires_its_own_binary(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    native_backend.native_backend.cache_clear()
+    try:
+        with pytest.raises(RuntimeError, match="完整应用"):
+            native_backend.native_backend()
+    finally:
+        native_backend.native_backend.cache_clear()
+
+
+def test_source_loader_rejects_foreign_same_api_binary(tmp_path, monkeypatch):
+    """自检和 PyCharm 只能加载当前解释器对应的动态库。"""
+    from pathlib import Path
+
+    import _adblab_native
+
+    module = sys.modules["_adblab_native._adblab_native"]
+    monkeypatch.setattr(module, "__file__", str(tmp_path / "another" / Path(module.__file__).name))
+    native_backend.native_backend.cache_clear()
+    try:
+        with pytest.raises(RuntimeError, match="当前解释器"):
+            native_backend.native_backend()
+    finally:
+        native_backend.native_backend.cache_clear()
+    assert _adblab_native.API_VERSION == native_backend.API_VERSION
+
+
+def test_native_loader_explains_linker_errors(monkeypatch):
+    import builtins
+
+    import_module = builtins.__import__
+
+    def fail(name, *args, **kwargs):
+        if name == "_adblab_native":
+            raise OSError("synthetic library load failure")
+        return import_module(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fail)
+    native_backend.native_backend.cache_clear()
+    try:
+        with pytest.raises(RuntimeError, match="动态库") as error:
+            native_backend.native_backend()
+        assert isinstance(error.value.__cause__, OSError)
+    finally:
+        native_backend.native_backend.cache_clear()
+
+
+def test_pyo3_registration_and_stub_signatures_match():
+    """类型桩中的函数、构造器和快照操作必须由实际加载的扩展提供。"""
+    import ast
+    import inspect
+    from pathlib import Path
+
+    import _adblab_native as native
+
+    root = Path(__file__).resolve().parents[1]
+    nodes = ast.parse((root / "typings/_adblab_native.pyi").read_text(encoding="utf-8")).body
+    expected: set[str] = set()
+    for node in nodes:
+        if isinstance(node, ast.FunctionDef):
+            expected.add(node.name)
+            assert list(inspect.signature(getattr(native, node.name)).parameters) == [
+                a.arg for a in node.args.args
+            ]
+        elif isinstance(node, ast.ClassDef):
+            expected.add(node.name)
+            cls = getattr(native, node.name)
+            methods = [item for item in node.body if isinstance(item, ast.FunctionDef)]
+            assert {item.name for item in methods if item.name != "__init__"} == {
+                key for key in vars(cls) if not key.startswith("_")
+            }
+            for method in methods:
+                args = [a.arg for a in method.args.args]
+                if method.name == "__init__":
+                    assert list(inspect.signature(cls).parameters) == args[1:]
+                else:
+                    assert list(inspect.signature(getattr(cls, method.name)).parameters) == args
+    assert expected == {k for k, v in vars(native).items() if not k.startswith("_") and callable(v)}
+    assert native.API_VERSION == native_backend.API_VERSION
+    assert isinstance(native.BUILD_ID, str) and native.BUILD_ID

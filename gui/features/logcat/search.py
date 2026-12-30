@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, cast
 
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Slot
 from PySide6.QtGui import QColor, QKeySequence, QShortcut, QTextCharFormat, QTextCursor
-from PySide6.QtWidgets import QTextEdit
+from PySide6.QtWidgets import QPlainTextEdit, QTextEdit
 from qfluentwidgets import Action, CaptionLabel, FluentIcon
 
 from core.native_backend import NativeBackend, native_backend
@@ -162,6 +162,7 @@ class LogcatSearch(QObject):
         self._locate = False
         self._resume_horizontal: int | None = None
         self._painted = None
+        self._cached_rows: list[int] = []
         field = page.keyword_input
         self.counter = CaptionLabel(field)
         self.counter.hide()
@@ -184,6 +185,8 @@ class LogcatSearch(QObject):
         self._paint_timer = QTimer(self)
         self._paint_timer.setSingleShot(True)
         self._paint_timer.timeout.connect(self._highlight)
+        # 短文档恢复跟随时滚动条不动，仍需更新当前视口的字形缓存。
+        page.follow_action.toggled.connect(self._schedule_highlight)
         page.output.updateRequest.connect(self._schedule_highlight)
         page.output.horizontalScrollBar().valueChanged.connect(self._schedule_highlight)
 
@@ -263,6 +266,7 @@ class LogcatSearch(QObject):
 
     def stop(self) -> None:
         """切词和关闭时撤销同一计时器，旧批次不持有页面、记录或待执行的回调。"""
+        self._release_layout_cache()
         self._index_timer.stop()
         self._paint_timer.stop()
         self._remaining = None
@@ -542,6 +546,8 @@ class LogcatSearch(QObject):
         """切换应用只撤回队尾待绘制记录，保留此前的命中及用户阅读位置。"""
         if not self.query:
             return
+        self._release_layout_cache()
+        self._painted = None
         if self._remaining is not None:
             pending = min(rows, len(self._remaining))
             for _ in range(pending):
@@ -559,6 +565,8 @@ class LogcatSearch(QObject):
         """与逻辑可见队列同步淘汰，优先维持原命中，不随日志滚动切换目标。"""
         if not self.query:
             return
+        if self._cached_rows:
+            self._release_layout_cache()
         # 同一块号可能已对应另一条记录，不能沿用旧选区。
         self._painted = None
         if self._first + 1 == len(self._prefix) and self._remaining is not None:
@@ -700,6 +708,16 @@ class LogcatSearch(QObject):
         finally:
             page._updating_output = updating
 
+    def _release_layout_cache(self) -> None:
+        """只恢复当前查找启用的字形缓存，不跨文档修改保留 QTextLayout 对象。"""
+        if self._cached_rows:
+            document = self._page.output.document()
+            for row in self._cached_rows:
+                block = document.findBlockByNumber(row)
+                if block.isValid():
+                    block.layout().setCacheEnabled(False)
+            self._cached_rows.clear()
+
     def _highlight_viewport(self):
         page = self._page
         output = page.output
@@ -718,8 +736,9 @@ class LogcatSearch(QObject):
         document = output.document()
         check_revision = page._pending_evicted_visible or bottom >= output.blockCount() - 1
         revision = document.revision() if check_revision else None
+        following = page.follow_action.isChecked()
         key = (
-            block.blockNumber(), bottom, revision, active, self._occurrence,
+            block.blockNumber(), bottom, revision, active, self._occurrence, following,
             # 控件原生缩放可以改变可见列，同时不改变块号和文档版本。
             output.lineWrapMode(), document.defaultFont(),
             output.horizontalScrollBar().value(), output.verticalScrollBar().value(), rect,
@@ -727,8 +746,19 @@ class LogcatSearch(QObject):
         if self._painted == key:
             return
         self._painted = key
+        self._release_layout_cache()
+        # 尾部追加也会触发视口重绘。阅读位置固定时复用 Qt 字形排版，限制单页缓存规模。
+        cache_budget = 0
+        if (not page._pending_evicted_visible and not following
+                and output.lineWrapMode() == QPlainTextEdit.LineWrapMode.NoWrap):
+            cache_budget = 64 * 1024
         selections = []
         while block.isValid() and block.blockNumber() <= bottom:
+            if (cache_budget and len(self._cached_rows) < 64
+                    and block.length() <= cache_budget and not block.layout().cacheEnabled()):
+                block.layout().setCacheEnabled(True)
+                self._cached_rows.append(block.blockNumber())
+                cache_budget -= block.length()
             # 文档头部的旧块可能尚未移除。按逻辑行查累计值，未命中行无需排版或换算坐标。
             row = block.blockNumber() - page._pending_evicted_visible
             index = self._first + row

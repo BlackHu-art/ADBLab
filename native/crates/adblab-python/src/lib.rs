@@ -1,5 +1,7 @@
 //! PyO3 只传递成批文本和有界计算结果，不在计算过程中回调 Python。
 
+mod directory;
+
 use adblab_core::metrics;
 use adblab_core::report;
 use pyo3::exceptions::{PyUnicodeEncodeError, PyValueError};
@@ -39,6 +41,11 @@ impl MetricReader {
     fn take(&mut self, py: Python<'_>, eof: bool) -> Vec<Vec<(f64, f64)>> {
         py.detach(|| self.0.take(eof))
     }
+}
+
+#[pyfunction]
+fn reduce_extrema(py: Python<'_>, points: Vec<(f64, f64)>, limit: usize) -> Vec<(f64, f64)> {
+    py.detach(|| metrics::reduce_extrema(points, limit))
 }
 
 type Bounds = (usize, usize, usize, usize);
@@ -128,52 +135,6 @@ fn result_find(py: Python<'_>, text: &str, query: &str) -> Option<isize> {
     py.detach(|| adblab_core::search::result_find(text, query))
 }
 
-type DirectoryColumns<'a> = (
-    Vec<&'a str>,
-    Vec<i64>,
-    Vec<&'a str>,
-    Vec<bool>,
-    Vec<Option<&'a str>>,
-);
-
-fn directory_columns(data: adblab_core::directory::Listing<'_>) -> DirectoryColumns<'_> {
-    (
-        data.names,
-        data.sizes,
-        data.modified,
-        data.directories,
-        data.links,
-    )
-}
-
-#[pyfunction]
-fn directory_listing<'a>(py: Python<'_>, raw: &'a [u8]) -> Option<DirectoryColumns<'a>> {
-    py.detach(|| adblab_core::directory::parse(raw).map(directory_columns))
-}
-
-#[pyfunction]
-fn directory_with_sizes<'a>(
-    py: Python<'_>,
-    raw: &'a [u8],
-) -> Option<(DirectoryColumns<'a>, Option<String>)> {
-    py.detach(|| {
-        let listing = adblab_core::directory::parse(raw)?;
-        let sizes = listing.size_labels();
-        Some((directory_columns(listing), sizes))
-    })
-}
-
-#[pyfunction]
-fn directory_order(
-    py: Python<'_>,
-    groups: &[u8],
-    descending: bool,
-    sizes: Option<Vec<i64>>,
-    dates: Option<&str>,
-) -> Option<Vec<usize>> {
-    py.detach(|| adblab_core::directory::order(groups, descending, sizes, dates))
-}
-
 #[pyfunction]
 fn threadtime_headers(
     py: Python<'_>,
@@ -185,11 +146,21 @@ fn threadtime_headers(
 
 #[pymodule]
 fn _adblab_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add("API_VERSION", 8)?;
+    let version = env!("ADBLAB_API_VERSION")
+        .parse::<u32>()
+        .map_err(|_| PyValueError::new_err("原生接口版本无效"))?;
+    module.add("API_VERSION", version)?;
+    // 裸 Cargo 构建仅供本地开发；正式构建的身份由项目脚本计算和核验。
+    module.add(
+        "BUILD_ID",
+        option_env!("ADBLAB_NATIVE_BUILD_ID").unwrap_or("local"),
+    )?;
+    module.add_function(wrap_pyfunction!(reduce_extrema, module)?)?;
     module.add_function(wrap_pyfunction!(result_find, module)?)?;
-    module.add_function(wrap_pyfunction!(directory_order, module)?)?;
-    module.add_function(wrap_pyfunction!(directory_listing, module)?)?;
-    module.add_function(wrap_pyfunction!(directory_with_sizes, module)?)?;
+    module.add_class::<directory::DirectorySnapshot>()?;
+    module.add_function(wrap_pyfunction!(directory::directory_modified_key, module)?)?;
+    module.add_function(wrap_pyfunction!(directory::directory_size_label, module)?)?;
+    module.add_function(wrap_pyfunction!(directory::directory_extension, module)?)?;
     module.add_function(wrap_pyfunction!(threadtime_headers, module)?)?;
     module.add_function(wrap_pyfunction!(report_batch, module)?)?;
     module.add_function(wrap_pyfunction!(report_csv_batch, module)?)?;

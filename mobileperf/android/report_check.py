@@ -7,10 +7,10 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
-from core.native_backend import check_backend
+from core.native_backend import NativeModeError, check_backend
 
 
-def _verify_sheet(directory: Path, backend: str) -> None:
+def _verify_sheet(directory: Path) -> None:
     """核对实际写入器、有效零值和缺样位置，防止仅由可导入性推断运行后端。"""
     from mobileperf.android.report import Report
 
@@ -28,7 +28,7 @@ def _verify_sheet(directory: Path, backend: str) -> None:
         sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
         chart = ET.fromstring(archive.read("xl/charts/chart1.xml"))
     label = sheet.find(".//{*}c[@r='A1']")
-    if label is None or label.get("t") != ("inlineStr" if backend == "rust" else "s"):
+    if label is None or label.get("t") != "inlineStr":
         raise RuntimeError("报告写入器与计算后端不一致")
     points = chart.findall(".//{*}val/{*}numRef/{*}numCache/{*}pt")
     expected = [(str(i), format(float(x), ".16g")) for i, x in enumerate(numbers) if x]
@@ -49,20 +49,27 @@ def check_worker_report() -> int:
         from mobileperf.common.log import logger
 
         logger.disabled = True
-        backend = check_backend()
-        frozen_root = getattr(sys, "_MEIPASS", None)
-        if backend == "rust" and frozen_root:
+        if check_backend() != "rust":
+            raise RuntimeError("报告进程未加载原生计算模块")
+        if getattr(sys, "frozen", False):
+            frozen_root = getattr(sys, "_MEIPASS", None)
             module = sys.modules["_adblab_native._adblab_native"]
-            root = Path(frozen_root).resolve()
-            if not module.__file__ or not Path(module.__file__).resolve().is_relative_to(root):
+            if not frozen_root or not module.__file__:
+                raise RuntimeError("无法确认冻结应用的原生扩展路径")
+            root = Path(frozen_root).resolve(strict=True)
+            binary = Path(module.__file__).resolve(strict=True)
+            if not binary.is_file() or not binary.is_relative_to(root):
                 raise RuntimeError("原生扩展不属于当前冻结应用")
-        if os.environ.get("ADBLAB_NATIVE_BACKEND") == "python" and "_adblab_native" in sys.modules:
-            raise RuntimeError("独立 Python 模式加载了原生扩展")
         with tempfile.TemporaryDirectory(prefix="ADBLab-报告-") as directory:
-            _verify_sheet(Path(directory), backend)
+            _verify_sheet(Path(directory))
+    except NativeModeError:
+        # 旧版 CLI 调用者按 ValueError 前缀识别配置错误，管道中只附上固定的恢复提示。
+        print("mobileperf-report: failed ValueError (remove ADBLAB_NATIVE_BACKEND)",
+              file=sys.stderr, flush=True)
+        return 1
     except (ImportError, OSError, LookupError, RuntimeError, TypeError, ValueError,
             ET.ParseError, zipfile.BadZipFile) as exc:
         print(f"mobileperf-report: failed {type(exc).__name__}", file=sys.stderr, flush=True)
         return 1
-    print(f"mobileperf-report: {backend} ok", flush=True)
+    print("mobileperf-report: rust ok", flush=True)
     return 0

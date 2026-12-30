@@ -78,6 +78,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         print(json.dumps(commands, ensure_ascii=True))
         return 0
+    from scripts.check_build_artifacts import CheckError, check_native_runtime
+
+    try:
+        check_native_runtime()
+    except CheckError as error:
+        print(f"FAIL {error}", file=sys.stderr)
+        return 1
     for command in commands:
         result = subprocess.run(command, cwd=ROOT, check=False)
         if result.returncode:

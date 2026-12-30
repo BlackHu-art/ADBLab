@@ -362,21 +362,30 @@ def test_packaging_check_reports_acrylic_capability(
     assert result == (0 if available else 1)
 
 
+@pytest.mark.parametrize("mode", [None, "auto", "rust"])
 def test_packaging_rejects_missing_required_native_extension(
     qt_application, isolated_app_settings, isolated_packaging_tools, tmp_path, monkeypatch, capsys,
+    mode,
 ):
-    """显式要求原生构建时不能把模块缺失当作成功回退。"""
+    """默认启动与强制模式都拒绝扩展缺失，且在进入 Qt 前停止。"""
     from core import native_backend
 
     monkeypatch.setattr(main, "user_data_root", lambda: tmp_path)
     monkeypatch.setenv("MOBILEPERF_LOG_DIR", str(tmp_path / "logs"))
-    monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", "rust")
+    if mode is None:
+        monkeypatch.delenv("ADBLAB_NATIVE_BACKEND", raising=False)
+    else:
+        monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", mode)
+    monkeypatch.setattr(main, "configure_gui_platform", lambda *_: pytest.fail("已开始初始化 Qt"))
     monkeypatch.setitem(sys.modules, "_adblab_native", None)
-    native_backend._resolve.cache_clear()
-    assert main._self_check_packaging() == 1
-    assert "FAIL runtime:compute" in capsys.readouterr().out
-    with pytest.raises(RuntimeError, match="Rust"):
-        main._run_gui_session(None)
+    native_backend.native_backend.cache_clear()
+    try:
+        assert main._self_check_packaging() == 1
+        assert "FAIL runtime:compute" in capsys.readouterr().out
+        with pytest.raises(RuntimeError, match="Rust"):
+            main._run_gui_session(None)
+    finally:
+        native_backend.native_backend.cache_clear()
 
 
 def test_packaging_check_reports_missing_tls_without_network(
@@ -986,3 +995,67 @@ def test_fluent_loader_supports_windowed_process_without_stdout(monkeypatch, cap
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == "windowed diagnostic\n"
+
+
+def test_gui_checks_native_capabilities_without_running_sample_batches(monkeypatch):
+    """正常启动只校验接口，不执行可能随样本增长的整套构建自检。"""
+    from core import native_backend
+
+    checked = []
+    monkeypatch.setattr(native_backend, "check_backend", lambda: pytest.fail("不应执行重型样本"))
+    monkeypatch.setattr(native_backend, "native_backend", lambda: checked.append("loader"))
+
+    class PlatformBoundary(Exception):
+        pass
+
+    def platform(*_args):
+        assert checked == ["loader"]
+        raise PlatformBoundary
+
+    monkeypatch.setattr(main, "configure_gui_platform", platform)
+    with pytest.raises(PlatformBoundary):
+        main._run_gui_session(None)
+
+
+@pytest.mark.parametrize("frozen", [True, False])
+def test_gui_native_failure_explains_repair_without_console_or_workspace(
+    tmp_path, monkeypatch, qt_application, frozen,
+):
+    from PySide6.QtWidgets import QMessageBox
+
+    from core import native_backend
+
+    monkeypatch.setattr(sys, "frozen", frozen, raising=False)
+    monkeypatch.setattr(sys, "stderr", None)
+    monkeypatch.setattr("utils.user_data.user_data_root", lambda: tmp_path)
+    monkeypatch.setattr(
+        settings_manager.AppSettings, "instance", lambda **_: pytest.fail("业务已启动"),
+    )
+    monkeypatch.setattr(main, "configure_gui_platform", lambda *args: False)
+    monkeypatch.setattr(main.ctypes, "windll", None, raising=False)
+    monkeypatch.setitem(sys.modules, "_adblab_native", None)
+    monkeypatch.delenv("QT_QPA_PLATFORM", raising=False)
+    monkeypatch.setenv("DISPLAY", ":77")
+    shown = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda _, app, text: shown.append((app, text)))
+    native_backend.native_backend.cache_clear()
+    try:
+        assert main._run_gui() == 1
+    finally:
+        native_backend.native_backend.cache_clear()
+    assert len(shown) == 1
+    title, text = shown[0]
+    assert title == main.APP_NAME and "Rust" in text and "API 9" in text
+    assert ("完整应用" if frozen else "scripts/build_native.py --build --install --verify") in text
+    assert ("scripts/build_native.py" not in text) == frozen
+
+
+def test_windowed_native_failure_uses_windows_dialog_without_qt(monkeypatch):
+    box = Mock()
+    monkeypatch.setattr(main.ctypes, "windll", SimpleNamespace(user32=box), raising=False)
+    monkeypatch.setattr(main, "configure_gui_platform", lambda _: pytest.fail("不应依赖 Qt"))
+    monkeypatch.setattr(sys, "stderr", None)
+    main._report_native_failure("无法加载 Rust 计算模块 API 9。请重新安装。")
+    box.MessageBoxW.assert_called_once_with(
+        None, "无法加载 Rust 计算模块 API 9。请重新安装。", main.APP_NAME, 0x10,
+    )

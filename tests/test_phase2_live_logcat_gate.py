@@ -1153,8 +1153,12 @@ def test_mixed_logcat_batch_preserves_fallback_order_and_checks_pid_per_row(monk
         assert worker._filtered_batch(rows + [(generation, own + unusual)]).lines == (
             *expected, (own + unusual, "I", 113),
         )
-    monkeypatch.setenv("ADBLAB_NATIVE_BACKEND", "python")
+    # API 9 必须加载原生扩展。单独模拟批量头部无法识别时的逐行复核，保持相同输入。
+    from gui.features.logcat import worker as worker_module
+    headers = Mock(return_value=None)
+    monkeypatch.setattr(worker_module, "native_backend", lambda: Mock(threadtime_headers=headers))
     assert worker._filtered_batch(rows).lines == expected
+    headers.assert_called_once_with("\0".join(text[:64] for _, text in rows), len(rows))
 
 
 def test_unreadable_pid_cannot_break_capture_or_enter_an_app_filter(monkeypatch):
