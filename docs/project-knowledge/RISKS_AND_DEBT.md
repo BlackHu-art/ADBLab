@@ -126,6 +126,12 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 
 ### 应用与文件会话
 
+- **编辑中导航失败后无法继续保存，Open。** [切换目录](../../gui/features/file_explorer/list.py)在结果返回前
+  [关闭预览](../../gui/features/file_explorer/page.py)，清掉原路径和正文来源。离线编辑后回车进入无权限目录，
+  两次均恢复原目录和列表，隐藏编辑器仍有文字，但预览已无可保存的内容。保存期间同样导航，两次失败信号
+  均被[预览代次检查](../../gui/features/file_explorer/ops.py)挡在页面回调之外，不导航的对照可收到失败。
+  未发现设备文件被删除或写错目标。修复应保护草稿和原操作反馈，同时保留新预览拒收过期结果的
+  [现有回归](../../tests/test_file_explorer_text.py)。见[第八阶段方案](../reviews/2026-12-30-rust-stage-8.md#文件管理路径切换)。
 - **远端文件身份，已处理。** [文件操作](../../gui/features/file_explorer/ops.py)已分开处理 Android 和宿主路径。
   [队列与目标回归](../../tests/test_file_explorer_mutations.py)覆盖 Windows 路径规则模拟、冲突阻止、
   选择框返回复核、失选、取消与重叠写入。Windows 原生文件选择框和设备实际挂载卷仍待现场验证。
