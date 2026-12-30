@@ -254,6 +254,14 @@ Windows 在 PyCharm 或终端启动源码界面时会临时记录操作阶段。
 `fault_log=0` 时，已有的故障处理器仍使用原输出位置，或本次启用失败，请同时检查控制台。
 正常退出且未发生未捕获异常时清理本次文件。若需分享，先遮盖堆栈里的本地路径和用户名。
 
+如果堆栈落在应用管理的 `AppManagerMaterial` 初始化，开发环境可先运行[双视图子进程回归](../../tests/test_app_manager_material.py)。
+它使用模拟设备和真实控件，无需连接手机。下面的 Windows 命令待原机复验，原生窗口与打包版另按
+[应用管理退出记录](../project-knowledge/RISKS_AND_DEBT.md#windows-应用管理退出)检查。
+
+```powershell
+./.venv/Scripts/python.exe -m pytest -q tests/test_app_manager_material.py::test_app_list_native_style_lifetime_in_subprocess
+```
+
 离线准备及只读校验：
 
 ```powershell

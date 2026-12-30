@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-29
+last_verified: 2026-12-30
 related: [ARCHITECTURE.md, MODULE_MAP.md, BUSINESS_FLOW.md, RISKS_AND_DEBT.md, ../guides/OPERATION_RESULTS.md, ../guides/TESTING_GUIDE.md]
 ---
 
@@ -172,6 +172,15 @@ enabled 状态，也不拦截后台记录、选择或正文更新；独立使用
   普通和材质菜单共用 [combo_menu_motion](../../gui/widgets/combo_menu_motion.py)：沿用原弹出方向、
   终点及裁剪，首帧绘制后使用局部时钟推进。标准选项的蓝条随悬停或键盘候选滑动，确认前不提交值；
   滚动时蓝条跟随内容坐标，关闭、隐藏和最小化停止时钟。禁用动画时直接落实终点，自定义绘制保持原样。
+
+### 应用列表的原生样式
+
+[应用列表材质](../../gui/features/app_manager/material.py)在表格和图文视图完成 Fluent 初始化后安装局部样式。
+Windows 下各创建一份 `windowsvista`，先将所属视图设为父对象，再调用 `setStyle()`。插件不可用时保留
+控件当前样式。不要通过 `view.style()` 取出旧样式，PySide 返回 QSS 代理时可能释放代理仍在使用的原生样式。
+macOS 和 Linux 只从 `QApplication.style()` 读取空白区绘制提示，必要时为视图单独创建代理。
+两条路径都不接管应用共享样式。局部 QSS 保留 `paint-alternating-row-colors-for-empty-area: 0`，
+实际应用行交替着色，末行以下透出宿主底色。创建、绘制和销毁由[独立进程回归](../../tests/test_app_manager_material.py)覆盖。
 
 ### 字体更新
 

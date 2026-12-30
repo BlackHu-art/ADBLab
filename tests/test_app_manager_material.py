@@ -1,5 +1,10 @@
 """应用管理表格材质跟随实际宿主，像素验证不依赖桌面壁纸或真实设备。"""
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 from PySide6.QtCore import QEvent, QItemSelectionModel, QPoint, Qt
 from PySide6.QtGui import QColor, QPainter, QStandardItem, QStandardItemModel
@@ -337,3 +342,121 @@ def test_request_dispose_stops_material_before_page_destruction(
     BaseStyles.switch_theme("Dark")
     qt_application.processEvents()
     assert updates == []
+
+
+def _exercise_app_list_styles():
+    """子进程中使用真实 Fluent 双视图，避免原生崩溃连带终止整个测试进程。"""
+    from unittest.mock import patch
+
+    from PySide6.QtTest import QSignalSpy
+    from PySide6.QtWidgets import QApplication, QStyle, QStyleFactory
+    from shiboken6 import getCppPointer
+
+    from core.settings_manager import AppSettings
+    from gui.features.app_manager import material as app_material
+    from gui.workers.app_manager import AppManagerWorker
+
+    app = QApplication([])
+    # Fluent 控件释放时 PySide 可重建共享样式的 Python 包装，核对实际原生对象。
+    shared = getCppPointer(app.style())
+    available = {key.lower() for key in QStyleFactory.keys()}
+    direct = Qt.FindChildOption.FindDirectChildrenOnly
+    with patch.object(
+        AppManagerWorker, "start", side_effect=AssertionError("禁止访问设备"),
+    ) as start:
+        for cycle in range(3):
+            host = MaterialHost(bool(cycle % 2))
+            page = AppManagerPage(host, device_ip=f"synthetic-{cycle}")
+            QVBoxLayout(host).addWidget(page)
+            page.prepare_for_workspace()
+            page.set_device_selected(True)
+            assert isinstance(page.tree, TreeView) and isinstance(page.icon_list, TreeWidget)
+            deaths = [
+                QSignalSpy(style.destroyed)
+                for view in (page.tree, page.icon_list)
+                for style in view.findChildren(QStyle, options=direct)
+            ]
+            if sys.platform == "win32" and "windowsvista" in available:
+                assert len(deaths) == 2
+            page._populate([
+                (f"App {i}", f"org.example.app{i}", "Enabled", "User") for i in range(3)
+            ])
+            host.resize(1040, 800)
+            host.show()
+            for theme in ("Light", "Dark"):
+                BaseStyles.switch_theme(theme)
+                for view in (page.tree, page.icon_list):
+                    page.view_toggle.click()
+                    app.processEvents()
+                    assert view.isVisible() and view.model().rowCount() == 3
+                    assert row_pixel(host, view, 0) == host.backdrop
+                    assert row_pixel(host, view, 1) != host.backdrop
+            assert all(spy.count() == 0 for spy in deaths)
+            assert page.request_dispose("test") and not page._running_workers()
+            host.close()
+            host.deleteLater()
+            app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            assert not any(map(isValid, (page, page.tree, page.icon_list, host)))
+            assert all(spy.count() == 1 for spy in deaths)
+            assert getCppPointer(app.style()) == shared
+        start.assert_not_called()
+
+    # 额外覆盖带 QSS 的独立样式。只选择本机有的真实 Qt 插件，不替换 Fluent 或控件。
+    owner = QWidget()
+    views = (TreeView(owner), TreeWidget(owner))
+    name = next(key for key in ("windowsvista", "windows", "fusion") if key in available)
+    replaced, released = [], []
+    for index, view in enumerate(views):
+        view.setBorderVisible(False)
+        style = QStyleFactory.create(name)
+        assert style is not None
+        style.destroyed.connect(lambda *_, key=index: replaced.append(key))
+        view.setStyle(style)
+        del style  # 不由测试代替控件保活。
+    assert not replaced
+    with patch.object(app_material, "_WINDOWS_LIST_STYLE", name):
+        material = AppManagerMaterial(owner, views)
+    assert sorted(replaced) == [0, 1]
+    for index, view in enumerate(views):
+        (style,) = view.findChildren(QStyle, options=direct)
+        assert style.parent() is view and style.objectName().lower() == name
+        style.destroyed.connect(lambda *_, key=index: released.append(key))
+        del style
+    owner.show()
+    app.processEvents()
+    assert all(not view.grab().isNull() for view in views)
+    assert not released
+    material.stop()
+    owner.close()
+    owner.deleteLater()
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert sorted(released) == [0, 1]
+    assert not isValid(material) and getCppPointer(app.style()) == shared
+    AppSettings.instance().close()
+
+
+@pytest.mark.integration
+def test_app_list_native_style_lifetime_in_subprocess(tmp_path):
+    """原生访问冲突必须由父进程报告，正常退出还须完成三轮页面和样式释放检查。"""
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+    env.pop("PYTHONOPTIMIZE", None)
+    for name in (
+        "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+        "XDG_DATA_HOME", "MOBILEPERF_LOG_DIR",
+    ):
+        env[name] = str(tmp_path)
+    probe = (
+        "from tests.test_app_manager_material import _exercise_app_list_styles\n"
+        "_exercise_app_list_styles()\n"
+        "print('app-list-styles-ok')"
+    )
+    result = subprocess.run(
+        [sys.executable, "-B", "-X", "faulthandler", "-c", probe],
+        cwd=Path(__file__).resolve().parents[1], env=env, capture_output=True,
+        text=True, errors="replace", timeout=45, check=False,
+    )
+    assert result.returncode == 0, (
+        f"应用列表子进程退出码 {result.returncode} (0x{result.returncode & 0xffffffff:08X})\n"
+        f"{result.stdout}\n{result.stderr}"
+    )
+    assert "app-list-styles-ok" in result.stdout.splitlines()

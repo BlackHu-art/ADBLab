@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+import sys
 import weakref
 from collections.abc import Iterable
 
 from PySide6.QtCore import QEvent, QObject
 from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QAbstractItemView, QProxyStyle, QStyle, QTreeView, QWidget
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QProxyStyle,
+    QStyle,
+    QStyleFactory,
+    QTreeView,
+    QWidget,
+)
 from qfluentwidgets import setCustomStyleSheet
 from shiboken6 import isValid
 
@@ -15,6 +24,9 @@ from gui.dialogs.lifecycle import safe_disconnect
 from gui.styles import BaseStyles
 from gui.styles.material import is_mica_active
 from gui.styles.tokens import WORKSPACE_INSET
+
+# 与 Fluent 的 Windows 列表样式一致。缺少该插件时保留控件现有样式和局部 QSS。
+_WINDOWS_LIST_STYLE = "windowsvista" if sys.platform == "win32" else None
 
 
 class _AppListStyle(QProxyStyle):
@@ -39,11 +51,17 @@ class AppManagerMaterial(QObject):
         self._owner_ref = weakref.ref(owner)
         self._views = tuple(views)
         for view in self._views:
-            if view.style().styleHint(
+            # 读取 view.style() 可能使 PySide 释放 Fluent 刚安装的原生样式，
+            # 此时 QSS 代理仍在使用它。只给本视图新建的样式指定父对象。
+            if _WINDOWS_LIST_STYLE:
+                style = QStyleFactory.create(_WINDOWS_LIST_STYLE)
+            elif QApplication.style().styleHint(
                 QStyle.StyleHint.SH_ItemView_PaintAlternatingRowColorsForEmptyArea, None, view,
             ):
-                # 代理拥有独立的原生样式，不能接管应用共享的 QApplication.style()。
                 style = _AppListStyle()
+            else:
+                continue
+            if style is not None:
                 style.setParent(view)
                 view.setStyle(style)
         self._window_ref: weakref.ReferenceType[QWidget] | None = None

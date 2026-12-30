@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-29
+last_verified: 2026-12-30
 owner: 待确认
 related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 ---
@@ -107,10 +107,18 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 
 ### Windows 应用管理退出
 
-Windows 源码运行时在应用管理选设备后报告 `0xC0000005`，尚缺故障模块及现场线程栈。
-已复现并修复表格原生模型可能比视图晚释放、读取线程未启动后仍处于忙碌的问题。
-这些结果尚不能证明访问冲突已消失。按[启动说明](../guides/BUILD_AND_RUN.md#启动)检查
-本次进程的 `windows-ui-*.log`，在原 Windows 环境重复选设备、刷新、切页、收放侧栏和关会话。
+**Partial，已修正样式生命周期，待原 Windows 环境复验。** 用户提供的三次现场记录均为
+`Qt6Widgets.dll` 6.9.1.0 偏移 `0x3F5EF0` 的 `0xC0000005`。两种进入顺序都在 `apps.create` 后、
+`apps.created` 前中断。基线 `2550d08b` 的 `material.py:42` 查询了 Fluent 列表的样式，
+返回的 QSS 代理仍会访问已销毁的原生样式。此时尚未启动应用读取。
+[局部样式归属](UI_IMPLEMENTATION.md#应用列表的原生样式)和[隔离回归记录](../memory/2026-12-30/windows-app-manager-style-memory-2026-12-30.md)
+覆盖这一触发点。Windows 需按[启动说明](../guides/BUILD_AND_RUN.md#启动)分别在源码和打包程序中验证
+先进入再选设备、先选设备再进入，切换双视图、主题、设备与侧栏并关闭会话，检查云母效果及进程退出。
+
+**同类控件，待确认。** [文件列表](../../gui/features/file_explorer/list.py)、[实时日志](../../gui/features/logcat/form.py)
+和[性能日志](../../gui/features/performance/form.py)使用 Fluent 控件。macOS 离屏人为安装独立 Qt Windows 样式后，
+销毁宿主时未设父对象的样式均未观察到 `destroyed` 信号，设父对象后均观察到一次。
+未发现这些页面初始化时有同样的查询，也未证实 Windows 崩溃或泄漏。原机复验前保留现有行为。
 
 另有[结果页提前退出](../memory/2026-12-30/rust-stage-7-result-exit-memory-2026-12-30.md)
 在 macOS 离屏进程复现并修复。触发条件为可见结果窗口先退出事件循环，随后布局处理窗口失活。
@@ -123,7 +131,7 @@ Windows 源码运行时在应用管理选设备后报告 `0xC0000005`，尚缺�
   选择框返回复核、失选、取消与重叠写入。Windows 原生文件选择框和设备实际挂载卷仍待现场验证。
 - **线程启动不完整，已处理。** [启动复核](../../gui/adapters/thread_lifecycle.py)覆盖应用批次、详情与权限、
   目录读取、排序、链接、文件变更与临时文件清理。[故障回放](../memory/2026-12-29/rust-stage-7-worker-lifecycle-memory-2026-12-29.md)
-  区分从未启动、已运行后抛错和完成信号先于实际退出。仍需要 Windows 现场核对原生故障模块。
+  区分从未启动、已运行后抛错和完成信号先于实际退出。[Windows 应用管理退出](#windows-应用管理退出)发生在线程启动前。
 - **应用加载提示，已处理。** [详情完成](../../gui/features/app_manager/views.py)与当前屏图标分开报告。
   [预读](../../gui/features/app_manager/icons.py)只覆盖相邻一屏，远跳仍需设备响应。
   首屏图文合并会推迟首个名称，图片出错也可能丢失文字，继续保留先字后图的顺序。
