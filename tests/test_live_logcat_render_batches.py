@@ -6,11 +6,12 @@ from unittest.mock import Mock
 
 import pytest
 from PySide6.QtCore import Qt, QThread, QTimer
-from PySide6.QtGui import QTextCursor
+from PySide6.QtGui import QAccessible, QTextCursor
 from PySide6.QtTest import QTest
 
 from gui.dialogs.live_logcat import CurrentPackageWorker, LiveLogcatPage, LogcatBatch, LogcatWorker
 from gui.dialogs.live_logcat_worker import LogcatTermination, LogcatTerminationKind
+from gui.features.logcat.window import LogWindow
 from tests.test_phase2_live_logcat_gate import (
     FakeQtTaskSupervisor,
     hold_logcat_worker,
@@ -1412,6 +1413,130 @@ def test_long_live_first_slice_yields_then_drains_without_losing_rows(page, qt_a
     assert not page._pending_count and page._rendered_count == page.entries.visible_count()
 
 
+@pytest.mark.parametrize("ios,budget", [(False, 32768), (True, 16384)])
+def test_windowed_first_slice_limits_actual_document_text(qt_application, monkeypatch, ios, budget):
+    """开头的短行不能掩盖后续长行。预算包含 Qt 的段落符及非基本平面字符。"""
+    monkeypatch.setattr(QAccessible, "isActive", staticmethod(lambda: False))
+    page = LiveLogcatPage(
+        device_ip="synthetic", ios_udid="synthetic" if ios else None,
+        task_supervisor=FakeQtTaskSupervisor(),
+    )
+    page.resize(760, 540)
+    page.activate()
+    try:
+        qt_application.processEvents()
+        assert page.output.isVisible()
+        rows = [("start", "I", 9)] + [("🌐" * 64 + "x" * 960, "I", 9)] * 2000
+        stream = page._stream_controller
+        for i in range(0, len(rows), 100):
+            lines = rows[i:i + 100]
+            stream._append_lines(lines, ["demo"] * len(lines) if ios else ())
+        page._flush_pending_lines()
+        assert page.output.windowed is not None
+        assert 1 < page._rendered_count < len(rows) and page._line_flush_timer.isActive()
+        assert 0 < page.output.document().characterCount() <= budget
+        assert stream.visible_lines() == tuple(row[0] for row in rows)
+        _finish(page, qt_application)
+        assert page.output.toPlainText() == "\n".join(row[0] for row in rows)
+    finally:
+        page.close()
+
+
+def test_ios_bursts_keep_tail_bounded_and_copy_original_text(qt_application, monkeypatch):
+    """连续长行不能反复排版屏外正文，回看、反向选择与复制仍对应真实记录。"""
+    monkeypatch.setattr(QAccessible, "isActive", staticmethod(lambda: False))
+    page = LiveLogcatPage(
+        device_ip="synthetic", ios_udid="synthetic", task_supervisor=FakeQtTaskSupervisor(),
+    )
+    page.resize(760, 540)
+    page.activate()
+    try:
+        qt_application.processEvents()
+        stream, output = page._stream_controller, page.output
+        lines = [f"{i:05d} " + "行" * 980 for i in range(1600)]
+        for start in range(0, len(lines), 100):
+            stream._append_lines([(s, "I", 9) for s in lines[start:start + 100]], ["demo"] * 100)
+            if start == 0:
+                _finish(page, qt_application)
+                assert output.windowed is None
+            elif start >= 300:
+                _finish(page, qt_application)
+                assert output.windowed is not None
+                assert output.document().lastBlock().text() == lines[start + 99]
+        assert output.document().characterCount() < len("\n".join(lines)) // 2
+        assert output.toPlainText() == "\n".join(lines)
+        output.verticalScrollBar().setValue(100)
+        qt_application.processEvents()
+        assert output.document().findBlockByNumber(100).text() == lines[100]
+        cursor = QTextCursor(output.document().lastBlock())
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        cursor.setPosition(output.document().findBlockByNumber(100).position(),
+                           QTextCursor.MoveMode.KeepAnchor)
+        output.setTextCursor(cursor)
+        assert output.textCursor().anchor() > output.textCursor().position()
+        assert output.createMimeDataFromSelection().text() == "\n".join(lines[100:])
+    finally:
+        page.close()
+
+
+def test_windowed_oversized_record_makes_progress_alone(page, qt_application, monkeypatch):
+    """单行大于首片预算时允许整行交付一次，不截断也不连带后续记录。"""
+    monkeypatch.setattr(QAccessible, "isActive", staticmethod(lambda: False))
+    monkeypatch.setattr(LogWindow, "CHAR_LIMIT", 32000)
+    line = "x" * 40000
+    page._stream_controller._append_lines([(line, "I", 1), ("tail", "I", 1)])
+    page._flush_pending_lines()
+    assert page.output.windowed is not None and page._rendered_count == 1
+    assert page.output.toPlainText() == line and page._line_flush_timer.isActive()
+    _finish(page, qt_application)
+    assert page.output.toPlainText() == line + "\ntail"
+
+
+def test_wrapped_initial_follow_exposes_the_last_display_line(page, qt_application):
+    """首次跟随必须等 Qt 完成可见段落排版，滚动值及实际末字符都要到位。"""
+    page.wrap_action.trigger()
+    page.set_logcat_max_lines(12000)
+    rows = [(f"{i:05}" + "x" * 224, "I", 9) for i in range(12000)]
+    for i in range(0, len(rows), 100):
+        page._stream_controller._append_lines(rows[i:i + 100])
+    _finish(page, qt_application)
+    qt_application.processEvents()
+    output = page.output
+    cursor = QTextCursor(output.document())
+    cursor.movePosition(QTextCursor.MoveOperation.End)
+    assert page.follow_action.isChecked() and output.isVisible()
+    assert output.cursorRect(cursor).bottom() < output.viewport().height()
+    assert output.verticalScrollBar().value() == output.verticalScrollBar().maximum()
+
+
+@pytest.mark.parametrize("action", ["scroll", "select", "search", "deactivate", "clear"])
+def test_initial_tail_fit_expires_on_new_reading_action(page, qt_application, action):
+    """首屏已提交但延迟校准尚未运行时，手动阅读、切页或清空均优先。"""
+    page.wrap_action.trigger()
+    stream, output = page._stream_controller, page.output
+    stream._append_lines([(f"{i:03} " + "x" * 224, "I", 9) for i in range(80)])
+    page._flush_pending_lines()
+    assert not page._pending_count and stream._tail_timer.isActive()
+    if action == "scroll":
+        output.verticalScrollBar().setValue(3)
+    elif action == "select":
+        cursor = QTextCursor(output.firstVisibleBlock().next())
+        cursor.setPosition(cursor.position() + 3, QTextCursor.MoveMode.KeepAnchor)
+        output.setTextCursor(cursor)
+    elif action == "search":
+        page.keyword_input.setText("023 ")
+        assert output.textCursor().block().text().startswith("023 ")
+    elif action == "deactivate":
+        page.deactivate()
+    else:
+        page.clear_action.trigger()
+    assert not stream._tail_timer.isActive()
+    top, selected = output.firstVisibleBlock().text(), output.textCursor().selectedText()
+    qt_application.processEvents()
+    assert output.firstVisibleBlock().text() == top
+    assert output.textCursor().selectedText() == selected
+
+
 def test_search_layout_cache_tracks_viewport_and_releases_on_clear(page, qt_application):
     """横向长行的字形缓存仅保留在当前阅读区，滚动和退出搜索后回收。"""
     _feed(page, 140, width=1024)
@@ -1972,12 +2097,123 @@ def test_user_scroll_during_rebuild_supersedes_saved_reading_position(page, qt_a
     assert page._unseen_lines == 3
 
 
+@pytest.mark.parametrize("start_wrapped", [False, True])
+@pytest.mark.parametrize("select", [False, True])
+def test_window_transition_preserves_paused_record_and_reverse_selection(
+    page, qt_application, monkeypatch, start_wrapped, select,
+):
+    """换行前先记录视口，不能把 Qt 重排后显露的尾部光标误当成阅读位置。"""
+    monkeypatch.setattr(QAccessible, "isActive", staticmethod(lambda: False))
+    monkeypatch.setattr(LogWindow, "CHAR_LIMIT", 100000)
+    if start_wrapped:
+        page.wrap_action.trigger()
+    rows = [(f"{i:05} " + "x" * 367, "I", 9) for i in range(1800)]
+    page._stream_controller._append_lines(rows)
+    _finish(page, qt_application)
+    output = page.output
+    document = output.document()
+    bar = output.verticalScrollBar()
+    bar.setValue(document.findBlockByNumber(850).firstLineNumber())
+    qt_application.processEvents()
+    if select:
+        block = document.findBlockByNumber(853)
+        cursor = QTextCursor(block)
+        cursor.setPosition(block.position() + 5)
+        cursor.setPosition(block.position(), QTextCursor.MoveMode.KeepAnchor)
+        output.setTextCursor(cursor)
+    bar.setValue(document.findBlockByNumber(850).firstLineNumber() + int(start_wrapped))
+    qt_application.processEvents()
+    assert output.firstVisibleBlock().text() == rows[850][0]
+    page.keyword_input.setFocus()
+    assert page.focusWidget() is page.keyword_input
+    for wrapped in (not start_wrapped, start_wrapped):
+        page.wrap_action.trigger()
+        _finish(page, qt_application)
+        qt_application.processEvents()
+        assert page.focusWidget() is page.keyword_input
+        assert not page.follow_action.isChecked() and (output.windowed is None) == wrapped
+        assert output.firstVisibleBlock().text() == rows[850][0]
+        assert output.horizontalScrollBar().value() == 0
+        assert bar.value() - output.firstVisibleBlock().firstLineNumber() == int(
+            wrapped and start_wrapped
+        )
+        assert output.textCursor().hasSelection() == select
+        if select:
+            assert output.textCursor().anchor() > output.textCursor().position()
+            assert output.createMimeDataFromSelection().text() == "00853"
+
+
+def test_full_buffer_crosses_window_threshold_after_eviction(page, qt_application, monkeypatch):
+    """等淘汰与显示快照对齐后分窗，仍可查找，复制保留的反向选区，导出待绘原文。"""
+    monkeypatch.setattr(QAccessible, "isActive", staticmethod(lambda: False))
+    monkeypatch.setattr(LogWindow, "CHAR_LIMIT", 60000)
+    stream, output = page._stream_controller, page.output
+    stream.resize_buffer(800)
+    rows = [(f"{i:05} " + "x" * 56, "I", 9) for i in range(800)]
+    rows[422] = ("mark\xa0🌐\u2029x", "I", 9)
+    stream._append_lines(rows)
+    _finish(page, qt_application)
+    assert output.windowed is None
+    page.keyword_input.setText("mark")
+    block = output.document().findBlockByNumber(422)
+    cursor = QTextCursor(block)
+    cursor.setPosition(block.position() + block.length() - 1)
+    cursor.setPosition(block.position(), QTextCursor.MoveMode.KeepAnchor)
+    output.setTextCursor(cursor)
+    output.verticalScrollBar().setValue(420)
+    for i in range(30):
+        row = (f"mark {i} " + "y" * 800, "I", 9)
+        rows = rows[1:] + [row]
+        stream._append_lines([row])
+        assert output.createMimeDataFromSelection().text() == "mark 🌐\nx"
+        assert stream.visible_lines()[-1] == row[0]
+        page._flush_pending_lines()
+    _finish(page, qt_application)
+    assert output.windowed is not None
+    assert not page.follow_action.isChecked() and output.firstVisibleBlock().text() == rows[390][0]
+    assert output.textCursor().anchor() > output.textCursor().position()
+    assert output.createMimeDataFromSelection().text() == "mark 🌐\nx"
+    assert page.search.current == 1 and page.search.total == 31
+    assert stream.visible_lines() == tuple(row[0] for row in rows if "mark" in row[0])
+    output.selectAll()
+    expected = "\n".join(row[0] for row in rows).replace("\u2029", "\n").replace("\xa0", " ")
+    assert output.createMimeDataFromSelection().text() == output.toPlainText() == expected
+
+
+def test_wrap_during_eviction_preserves_unread_and_accepts_later_scroll(
+    page, qt_application, monkeypatch,
+):
+    """换行不是筛选。保留已计数和待绘的新行，重排期间的手动阅读取代原来的目标。"""
+    monkeypatch.setattr(QAccessible, "isActive", staticmethod(lambda: False))
+    monkeypatch.setattr(LogWindow, "CHAR_LIMIT", 100000)
+    stream, output = page._stream_controller, page.output
+    stream.resize_buffer(1800)
+    rows = [(f"{i:05} " + "x" * 219, "I", 9) for i in range(1800)]
+    stream._append_lines(rows)
+    _finish(page, qt_application)
+    output.verticalScrollBar().setValue(850)
+    stream._append_lines([("one", "I", 9)])
+    page._flush_pending_lines()
+    assert page._unseen_lines == 1
+    stream._append_lines([("two", "I", 9)])
+    assert page._pending_evicted_visible == 1
+    page.wrap_action.trigger()
+    _finish(page, qt_application)
+    assert output.firstVisibleBlock().text() == rows[850][0]
+    assert page._unseen_lines == 2
+    page.wrap_action.trigger()
+    assert page._pending_count
+    output.verticalScrollBar().setValue(7)
+    stream._append_lines([("three", "I", 9)])
+    _finish(page, qt_application)
+    assert output.firstVisibleBlock().text() == rows[9][0]
+    assert page._unseen_lines == 3 and not page.follow_action.isChecked()
+
+
 def test_large_log_view_retains_full_text_across_pages_and_reclaims_body(
     page, qt_application, monkeypatch,
 ):
     """大日志只在当前窗口排版。复制、切页、筛选和换行仍保留原始记录及选区方向。"""
-    from PySide6.QtGui import QAccessible
-
     monkeypatch.setattr(QAccessible, "isActive", staticmethod(lambda: False))
     page.set_logcat_max_lines(12000)
     page.show()
@@ -2047,10 +2283,6 @@ def test_windowed_eviction_freezes_display_and_accessibility_restores_native_tex
     page, qt_application, monkeypatch,
 ):
     """淘汰已发生而屏幕尚未提交时，仍能复制原选区。无障碍激活后恢复逐字浏览。"""
-    from PySide6.QtGui import QAccessible
-
-    from gui.features.logcat.window import LogWindow
-
     active = [False]
     monkeypatch.setattr(QAccessible, "isActive", staticmethod(lambda: active[0]))
     monkeypatch.setattr(LogWindow, "CHAR_LIMIT", 6000)

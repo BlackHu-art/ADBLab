@@ -104,12 +104,17 @@ class _LogcatOutput(PlainTextEdit):
         ) else None
         cached = []
         frame = self._frame_ref()
+        following = frame is not None and frame.follow_action.isChecked()
         cursor.beginEditBlock()
         try:
+            if following and self.windowed is not None:
+                self.windowed.trim_before_append(selection)
             if not document.isEmpty():
                 cursor.insertBlock()
             cursor.insertText(text)
-            if (len(text) >= 16 * 1024 and frame is not None and frame.follow_action.isChecked()
+            # iOS 首片预算只有 16 KiB，行边界通常会让实文略低于这一值。
+            threshold = 8 * 1024 if frame is not None and frame.ios_udid is not None else 16 * 1024
+            if (len(text) >= threshold and frame is not None and following
                     and self.lineWrapMode() == self.LineWrapMode.NoWrap and self.isVisible()):
                 cached = frame.highlighter.prepare_tail(self)
         finally:

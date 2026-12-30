@@ -155,6 +155,11 @@ class LiveLogcatStream(QObject):
         self._render_generation = 0
         self._render_paused = False
         self._rebuild_reading = None
+        self._wrapped_line: tuple[int, int] | None = None
+        self._tail_generation: int | None = None
+        self._tail_timer = QTimer(self)
+        self._tail_timer.setSingleShot(True)
+        self._tail_timer.timeout.connect(self._fit_initial_tail)
         self._rebuild_remaining = 0
         self._fast_history = False
         self._export_worker: DeviceLogExportWorker | None = None
@@ -207,10 +212,12 @@ class LiveLogcatStream(QObject):
             return
         if reuse and self._patch_tail(visible, delta, reading):
             return
+        # 换行和辅助阅读只改变排版，已计数的新行与尚待提交的新行不能都算作历史。
+        history = min(visible, rendered + self._rebuild_remaining) if force else visible
         self._cancel_render()
         frame._pending_evicted_visible = frame._rendered_count = 0
         frame.search.reindex(filtered=True, keep=keep)
-        self._rebuild_remaining = visible
+        self._rebuild_remaining = history
         self._rebuild_reading = reading
         output = self._frame.output
         self._frame._updating_output = True
@@ -218,7 +225,8 @@ class LiveLogcatStream(QObject):
             output.clear()
         finally:
             self._frame._updating_output = False
-        self._frame._unseen_lines = 0
+        if not force:
+            frame._unseen_lines = 0
         self._flush_pending_lines()
         if self._render_paused:
             self._update_content_actions()
@@ -291,10 +299,40 @@ class LiveLogcatStream(QObject):
     def _cancel_render(self) -> None:
         """取消旧代次的待绘制内容；采集原始缓存由调用方按操作语义处理。"""
         self._render_generation += 1
+        self._cancel_tail_fit()
         self._frame._line_flush_timer.stop()
         self._rebuild_reading = None
         self._rebuild_remaining = 0
         self._fast_history = False
+
+    def _cancel_tail_fit(self) -> None:
+        """撤销首屏对齐，避免延迟排版覆盖后来的阅读操作。"""
+        if self._tail_generation is not None:
+            self._tail_generation = None
+            self._tail_timer.stop()
+
+    @Slot()
+    def _fit_initial_tail(self) -> None:
+        """换行时 Qt 在首次绘制后才知道尾部的真实行数，只在原会话补齐一次。"""
+        frame = self._frame
+        generation, self._tail_generation = self._tail_generation, None
+        if (generation != self._render_generation or frame._closing or not frame._view_active
+                or frame._pending_count or frame._pending_evicted_visible
+                or not frame.follow_action.isChecked() or not frame.wrap_action.isChecked()
+                or frame.search.query or frame.output.textCursor().hasSelection()):
+            return
+        bar = frame.output.verticalScrollBar()
+        frame._updating_output = True
+        try:
+            bar.setValue(bar.maximum())
+        finally:
+            frame._updating_output = False
+
+    def _take_over_reading(self) -> None:
+        """手动滚动、选择和查找均以当前操作为准，不再恢复旧视口。"""
+        self._cancel_tail_fit()
+        self._rebuild_reading = None
+        self._wrapped_line = None
 
     def _capture_rebuild_reading(self):
         """以记录身份保存筛选前的阅读点；相同文本的日志仍是不同记录。"""
@@ -360,21 +398,27 @@ class LiveLogcatStream(QObject):
         if self._frame.follow_btn.isChecked():
             vertical.setValue(vertical.maximum())
         else:
-            top_position = position(top)
-            if top_position is None:
+            if top is None:
                 vertical.setValue(reading["vertical"])
             else:
-                cursor = QTextCursor(output.document())
-                cursor.setPosition(top_position)
-                vertical.setValue(cursor.block().firstLineNumber() + reading["line_offset"])
+                block = output.document().findBlockByNumber(top[0])
+                self._show_reading_line(block, reading["line_offset"])
         output.horizontalScrollBar().setValue(reading["horizontal"])
+
+    def _show_reading_line(self, block, offset: int) -> None:
+        """字号或窗口宽度改变后，段内偏移最多落在原记录的最后一行。"""
+        output = self._frame.output
+        if offset:
+            output.document().documentLayout().blockBoundingRect(block)
+            offset = min(offset, max(0, block.lineCount() - 1))
+        output.verticalScrollBar().setValue(block.firstLineNumber() + offset)
 
     @Slot()
     def _on_output_selection(self) -> None:
         """分片间的用户选择优先于筛选开始时保存的旧选区。"""
         if not self._frame._updating_output:
             self._frame.search.manual_scroll()
-            self._rebuild_reading = None
+            self._take_over_reading()
 
     def _update_content_actions(self, has_visible_content: bool | None = None):
         """按已知可见状态更新动作，避免复制整份日志文档。"""
@@ -500,7 +544,7 @@ class LiveLogcatStream(QObject):
         """手动上翻暂停跟随；程序追加和重排不改变用户的阅读选择。"""
         if self._frame._updating_output or self._frame._closing:
             return
-        self._rebuild_reading = None
+        self._take_over_reading()
         bar = self._frame.output.verticalScrollBar()
         follow = bar.value() == bar.maximum()
         self._frame.search.manual_scroll(follow=follow)
@@ -512,6 +556,7 @@ class LiveLogcatStream(QObject):
     @Slot()
     def _toggle_follow(self):
         """跟随只控制阅读位置，不停止设备采集或日志缓冲。"""
+        self._take_over_reading()
         follow = self._frame.follow_btn.isChecked()
         self._frame.search.manual_scroll(follow=follow)
         if follow:
@@ -834,6 +879,7 @@ class LiveLogcatStream(QObject):
 
     def _reset_content(self):
         self._cancel_render()
+        self._wrapped_line = None
         self._frame.entries.clear()
         self._apply_store_filter()
         self._frame._rendered_count = 0
@@ -853,25 +899,39 @@ class LiveLogcatStream(QObject):
         output = self._frame.output
         reading_block = output.firstVisibleBlock()
         follow_tail = self._frame.follow_btn.isChecked()
+        # 切换模式时 Qt 会先把尾部光标滚入视口。必须在此之前保存记录、反向选区及段内行。
+        self._cancel_tail_fit()
+        reading = self._rebuild_reading or self._capture_rebuild_reading()
+        top = reading["top"]
+        wrapped = self._frame.wrap_action.isChecked()
+        offset = 0
+        if wrapped:
+            if top and self._wrapped_line and self._wrapped_line[0] == top[0]:
+                offset = self._wrapped_line[1]
+            self._wrapped_line = None
+        elif top and not follow_tail:
+            self._wrapped_line = (top[0], reading["line_offset"])
+        reading["horizontal"] = 0
+        reading["line_offset"] = offset
         self._frame._updating_output = True
         try:
             self._apply_wrap()
             if (output.windowed is not None or (
-                not self._frame.wrap_btn.isChecked()
-                and output.document().characterCount() > LogWindow.CHAR_LIMIT
+                not wrapped and output.document().characterCount() >= LogWindow.CHAR_LIMIT
             )):
+                self._rebuild_reading = reading
                 self._rebuild(force=True)
                 return
             bar = output.verticalScrollBar()
             if follow_tail:
                 bar.setValue(bar.maximum())
+                if wrapped and self._frame._rendered_count:
+                    self._tail_generation = self._render_generation
+                    self._tail_timer.start(0)
             elif reading_block.isValid():
-                bar.setValue(reading_block.firstLineNumber())
+                self._show_reading_line(reading_block, offset)
             # Qt 重排会自动显露追加日志留下的尾部光标；完成重排后恢复阅读位置，保留选区。
             output.horizontalScrollBar().setValue(0)
-            if self._rebuild_reading is not None:
-                self._rebuild_reading["horizontal"] = 0
-                self._rebuild_reading["line_offset"] = 0
         finally:
             self._frame._updating_output = False
 
@@ -1191,14 +1251,15 @@ class LiveLogcatStream(QObject):
         budget = self.RENDER_BATCH_CHARS
         pending = self._frame._pending_count
         first_slice = not self._frame._rendered_count and not self._rebuild_remaining
+        if (pending and not self._frame._rendered_count and self._frame.wrap_action.isChecked()
+                and self._frame.follow_action.isChecked()):
+            self._tail_generation = generation
         if self._frame.ios_udid is not None and self._frame._rendered_count < 100:
             # 长汉字首次越过屏高时 Qt 会同步测量整屏，拆开起始几片避免同帧反复排版。
             budget = 16 * 1024
-        elif first_slice and pending and self._frame.entries.char_count(0, 1) > 513:
+        elif first_slice and pending:
             budget = 32 * 1024
         output = self._frame.output
-        if output.windowed is None and LogWindow.needed(output, self._frame):
-            output.windowed = LogWindow(self._frame.entries, self._frame._rendered_count)
         window = output.windowed
         limit = self.RENDER_BATCH_LINES
         if self._fast_history and self._rebuild_remaining >= 2 * limit:
@@ -1220,14 +1281,22 @@ class LiveLogcatStream(QObject):
         if window is not None and evicted:
             window.sync(evicted, window.size - evicted, 0, 0)
         if not self._frame._pending_evicted_visible:
+            # 满容量时每片都可能淘汰旧记录。只在保留前缀已对齐后按新视图建立显示快照。
+            if window is None:
+                window = LogWindow.begin_if_needed(
+                    output, self._frame, char_count, self.RENDER_BATCH_CHARS,
+                )
+                if window is not None:
+                    output.windowed = window
+            remaining = max(0, budget - char_count)
             if window is not None and pending:
                 # 未排版行只提交段落。已有淘汰或刚开页时仍限制首片大小。
-                count = min(pending, 2048 if window.size and not evicted else limit)
-                text = window.append(output, self._frame._rendered_count, count)
+                rows = min(pending, 2048 if window.size and not evicted else limit - evicted)
+                count, text = window.append(rows, remaining, not evicted)
             else:
-                count, text = self._frame.entries.display(
-                    self._frame._rendered_count, limit - evicted,
-                    max(0, budget - char_count), not evicted,
+                count, text = LogWindow.display(
+                    self._frame.entries, self._frame._rendered_count, limit - evicted,
+                    remaining, not evicted,
                 )
             self._frame._rendered_count += count
             history = min(self._rebuild_remaining, count)
@@ -1288,6 +1357,8 @@ class LiveLogcatStream(QObject):
             self._frame._line_flush_timer.start(0 if self._rebuild_remaining or first_slice else 1)
         else:
             self._rebuild_reading = None
+            if self._tail_generation == generation:
+                self._tail_timer.start(0)
 
     def _on_status(self, msg: str):
         if self._frame._closing:

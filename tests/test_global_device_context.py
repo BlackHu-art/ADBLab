@@ -118,6 +118,42 @@ def test_public_device_snapshot_preserves_admission_and_is_immutable(frame):
     assert unavailable.connected_devices == ("demo-a", "demo-b")
 
 
+def test_device_refresh_delivers_each_state_once_per_scan(frame, monkeypatch):
+    """保留先选区后状态的通知，同一轮不再额外投递一次终态。"""
+    panel = frame.left_panel
+    frame._on_devices_updated(["demo-a"])
+    panel.set_selected_devices(["demo-a"])
+    seen = []
+    setter = frame._device_hub.set_device_context
+
+    def capture(selected, connected, state):
+        seen.append((tuple(selected), tuple(connected), state))
+        setter(selected, connected, state)
+
+    monkeypatch.setattr(frame._device_hub, "set_device_context", capture)
+    both = ("demo-a", "demo-b")
+    ready = (("demo-a",), both, "ready")
+    panel.set_device_discovery_state("scanning")
+    seen.clear()
+    frame._on_devices_updated(list(both))
+    assert seen == [(("demo-a",), both, "scanning"), ready]
+    seen.clear()
+    frame._on_devices_updated(list(both))
+    frame._on_devices_updated(list(both))
+    assert seen == [ready, ready]
+    panel.set_device_discovery_state("unavailable")
+    seen.clear()
+    frame._on_devices_updated(list(both))
+    assert seen == [((), both, "unavailable"), ready]
+    seen.clear()
+    frame._on_devices_updated([])
+    frame._on_devices_updated(["demo-b"])
+    assert seen == [
+        ((), (), "ready"), ((), (), "empty"),
+        ((), ("demo-b",), "empty"), ((), ("demo-b",), "ready"),
+    ]
+
+
 def test_connection_history_is_a_value_snapshot(frame):
     panel = frame.left_panel
     entry = panel._devices_tab.ip_entry

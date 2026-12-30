@@ -12,15 +12,15 @@ from models import app_manager_worker as module
 
 @pytest.fixture
 def device(monkeypatch):
-    state = SimpleNamespace(user="10", commands=[], query_success=True)
+    state = SimpleNamespace(user="10", commands=[], query_success=True,
+                            packages="package:/data/app/demo/base.apk=com.example.app\n")
 
     def execute(command, **kwargs):
         state.commands.append(command[3:])
         if command[3:] == ["shell", "am", "get-current-user"]:
             return CommandResult(state.query_success, state.user)
         if "packages" in command:
-            return CommandResult(True, "" if "-d" in command else
-                                 "package:/data/app/demo/base.apk=com.example.app\n")
+            return CommandResult(True, "" if "-d" in command else state.packages)
         return CommandResult(True, "Success")
 
     monkeypatch.setattr(module.CommandRunner, "run", execute)
@@ -52,9 +52,12 @@ def test_mutations_use_the_loaded_user_after_revalidation(device, operation, opt
     assert len(done) == 1
 
 
-def test_list_and_disabled_states_share_one_confirmed_user(device):
+@pytest.mark.parametrize("copies", [1, 2])
+def test_list_and_disabled_states_share_one_confirmed_user(device, copies):
+    device.packages *= copies
     worker = module.AppManagerWorker("synthetic-device", "load_apps")
-    events = []
+    events, logs = [], []
+    worker.log_message.connect(logs.append)
     worker.user_context_loaded.connect(lambda user: events.append(("user", user)))
     worker.apps_loaded.connect(lambda apps: events.append(("apps", apps)))
     worker.run()
@@ -63,7 +66,9 @@ def test_list_and_disabled_states_share_one_confirmed_user(device):
         ["shell", "pm", "list", "packages", "-f", "--user", "10"],
         ["shell", "pm", "list", "packages", "-d", "--user", "10"],
     ]
-    assert events == [("user", 10), ("apps", [("App", "com.example.app", "Enabled", "User")])]
+    expected = [("App", "com.example.app", "Enabled", "User")] * copies
+    assert events == [("user", 10), ("apps", expected)]
+    assert logs[-1] == "Loaded 1 apps."
 
 
 @pytest.mark.parametrize("operation", ["clear_app", "permissions", "app_snapshot", "backup_app"])

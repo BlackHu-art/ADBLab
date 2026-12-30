@@ -53,7 +53,7 @@ flowchart LR
     Service -->|曲线解析、目录解析与排序、日志头| Compute["core.native_backend"]
     GUI -->|会话日志缓存、查找与正文定位| Compute
     MP -->|汇总工作簿| Compute
-    Compute -->|API 11 校验通过| Binding["PyO3 参数与结果转换"]
+    Compute -->|API 12 校验通过| Binding["PyO3 参数与结果转换"]
     Binding --> Kernel["adblab-core 纯计算"]
     Compute -->|缺失或不兼容| Failure["提示重建或重装，终止当前业务入口"]
     GUI --> Store["设置 / 设备元数据 / 测试结果库 / 日志"]
@@ -64,7 +64,7 @@ flowchart LR
 
 ## 原生计算边界
 
-[适配器](../../core/native_backend.py)要求 API 11，按进程缓存当前解释器或当前应用包里的扩展。`API_VERSION` 由加载器定义，[构建时](../../native/crates/adblab-python/build.rs)读入同一字面量。正常启动只检查来源、API、构建标识和实际方法。`check_backend()` 在完整自检时另外执行曲线、查找、报告、目录和日志样本。源码同 API 的过期安装由[原生构建脚本](../../scripts/build_native.py)比对源码、目标与构建标识。
+[适配器](../../core/native_backend.py)要求 API 12，按进程缓存当前解释器或当前应用包里的扩展。`API_VERSION` 由加载器定义，[构建时](../../native/crates/adblab-python/build.rs)读入同一字面量。正常启动只检查来源、API、构建标识和实际方法。`check_backend()` 在完整自检时另外执行进程候选、曲线、查找、报告、目录和日志样本。源码同 API 的过期安装由[原生构建脚本](../../scripts/build_native.py)比对源码、目标与构建标识。
 
 [主窗口](../../main.py)与 MobilePerf 采集进程分别校验，不共享解析状态。失败时主入口先保存故障阶段，提供重建或重装提示，命令行子进程通过管道返回错误而不弹窗。帮助、独立启动图和工具启动器不触发业务初始化。安装方法见[构建指南](../guides/BUILD_AND_RUN.md#rust-计算扩展)。
 
@@ -77,6 +77,7 @@ flowchart LR
 | [结果线程](../../services/perf_chart_data.py) | `MetricReader.feed` 接受任意字符分块，`summary` 返回有效列与起点，`take` 交付坐标 | 打开文件、取消检查、错误标注、跨文件共同原点与界面交付 |
 | [日志页面](../../gui/features/logcat/search.py) | `LogStore` 按记录 ID 管理历史、视图、命中索引和只读 `LogSnapshot` | 会话归属、绘制、选区、导出任务和文件写入 |
 | [任务与诊断正文](../../services/tasks/result_search.py) | `ResultQuery.scan` 交付原文半开区间，`result_selection` 换算段落和 UTF-16 | 分片调度、回绕、预览、高亮与取消 |
+| [进程表](../../native/crates/adblab-core/src/metrics/process.rs) | `SampleMetrics.process_rows` 校验整份表，投影目标名称的全部候选 | 指定设备和用户、判定唯一性、决定能否继续读取进程状态 |
 | [采样计算](../../native/crates/adblab-core/src/metrics/sample.rs) | `SampleMetrics` 计算 CPU、PSS、FD、线程、帧时和流量差值 | 采集时机、PID 和用户归属、命令、计数器基线、输出文件 |
 | [采集子进程](../../mobileperf/android/excel_stream.py) | `ReportReader` 输出类型化行 XML、系列、图表缓存和链接关系 | 文件、句柄、工作表登记、样式、封装、校验和发布 |
 | [目录服务](../../services/file_explorer.py) | `DirectorySnapshot.parse` 接收完整 V1 数据。`DirectoryRows` 按页取七个显示与身份字段，并可批量提取原名 | 命令、尾标、会话归属、状态提交、列表选区和设备操作 |
@@ -120,7 +121,7 @@ flowchart LR
   [USB 日志线程](../../gui/features/logcat/ios_worker.py)按已到达的小批顺序处理，
   在控制行和筛选代次处分段。交接、终态及回执见[实时日志](BUSINESS_FLOW.md#5-实时日志)。
 
-现行决策见 [ADR-0012](../architecture/adr/0012-native-metrics-and-report.md)、[ADR-0010](../architecture/adr/0010-required-native-compute.md) 和 [ADR-0011](../architecture/adr/0011-native-log-and-result-search.md)。历史取舍见 [ADR-0008](../architecture/adr/0008-native-compute-boundary.md) 和
+现行决策见 [ADR-0013](../architecture/adr/0013-native-process-table.md)、[ADR-0012](../architecture/adr/0012-native-metrics-and-report.md)、[ADR-0010](../architecture/adr/0010-required-native-compute.md) 和 [ADR-0011](../architecture/adr/0011-native-log-and-result-search.md)。历史取舍见 [ADR-0008](../architecture/adr/0008-native-compute-boundary.md) 和
 [ADR-0009](../architecture/adr/0009-report-xml-streaming.md)。
 
 ## 启动与组合根

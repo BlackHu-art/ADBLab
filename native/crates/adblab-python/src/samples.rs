@@ -1,6 +1,6 @@
 //! 无状态的单次采样计算。PyO3 边界不持有设备引用或跨采集缓存。
 
-use adblab_core::metrics::sample;
+use adblab_core::metrics::{process, sample};
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedStr;
@@ -10,6 +10,18 @@ pub struct SampleMetrics;
 
 #[pymethods]
 impl SampleMetrics {
+    /// 每轮只返回指定名称的候选，但完整性检查覆盖整份进程表。
+    #[staticmethod]
+    #[pyo3(signature = (raw, names=None))]
+    fn process_rows<'a>(
+        py: Python<'_>,
+        raw: &'a str,
+        names: Option<Vec<String>>,
+    ) -> PyResult<Vec<process::Row<'a>>> {
+        py.detach(|| process::rows(raw, names.as_deref()))
+            .map_err(|line| PyValueError::new_err(format!("进程表第 {line} 行格式无效")))
+    }
+
     #[staticmethod]
     fn cpu(
         py: Python<'_>,

@@ -200,6 +200,42 @@ def _probe_user_directory(root: Path) -> str:
     return ""
 
 
+def _check_pdf_preview() -> bool:
+    """只在制品自检中生成两页纯色文档，沿实际预览路径验证翻页和坏文件拒绝。"""
+    from gui.features.file_explorer.preview_tasks import DocumentReadWorker
+
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
+    ]
+    for stream_id, color in ((4, b"1 0 0"), (6, b"0 0 1")):
+        paint = color + b" rg 0 0 32 32 re f\n"
+        objects.extend((
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 32 32] "
+            b"/Resources << >> /Contents %d 0 R >>" % stream_id,
+            b"<< /Length %d >>\nstream\n" % len(paint) + paint + b"endstream",
+        ))
+    data = b"%PDF-1.4\n"
+    offsets = b"0000000000 65535 f \n"
+    for number, obj in enumerate(objects, 1):
+        offsets += b"%010d 00000 n \n" % len(data)
+        data += b"%d 0 obj\n" % number + obj + b"\nendobj\n"
+    data += (b"xref\n0 7\n" + offsets + b"trailer\n<< /Size 7 /Root 1 0 R >>\n"
+             b"startxref\n%d\n%%%%EOF\n" % len(data))
+
+    # 始终注入内存快照，同步调用无需启动线程、连接设备或创建临时文件。
+    for page, expected in ((0, "#ff0000"), (1, "#0000ff"), (0, "#ff0000")):
+        worker = DocumentReadWorker("offline", "/sample.pdf", False, "pdf", source=data, page=page)
+        worker.run()
+        if worker.error or worker.pages != 2 or worker.image.isNull():
+            return False
+        if worker.image.pixelColor(worker.image.rect().center()).name() != expected:
+            return False
+    broken = DocumentReadWorker("offline", "/sample.pdf", False, "pdf", source=b"%PDF-broken")
+    broken.run()
+    return broken.error == "invalid" and broken.source is None and broken.image.isNull()
+
+
 def _self_check_packaging() -> int:
     """验证打包所需依赖、资源和用户数据目录的基本可用性。"""
     root = user_data_root()
@@ -263,8 +299,12 @@ def _self_check_packaging() -> int:
 
     from utils.app_icon import ICON_PRESETS
 
-    # TLS 插件发现需要 Qt 应用对象；自检只加载后端，不访问更新服务。
+    # TLS 插件和 PDF 渲染需要 Qt 应用对象；自检不访问更新服务。
     _tls_application = QCoreApplication.instance() or QCoreApplication([])
+    try:
+        check("runtime:pdf-preview", _check_pdf_preview())
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, OverflowError) as exc:
+        check("runtime:pdf-preview", False, type(exc).__name__)
     try:
         from PySide6.QtNetwork import QSslSocket
 

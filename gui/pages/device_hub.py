@@ -14,7 +14,16 @@ from PySide6.QtCore import (
     Signal,
     Slot,
 )
-from PySide6.QtGui import QColor, QFocusEvent, QFontMetricsF, QImage, QMouseEvent, QPainter, QPixmap
+from PySide6.QtGui import (
+    QColor,
+    QFocusEvent,
+    QFont,
+    QFontMetricsF,
+    QImage,
+    QMouseEvent,
+    QPainter,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
@@ -221,12 +230,11 @@ class _DeviceField(QWidget):
         layout.addWidget(self.caption)
         layout.addWidget(self.value, 1)
         self.value.installEventFilter(self)
-        self.apply_fonts()
 
-    def apply_fonts(self) -> None:
-        self.caption.setFont(BaseStyles.font_for_role(FontRole.UI_SMALL))
-        role = FontRole.MONO if isinstance(self.value, _DeviceIdentifier) else FontRole.UI
-        self.value.setFont(BaseStyles.font_for_role(role))
+    def apply_fonts(self, caption: QFont, value: QFont) -> None:
+        """字段由设备卡创建完成后统一设置字号，后续主题及字体变更走同一入口。"""
+        self.caption.setFont(caption)
+        self.value.setFont(value)
         self.caption.setFixedHeight(ceil(QFontMetricsF(self.caption.font()).height()))
         if self.icon is not None:
             edge = max(18, min(24, self.caption.fontMetrics().height() - 3))
@@ -908,29 +916,27 @@ class _DeviceCard(QWidget):
 
     def apply_fonts(self) -> None:
         font = BaseStyles.font_for_role(FontRole.UI)
-        title_font = BaseStyles.font_for_role(FontRole.UI)
+        caption = BaseStyles.font_for_role(FontRole.UI_SMALL)
+        title_font = QFont(font)
         title_font.setBold(True)
         self.name_label.setFont(title_font)
-        self.number_label.setFont(BaseStyles.font_for_role(FontRole.UI_SMALL))
-        self.brand_label.setFont(BaseStyles.font_for_role(FontRole.UI_SMALL))
-        self.mirror_status.setFont(BaseStyles.font_for_role(FontRole.UI_SMALL))
-        self.status_label.setFont(BaseStyles.font_for_role(FontRole.UI_SMALL))
-        self.battery_label.setFont(BaseStyles.font_for_role(FontRole.UI_SMALL))
+        for label in (self.number_label, self.brand_label, self.mirror_status,
+                      self.status_label, self.battery_label):
+            label.setFont(caption)
         for label in (self.name_label, self.number_label, self.brand_label,
                       self.status_label, self.battery_label):
             label.setFixedHeight(ceil(QFontMetricsF(label.font()).height()))
         for separator in (self.brand_separator, self.battery_separator):
-            separator.setFont(BaseStyles.font_for_role(FontRole.UI_SMALL))
+            separator.setFont(caption)
             separator.setFixedSize(
                 ceil(QFontMetricsF(separator.font()).horizontalAdvance(separator.text())),
                 ceil(QFontMetricsF(separator.font()).height()),
             )
         self.selection.setFont(font)
         self.selection.setFixedWidth(self.selection.sizeHint().height())
-        for field in (
-            *self.summary_fields.values(), *self.detail_fields.values(), self.identifier_field,
-        ):
-            field.apply_fonts()
+        for field in (*self.summary_fields.values(), *self.detail_fields.values()):
+            field.apply_fonts(caption, font)
+        self.identifier_field.apply_fonts(caption, BaseStyles.font_for_role(FontRole.MONO))
         for button in (*self._buttons, self.details_button, self.copy_details_button):
             button.setFont(font)
             button.setMinimumHeight(

@@ -230,6 +230,98 @@ def test_legacy_traffic_csv_preserves_uid_scoped_increments(monkeypatch, tmp_pat
     assert sample["tx(KB)"] == "0.0"
 
 
+def _legacy_traffic_rows(monkeypatch, tmp_path, snapshots, uid_reply="userId=10123"):
+    clock = [0.0]
+    monkeypatch.setattr(trafficstats, "time", SimpleNamespace(time=lambda: clock[0]))
+    commands = []
+
+    def query(command):
+        commands.append(command)
+        if command == "dumpsys package 'com.example.app'":
+            return uid_reply
+        assert command == "cat /proc/net/xt_qtaguid/stats"
+        return snapshots[int(clock[0])]
+
+    collector = TrafficCollecor(SimpleNamespace(adb=SimpleNamespace(
+        get_sdk_version=lambda: 28, run_shell_cmd=query,
+    )), ["com.example.app"], interval=1, timeout=len(snapshots))
+    collector._stop_event.wait = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+    RuntimeData.begin_run()
+    RuntimeData.package_save_path = str(tmp_path)
+    try:
+        collector._collect_traffic_thread("unused")
+    finally:
+        RuntimeData.end_run()
+
+    with (tmp_path / "traffics_uid.csv").open(encoding="utf-8", newline="") as stream:
+        header, *rows = csv.reader(stream)
+    assert header == [
+        "datetime", "packagename", "uid", "uid_total(KB)", "uid_total_packets", "rx(KB)",
+        "rx_packets", "tx(KB)", "tx_packets", "fg(KB)", "bg(KB)", "lo(KB)",
+    ]
+    return rows, commands
+
+
+@pytest.mark.parametrize("reply", [
+    "", "Unable to find package: com.example.app", "userId=10123bad",
+    "userId=10123\nuserId=10124", "Unable to find package: com.example.app\nuserId=10123",
+])
+def test_legacy_traffic_without_unique_uid_does_not_read_or_publish_counters(
+    monkeypatch, tmp_path, reply,
+):
+    rows, commands = _legacy_traffic_rows(
+        monkeypatch, tmp_path, ["2 wlan0 0x0 10123 0 1024 1 2048 1"], reply,
+    )
+    assert rows == []
+    assert commands == ["dumpsys package 'com.example.app'"]
+
+
+@pytest.mark.parametrize("unavailable", [
+    "", "cat: /proc/net/xt_qtaguid/stats: Permission denied",
+    "idx iface acct_tag_hex uid_tag_int cnt_set rx_bytes rx_packets tx_bytes tx_packets",
+    "2 wlan0 0x0 101234 0 1024 0 2048 0", "2 wlan0 0x123 10123 0 1024 0 2048 0",
+    "2 wlan0 0x0 10123 0 1024 0 2048", "2 wlan0 0x0 10123 0 -1 1 10 1",
+    "2 wlan0 0x0 10123 0 x 1 10 1", "2 wlan0 0x0 10123 2 1024 0 2048 0",
+    "2 wlan0 0x0 10123 0 1024 1 0 0\n3 lo 0x0 10123 0 123 1",
+    "2 wlan0 0x0 10123 0 1024 1 0 0\nPermission denied",
+    f"2 wlan0 0x0 10123 0 {1 << 128} 1 0 0",
+], ids=["empty", "denied", "header", "other-uid", "tagged", "short", "negative",
+        "non-numeric", "unknown-set", "partial", "diagnostic", "overflow"])
+def test_legacy_traffic_only_first_complete_uid_sample_establishes_baseline(
+    monkeypatch, tmp_path, unavailable,
+):
+    rows, commands = _legacy_traffic_rows(monkeypatch, tmp_path, [
+        unavailable,
+        "2 wlan0 0x0 10123 0 102400 8 2048 2",
+        "2 wlan0 0x0 10123 0 103424 9 2048 2\n3 lo 0x0 10123 1 1024 1 2048 1",
+    ])
+    assert [row[1:] for row in rows] == [
+        ["com.example.app", "10123", "0.0", "0", "0.0", "0", "0.0", "0", "0.0", "0.0", "0.0"],
+        ["com.example.app", "10123", "4.0", "3", "2.0", "2", "2.0", "1", "3.0", "1.0", "3.0"],
+    ]
+    assert commands[0] == "dumpsys package 'com.example.app'"
+    assert commands[1:] == ["cat /proc/net/xt_qtaguid/stats"] * 3
+
+
+def test_legacy_traffic_real_zero_gap_and_decrease_keep_initial_field_baselines(
+    monkeypatch, tmp_path,
+):
+    # 接口消失、短时缺样或部分计数下降均不能推断 UID 已重新开始计数。
+    rows, _ = _legacy_traffic_rows(monkeypatch, tmp_path, [
+        "2 wlan0 0x0 10123 0 102400 8 0 0\n3 lo 0x0 10123 1 0 0 0 0",
+        "2 wlan0 0x0 10123 0 133120 12 1024 1",
+        "Permission denied",
+        "2 wlan0 0x0 10123 0 1024 1 2048 2",
+        "2 wlan0 0x0 10123 0 2048 2 3072 3",
+        "2 wlan0 0x0 10123 0 0 0 0 0",
+        "2 wlan0 0x0 10123 0 4096 1 0 0",
+    ])
+    assert [(row[3], row[5], row[7]) for row in rows] == [
+        ("0.0", "0.0", "0.0"), ("31.0", "30.0", "1.0"), ("0.0", "0.0", "2.0"),
+        ("0.0", "0.0", "3.0"), ("0.0", "0.0", "0.0"), ("0.0", "0.0", "0.0"),
+    ]
+
+
 @pytest.mark.parametrize("snapshots, expected", [
     ([{"wlan0": (1000, 500)}, {"wlan0": (10, 5)}, {"wlan0": (20, 10)}],
      [(0, 0, 0), (0, 0, 0), (15, 10, 5)]),

@@ -94,6 +94,79 @@ def test_first_startup_cleans_only_owned_heap_after_result_directory_exists(monk
         RuntimeData.end_run()
 
 
+@pytest.mark.parametrize("kind", ["cpu", "traffic"])
+def test_collector_cannot_reassign_a_running_sample_during_stop(runtime, kind):
+    from mobileperf.android.cpu_top import CpuCollector
+
+    device = SimpleNamespace(adb=Mock())
+    device.adb.get_sdk_version.return_value = 28
+    factory, slot = (
+        (CpuCollector, "collect_package_cpu_thread") if kind == "cpu"
+        else (TrafficCollecor, "collect_traffic_thread")
+    )
+    collector = factory(device, ["com.example.app"])
+    worker = Mock()
+    worker.is_alive.return_value = True
+    setattr(collector, slot, worker)
+    collector.stop()
+    with pytest.raises(RuntimeError, match="尚未退出"):
+        collector.start("unused")
+    assert getattr(collector, slot) is worker
+    assert collector._stop_event.is_set()
+    device.adb.run_shell_cmd.assert_not_called()
+
+
+def test_cpu_first_top_is_the_first_saved_sample_and_each_run_starts_in_batch_mode(
+    monkeypatch, runtime, tmp_path,
+):
+    from mobileperf.android import cpu_top
+
+    adb = Mock()
+    adb.get_sdk_version.return_value = 28
+    adb.run_shell_cmd.return_value = ""
+    collector = cpu_top.CpuCollector(SimpleNamespace(adb=adb), ["com.example.app"], interval=5)
+    adb.run_shell_cmd.assert_not_called()
+    collector._stop_event.wait = lambda _delay: collector._stop_event.set()
+    responses = iter([
+        'Invalid argument "-b"',
+        "PID USER CPU% NAME\n123 shell 7 com.example.app\n",
+        "PID USER CPU% NAME\n456 shell 3 com.example.app\n",
+    ])
+    cancellations = []
+
+    def respond(command, *, timeout, cancelled):
+        if len(adb.run_shell_cmd.call_args_list) == 3:
+            previous = adb.run_shell_cmd.call_args_list[0].kwargs["cancelled"]
+            cancellations.append((previous(), cancelled()))
+        return next(responses)
+
+    adb.run_shell_cmd.side_effect = respond
+    for index, (pid, cpu) in enumerate([("123", "7"), ("456", "3")]):
+        directory = tmp_path / str(index)
+        directory.mkdir()
+        RuntimeData.begin_run()
+        RuntimeData.package_save_path = str(directory)
+        timestamp = f"2026-12-30 12-00-0{index}"
+        monkeypatch.setattr(cpu_top.TimeUtils, "getCurrentTime", lambda stamp=timestamp: stamp)
+        collector.start("unused")
+        try:
+            worker = collector.collect_package_cpu_thread
+            worker.join(timeout=2)
+            assert not worker.is_alive()
+        finally:
+            collector.stop()
+        with (directory / "cpuinfo.csv").open() as stream:
+            row, = csv.DictReader(stream)
+        assert (row["datetime"], row["pid"], row["pid_cpu%"]) == (timestamp, pid, cpu)
+        raw = (directory / "top.txt").read_text()
+        assert raw.count("top info:") == 1 and f"{pid} shell {cpu} com.example.app" in raw
+        assert "Invalid argument" not in raw
+    assert [call.args[0] for call in adb.run_shell_cmd.call_args_list] == [
+        "top -b -n 1 -d 5", "top -n 1 -d 5", "top -b -n 1 -d 5",
+    ]
+    assert cancellations == [(True, False)]
+
+
 def test_late_top_never_rotates_the_next_runs_raw_file(runtime, tmp_path):
     from mobileperf.android.cpu_top import CpuCollector
 
@@ -153,6 +226,46 @@ def test_process_status_rejects_ambiguous_pid_without_breaking_multi_pid_queries
     assert adb.get_pid_from_pck("app:worker") == 43
     assert sorted(adb.get_process_pids("app")) == [41, 42]
     assert len(adb.get_pckinfo_from_ps("app")) == 2
+
+
+def test_traffic_limits_one_ps_to_requested_names_before_resolving_profiles(monkeypatch, runtime):
+    from mobileperf.android import trafficstats
+
+    monkeypatch.setattr(trafficstats, "time", SimpleNamespace(time=lambda: 2.0))
+    adb = ADB.__new__(ADB)
+    adb._sdk_version = 34
+    adb.run_shell_cmd = Mock(return_value=(
+        "USER PID PPID VSZ RSS WCHAN ADDR S NAME\n"
+        "u0_a1 41 1 0 0 0 0 S app\nu10_a1 42 1 0 0 0 0 S app\n"
+        "u0_a1 43 1 0 0 0 0 S app:worker\nu0_a1 44 1 0 0 0 0 S app:worker2\n"
+    ))
+    candidates = []
+    read = adb.list_process
+
+    def observe(**options):
+        rows = read(**options)
+        candidates.append((options.get("names"), [row["pid"] for row in rows]))
+        return rows
+
+    adb.list_process = observe
+    packages = ("app", "app:worker")
+    collector = TrafficCollecor(SimpleNamespace(adb=adb), packages)
+    assert collector._snapshot_pids(5.0) == {"app:worker": 43}
+    assert candidates == [(list(packages), [41, 42, 43])]
+    adb.run_shell_cmd.assert_called_once_with("ps -A", timeout=3, cancelled=collector._cancelled)
+
+
+def test_traffic_retains_adapters_without_process_name_filter(runtime):
+    class Adapter:
+        def get_sdk_version(self):
+            return 34
+
+        def list_process(self, *, timeout, cancelled):
+            assert 0 < timeout <= 10 and not cancelled()
+            return [{"pid": 42, "uid": "u0_a1", "proc_name": "app"}]
+
+    collector = TrafficCollecor(SimpleNamespace(adb=Adapter()), ["app"])
+    assert collector._snapshot_pids(float("inf")) == {"app": 42}
 
 
 @pytest.mark.parametrize("outcome", ["ok", "empty", "failed", "cancelled"])
@@ -313,6 +426,89 @@ def test_traffic_missing_first_package_keeps_sampling_and_columns(monkeypatch, r
     assert all(len(row) == 15 for row in rows)
     assert all(row[5:9] == ["", "", "", ""] for row in rows)
     assert all(row[9:] == ["com.example.second", 42, "", "", "", ""] for row in rows)
+
+
+def test_legacy_traffic_retries_missing_uid_on_next_tick_and_keeps_real_zero(
+    monkeypatch, runtime, tmp_path,
+):
+    from mobileperf.android import trafficstats
+
+    clock = [0.0]
+    monkeypatch.setattr(trafficstats, "time", SimpleNamespace(time=lambda: clock[0]))
+    commands = []
+
+    def query(command):
+        commands.append((clock[0], command))
+        if command.startswith("dumpsys"):
+            return "" if not clock[0] else "  userId=10123 gids=[3003]\r\n"
+        return "2 wlan0 0x0 10123 0 0 0 0 0" if clock[0] == 1 else "2 wlan0 0x0 10123 1 512 1 0 0"
+
+    collector = TrafficCollecor(SimpleNamespace(adb=SimpleNamespace(
+        get_sdk_version=lambda: 28, run_shell_cmd=query,
+    )), ["com.example.app"], interval=1, timeout=3, traffic_queue=queue.Queue())
+    collector._stop_event.wait = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+    collector.get_traffic_with_stats()
+    lookup = "dumpsys package 'com.example.app'"
+    read = "cat /proc/net/xt_qtaguid/stats"
+    assert commands == [(0, lookup), (1, lookup), (1, read), (2, read)]
+    header, first, second = collector.traffic_queue.queue
+    assert header == {"traffic_file": str(tmp_path / "traffics_uid.csv")}
+    assert first == [1, "com.example.app", "10123", 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert second == [2, "com.example.app", "10123", 0.5, 1, 0.5, 1, 0, 0, 0.5, 0, 0]
+
+
+def test_legacy_traffic_restarts_with_fresh_uid_and_baseline(monkeypatch, runtime, tmp_path):
+    from mobileperf.android import trafficstats
+
+    clock = [0.0]
+    monkeypatch.setattr(trafficstats, "time", SimpleNamespace(time=lambda: clock[0]))
+    adb = Mock()
+    adb.get_sdk_version.return_value = 28
+    adb.run_shell_cmd.side_effect = [
+        "userId=10123", "2 wlan0 0x0 10123 0 1024 1 0 0",
+        "userId=10456", "2 wlan0 0x0 10456 0 102400 10 0 0",
+    ]
+    collector = TrafficCollecor(SimpleNamespace(adb=adb), ["com.example.app"], timeout=1)
+    collector._stop_event.wait = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+    for uid in ("10123", "10456"):
+        directory = tmp_path / uid
+        directory.mkdir()
+        RuntimeData.begin_run()
+        RuntimeData.package_save_path = str(directory)
+        collector.start("unused")
+        try:
+            worker = collector.collect_traffic_thread
+            worker.join(timeout=2)
+            assert not worker.is_alive()
+        finally:
+            collector.stop()
+        with (directory / "traffics_uid.csv").open() as stream:
+            row, = csv.DictReader(stream)
+        assert row["uid"] == uid
+        assert row["uid_total(KB)"] == "0.0"
+    assert adb.run_shell_cmd.call_count == 4
+
+
+@pytest.mark.parametrize("stage", ["uid", "stats"])
+def test_legacy_traffic_stop_during_read_cannot_publish_or_submit_followup(runtime, stage):
+    calls = []
+
+    def query(command):
+        calls.append(command)
+        if command.startswith("dumpsys"):
+            if stage == "uid":
+                collector.stop()
+            return "userId=10123"
+        collector.stop()
+        return "2 wlan0 0x0 10123 0 1024 1 2048 1"
+
+    collector = TrafficCollecor(SimpleNamespace(adb=SimpleNamespace(
+        get_sdk_version=lambda: 28, run_shell_cmd=query,
+    )), ["com.example.app"], traffic_queue=queue.Queue())
+    collector.get_traffic_with_stats()
+    assert len(calls) == (1 if stage == "uid" else 2)
+    assert not any(isinstance(item, list) for item in collector.traffic_queue.queue)
+    assert not collector.traffic_init_dic
 
 
 def test_traffic_collector_restarts_with_new_device_baseline(monkeypatch, runtime):

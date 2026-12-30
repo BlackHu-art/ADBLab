@@ -26,10 +26,22 @@ def rust(monkeypatch):
         native_backend.native_backend.cache_clear()
 
 
+def test_native_process_rows_filter_only_after_validating_the_snapshot(rust):
+    source = "PID USER COMMAND\n12 shell cat app\n17 u0_a1 app --arg\n19 u10_a1 app"
+    assert rust.samples.process_rows(source, ["app"]) == [
+        ("u0_a1", 17, 0, "", "app"), ("u10_a1", 19, 0, "", "app"),
+    ]
+    assert len(rust.samples.process_rows(source)) == 3
+    assert rust.samples.process_rows(source, []) == []
+    with pytest.raises(ValueError, match="5") as failure:
+        rust.samples.process_rows(source + "\n-1 u0_a1 SECRET", ["app"])
+    assert "SECRET" not in str(failure.value)
+
+
 @pytest.mark.parametrize("mode", [None, "auto", "rust"])
 @pytest.mark.parametrize("broken", [
     "missing", "version", "method", "reader", "build", "store", "query", "snapshot",
-    "sample", "report",
+    "sample", "process", "report",
 ])
 def test_missing_or_incompatible_extension_always_rejected(monkeypatch, mode, broken):
     import _adblab_native as native
@@ -45,12 +57,13 @@ def test_missing_or_incompatible_extension_always_rejected(monkeypatch, mode, br
         monkeypatch.setattr(native, "API_VERSION", native_backend.API_VERSION - 1)
     elif broken == "build":
         monkeypatch.setattr(native, "BUILD_ID", "", raising=False)
-    elif broken in ("store", "query", "snapshot", "sample", "report"):
+    elif broken in ("store", "query", "snapshot", "sample", "process", "report"):
         cls, method = {
             "store": (native.LogStore, "append"),
             "query": (native.ResultQuery, "scan"),
             "snapshot": (native.LogSnapshot, "lines"),
             "sample": (native.SampleMetrics, "memory"),
+            "process": (native.SampleMetrics, "process_rows"),
             "report": (native.ReportReader, "summary"),
         }[broken]
         monkeypatch.setattr(cls, method, None)

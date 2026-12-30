@@ -118,6 +118,10 @@ class MetricReader:
 
 class SampleMetrics:
     @staticmethod
+    def process_rows(
+        raw: str, names: list[str] | None = None,
+    ) -> list[tuple[str, int, int, str, str]]: ...
+    @staticmethod
     def cpu(
         device: tuple[int, int] | None, processes: list[str],
     ) -> tuple[int | None, list[bool], float | None]: ...

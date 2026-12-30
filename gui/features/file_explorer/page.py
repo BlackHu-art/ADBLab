@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 
 from PySide6.QtCore import QItemSelectionModel, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QPainter, QTextCursor, QTextOption
+from PySide6.QtGui import QAction, QFont, QFontInfo, QPainter, QTextCursor, QTextOption
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -79,6 +79,44 @@ class _PreviewTextEdit(PlainTextEdit):
     """保存后的首次输入单独成组，避免连续键入越过提交点一起撤销。"""
 
     _submitted_revision: int | None = None
+    _normal_font: QFont | None = None
+
+    def set_preview_font(self, font: QFont) -> None:
+        """切换字体时以当前主题为准，勿在下次输入时还原旧字号。"""
+        self._normal_font = None
+        self.setFont(font)
+        self.document().setDefaultFont(font)
+
+    def prepare_wrap(self, content: str, long_line: bool) -> None:
+        """仅在等宽长 ASCII 正文中略过复杂字形整形，不修改字号、字符或段落。"""
+        mode = QTextOption.WrapMode
+        wrap = mode.WrapAnywhere if long_line else mode.WrapAtWordBoundaryOrAnywhere
+        document = self.document()
+        font = self._normal_font or document.defaultFont()
+        simple = long_line and content.isascii() and QFontInfo(font).fixedPitch()
+        if self.wordWrapMode() != wrap or simple != (self._normal_font is not None):
+            self.clear()
+            self.setWordWrapMode(wrap)
+            self._normal_font = font if simple else None
+            layout_font = QFont(font)
+            if simple:
+                layout_font.setStyleStrategy(
+                    font.styleStrategy() | QFont.StyleStrategy.PreferNoShaping
+                )
+            document.setDefaultFont(layout_font)
+
+    def restore_shaping(self, start: int, _removed: int, added: int) -> None:
+        """键入或粘贴非 ASCII 时恢复正常排版，只检查变更区间。"""
+        if self._normal_font is None or not added or self.isReadOnly():
+            return
+        document = self.document()
+        cursor = QTextCursor(document)
+        cursor.setPosition(start)
+        end = min(start + added, document.characterCount() - 1)
+        cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+        if not cursor.selectedText().isascii():
+            font, self._normal_font = self._normal_font, None
+            document.setDefaultFont(font)
 
     def preview_text(self) -> str:
         """Qt 的普通文本接口会把不换行空格替换为空格。只还原段落边界。"""
@@ -587,6 +625,7 @@ class FileExplorerPage(QWidget):
         text_layout.setContentsMargins(0, 0, 0, 0)
         self.preview_text_edit = _PreviewTextEdit(self.preview_text_page)
         apply_reading_surface(self.preview_text_edit)
+        self.preview_text_edit.document().contentsChange.connect(self.preview_text_edit.restore_shaping)
         self.preview_text_edit.textChanged.connect(self._text_edited)
         self.preview_text_edit.setAccessibleName(tr("File text preview"))
         text_layout.addWidget(self.preview_text_edit, 1)
@@ -668,11 +707,7 @@ class FileExplorerPage(QWidget):
             content.find("\n", i, i + 8192) < 0 and content.find("\r", i, i + 8192) < 0
             for i in range(0, len(content) - 8191, 8192)
         )
-        mode = QTextOption.WrapMode
-        wrap = mode.WrapAnywhere if large_line else mode.WrapAtWordBoundaryOrAnywhere
-        if edit.wordWrapMode() != wrap:
-            edit.clear()
-            edit.setWordWrapMode(wrap)
+        edit.prepare_wrap(content, large_line)
         editable = editable and source.editable
         if (len(source.raw) <= 512 * 1024 and not large_line
                 and self._paragraphs(content, 0, len(content)) <= 4800):
@@ -712,16 +747,17 @@ class FileExplorerPage(QWidget):
             return
         content = source.text
         start = self._text_offset
-        end = min(len(content), start + (512 if start else 160) * 1024)
+        limit = (512 if start else 160) * 1024
+        if not start and self.preview_text_edit.wordWrapMode() == QTextOption.WrapMode.WrapAnywhere:
+            limit = 4096
+        end = min(len(content), start + limit)
         # 优先在自然段末尾切片。遇到巨大的单行先给出前屏，避免逐次追加重排同一行。
         if end < len(content):
             breaks = "\n\r\u2029"
             line = max(content.rfind(char, start, end) for char in breaks)
             if line >= start:
                 end = line + 1
-            elif start == 0:
-                end = 4096
-            else:
+            elif start:
                 tail = min((i for char in breaks if (i := content.find(char, end)) >= 0),
                            default=len(content) - 1)
                 end = tail + 1
@@ -1160,8 +1196,7 @@ class FileExplorerPage(QWidget):
         for button in (self.preview_save_as_btn, self.preview_save_device_btn):
             apply_font_role(button, FontRole.UI, ensure_height=True)
         self.preview_image.image_info.setFont(bs.font_for_role(FontRole.UI_SMALL))
-        self.preview_text_edit.setFont(mono_font)
-        self.preview_text_edit.document().setDefaultFont(mono_font)
+        self.preview_text_edit.set_preview_font(mono_font)
         self.preview_output.setFont(bs.font_for_role(FontRole.LOG))
         self.preview_output.document().setDefaultFont(bs.font_for_role(FontRole.LOG))
         self._refresh_icons()

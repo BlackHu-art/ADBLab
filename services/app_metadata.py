@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from services.apps.helper import run_app_helper
-from utils.adb_values import normalize_android_package
+from services.apps.package_details import metadata_packages
 
 MAX_BATCH_SIZE = 30
 _MAX_RECORD_BYTES = 16 * 1024
@@ -116,19 +116,13 @@ def load_app_metadata(
     仅 helper 缺失或完整 CONTEXT_UNAVAILABLE 响应表明本环境不支持新路径。
     禁用和没有启动入口的应用按包名直接查询，不按 launcher 能力过滤。
     """
-    requested = list(dict.fromkeys(packages))
+    requested = metadata_packages(packages)
     empty = MetadataBatch({})
     if not requested or len(requested) > MAX_BATCH_SIZE or cancelled():
         return empty
     if not device_id or len(device_id) > 1024 or any(
         char.isspace() or ord(char) < 32 for char in device_id
     ):
-        return empty
-    try:
-        for package in requested:
-            if package != "android" and normalize_android_package(package) != package:
-                return empty
-    except ValueError:
         return empty
     result = run_app_helper(device_id, requested, cancelled, metadata=True,
                             output_limit=MAX_OUTPUT_BYTES)

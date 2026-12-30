@@ -68,6 +68,7 @@ class PckCpuinfo:
     def _parse_package(self):
         """一次索引目标行，再按请求顺序生成记录。短行末尾的进程名不属于指标列。"""
         self._cpu_index, self._uid_index = 2, 8
+        self.has_cpu_header = False
         targets = set(self.packages)
         matches: dict[str, tuple[str, str, str] | None] = {}
         name_index = -1
@@ -79,6 +80,7 @@ class PckCpuinfo:
                 if next(names, None) == "PID":
                     columns = {name.upper(): i for i, name in enumerate(names, 1)}
                     self._cpu_index = columns.get("%CPU", columns.get("CPU%", -1))
+                    self.has_cpu_header |= self._cpu_index >= 0
                     self._uid_index = columns.get("UID", columns.get("USER", -1))
                     name_index = next((columns[k] for k in ("NAME", "ARGS", "CMD", "COMMAND")
                                        if k in columns), -1)
@@ -177,12 +179,9 @@ class CpuCollector:
         self._result_dir: str | None = None
         self.collect_package_cpu_thread: threading.Thread | None = None
         self.sdkversion = self.get_sdkversion()
-        # 使用批处理模式，避免 top 交互界面截断进程名。
-        self.top_cmd = f"top -b -n 1 -d {self._interval:d}"
-        ret = self.device.adb.run_shell_cmd(self.top_cmd)
-        if ret and 'Invalid argument "-b"' in ret:
-            logger.debug("top -b not support")
-            self.top_cmd = f"top -n 1 -d {self._interval:d}"
+        # 首条批处理命令本身就能采样，构造时不另发探测。
+        self._batch_top = f"top -b -n 1 -d {self._interval:d}"
+        self.top_cmd = self._batch_top
         logger.debug("sdk version : " + str(self.sdkversion))
 
     def get_sdkversion(self):
@@ -193,6 +192,11 @@ class CpuCollector:
 
     def start(self, start_time):
         """启动后台线程采集 CPU 信息。"""
+        if self.collect_package_cpu_thread is not None:
+            if self.collect_package_cpu_thread.is_alive():
+                raise RuntimeError("上一轮 CPU 采集线程尚未退出")
+            self._stop_event.clear()
+        self.top_cmd = self._batch_top
         self.collect_package_cpu_thread = threading.Thread(
             target=self._collect_package_cpu_thread,
             args=(start_time, RuntimeData.exit_event, RuntimeData.require_result_dir()),
@@ -215,23 +219,37 @@ class CpuCollector:
             or self._run_event is not RuntimeData.exit_event
         )
 
+    def _read_top(self, command: str, timeout: float) -> str:
+        # 重启会清除本地停止信号，旧请求的取消回调仍只认发起它的线程。
+        worker = self.collect_package_cpu_thread
+
+        def cancelled() -> bool:
+            return worker is not self.collect_package_cpu_thread or self._cancelled()
+
+        out = self.device.adb.run_shell_cmd(command, timeout=timeout, cancelled=cancelled)
+        if self._stop_event.is_set() or not out:
+            return ""
+        if isinstance(out, bytes):
+            out = out.decode("utf-8", errors="replace")
+        return str(out).replace("\r", "")
+
     def _top_cpuinfo(self):
         if self._cancelled():
             return
         directory = self._result_dir or RuntimeData.require_result_dir()
-        # top -n 1 每次产生一个完整样本，不需要持续进程；预算包含设备采样间隔。
-        out = self.device.adb.run_shell_cmd(
-            self.top_cmd,
-            timeout=max(10, self._interval + 5),
-            cancelled=self._cancelled,
-        )
-        if self._stop_event.is_set():
-            return
-        if isinstance(out, bytes):
-            out = out.decode("utf-8", errors="ignore")
-        elif not isinstance(out, str):
-            out = str(out)
-        out = out.replace("\r", "")
+        # 只有明确不支持批处理参数时才能尝试一次旧语法，两条命令共用采样预算。
+        timeout = max(10, self._interval + 5)
+        deadline = time.monotonic() + timeout
+        command = self.top_cmd
+        out = self._read_top(command, timeout)
+        if command == self._batch_top and out.strip() in (
+            'Invalid argument "-b"', 'top: Invalid argument "-b"',
+        ):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or self._cancelled():
+                return
+            command = f"top -n 1 -d {self._interval:d}"
+            out = self._read_top(command, remaining)
         if not out.strip():
             logger.debug("top output is empty")
             return
@@ -242,7 +260,14 @@ class CpuCollector:
         # 原始 top 文件超过 100 MB 时删除，避免长期采集占满磁盘。
         if FileUtils.get_FileSize(top_file) > 100:
             os.remove(top_file)
-        return PckCpuinfo(self.packages, out, self.sdkversion)
+        # 迟到的原始输出只属于发起查询的目录，不能把旧语法或样本带入后续会话。
+        if self._cancelled():
+            return
+        sample = PckCpuinfo(self.packages, out, self.sdkversion)
+        if not (sample.has_cpu_header or sample.user_rate or sample.datetime):
+            return
+        self.top_cmd = command
+        return sample
 
     def _collect_package_cpu_thread(
         self, start_time, owner: threading.Event | None = None, directory: str | None = None,

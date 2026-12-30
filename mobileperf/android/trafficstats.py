@@ -11,7 +11,7 @@ import traceback
 from core.native_backend import native_backend
 from mobileperf.android.globaldata import RuntimeData
 from mobileperf.android.process_target import unique_process_pids
-from mobileperf.android.tools.androiddevice import AndroidDevice, _shq
+from mobileperf.android.tools.androiddevice import ADB, AndroidDevice, _shq
 from mobileperf.common.log import logger
 from mobileperf.common.utils import TimeUtils
 
@@ -19,24 +19,12 @@ from mobileperf.common.utils import TimeUtils
 class TrafficUtils:
     @staticmethod
     def getUID(device, pkg):
-        """从 dumpsys package 输出中解析目标包的 UID。"""
-        uid = None
-        _cmd = f"dumpsys package {_shq(pkg)}"
-        out = device.adb.run_shell_cmd(_cmd)
-        lines = out.replace("\r", "").splitlines()
-        logger.debug("line length: " + str(len(lines)))
-        if len(lines) > 0:
-            for line in lines:
-                if "Unable to find package:" in line:
-                    logger.error(" trafficstat: Unable to find package : " + pkg)
-                    continue
-            adb_result = re.findall(r"userId=(\d+)", out)
-            if len(adb_result) > 0:
-                uid = adb_result[0]
-                logger.debug("getUid for pck: " + pkg + ", UID: " + uid)
-        else:
-            logger.error(" trafficstat: Unable to find package : " + pkg)
-        return uid
+        """仅接受完整且唯一的 UID，查询失败时不能用空身份匹配计数。"""
+        out = device.adb.run_shell_cmd(f"dumpsys package {_shq(pkg)}")
+        if not out or "Unable to find package:" in out or "Permission denied" in out:
+            return None
+        uids = set(re.findall(r"(?m)^[ \t]*userId=([0-9]+)(?=\s|$)", out))
+        return uids.pop() if len(uids) == 1 else None
 
     @staticmethod
     def byte2kb(value):
@@ -62,31 +50,49 @@ class TrafficSnapshot:
         self.lo_uid_bytes = 0  # UID 的本地回环流量。
         self.bg_bytes = 0  # UID 的后台流量。
         self.fg_bytes = 0  # UID 的前台流量。
-        self._parse()
+        self.available = self._parse()
 
-    def _parse(self):
-        sp_lines = self.source.split("\n")
-        for line in sp_lines:
-            tart_list = line.split()
-            # /proc/net/xt_qtaguid/stats 列序：idx iface acct_tag_hex uid cnt_set rx_bytes ...
-            if len(tart_list) < 9 or not self.uid or tart_list[3] != self.uid:
+    def _parse(self) -> bool:
+        """保留能读出的计数供诊断，只有完整的目标 UID 快照可以作为基线或发布。"""
+        if not self.uid:
+            return False
+        matched = False
+        complete = True
+        for line in self.source.splitlines():
+            fields = line.split(None, 9)
+            if not fields or fields[0] == "idx":
                 continue
-            tag = tart_list[2]
-            if tag == "0x0":  # 只统计与 UID 直接关联的默认 acct_tag_hex。
-                    self.rx_uid_bytes += int(tart_list[5])  # 汇总所有网络接口的接收字节。
-                    self.rx_uid_packets += int(tart_list[6])
-                    self.tx_uid_bytes += int(tart_list[7])
-                    self.tx_uid_packets += int(tart_list[8])
-                    self.total_uid_bytes = self.tx_uid_bytes + self.rx_uid_bytes
-                    self.total_uid_packets = self.tx_uid_packets + self.rx_uid_packets
-                    if tart_list[1] == "lo":  # iface 为 lo 时记录本地回环流量。
-                        self.lo_uid_bytes += int(tart_list[5]) + int(tart_list[7])
-                    if int(tart_list[4]) == 0:  # set 字段为 0 表示后台流量。
-                        self.bg_bytes += int(tart_list[5]) + int(tart_list[7])
-                    elif int(tart_list[4]) == 1:  # set 字段为 1 表示前台流量。
-                        self.fg_bytes += int(tart_list[5]) + int(tart_list[7])
-
-        logger.debug(" total uid  bytes : " + str(self.total_uid_bytes))
+            if len(fields) < 4 or not fields[0].isascii() or not fields[0].isdecimal():
+                complete = False
+                continue
+            # 带非零标签的流量已包含在默认标签中，不能重复累计。
+            if fields[3] != self.uid or fields[2] != "0x0":
+                continue
+            if len(fields) < 9 or fields[4] not in ("0", "1"):
+                complete = False
+                continue
+            counters = fields[5:9]
+            if any(len(v) > 20 or not v.isascii() or not v.isdecimal() for v in counters):
+                complete = False
+                continue
+            rx, rx_packets, tx, tx_packets = map(int, counters)
+            if max(rx, rx_packets, tx, tx_packets) >= 1 << 64:
+                complete = False
+                continue
+            matched = True
+            self.rx_uid_bytes += rx
+            self.rx_uid_packets += rx_packets
+            self.tx_uid_bytes += tx
+            self.tx_uid_packets += tx_packets
+            if fields[1] == "lo":
+                self.lo_uid_bytes += rx + tx
+            if fields[4] == "0":
+                self.bg_bytes += rx + tx
+            else:
+                self.fg_bytes += rx + tx
+        self.total_uid_bytes = self.tx_uid_bytes + self.rx_uid_bytes
+        self.total_uid_packets = self.tx_uid_packets + self.rx_uid_packets
+        return matched and complete
 
     def __repr__(self):
         return (
@@ -185,6 +191,10 @@ class TrafficCollecor:
 
     def start(self, start_time):
         logger.debug("INFO: TrafficCollecor  start...")
+        if self.collect_traffic_thread is not None and self.collect_traffic_thread.is_alive():
+            raise RuntimeError("上一轮流量采集线程尚未退出")
+        if self._run_event is not None:
+            self._stop_event.clear()
         self._run_event = RuntimeData.exit_event
         self._result_dir = RuntimeData.require_result_dir()
         self.collect_traffic_thread = threading.Thread(
@@ -234,7 +244,10 @@ class TrafficCollecor:
             return
         directory = self._result_dir or RuntimeData.require_result_dir()
         end_time = time.time() + self._timeout
-        uid = TrafficUtils.getUID(self.device, self.packages[0])
+        package = self.packages[0]
+        uid = None
+        self.traffic_init = True
+        self.traffic_init_dic = {}
         traffic_list_title = (
             "datetime",
             "packagename",
@@ -262,15 +275,17 @@ class TrafficCollecor:
         while not self._cancelled() and time.time() < end_time:
             try:
                 before = time.time()
-                logger.debug(
-                    "----------------- into _collect_traffic_thread loop thread is : "
-                    + str(threading.current_thread().name)
-                    + ", current uid is : "
-                    + str(uid)
-                )
-                traffic_snapshot = self._cat_traffic_data(self.packages[0], uid)
-
-                if traffic_snapshot.source == "" or traffic_snapshot.source is None:
+                if uid is None:
+                    uid = TrafficUtils.getUID(self.device, package)
+                    if self._cancelled() or time.time() >= end_time:
+                        return
+                    if uid is None:
+                        self._wait_for_next_sample(self._interval, end_time)
+                        continue
+                traffic_snapshot = self._cat_traffic_data(package, uid)
+                if self._cancelled():
+                    return
+                if not traffic_snapshot.available:
                     self._wait_for_next_sample(self._interval, end_time)
                     continue
 
@@ -331,8 +346,13 @@ class TrafficCollecor:
         if self._cancelled() or remaining <= 0 or not self.packages:
             return {}
         try:
-            if callable(getattr(type(adb), "list_process", None)):
-                rows = adb.list_process(timeout=min(10, remaining), cancelled=self._cancelled)
+            list_process = getattr(type(adb), "list_process", None)
+            if callable(list_process):
+                # 旧适配器可能把额外参数原样发给设备，只对内置解析器限定返回的候选。
+                scope = {"names": list(self.packages)} if list_process is ADB.list_process else {}
+                rows = adb.list_process(
+                    timeout=min(10, remaining), cancelled=self._cancelled, **scope,
+                )
                 if self._cancelled():
                     return {}
                 return unique_process_pids(self.packages, rows)

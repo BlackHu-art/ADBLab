@@ -252,8 +252,7 @@ class AppManagerIcons(QObject):
         for package in packages:
             self.failures.discard(package)
             self._failure_reasons.pop(package, None)
-            item = self.page._detail_icon_by_pkg.get(package)
-            if item is not None:
+            for item in self.page._views_controller.icon_items(package):
                 refresh_row_description(item)
 
     def _record_failure(self, package: str, error: str = "") -> None:
@@ -277,27 +276,25 @@ class AppManagerIcons(QObject):
 
     def decorate(self, package: str) -> None:
         """只更新现有项目的图标与失败提示，保留选择、排序和详情数据。"""
-        item = self.page._detail_icon_by_pkg.get(package)
-        if item is None:
-            return
         if package in self.cache and package in self._verified:
-            item.setIcon(0, self.cache[package])
+            for item in self.page._views_controller.icon_items(package):
+                item.setIcon(0, self.cache[package])
             self.cache.move_to_end(package)
         elif package in self.failures:
             # 名称和版本由视图更新。只有追加失败原因前才需恢复基础描述，避免重复提示。
-            refresh_row_description(item)
             message = (tr("\n图标未读取，点击刷新重试。") + "\n"
                        + self._failure_reasons.get(package, tr("查询失败")))
-            for column in range(4):
-                item.setToolTip(column, item.toolTip(column) + message)
-                description = item.data(column, Qt.ItemDataRole.AccessibleDescriptionRole)
-                item.setData(column, Qt.ItemDataRole.AccessibleDescriptionRole,
-                             description + message)
+            for item in self.page._views_controller.icon_items(package):
+                refresh_row_description(item)
+                for column in range(4):
+                    item.setToolTip(column, item.toolTip(column) + message)
+                    description = item.data(column, Qt.ItemDataRole.AccessibleDescriptionRole)
+                    item.setData(column, Qt.ItemDataRole.AccessibleDescriptionRole,
+                                 description + message)
 
     def _restore_placeholder(self, package: str) -> None:
         """LRU 淘汰同时归还行项目的真实像素引用，缓存上限覆盖两个持有者。"""
-        item = self.page._detail_icon_by_pkg.get(package)
-        if item is not None:
+        for item in self.page._views_controller.icon_items(package):
             item.setIcon(0, self.page._gen_icon(
                 item.text(1), item.data(0, Qt.ItemDataRole.UserRole + 1), 48,
             ))
@@ -306,7 +303,7 @@ class AppManagerIcons(QObject):
         packages = []
         for index in _visible_row_indexes(self.page.icon_list):
             package = index.siblingAtColumn(0).data(Qt.ItemDataRole.UserRole)
-            if package:
+            if package and package not in packages:
                 packages.append(package)
         return packages
 
@@ -374,7 +371,7 @@ class AppManagerIcons(QObject):
             if not index.isValid():
                 break
             adjacent.append(index.siblingAtColumn(0).data(Qt.ItemDataRole.UserRole))
-        return adjacent
+        return list(dict.fromkeys(adjacent))
 
     def _prefetch(self) -> None:
         """设备空闲后沿浏览方向预读相邻一屏。只读已有身份的行，禁止失败后循环派发。"""

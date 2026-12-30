@@ -91,7 +91,12 @@ class ADBAppMixin(ADBAppInstallMixin, ADBAppMonkeyMixin):
                 icon_path = icon_match.group(1) if icon_match else "N/A"
                 permissions = re.findall(r"uses-permission: name='(.*?)'", raw_output)
                 features = re.findall(r"uses-feature(?:-not-required)?: name='(.*?)'", raw_output)
-                native_code = re.findall(r"native-code: '(.*?)'", raw_output)
+                native_code = [
+                    abi.strip()
+                    for line in re.findall(r"(?m)^[ \t]*native-code:([^\r\n]*)", raw_output)
+                    for abi in re.findall(r"'([^']*)'", line)
+                    if abi.strip()
+                ]
                 formatted = (
                     f"""
     🔹 App: {app_label}

@@ -5,7 +5,7 @@ from collections.abc import Generator, Iterator
 from functools import lru_cache
 from time import perf_counter
 
-from PySide6.QtCore import QModelIndex, QObject, QPoint, Qt, QTimer
+from PySide6.QtCore import QItemSelection, QModelIndex, QObject, QPoint, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap, QStandardItem
 from PySide6.QtWidgets import QTreeView, QTreeWidgetItem
 
@@ -95,12 +95,16 @@ class AppManagerViews:
         self._filter_timer.timeout.connect(self._flush_filter)
         self._last_filter_text = ""
         self._renamed_packages: set[str] = set()
+        # 页面原有索引保留首行，只有实际重复的包才为两种独立排序的视图分配额外行。
+        self._extra_rows: dict[str, list[int]] = {}
+        self._extra_icons: dict[str, list[QTreeWidgetItem]] = {}
         self._population: Generator[None, None, None] | None = None
         self._population_timer: QTimer | None = None
         self._population_paused = False
         self._population_request = None
         self._population_device = ""
         self._population_worker_finished = False
+        self._waiting_for_first_screen = False
         self._progress_text: str | None = None
         self._details_complete = False
 
@@ -130,6 +134,7 @@ class AppManagerViews:
         self._renamed_packages.clear()
         self._population = None
         self._population_worker_finished = False
+        self._waiting_for_first_screen = False
 
     def defer_load_finished(self, request_id) -> bool:
         """worker 退出不能提前结束仍在 GUI 中分批交付的加载。"""
@@ -142,6 +147,7 @@ class AppManagerViews:
 
     def _start_visible_names(self) -> None:
         """列表线程结束后，用剩余建行时间读取首屏文字。后台补全、图标和写操作仍等完整列表。"""
+        self._waiting_for_first_screen = False
         page = self._frame
         if (
             self._population_paused or self._population_device != page.device_ip
@@ -152,6 +158,11 @@ class AppManagerViews:
             or not page._view_mode or not page.icon_list.isVisible()
             or page._detail_worker_running or page._icons_controller.busy or page._batch_workers
         ):
+            return
+        # 首批可能因时间预算只建好几行。按实际视口等下一批，避免首屏拆成两次查询。
+        # 筛选后不足一屏时，建行结束走原有的立即补全入口。
+        if not page.icon_list.indexAt(page.icon_list.viewport().rect().bottomLeft()).isValid():
+            self._waiting_for_first_screen = True
             return
         packages = self._visible_detail_packages()
         if packages:
@@ -180,8 +191,11 @@ class AppManagerViews:
             next(self._population)
         except StopIteration:
             self._population = None
+            self._waiting_for_first_screen = False
             self._finish_population()
         else:
+            if self._waiting_for_first_screen:
+                self._start_visible_names()
             self._schedule_population()
 
     def _load_apps(self):
@@ -294,6 +308,8 @@ class AppManagerViews:
         self._frame._pending_detail_packages.clear()
         self._frame._detail_row_by_pkg = {}
         self._frame._detail_icon_by_pkg = {}
+        self._extra_rows.clear()
+        self._extra_icons.clear()
         if not hasattr(self._frame, "selected_packages"):
             self._frame.selected_packages = set()
         self._frame.selected_packages.clear()
@@ -312,6 +328,20 @@ class AppManagerViews:
         self._population = self._populate_rows(apps)
         self._frame._update_selection_ui()
         self._continue_population()
+
+    def _source_rows(self, package: str) -> Iterator[int]:
+        """按本轮建行顺序访问源表中已经交付的全部同包行。"""
+        row = self._frame._detail_row_by_pkg.get(package)
+        if row is not None:
+            yield row
+            yield from self._extra_rows.get(package, ())
+
+    def icon_items(self, package: str) -> Iterator[QTreeWidgetItem]:
+        """图文视图与源表的交付顺序不同，不能按源行号定位图标。"""
+        item = self._frame._detail_icon_by_pkg.get(package)
+        if item is not None:
+            yield item
+            yield from self._extra_icons.get(package, ())
 
     def _row_settings(self):
         """同一建行批次共用筛选和色值，返回事件循环后重新读取。"""
@@ -347,7 +377,10 @@ class AppManagerViews:
                 cb, name_item, package_item, version_item, QStandardItem(st),
                 QStandardItem(at),
             ])
-            self._frame._detail_row_by_pkg[pkg] = row
+            if pkg in self._frame._detail_row_by_pkg:
+                self._extra_rows.setdefault(pkg, []).append(row)
+            else:
+                self._frame._detail_row_by_pkg[pkg] = row
             name, pkg, st, at = icon_app
             label, version, _installed = self._frame._detail_cache.get(pkg, (name, "", ""))
             name = label or name
@@ -360,7 +393,10 @@ class AppManagerViews:
             refresh_row_description(item)
             item.setForeground(1, disabled if st == "Disabled" else normal)
             self._frame.icon_list.addTopLevelItem(item)
-            self._frame._detail_icon_by_pkg[pkg] = item
+            if pkg in self._frame._detail_icon_by_pkg:
+                self._extra_icons.setdefault(pkg, []).append(item)
+            else:
+                self._frame._detail_icon_by_pkg[pkg] = item
             if text or scope != "All":
                 self._filter_icon(item, text, scope)
             if pkg in self._frame.selected_packages:
@@ -380,7 +416,7 @@ class AppManagerViews:
         self._frame.tree.setSortingEnabled(True)
         self._frame._form_controller._update_view_geometry()
         record_success = getattr(self._frame, "_record_load_success", None)
-        count = len(self._frame._apps_data)
+        count = len(self._frame._detail_row_by_pkg)
         self._progress_text = app_list_status(count)
         if callable(record_success) and self._population_request is not None:
             record_success(self._population_request, count)
@@ -425,17 +461,15 @@ class AppManagerViews:
         self._frame._app_versions[pkg] = version
         self._frame._detail_cache[pkg] = (label, version, itime)
         self._frame._failed_detail_packages.discard(pkg)
-        self._frame._icons_controller.validate_metadata(pkg, fingerprint)
-        item = self._frame._detail_icon_by_pkg.get(pkg)
-        if item:
+        for item in self.icon_items(pkg):
             if label and item.text(1) != label:
                 item.setText(1, label)
                 self._renamed_packages.add(pkg)
             item.setData(0, VERSION_ROLE, version)
             refresh_row_description(item)
-            self._frame._icons_controller.decorate(pkg)
-        row = self._frame._detail_row_by_pkg.get(pkg)
-        if row is not None:
+        self._frame._icons_controller.validate_metadata(pkg, fingerprint)
+        self._frame._icons_controller.decorate(pkg)
+        for row in self._source_rows(pkg):
             name_item = self._frame.model.item(row, 1)
             version_item = self._frame.model.item(row, 3)
             if label and name_item:
@@ -524,7 +558,7 @@ class AppManagerViews:
         """图标按需读取，只为已经完成文字补全的列表更新摘要。"""
         if not self._details_complete or self._frame._failed_detail_packages:
             return
-        count = len(self._frame._apps_data)
+        count = len(self._frame._loaded_detail_packages)
         compact = ""
         if not self._frame._view_mode or not count:
             message = tr("已加载 {value0} 个应用")
@@ -571,6 +605,7 @@ class AppManagerViews:
                 pkg in self._frame._loaded_detail_packages
                 or pkg in self._frame._pending_detail_packages
                 or pkg in self._frame._failed_detail_packages
+                or pkg in packages
             ):
                 continue
             packages.append(pkg)
@@ -580,20 +615,21 @@ class AppManagerViews:
 
     def _visible_detail_packages(self, limit: int = 30) -> list[str]:
         packages: list[str] = []
+        seen = set()
         if self._frame._view_mode:
             for index in _visible_row_indexes(self._frame.icon_list):
                 pkg = index.siblingAtColumn(0).data(Qt.ItemDataRole.UserRole)
                 if (
-                    pkg
+                    pkg and pkg not in seen
                     and pkg not in self._frame._loaded_detail_packages
                     and pkg not in self._frame._failed_detail_packages
                 ):
+                    seen.add(pkg)
                     packages.append(pkg)
                     if len(packages) >= limit:
                         break
             return packages
 
-        seen = set()
         for index in _visible_row_indexes(self._frame.tree):
             proxy_index = index.siblingAtColumn(2)
             source_index = self._frame.proxy.mapToSource(proxy_index)
@@ -615,9 +651,10 @@ class AppManagerViews:
             item = self._frame.model.item(row, 2)
             pkg = item.text() if item else ""
             if (
-                pkg and pkg not in self._frame._loaded_detail_packages
+                pkg and pkg not in seen and pkg not in self._frame._loaded_detail_packages
                 and pkg not in self._frame._failed_detail_packages
             ):
+                seen.add(pkg)
                 packages.append(pkg)
         return packages
 
@@ -689,7 +726,7 @@ class AppManagerViews:
 
     def _update_detail_progress(self) -> None:
         """进度只计算本轮已确认的详情，保留外部操作和设备状态文案。"""
-        count = len(self._frame._apps_data)
+        count = len(self._frame._detail_row_by_pkg)
         self._set_progress(
             tr("正在读取详情 {value0}/{value1}").format(
                 value0=len(self._frame._loaded_detail_packages), value1=count,
@@ -809,8 +846,7 @@ class AppManagerViews:
             # 重复提交也要结算尚未交付的改名。无搜索词时改名不影响图标行的可见性。
             if text:
                 for package in self._renamed_packages:
-                    item = self._frame._detail_icon_by_pkg.get(package)
-                    if item is not None:
+                    for item in self.icon_items(package):
                         self._filter_icon(item, text, ft)
         else:
             # 输入仍在防抖等待时也须应用完整条件，否则两种视图会展示不同结果。
@@ -859,25 +895,26 @@ class AppManagerViews:
             self._frame.selected_packages.discard(package)
         self._sync_selection_packages({package})
 
-    def _on_icon_selection_changed(self):
-        """将图标选择写回唯一选择集，再同步到表格复选框。"""
-
+    def _on_icon_selection_changed(self, selected: QItemSelection, deselected: QItemSelection):
+        """只合并本次行操作，保留被筛选隐藏或尚未交付到图文视图的其他选择。"""
         if self._frame._syncing_selection:
             return
-        # selectionModel 保留隐藏行的选择；selectedItems 会遗漏筛选后隐藏的项目。
-        selected_icons = {
-            package for index in self._frame.icon_list.selectionModel().selectedRows(0)
-            if (package := index.data(Qt.ItemDataRole.UserRole))
-        }
-        if self.populating:
-            # 未交付到图标视图的选择不能被一次前台选择动作误认为取消。
-            selected_icons.update(
-                self._frame.selected_packages - self._frame._detail_icon_by_pkg.keys(),
-            )
-        changed = self._frame.selected_packages ^ selected_icons
-        self._frame.selected_packages.clear()
-        self._frame.selected_packages.update(selected_icons)
-        self._sync_selection_packages(changed)
+
+        def packages(changes: QItemSelection) -> set[str]:
+            return {
+                package for index in changes.indexes()
+                if index.column() == 0 and (package := index.data(Qt.ItemDataRole.UserRole))
+            }
+
+        added, removed = packages(selected), packages(deselected)
+        if self._frame.icon_list.replacing_selection:
+            # 收拢或扩展选区时，Qt 只通知区外的同包行被取消，区内的旧选择没有新增信号。
+            for package in removed.intersection(self._extra_icons):
+                if any(item.isSelected() for item in self.icon_items(package)):
+                    added.add(package)
+        self._frame.selected_packages.difference_update(removed)
+        self._frame.selected_packages.update(added)
+        self._sync_selection_packages(added | removed)
 
     def _sync_selection_packages(self, packages):
         """单项或选择差量只触达包名映射中的行，不扫描两份完整列表。"""
@@ -885,15 +922,14 @@ class AppManagerViews:
         try:
             for package in packages:
                 selected = package in self._frame.selected_packages
-                row = self._frame._detail_row_by_pkg.get(package)
-                if row is not None:
+                for row in self._source_rows(package):
                     checkbox = self._frame.model.item(row, 0)
                     state = Qt.CheckState.Checked if selected else Qt.CheckState.Unchecked
                     if checkbox is not None and checkbox.checkState() != state:
                         checkbox.setCheckState(state)
-                item = self._frame._detail_icon_by_pkg.get(package)
-                if item is not None and item.isSelected() != selected:
-                    item.setSelected(selected)
+                for item in self.icon_items(package):
+                    if item.isSelected() != selected:
+                        item.setSelected(selected)
         finally:
             self._frame._syncing_selection = False
         self._frame._update_selection_ui()

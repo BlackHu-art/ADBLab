@@ -221,6 +221,7 @@ class LiveLogcatPage(QWidget):
         if self.ios_udid is not None:
             self._invalidate_package_query()
         self._stream_controller._render_paused = True
+        self._stream_controller._cancel_tail_fit()
         self._line_flush_timer.stop()
 
     def set_device_connected(self, connected: bool) -> None:

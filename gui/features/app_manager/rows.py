@@ -20,11 +20,32 @@ class AppManagerIconView(TreeWidget):
     """四列默认填满视口，手工列宽优先，键盘快速定位始终使用应用名称。"""
 
     def __init__(self, parent: QWidget | None = None):
+        self.replacing_selection = False
         self._column_fill_configured = False
         self._auto_fill_enabled = False
         self._filling_columns = False
         super().__init__(parent)
         self.header().sectionResized.connect(self._on_column_resized)
+
+    def _apply_selection(self, replacing, callback, *args) -> None:
+        """Qt 只通知行差量，需在同步回调期间区分范围重选与逐行反选。"""
+        previous = self.replacing_selection
+        self.replacing_selection = replacing
+        try:
+            callback(*args)
+        finally:
+            self.replacing_selection = previous
+
+    def setSelection(self, rect, command) -> None:
+        selecting = bool(command & QItemSelectionModel.SelectionFlag.Select)
+        self._apply_selection(selecting, super().setSelection, rect, command)
+
+    def mouseReleaseEvent(self, event) -> None:
+        # 扩展多选在松开鼠标时才将已选范围收拢到当前行。
+        self._apply_selection(True, super().mouseReleaseEvent, event)
+
+    def keyPressEvent(self, event) -> None:
+        self._apply_selection(event.key() != Qt.Key.Key_Space, super().keyPressEvent, event)
 
     def enable_auto_column_fill(self) -> None:
         """初始四列配置完成后调用一次；再次调用不会覆盖用户已调整的列宽。"""

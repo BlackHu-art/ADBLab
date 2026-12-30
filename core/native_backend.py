@@ -47,7 +47,7 @@ class NativeBackend:
     result_selection: Callable[[str, str], tuple[int, int]]
 
 
-API_VERSION = 11
+API_VERSION = 12
 
 
 class NativeLoadError(RuntimeError):
@@ -127,7 +127,8 @@ def _resolve(mode: str, *, module_root: Path | None = None) -> NativeBackend:
             )),
             (native.ReportReader, ("feed", "is_number", "summary")),
             (native.SampleMetrics, (
-                "cpu", "memory", "status", "frames", "legacy_fps", "device_delta", "uid_delta",
+                "process_rows", "cpu", "memory", "status", "frames", "legacy_fps",
+                "device_delta", "uid_delta",
             )),
             (native.LogSnapshot, ("count", "lines")),
             (native.ResultQuery, ("scan",)),
@@ -164,6 +165,11 @@ def check_backend(*, module_root: Path | None = None) -> str:
     parser.feed('datatime,window,fps\r\n1970-01-01 00-00-01.000,"first\r')
     consumed = parser.feed('\nsecond","7"', eof=True)
     parser.add_sample(2.0, [8.0])
+    candidates = backend.samples.process_rows(
+        "PID USER COMMAND\n1 shell cat app\n2 u0_a1 app -v", ["app"]
+    )
+    if candidates != [("u0_a1", 2, 0, "", "app")]:
+        raise RuntimeError("原生进程表解析异常")
     # 小上限下越过多次归并，确认加载的扩展使用原始样本区间。
     if (backend.samples.status("Pid: 1\nFDSize: 0") != (True, 1, 0, None)
             or backend.samples.frames([1., 1.5], 0.1) != (2, 1)

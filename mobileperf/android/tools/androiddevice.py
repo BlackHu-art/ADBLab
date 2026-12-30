@@ -11,6 +11,7 @@ import time
 from typing import Literal, overload
 
 from core.adb_runtime import native_capture
+from core.native_backend import native_backend
 from core.native_process import popen_native, run_native
 from mobileperf.android.adb_execution import MobilePerfAdbExecutor
 from mobileperf.android.globaldata import RuntimeData
@@ -907,12 +908,7 @@ class ADB:
         :param packagename: 目标包名
         :return: 返回目标包名的列表信息
         """
-        ps_list = self.list_process(**query_options)
-        pck_list = []
-        for item in ps_list:
-            if item["proc_name"] == packagename:
-                pck_list.append(item)
-        return pck_list
+        return self.list_process(names=[packagename], **query_options)
 
     def get_process_stack_from_pid(self, pid, save_path, timeout=2, cancelled=None):
         """
@@ -1041,21 +1037,12 @@ class ADB:
         return self.run_shell_cmd("getprop ro.product.cpu.abi")
 
     def get_process_pids(self, process_name):
-        """查找包含指定进程名的进程PID"""
-        pids = []
-        process_list = self.list_process()
-        for process in process_list:
-            if process["proc_name"] == process_name:
-                pids.append(process["pid"])
-        return pids
+        """返回完整名称相同的所有进程 PID。"""
+        return [row["pid"] for row in self.list_process(names=[process_name])]
 
     def is_process_running(self, process_name):
-        """判断进程是否存活"""
-        process_list = self.list_process()
-        for process in process_list:
-            if process["proc_name"] == process_name:
-                return True
-        return False
+        """判断完整进程名是否还在当前快照中。"""
+        return bool(self.list_process(names=[process_name]))
 
     def is_app_installed(self, package):
         """
@@ -1067,111 +1054,37 @@ class ADB:
             return False
 
     def list_installed_app(self):
-        """
-                        获取已安装app列表
-        :return: 返回app列表
-        :rtype: list
-        """
-        result = self.run_shell_cmd("pm list packages")
-        result = result.replace("\r", "").splitlines()
-        installed_app_list = []
-        for app in result:
-            if "package" not in app:
-                continue
-            if app.split(":")[0] == "package":
-                # 只获取连接正常的
-                installed_app_list.append(app.split(":")[1])
+        """只接受完整的 pm 包名记录，保留 android 等合法单段名称。"""
+        lines = (self.run_shell_cmd("pm list packages") or "").splitlines()
+        packages = []
+        for line in lines:
+            prefix, _, name = line.partition(":")
+            if prefix == "package" and re.fullmatch(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*", name):
+                packages.append(name)
         logger.debug(
-            "已安装应用查询完成：raw_line_count=%s package_count=%s",
-            len(result),
-            len(installed_app_list),
+            "已安装应用查询完成：raw_line_count=%s package_count=%s", len(lines), len(packages)
         )
-        return installed_app_list
+        return packages
 
-    def list_process(self, **query_options):
-        """获取进程列表"""
-        # <= 7.0 用ps, >=8.0 用ps -A android8.0 api level 26
-        if self.get_sdk_version(**query_options) < 26:
-            result = self.run_shell_cmd("ps", **query_options)  # 不能使用grep
-        else:
-            result = self.run_shell_cmd("ps -A", **query_options)  # 不能使用grep
-        if not result:
+    def list_process(self, *, names=None, **query_options):
+        """按表头识别 Android 与 BusyBox 进程。缺行时不可把剩余的一条当成唯一目标。"""
+        command = "ps" if self.get_sdk_version(**query_options) < 26 else "ps -A"
+        output = self.run_shell_cmd(command, **query_options)
+        if not output:
             return []
-        result = result.replace("\r", "")
-        lines = result.split("\n")
-        if not lines:
+        try:
+            rows = native_backend().samples.process_rows(output, names)
+        except ValueError:
+            # 残缺快照不能用于判断唯一 PID，也不重发设备命令或记录原文。
+            logger.warning("设备进程表格式无效，已忽略本轮进程信息")
             return []
-        busybox = False
-        if lines[0].startswith("PID"):
-            busybox = True
-
-        result_list = []
-        for i in range(1, len(lines)):
-            line = lines[i]
-            if not line.strip():
-                continue
-            try:
-                items = line.split()
-                if not busybox:
-                    if len(items) < 9:
-                        if len(items) == 8:
-                            result_list.append(
-                                {
-                                    "uid": items[0],
-                                    "pid": int(items[1]),
-                                    "ppid": int(items[2]),
-                                    "proc_name": items[7],
-                                    "status": items[-2],
-                                }
-                            )
-                        else:
-                            logger.error(
-                                "进程列表行解析失败：line_index=%s token_count=%s",
-                                i,
-                                len(items),
-                            )
-                    else:
-                        result_list.append(
-                            {
-                                "uid": items[0],
-                                "pid": int(items[1]),
-                                "ppid": int(items[2]),
-                                "proc_name": items[8],
-                                "status": items[-2],
-                            }
-                        )
-                else:
-                    idx = 4
-                    cmd = items[idx]
-                    if len(cmd) == 1:
-                        # 有时候发现此处会有“N”
-                        idx += 1
-                        cmd = items[idx]
-                    idx += 1
-                    if cmd[0] == "{" and cmd[-1] == "}":
-                        cmd = items[idx]
-                    ppid = 0
-                    if items[1].isdigit():
-                        ppid = int(items[1])  # 有些版本中没有ppid
-                    result_list.append(
-                        {
-                            "pid": int(items[0]),
-                            "uid": items[1],
-                            "ppid": ppid,
-                            "proc_name": cmd,
-                            "status": items[-2],
-                        }
-                    )
-            except (IndexError, ValueError) as exc:
-                logger.warning(
-                    "进程列表行解析失败：line_index=%s exception=%s",
-                    i,
-                    type(exc).__name__,
-                )
-        return result_list
+        return [
+            {"uid": uid, "pid": pid, "ppid": ppid, "status": status, "proc_name": name}
+            for uid, pid, ppid, status, name in rows
+        ]
 
     def kill_process(self, process_name):
-        """杀死包含指定进程"""
+        """结束完整名称相同的进程。"""
         pids = self.get_process_pids(process_name)
         if pids:
             self.run_shell_cmd("kill " + " ".join([str(pid) for pid in pids]))

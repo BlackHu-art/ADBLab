@@ -10,9 +10,11 @@ from services.apps.package_details import (
     _DETAIL_BEGIN,
     _DETAIL_END,
     InstalledApp,
+    InvalidDisabledPackages,
     PackageDetail,
     has_package_detail,
     is_safe_package,
+    metadata_packages,
     parse_batch_detail,
     parse_installed_apps,
     split_package_detail_sections,
@@ -112,7 +114,13 @@ def load_installed_apps(user_id: int, *, execute: QueryExecutor,
     if not disabled.success or _PACKAGE_FAILURE.search(disabled.stdout):
         raise QueryError(DISABLED_QUERY_FAILED)
     # 解析后不增加取消检查，adapter 必须先保留 Loaded 日志再按原门禁发布。
-    return parse_installed_apps(result.stdout, disabled.stdout)
+    try:
+        apps = parse_installed_apps(result.stdout, disabled.stdout)
+    except InvalidDisabledPackages as exc:
+        raise QueryError(DISABLED_QUERY_FAILED) from exc
+    if not apps and result.stdout.strip():
+        raise QueryError(INVALID_PACKAGE_LIST)
+    return apps
 
 
 def read_package_snapshot(package: str, part: Literal['details', 'permissions'], *,
@@ -211,6 +219,9 @@ def load_metadata_with_fallback(device_id: str, packages: Sequence[str], *,
     if not packages or cancelled():
         return
     deadline = clock() + 30.0
+    packages = metadata_packages(packages)
+    if not packages:
+        return
     result = metadata_loader(device_id, packages, cancelled)
     if cancelled():
         return

@@ -15,7 +15,7 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 | --- | --- | --- | --- |
 | Medium | 大日志的完整 Qt 文档仍占用较多内存 | [分窗](UI_IMPLEMENTATION.md)覆盖不换行的普通阅读。开启换行或辅助阅读、极端单行文本需在实际平台监控峰值、事件间隔和清理后占用 | Partial |
 | Medium | PDF 冻结包与桌面文档兼容性 | 发布前确认 PySide6.QtPdf、Qt PDF 和对应许可已收集，逐系统用真实冻结包打开、翻页、关闭，检查 Office 样本字符与生成报告。详见[批次 8–9](../reviews/2026-12-30-rust-stage-8-batches-8-9-acceptance.md) | 待验证 |
-| Medium | 必需 Rust 扩展缺少全平台冻结验收 | [强制自检](../guides/BUILD_AND_RUN.md#rust-计算扩展)会运行[计算样本](ARCHITECTURE.md#原生计算边界)并检查随包许可。批次 6–7 基线提交中的发布流程尚未构建原生扩展，独立 CI 草稿也未接入统一构建身份和清单验证。发布前需经授权接入、逐架构安装、在完整冻结程序运行强制自检，并在 Windows 复核性能、Excel 打开与清理、原生工具启动路径。交叉检查和 Rosetta 不能替代目标系统验收 | Partial |
+| Medium | 必需 Rust 扩展缺少全平台冻结验收 | [强制自检](../guides/BUILD_AND_RUN.md#rust-计算扩展)会运行[计算样本](ARCHITECTURE.md#原生计算边界)并检查随包许可。批次 10–12 基线提交中的发布流程尚未构建原生扩展，独立 CI 草稿也未接入统一构建身份和清单验证。发布前需经授权接入、逐架构安装、在完整冻结程序运行强制自检，并在 Windows 复核性能、Excel 打开与清理、原生工具启动路径。交叉检查和 Rosetta 不能替代目标系统验收 | Partial |
 | Medium | 外部进程在已有文件最终复核与替换之间改写同一目标 | [下载](../../services/file_download.py)和[应用备份](../../services/apps/archives.py)已检查名称、文件身份并防止进程内并发写。已有文件仍未跨进程互斥。新文件独占发布，POSIX 目标卷不支持硬链接时明确提示另选位置。录屏和 APK 校验长度无法识别等长内容损坏 | Partial |
 | Medium | Windows 开发环境的进程文件读取视图不一致阻塞 APK 与 onedir 验收 | 已确认同一 APK 和 `base_library.zip` 在开发解释器与冻结进程中长度、文件头和摘要不同，资源中的 `encodings` 成员完整且可由开发解释器导入；需要环境管理员核对原生工具、主程序和 helper 的文件访问授权，再复验指定 APK 与实际产物。处理边界见 [构建指南](../guides/BUILD_AND_RUN.md#文件访问策略与解析失败) | 待确认 |
 | Medium | 内置 AAPT2 尚缺 Ubuntu 实际解析验收 | Linux x86_64 官方归档、ELF 依赖与执行权限链已静态核对；仍需目标 Ubuntu 的版本命令、APK 解析及实际冻结产物验证，不能把 AAPT2 的 glibc 符号要求当作整个应用的最低系统版本。兼容范围见 [Linux 本地开发](../guides/BUILD_AND_RUN.md#linux-本地开发) | 待确认 |
@@ -46,21 +46,20 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 2026-11-08 的镜像关联测试另复现 9 项既有失败，逐项 HEAD 对照及本轮验证范围见
 [UI 修复验证记录](../reviews/2026-11-08-ui-refinements-validation.md#既有失败与基线对照)。
 
-## API 11 离线复现待修项
+<a id="api-11-离线复现待修项"></a>
 
-以下用合成输入在 `b776a3b7` 复现。真实设备的发生频率尚未测量。修复顺序、样本和验收条件见
-[批次 10–12 提案](../reviews/2026-12-30-rust-stage-8-batches-10-12.md)。
+## API 12 实机与平台待验项
 
-- **进程识别，Open。** [进程表读取](../../mobileperf/android/tools/androiddevice.py)按字段数猜测列位置。
-  带参数的八列表可能把命令参数当进程名，或漏掉另一资料下的同名进程。
-  下游即使拒绝多个候选，也可能只看到一个错误候选并读取其进程状态。
-- **旧版流量，Open。** Android 10 之前的 [UID 流量采集](../../mobileperf/android/trafficstats.py)
-  可能把 UID 查询失败记成零流量，把无效首轮之后的开机累计当作本轮增量，或在计数器回绕后长时间显示零。
-- **应用列表，Open。** [列表与图标视图](../../gui/features/app_manager/views.py)遇到重复包名只索引最后一行。
-  先勾选第一行再取消第二行可出现可见勾选与批量操作目标不一致。异常包名也可能导致[同批元数据](../../services/app_metadata.py)未读。
-- **日志阅读，Open。** 在 [日志呈现](../../gui/features/logcat/stream.py)中，取消跟随后切换换行会丢失无选区时的阅读位置。
-  初始换行下队列排空时末条可能尚不可见。[分窗](../../gui/features/logcat/window.py)首次写入可能超过普通路径的字符预算，
-  满容量持续替换时也有超过阈值仍维持整篇文档的情况。
+[原始反例](../reviews/2026-12-30-rust-stage-8-batches-10-12.md)和[批次 10–12 验收](../reviews/2026-12-30-rust-stage-8-batches-10-12-acceptance.md)
+分别保留修订前后的条件。离线用例已覆盖误选进程、UID 缺样、重复包选区、读取位置和首片预算。
+
+- **进程身份与流量，Partial。** [进程表](../architecture/adr/0013-native-process-table.md)对未知表头或异常行拒绝整批。
+  需用实际厂商表头核查缺样率。Android 10 以前的 UID 计数下降可能是重置或接口消失，目前沿用非负差值。
+  需要能证明接口连续性的样本，不能把下降直接解释为发生了新流量。
+- **应用管理，待验证。** 尚需真实 USB 和无线的冷屏、快速跳转和用户切换对照，以及 Windows 原生窗口重复选设备及退出。
+  [两次查询](../../services/apps/queries.py)之间保留取消边界，尚不能保证已发出的合并命令在第一段完成后立即停下。
+- **长行和阅读位置，Partial。** iOS 密集长行的最长事件间隔仍有长尾。[文件预览](../../gui/features/file_explorer/page.py)
+  对单段极长文本的完整布局和编辑仍可能阻塞。原生读屏、不同平台的等宽字体与复杂文字输入需分别验证。
 
 ## 性能数据完整性
 

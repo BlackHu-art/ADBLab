@@ -806,3 +806,112 @@ def test_cpu_sample_uses_cancellable_finite_query(tmp_path, monkeypatch):
         assert (tmp_path / "top.txt").read_bytes() == before
     finally:
         RuntimeData.end_run()
+
+
+_BATCH_TOP = "top -b -n 1 -d 5"
+_LEGACY_TOP = "top -n 1 -d 5"
+_TOP_SAMPLE = "PID USER CPU% NAME\n123 shell 7 com.example.app\n"
+
+
+@pytest.fixture
+def cpu_query(tmp_path):
+    from mobileperf.android.cpu_top import CpuCollector
+
+    RuntimeData.begin_run()
+    RuntimeData.package_save_path = str(tmp_path)
+    adb = Mock()
+    adb.get_sdk_version.return_value = 28
+    adb.run_shell_cmd.return_value = ""
+    try:
+        collector = CpuCollector(SimpleNamespace(adb=adb), ["com.example.app"], interval=5)
+        yield collector, adb.run_shell_cmd
+    finally:
+        RuntimeData.end_run()
+
+
+@pytest.mark.parametrize("diagnostic", ['Invalid argument "-b"', b'top: Invalid argument "-b"\r\n'])
+def test_cpu_unsupported_batch_spends_only_remaining_budget_and_reuses_success(
+    cpu_query, tmp_path, monkeypatch, diagnostic,
+):
+    from mobileperf.android import cpu_top
+
+    collector, query = cpu_query
+    clock = [0.0]
+    monkeypatch.setattr(cpu_top, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    calls = []
+
+    def respond(command, *, timeout, cancelled):
+        calls.append((command, timeout, cancelled))
+        clock[0] += 2.25
+        return diagnostic if len(calls) == 1 else _TOP_SAMPLE
+
+    query.side_effect = respond
+    first = collector._top_cpuinfo()
+    second = collector._top_cpuinfo()
+    assert [(cmd, budget) for cmd, budget, _ in calls] == [
+        (_BATCH_TOP, 10), (_LEGACY_TOP, 7.75), (_LEGACY_TOP, 10),
+    ]
+    assert first.source == second.source == _TOP_SAMPLE
+    raw = (tmp_path / "top.txt").read_text()
+    assert raw.count(_TOP_SAMPLE) == 2
+    assert "Invalid argument" not in raw
+    assert not any(cancelled() for _, _, cancelled in calls)
+    collector.stop()
+    assert all(cancelled() for _, _, cancelled in calls)
+
+
+@pytest.mark.parametrize("outcome", [
+    "empty", "other-error", "quoted-text", "deadline", "stop", "owner-change", "timeout",
+])
+def test_cpu_does_not_replay_unconfirmed_or_expired_batch(
+    cpu_query, tmp_path, monkeypatch, outcome,
+):
+    from mobileperf.android import cpu_top
+
+    collector, query = cpu_query
+    clock = [0.0]
+    monkeypatch.setattr(cpu_top, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    calls = []
+
+    def respond(command, *, timeout, cancelled):
+        calls.append(command)
+        if outcome == "empty":
+            return ""
+        if outcome == "other-error":
+            return 'Invalid argument "-d"'
+        if outcome == "quoted-text":
+            return 'PID USER CPU% ARGS\n123 shell 7 com.example.app Invalid argument "-b"'
+        if outcome == "timeout":
+            raise subprocess.TimeoutExpired(command, timeout)
+        if outcome == "deadline":
+            clock[0] += timeout
+        if outcome == "stop":
+            collector.stop()
+        if outcome == "owner-change":
+            RuntimeData.begin_run()
+            RuntimeData.package_save_path = str(tmp_path / "next")
+        return 'Invalid argument "-b"'
+
+    query.side_effect = respond
+    if outcome == "timeout":
+        with pytest.raises(subprocess.TimeoutExpired):
+            collector._top_cpuinfo()
+    else:
+        sample = collector._top_cpuinfo()
+        if outcome == "quoted-text":
+            assert sample.package_list[0]["pid_cpu"] == "7"
+        else:
+            assert sample is None
+    assert calls == [_BATCH_TOP]
+    assert collector.top_cmd == _BATCH_TOP
+
+
+@pytest.mark.parametrize("failure", ["", 'Invalid argument "-b"', "Permission denied"])
+def test_cpu_failed_legacy_attempt_keeps_next_tick_in_batch_mode(cpu_query, failure):
+    collector, query = cpu_query
+    query.side_effect = ['Invalid argument "-b"', failure, _TOP_SAMPLE]
+    assert collector._top_cpuinfo() is None
+    assert collector._top_cpuinfo().source == _TOP_SAMPLE
+    assert [call.args[0] for call in query.call_args_list] == [
+        _BATCH_TOP, _LEGACY_TOP, _BATCH_TOP,
+    ]

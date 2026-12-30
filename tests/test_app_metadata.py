@@ -103,6 +103,16 @@ def test_android_and_duplicate_packages_keep_single_exact_result(transport):
     assert "Main --metadata android" in calls[0][0][-1]
 
 
+def test_mixed_invalid_requests_do_not_block_valid_metadata(transport):
+    _helper, calls, _outputs = transport
+    result = collect(["com..invalid", "com.example.app", "WARNING: bad", "com.example.app"])
+    assert list(result.records) == ["com.example.app"] and not result.unsupported
+    assert len(calls) == 1
+    script = shlex.split(calls[0][0][-1])[0]
+    assert script.count("com.example.app") == 1
+    assert "com..invalid" not in script and "WARNING" not in script
+
+
 def test_missing_helper_is_explicitly_unsupported(transport):
     helper, calls, _outputs = transport
     helper.unlink()

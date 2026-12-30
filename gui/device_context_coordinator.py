@@ -256,9 +256,9 @@ def on_devices_updated(frame: MainFrame, devices: list[str]):
     frame._device_metadata = {
         device: info for device, info in frame._device_metadata.items() if device in devices
     }
+    # 列表总会先发布选区，发现状态改变时再发布终态。两个信号已同步刷新页面。
     frame.left_panel.update_device_list(devices)
     frame.left_panel.refresh_device_choices()
-    frame._update_device_actions()
 
 
 def update_device_actions(frame: MainFrame, _devices=None) -> None:

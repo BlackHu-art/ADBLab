@@ -8,6 +8,7 @@ from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QStyle, QStyleOptionViewItem
 
 from gui.panels.device_manager import DeviceManager
+from gui.panels.device_manager_view import _DeviceCardRow
 from gui.panels.side_panel import SidePanel
 from models.device_store import DeviceStore
 from services.devices.device_context import DeviceContext, DeviceContextSnapshot
@@ -151,6 +152,35 @@ def test_list_refresh_keeps_raw_payload_and_state_publication_order(panel):
     events.clear()
     panel.update_device_list(["a", "b"])
     assert events == [("selection", ("a",), "ready", ("a",))]
+
+
+def test_refresh_only_restyles_changed_badges_and_keeps_theme_updates(panel, monkeypatch):
+    """列表刷新不重复套用主题，检测完成只更新对应行，切换主题仍覆盖全部行。"""
+    devices = ["a", "b", "c", "d"]
+    panel.update_device_list(devices)
+    panel.set_selected_devices(["b"])
+    view = panel._devices_tab.listbox_devices
+    cards = [view.itemWidget(view.item(row)) for row in range(view.count())]
+    styled = []
+    sync = _DeviceCardRow._sync_card_style
+
+    def track(card):
+        styled.append(card)
+        sync(card)
+
+    monkeypatch.setattr(_DeviceCardRow, "_sync_card_style", track)
+    panel.update_device_list(devices)
+    assert not styled
+    monkeypatch.setattr(DeviceStore, "get_full_devices_info", lambda _: [
+        {"ip": "b", "Brand": "Fixture", "Model": "Demo", "Aversion": "15"},
+    ])
+    panel.update_device_list(devices)
+    assert styled == [cards[1]]
+    assert cards[1]._badge_kind == "ready" and "Demo" in cards[1]._info_label.text()
+    assert panel.selected_devices == ["b"] and view.item(1).checkState() == Qt.CheckState.Checked
+    styled.clear()
+    panel.apply_device_theme()
+    assert styled == cards
 
 
 def test_manual_refresh_publishes_state_before_request_and_restores_once(panel):

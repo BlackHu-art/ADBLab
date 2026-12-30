@@ -1519,6 +1519,42 @@ def test_first_input_after_submission_keeps_undo_boundary(text_page, qt_applicat
 
 
 @pytest.mark.ui
+@pytest.mark.parametrize("unit", ["abc123", "中文e\u0301🌐"])
+def test_long_paragraph_shows_a_read_only_prefix_before_full_editing(qt_application, unit):
+    """极长首段提前显示，后续输入复杂文字不能沿用简单字形或改变正文。"""
+    from gui.features.file_explorer import FileExplorerPage
+    from tests.ui_geometry_helpers import wait_until
+
+    page = FileExplorerPage(device_ip="synthetic")
+    page.resize(1050, 640)
+    page.show()
+    edit = page.preview_text_edit
+    normal = edit.document().defaultFont()
+    text = unit * 16_384
+    payload = b"\xef\xbb\xbf" + text.encode() + b"\r\nend"
+    try:
+        page._begin_preview_request("single.txt")
+        page._show_text_viewer("single.txt", payload, False, "/single.txt")
+        prefix = edit.preview_text()
+        assert 0 < len(prefix) < len(text) and text.startswith(prefix)
+        assert edit.isReadOnly() and page._preview_bytes() is None
+        assert not page.preview_save_as_btn.isEnabled()
+        assert not page.preview_save_device_btn.isEnabled()
+        wait_until(qt_application, lambda: not edit.isReadOnly())
+        assert edit.preview_text() == text + "\nend" and edit.blockCount() == 2
+        assert page._preview_bytes() == payload and not edit.document().isUndoAvailable()
+        if not text.isascii():
+            assert edit.document().defaultFont() == normal
+        edit.insertPlainText("中文e\u0301🌐")
+        assert edit.document().defaultFont() == normal
+        assert edit.preview_text() == "中文e\u0301🌐" + text + "\nend"
+        edit.undo()
+        assert page._preview_bytes() == payload
+    finally:
+        page.close()
+
+
+@pytest.mark.ui
 def test_large_text_preview_only_saves_complete_original_and_cancels_old_slices(qt_application):
     """长正文先读后编，连续切换时旧片段不能追加到新文件。"""
     from gui.features.file_explorer import FileExplorerPage

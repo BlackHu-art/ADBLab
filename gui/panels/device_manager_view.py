@@ -90,9 +90,11 @@ class _DeviceCardRow(QWidget):
     def set_badge(self, text: str, kind: str) -> None:
         """更新状态徽标文本与配色。"""
 
-        self._badge.setText(text)
-        self._badge_kind = kind
-        self._sync_card_style()
+        if self._badge.text() != text:
+            self._badge.setText(text)
+        if self._badge_kind != kind:
+            self._badge_kind = kind
+            self._sync_card_style()
 
     def _sync_card_style(self) -> None:
         """按当前主题重建行卡片与徽标样式。"""
@@ -243,8 +245,8 @@ class DeviceManagerView:
         else:
             card.set_device_text(txt)
             card.set_badge(badge_text, badge_kind)
+        # 新行在构造时已有样式。只有主题刷新才需要遍历整张列表和连接区。
         self._sync_device_card_indicator_gutter(item, card)
-        self._apply_device_card_styles()
 
     def _sync_device_card_indicator_gutter(
         self,

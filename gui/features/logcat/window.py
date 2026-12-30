@@ -17,26 +17,33 @@ class LogWindow:
     # 以字符限制 Qt 连续文本的反复扩容。普通日志和依赖原生逐字排版的场景沿用完整文档。
     CHAR_LIMIT = 1_900_000
     PAGE = 128
+    _IOS_TAIL = 48
+    _MAX_SPANS = 10
 
-    def __init__(self, store: LogStore, rendered: int):
+    def __init__(self, store: LogStore, rendered: int, page_size: int = PAGE):
         self.store = store
         self.size = rendered
         self.busy = False
-        self.spans = [(i, min(rendered, i + self.PAGE)) for i in range(0, rendered, self.PAGE)]
+        self._page_size = page_size
+        self.spans = [(i, min(rendered, i + page_size)) for i in range(0, rendered, page_size)]
         store.sync_display(0, 0, 0, rendered)
 
     @classmethod
-    def needed(cls, output, frame) -> bool:
+    def begin_if_needed(cls, output, frame, removed_chars: int, budget: int) -> LogWindow | None:
+        """旧前缀与逻辑视图对齐后，用本片保留的正文和待绘记录判断是否分窗。"""
         if (output.lineWrapMode() != QPlainTextEdit.LineWrapMode.NoWrap
-                or frame._pending_evicted_visible):
-            return False
+                or frame._pending_evicted_visible or not frame._pending_count):
+            return None
         pending = frame._pending_count
-        current = output.document().characterCount()
-        if not pending or (current < cls.CHAR_LIMIT and frame._rendered_count and pending < 256):
-            return False
-        if current + frame.entries.char_count(frame._rendered_count, pending) < cls.CHAR_LIMIT:
-            return False
-        return not QAccessible.isActive()
+        current = output.document().characterCount() - removed_chars if frame._rendered_count else 0
+        chars = frame.entries.char_count(frame._rendered_count, pending)
+        # iOS 连续长行在滚至末尾时还会排版中间整屏。超过一片才提前分窗，短行不受影响。
+        long_ios = frame.ios_udid is not None and chars >= 512 * pending
+        burst = (long_ios and current > 0 and pending > 2 * cls._IOS_TAIL
+                 and chars >= budget and frame.follow_action.isChecked())
+        if (not burst and chars + current < cls.CHAR_LIMIT) or QAccessible.isActive():
+            return None
+        return cls(frame.entries, frame._rendered_count, cls._IOS_TAIL if long_ios else cls.PAGE)
 
     def sync(self, drop: int, keep: int, start: int, count: int) -> None:
         """与本次文档修改同时推进可复制范围，保留仍在显示的旧行。"""
@@ -48,27 +55,45 @@ class LogWindow:
             ]
         self.size = keep + count
 
-    def append(self, output, start: int, count: int) -> str:
-        """用完整首尾屏和中间段落建立可滚动范围。小批实时追加不拆行。"""
+    @staticmethod
+    def display(
+        store: LogStore, start: int, limit: int, budget: int, allow_first: bool,
+    ) -> tuple[int, str]:
+        """按原生行界取一片。非基本平面字符在 Qt 中占两个 UTF-16 单元，必要时收紧预算。"""
+        count, text = store.display(start, limit, budget, allow_first)
+        if count > int(allow_first) and len(text) * 2 >= budget and not text.isascii():
+            extra = len(text.encode("utf-16-le", "surrogatepass")) // 2 - len(text)
+            if extra and len(text) + extra + 1 > budget:
+                return store.display(start, count, max(budget // 2, budget - extra), allow_first)
+        return count, text
+
+    def append(self, limit: int, budget: int, allow_first: bool) -> tuple[int, str]:
+        """首片按实文预算交付。续片只有在占位段落和完整尾屏都放得下时才跳过中间正文。"""
+        start = self.size
+        page_size = self._page_size
+        if start and limit > 2 * page_size:
+            skipped = limit - page_size
+            tail = start + skipped
+            if skipped + self.store.char_count(tail, page_size) <= budget:
+                count, text = self.display(self.store, tail, page_size, budget - skipped, False)
+                if count == page_size:
+                    self.sync(0, start, start, limit)
+                    self.spans.append((tail, start + limit))
+                    # 仅一条空记录时，Qt 不会自动插入首个段落分隔符。
+                    blank = start == 1 and self.store.char_count(0, 1) == 1
+                    return limit, "\n" * (skipped + int(blank)) + text
+        count, text = self.display(
+            self.store, start, min(limit, 2 * page_size), budget, allow_first,
+        )
+        if not count:
+            return 0, ""
         self.sync(0, start, start, count)
         end = start + count
-        prefix = "\n" if start == 1 and output.document().isEmpty() else ""
-        if count <= 2 * self.PAGE:
-            if self.spans and self.spans[-1][1] == start and end - self.spans[-1][0] <= self.PAGE:
-                self.spans[-1] = self.spans[-1][0], end
-            else:
-                self.spans.append((start, end))
-            return prefix + self.store.display_text(start, count)
-        head = self.PAGE if not start else 0
-        tail = end - self.PAGE
-        if head:
-            self.spans.append((0, head))
-        self.spans.append((tail, end))
-        return (
-            prefix + self.store.display_text(start, head)
-            + "\n" * (tail - start - head + int(bool(head)))
-            + self.store.display_text(tail, self.PAGE)
-        )
+        if self.spans and self.spans[-1][1] == start and end - self.spans[-1][0] <= page_size:
+            self.spans[-1] = self.spans[-1][0], end
+        else:
+            self.spans.append((start, end))
+        return count, text
 
     def text(self, start: int = 0, end: int | None = None) -> str:
         """与 QTextDocument.toPlainText 对软换行和不换行空格的转换保持一致。"""
@@ -101,6 +126,22 @@ class LogWindow:
         cursor.block().setUserState(-1)
         document.findBlockByNumber(left).setUserState(-1)
 
+    def trim_before_append(self, cursor: QTextCursor) -> None:
+        """跟随时把屏外旧段的回收并入本次编辑，避免追加后立刻让新尾屏排版失效。"""
+        if (self._page_size != self._IOS_TAIL or len(self.spans) <= self._MAX_SPANS
+                or cursor.hasSelection()):
+            return
+        document = cursor.document()
+        keep_from = document.blockCount() - 2 * self._page_size
+        pinned = cursor.blockNumber()
+        keep = []
+        for a, b in self.spans:
+            if a and b <= keep_from and not a <= pinned < b:
+                self._replace(document, a, b, "\n" * (b - a - 1))
+            else:
+                keep.append((a, b))
+        self.spans = keep
+
     def ensure(self, output, frame, row: int | None = None) -> None:
         if self.busy or not self.size or output.blockCount() != self.size:
             return
@@ -110,12 +151,12 @@ class LogWindow:
         line_height = max(1, output.fontMetrics().lineSpacing())
         height = max(16, output.viewport().height() // line_height + 4)
         bottom = min(self.size, top + height)
-        if (row is not None or len(self.spans) <= 10) and any(
+        if (row is not None or len(self.spans) <= self._MAX_SPANS) and any(
             a <= top and b >= bottom for a, b in self.spans
         ):
             return
-        left = max(0, top - self.PAGE)
-        right = min(self.size, bottom + self.PAGE)
+        left = max(0, top - self._page_size)
+        right = min(self.size, bottom + self._page_size)
         document = output.document()
         selection = output.textCursor()
         anchor = QTextCursor(selection)

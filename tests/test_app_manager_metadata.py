@@ -1,6 +1,7 @@
 """应用名称优先补全、增量缓存与刷新取消的页面回归。"""
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 
 from gui.features.app_manager import AppManagerPage
@@ -66,6 +67,69 @@ def refresh(page, workers, snapshot):
     worker.user_context_loaded.emit(0)
     worker.apps_loaded.emit(snapshot)
     worker.finish()
+
+
+def test_duplicate_package_loads_once_and_updates_every_visible_row(metadata_page, qt_application):
+    """进度和派发按包计数，原始重复行共享名称、版本、真实图标和失效提示。"""
+    page, workers = metadata_page
+    page._populate(apps() * 2)
+    package = "example.app0"
+    wait_until(qt_application, lambda: bool(workers))
+    assert workers[0].operation == "load_metadata_batch"
+    assert workers[0].packages == [package]
+    assert page.status_bar.text() == "正在读取详情 0/1"
+    metadata(workers[0], labels={package: "新版应用"})
+    wait_until(qt_application, lambda: len(workers) == 2)
+    assert workers[1].operation == "load_icon_batch"
+    assert workers[1].packages == [package]
+    images(workers[1])
+    controller = page._icons_controller
+    wait_until(qt_application, lambda: not controller.busy)
+    assert page.status_bar.text() == "共 1 个应用 · 图标按需加载"
+    assert page._loaded_detail_packages == {package}
+    assert not page._has_unloaded_details()
+    items = [page.icon_list.topLevelItem(i) for i in (0, 1)]
+    for row, item in enumerate(items):
+        assert page.model.item(row, 1).text() == item.text(1) == "新版应用"
+        assert page.model.item(row, 3).text() == "1.0 (1)"
+        assert "1.0 (1)" in item.toolTip(1)
+        assert item.icon(0).cacheKey() == controller.cache[package].cacheKey()
+    controller.validate_metadata(package, "changed")
+    controller._record_failure(package)
+    controller.decorate(package)
+    for item in items:
+        assert item.icon(0).cacheKey() == page._gen_icon("新版应用", "User").cacheKey()
+        assert "图标未读取" in item.toolTip(1)
+    controller.reset()
+    assert all("图标未读取" not in item.toolTip(1) for item in items)
+
+
+def test_duplicate_rows_added_late_keep_selection_and_name_until_user_changes(
+    metadata_page, qt_application,
+):
+    page, workers = metadata_page
+    package = "example.app0"
+    page._populate([*apps(140), ("Z", package, "Enabled", "System")])
+    assert page._views_controller.populating
+    page.icon_list.topLevelItem(0).setSelected(True)
+    page._on_detail(package, "新名称", "2.0", "")
+    page.search_input.setText("新名称")
+    wait_until(qt_application, lambda: not page._views_controller.populating)
+    assert page.proxy.rowCount() == 2
+    for row in (0, 140):
+        item = page.icon_list.topLevelItem(row)
+        assert item.isSelected() and not item.isHidden()
+        assert item.text(1) == page.model.item(row, 1).text() == "新名称"
+        assert page.model.item(row, 0).checkState() == Qt.CheckState.Checked
+    page._on_detail(package, "其他名称", "3.0", "")
+    page._filter()
+    assert page.proxy.rowCount() == 0
+    assert all(page.icon_list.topLevelItem(i).isHidden() for i in (0, 140))
+    page._accept_android_user(10)
+    page._populate(apps() * 2)
+    assert not page.selected_packages and not page._loaded_detail_packages
+    assert all(page.model.item(i, 1).text() == "App 000" for i in (0, 1))
+    assert page._next_unloaded_detail_packages() == [package]
 
 
 def test_visible_names_finish_before_icons_then_background_metadata(metadata_page, qt_application):
@@ -267,6 +331,27 @@ def test_visible_names_can_start_while_loading_the_tail(metadata_page, qt_applic
     wait_until(qt_application, lambda: len(workers) > 1)
     assert workers[1].operation == "load_icon_batch"
     assert workers[1].packages == first.packages[:12]
+
+
+def test_visible_names_wait_for_a_complete_first_screen(metadata_page, qt_application, monkeypatch):
+    """首批建行超时只能显示三项，首屏名称不能拆成两次设备查询。"""
+    page, workers = metadata_page
+    ticks = iter((0.0, 0.001, 0.002, 0.008))
+    monkeypatch.setattr("gui.features.app_manager.views.perf_counter", lambda: next(ticks, 0.009))
+    page._active_load_request = page._load_request_id = 1
+    page._load_in_progress = True
+    page._populate(apps(800)[::-1], request_id=1)
+    page._on_load_worker_finished(1)
+    assert len(page._visible_detail_packages()) == 3
+    assert not workers
+    page._views_controller._continue_population()
+    first = page._visible_detail_packages()
+    assert len(first) > 3 and page._load_in_progress
+    assert len(workers) == 1 and workers[0].operation == "load_metadata_batch"
+    assert workers[0].packages == first
+    metadata(workers[0])
+    wait_until(qt_application, lambda: len(workers) > 1)
+    assert workers[1].operation == "load_icon_batch" and workers[1].packages == first[:12]
 
 
 def test_refresh_while_loading_names_keeps_replacement_user_isolated(metadata_page, qt_application):

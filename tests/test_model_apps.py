@@ -263,8 +263,10 @@ def _app_manager_for_unit_tests():
     dialog._form_controller = Mock(spec_set=["_update_view_geometry"])
     dialog._icons_controller = Mock(spec_set=[
         "reset", "decorate", "schedule", "retain_packages", "validate_metadata", "busy",
+        "merge_pending_jump",
     ])
     dialog._icons_controller.busy = False
+    dialog._icons_controller.merge_pending_jump.return_value = False
     dialog.model = Mock()
     dialog.model.rowCount.return_value = 0
     dialog.model.removeRows = Mock()

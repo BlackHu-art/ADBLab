@@ -1,19 +1,41 @@
 """应用列表、详情及批量标记的纯值解析；不执行命令或接触 Qt。"""
 
 import re
+from collections.abc import Iterable
+
+from utils.adb_values import normalize_android_package
 
 InstalledApp = tuple[str, str, str, str]
 PackageDetail = tuple[str, str, str, str]
 AppDetails = dict[str, str]
 
 _PACKAGE_NAME_RE = re.compile(r"^[A-Za-z0-9_.]+$")
+# 仅在当前行提取首尾非空白的多字名称；单字与空值继续沿用各入口的包尾默认值。
+_PACKAGE_LABEL_RE = re.compile(r"nonLocalizedLabel[=:][^\S\r\n]*(\S[^\r\n]*\S)")
+_DETAIL_BEGIN = "__ADBLAB_PKG_BEGIN_{}__"
+_DETAIL_END = "__ADBLAB_PKG_END_{}__"
 
 
 def is_safe_package(package: object) -> bool:
     """校验包名为安全 token，拒绝 shell 元字符与路径分隔符。"""
     return bool(_PACKAGE_NAME_RE.fullmatch(str(package or "")))
-_DETAIL_BEGIN = "__ADBLAB_PKG_BEGIN_{}__"
-_DETAIL_END = "__ADBLAB_PKG_END_{}__"
+
+
+def is_installed_package(package: str) -> bool:
+    """列表与助手共用包身份规则；框架包 android 允许没有分隔点。"""
+    try:
+        return package == "android" or normalize_android_package(package) == package
+    except ValueError:
+        return False
+
+
+def metadata_packages(packages: Iterable[str]) -> list[str]:
+    """仅向助手及其兼容查询交付可识别的包，按首次出现顺序去重。"""
+    return list(dict.fromkeys(pkg for pkg in packages if is_installed_package(pkg)))
+
+
+class InvalidDisabledPackages(ValueError):
+    """停用列表损坏时不能据此判定其他应用已启用。"""
 
 
 def split_package_detail_sections(output: str, count: int) -> dict[int, str]:
@@ -46,13 +68,20 @@ def has_package_detail(output: str) -> bool:
 
 def parse_installed_apps(package_output: str, disabled_output: str) -> list[InstalledApp]:
     """保留设备原顺序、重复项及路径分类，禁用状态属于同一用户快照。"""
-    disabled = {line.replace("package:", "").strip() for line in disabled_output.splitlines()}
+    disabled = set()
+    for line in disabled_output.splitlines():
+        if not line.strip():
+            continue
+        pkg = line.strip().removeprefix("package:").strip()
+        if not is_installed_package(pkg):
+            raise InvalidDisabledPackages
+        disabled.add(pkg)
     apps = []
     for line in package_output.splitlines():
-        parts = line.split("=")
-        pkg = parts[-1].strip()
-        fp = "=".join(parts[:-1]).replace("package:", "").strip()
-        if not pkg:
+        # 路径可含等号。诊断行即使以合法包名结尾，也不是设备返回的安装路径。
+        fp, separator, value = line.strip().removeprefix("package:").strip().rpartition("=")
+        pkg = value.strip()
+        if (separator and not fp.startswith("/")) or not is_installed_package(pkg):
             continue
         if "/data/app/" in fp:
             atype = "User"
@@ -70,8 +99,8 @@ def parse_installed_apps(package_output: str, disabled_output: str) -> list[Inst
 
 def parse_batch_detail(package: str, output: str) -> PackageDetail:
     """批量载荷保留原包尾名称、空版本和安装日期默认值。"""
-    m_label = re.search(r"nonLocalizedLabel[=:]\s*(\S.+)", output)
-    label = m_label.group(1).strip() if m_label else ""
+    m_label = _PACKAGE_LABEL_RE.search(output)
+    label = m_label.group(1) if m_label else ""
     m_vn = re.search(r"versionName=([\S]+)", output)
     m_vc = re.search(r"versionCode=(\d+)", output)
     vn = m_vn.group(1) if m_vn else ""
@@ -84,12 +113,12 @@ def parse_batch_detail(package: str, output: str) -> PackageDetail:
 def parse_app_details(package: str, output: str) -> AppDetails:
     """独立详情固定六个字段；路径保留设备行尾空白。"""
     m_cp = re.search(r"codePath=(.*)", output)
-    m_label = re.search(r"nonLocalizedLabel[=:]\s*(\S.+)", output)
+    m_label = _PACKAGE_LABEL_RE.search(output)
     m_vn = re.search(r"versionName=([\S]+)", output)
     m_vc = re.search(r"versionCode=(\d+)", output)
     m_ms = re.search(r"minSdk=(\d+)", output)
     m_ts = re.search(r"targetSdk=(\d+)", output)
-    label = m_label.group(1).strip() if m_label else package.split(".")[-1].capitalize()
+    label = m_label.group(1) if m_label else package.split(".")[-1].capitalize()
     return (
         {
             "App Name": label,

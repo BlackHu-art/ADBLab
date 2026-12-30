@@ -405,6 +405,78 @@ def test_app_manager_restores_full_actions_without_rebuilding_buttons_or_duplica
         dialog.close()
 
 
+def test_duplicate_rows_follow_each_click_and_submit_one_target(qt_application):
+    """两种视图逐行选、反选，筛选隐藏的其他包保持选中，写入只核对派发。"""
+    page = AppManagerPage(device_ip="test-device")
+    page._accept_android_user(10)
+    package = "com.example.duplicate"
+    other = "com.example.other"
+    try:
+        page._populate([
+            ("Alpha", package, "Enabled", "User"),
+            ("Beta", other, "Enabled", "User"),
+            ("Gamma", package, "Enabled", "System"),
+        ])
+        page.resize(960, 640)
+        page.show()
+        qt_application.processEvents()
+        icons = page.icon_list
+
+        def click(view, row, modifiers=Qt.KeyboardModifier.NoModifier):
+            rect = view.visualRect(view.model().index(row, 1))
+            assert view.viewport().rect().contains(rect.center())
+            QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, modifiers, rect.center())
+
+        def check(selected, *targets):
+            assert page._get_selected_pkgs() == sorted(targets)
+            assert page.selection_label.text() == f"已选 {len(targets)} 项"
+            for row in (0, 2):
+                assert icons.topLevelItem(row).isSelected() is selected
+                state = page.model.item(row, 0).checkState()
+                assert (state == Qt.CheckState.Checked) is selected
+
+        click(icons, 0)
+        check(True, package)
+        click(icons, 2)
+        check(True, package)
+        click(icons, 1, Qt.KeyboardModifier.ShiftModifier)
+        check(True, package, other)
+        click(icons, 2)
+        check(True, package)
+        click(icons, 0, Qt.KeyboardModifier.ControlModifier)
+        check(False)
+        click(icons, 1)
+        page.search_input.setText("duplicate")
+        qt_application.processEvents()
+        assert icons.topLevelItem(1).isHidden()
+        click(icons, 2, Qt.KeyboardModifier.ControlModifier)
+        check(True, package, other)
+        page.view_toggle.click()
+        qt_application.processEvents()
+        click(page.tree, 0)
+        check(False, other)
+        click(page.tree, 1)
+        check(True, package, other)
+        page.view_toggle.click()
+        icons.topLevelItem(0).setSelected(False)
+        check(False, other)
+        page._deselect_all()
+        page.model.item(0, 0).setCheckState(Qt.CheckState.Checked)
+        check(True, package)
+        with patch("gui.features.app_manager.page.AppManagerWorker") as create, patch.object(
+            page._batch_controller, "_submit_batch",
+        ) as submit:
+            page._modify_selected("disable")
+        create.assert_called_once_with(
+            "test-device", "modify_app", action="disable", package_name=package, user_id=10,
+        )
+        submit.assert_called_once_with([create.return_value], "disable", refresh=True)
+        page.model.item(2, 0).setCheckState(Qt.CheckState.Unchecked)
+        check(False)
+    finally:
+        page.close()
+
+
 def test_app_manager_keeps_table_and_icon_selection_in_sync():
     _app = QApplication.instance() or QApplication([])
     with patch.object(AppManagerPage, "_load_apps"):

@@ -706,10 +706,10 @@ class AppManagerPage(QWidget):
             getattr(self, "_views_controller", None) or AppManagerViews(self)
         )._on_table_item_changed(item)
 
-    def _on_icon_selection_changed(self):
+    def _on_icon_selection_changed(self, selected, deselected):
         return (
             getattr(self, "_views_controller", None) or AppManagerViews(self)
-        )._on_icon_selection_changed()
+        )._on_icon_selection_changed(selected, deselected)
 
     def _sync_selection_views(self):
         return (

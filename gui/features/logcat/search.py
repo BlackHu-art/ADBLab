@@ -102,6 +102,7 @@ class LogcatSearch(QObject):
         query = text.strip()
         if self._page._closing or not self._page.entries.set_query(query):
             return
+        self._page._stream_controller._cancel_tail_fit()
         self.query = query
         self.reindex()
         self._page._stream_controller._update_content_actions()
@@ -291,7 +292,7 @@ class LogcatSearch(QObject):
         if span is None:
             return
         start, _ = span
-        page._stream_controller._rebuild_reading = None
+        page._stream_controller._take_over_reading()
         if page.follow_action.isChecked():
             self._resume_horizontal = output.horizontalScrollBar().value()
             page.follow_action.setChecked(False)

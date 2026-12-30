@@ -68,6 +68,25 @@ def test_apk_analysis_failure_without_error_retains_fallback():
     assert len([event for event in events if event.state != "running"]) == 1
 
 
+@pytest.mark.parametrize(("lines", "expected"), [
+    ("native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'", "arm64-v8a, armeabi-v7a, x86_64"),
+    ("native-code:\t'future-abi' ''\r\n native-code: 'x86'", "future-abi, x86"),
+    ("native-code: '' '   '", "None"),
+    ("alt-native-code: 'other'", "None"),
+])
+def test_apk_architectures_keep_order_and_one_completion(lines, expected):
+    output = f"package: name='org.example.app'\r\n{lines}\r\nuses-feature: name='feature'"
+    controller, events, envelope = _deliver_apk_result({"success": True, "output": output})
+    result = events[-1]
+    assert result.state == "succeeded" and result.items[0].detail == output
+    assert result.message.split("Architectures: ")[1].strip() == expected
+    controller._handle_async_response("parse_apk_info_async", envelope)
+    assert [event for event in events if event.state != "running"] == [result]
+    controller.signals.operation_completed.emit.assert_called_once_with(
+        "apk_info", True, result.message,
+    )
+
+
 def test_apk_analysis_success_preserves_fields_and_raw_output():
     output = "\n".join([
         "package: name='org.example.fixture' versionCode='42' versionName='1.2.3' "

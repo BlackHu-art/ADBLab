@@ -163,7 +163,9 @@ class AppManagerWorker(QThread):
             if apps is None:
                 return
             record_ui_phase("apps.list-ready", count=len(apps))
-            self.log_message.emit(f"Loaded {len(apps)} apps.")
+            # 性能诊断保留实际建行数；用户可见的进度与详情、操作目标均按包计数。
+            count = len({package for _name, package, _status, _type in apps})
+            self.log_message.emit(f"Loaded {count} apps.")
             if not self._cancelled():
                 self.user_context_loaded.emit(self.user_id)
                 self.apps_loaded.emit(apps)

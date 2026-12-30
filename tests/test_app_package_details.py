@@ -52,6 +52,19 @@ def test_batch_and_dialog_keep_distinct_label_and_version_defaults():
     assert parse_app_details('com.demo', output)['Version'] == '1.2 (code 7)'
 
 
+@pytest.mark.parametrize(("label", "newline", "expected"), [
+    ("=", "\n", ""), (": \t ", "\r\n", ""), ("=X", "\r\n", ""),
+    ("= X  ", "\n", ""), (":  应用 甲 \t", "\r\n", "应用 甲"),
+])
+def test_label_stays_on_its_own_line(label, newline, expected):
+    package = "com.example.myAPP"
+    output = newline.join([f"nonLocalizedLabel{label}", "versionName=7.8", "versionCode=42"])
+    assert parse_batch_detail(package, output) == (package, expected or "myAPP", "7.8 (42)", "")
+    details = parse_app_details(package, output)
+    assert details["App Name"] == (expected or "Myapp")
+    assert details["Version"] == "7.8 (code 42)"
+
+
 def test_installed_rows_preserve_equals_paths_types_and_disabled_states():
     output = ('package:/data/app/a=b/base.apk=com.demo.my_APP\n'
               'package:/system/a/vendor/base=com.demo.system\n'
@@ -66,4 +79,21 @@ def test_installed_rows_preserve_equals_paths_types_and_disabled_states():
         ('Other', 'com.demo.other', 'Enabled', 'Other'),
         ('My app', 'com.demo.my_APP', 'Disabled', 'User'),
         ('Raw', 'com.raw', 'Enabled', 'Other'),
+    ]
+
+
+def test_installed_rows_isolate_diagnostics_and_bad_package_names():
+    output = (
+        "package:/data/app/a==/base.apk=com.demo\r\nWARNING: skipped a row\n"
+        "package:/vendor/base.apk=com..bad\nWARNING: skipped=com.foreign\n"
+        "package:/data/app/y==/base.apk=com.demo\n"
+        "android\ncom.raw\npackage:com.other\npackage:/system/base.apk=android\n"
+    )
+    assert parse_installed_apps(output, "package:com.demo\nandroid") == [
+        ("Demo", "com.demo", "Disabled", "User"),
+        ("Demo", "com.demo", "Disabled", "User"),
+        ("Android", "android", "Disabled", "Other"),
+        ("Raw", "com.raw", "Enabled", "Other"),
+        ("Other", "com.other", "Enabled", "Other"),
+        ("Android", "android", "Disabled", "System"),
     ]

@@ -413,7 +413,7 @@ class AppManagerForm:
         self._frame.icon_list.customContextMenuRequested.connect(self._frame._icon_context_menu)
         self._frame.icon_list.itemDoubleClicked.connect(self._frame._icon_double_click)
         self._frame.icon_list.setSelectionMode(QTreeView.SelectionMode.ExtendedSelection)
-        self._frame.icon_list.itemSelectionChanged.connect(self._frame._on_icon_selection_changed)
+        icons.selectionModel().selectionChanged.connect(self._frame._on_icon_selection_changed)
         self._frame.icon_list.verticalScrollBar().valueChanged.connect(
             lambda _value: self._frame._schedule_visible_detail_load()
         )

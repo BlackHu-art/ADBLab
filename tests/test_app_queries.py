@@ -150,6 +150,15 @@ def test_package_snapshot_tolerates_text_inside_paths_and_legacy_rows():
     ]
 
 
+@pytest.mark.parametrize("disabled", ["package:com..bad", "unexpected diagnostic"])
+def test_malformed_disabled_reply_never_implies_enabled(disabled):
+    execute = Executor(CommandResult(True, "package:/data/app/base=com.demo"),
+                       CommandResult(True, disabled))
+    with pytest.raises(q.QueryError, match="Failed to read disabled app states"):
+        q.load_installed_apps(10, execute=execute, cancelled=lambda: False)
+    assert len(execute.calls) == 2
+
+
 @pytest.mark.parametrize('failed_index', [0, 1])
 def test_list_failure_and_cancel_never_return_partial_rows(failed_index):
     responses = [CommandResult(True, 'package:/data/app/base=com.demo'),
@@ -370,3 +379,25 @@ def test_metadata_loader_errors_propagate_without_fallback():
             on_detail=lambda row: None, log=lambda message: None, failure=lambda message: None,
         )
     assert execute.calls == []
+
+
+def test_metadata_fallback_uses_only_distinct_valid_requested_packages():
+    run = DetailRun(Executor(CommandResult(True, section(0))))
+    requests = []
+
+    def unsupported(device, packages, cancelled):
+        requests.append((device, packages))
+        return MetadataBatch({}, unsupported=True)
+
+    q.load_metadata_with_fallback(
+        "synthetic-device", ["com.one", "com..bad", "com.one", "WARNING: skipped"],
+        expected_user=10, execute=run.execute, cancelled=lambda: False,
+        query_budget=run.query_budget, clock=lambda: run.now, metadata_loader=unsupported,
+        on_metadata=pytest.fail, on_detail=run.rows.append, log=run.logs.append,
+        failure=pytest.fail,
+    )
+    assert requests == [("synthetic-device", ["com.one"])]
+    assert len(run.execute.calls) == 1
+    script = run.execute.calls[0][0][1]
+    assert script.count("dumpsys package") == 1 and "com..bad" not in script
+    assert run.rows == [("com.one", "one", "1.2 (7)", "")]

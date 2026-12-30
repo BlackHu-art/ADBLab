@@ -400,6 +400,33 @@ def test_packaging_check_detects_missing_document_renderer(
     assert result == 1
 
 
+@pytest.mark.parametrize("wrong_page", [False, True])
+def test_packaging_renders_both_pdf_pages_and_rejects_a_stuck_renderer(
+    qt_application, isolated_app_settings, isolated_packaging_tools, tmp_path, monkeypatch,
+    capsys, wrong_page,
+):
+    """动态库可导入但总是渲染首页时，必须拒绝制品。"""
+    from PySide6.QtPdf import QPdfDocument
+
+    from core.exec import CommandRunner
+
+    monkeypatch.setattr(main, "user_data_root", lambda: tmp_path)
+    monkeypatch.setenv("MOBILEPERF_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setattr(CommandRunner, "run_to_file", lambda *a, **kw: pytest.fail("访问设备"))
+    render = QPdfDocument.render
+    pages = []
+
+    def probe(document, page, size):
+        pages.append(page)
+        return render(document, 0 if wrong_page else page, size)
+
+    monkeypatch.setattr(QPdfDocument, "render", probe)
+    result = main._self_check_packaging()
+    assert pages == ([0, 1] if wrong_page else [0, 1, 0])
+    assert f"{'FAIL' if wrong_page else 'OK'} runtime:pdf-preview" in capsys.readouterr().out
+    assert result == int(wrong_page)
+
+
 def test_packaging_check_reports_missing_tls_without_network(
     qt_application, isolated_app_settings, isolated_packaging_tools, tmp_path, monkeypatch, capsys,
 ):

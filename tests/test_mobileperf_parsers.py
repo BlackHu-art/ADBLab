@@ -7,8 +7,51 @@ import pytest
 
 from mobileperf.android.cpu_top import PckCpuinfo
 from mobileperf.android.fps import SurfaceStatsCollector
+from mobileperf.android.process_status import ProcessStatusSampler
 from mobileperf.android.tools.androiddevice import ADB
 from mobileperf.android.trafficstats import NetDevInfo, TrafficSnapshot
+
+
+@pytest.mark.parametrize("rows", [
+    "u0_a1 17 1 512 32 f S cat org.example.app",
+    "u0_a1 17 1 512 32 f S org.example.app\nu10_a1 28 1 512 32 f S org.example.app --service",
+    "u0_a1 17 1 512 32 f S org.example.app\nu10_a1 bad 1 512 32 f S org.example.app",
+    "u0_a1 17 1 512 32 f S org.example.app\nu10_a1 28 1 512 32 f S",
+])
+def test_process_status_never_reads_an_argument_or_an_ambiguous_target(rows):
+    """错误或残缺的第二条不能让第一条变成唯一可信进程。"""
+    adb = ADB.__new__(ADB)
+    adb._sdk_version = 34
+    adb.run_shell_cmd = Mock(return_value="USER PID PPID VSZ RSS WCHAN S ARGS\n" + rows)
+    assert ProcessStatusSampler(adb, "org.example.app", 1).read() is None
+    assert [call.args for call in adb.run_shell_cmd.call_args_list] == [("ps -A",)]
+
+
+@pytest.mark.parametrize("sdk,header,row,ppid,state", [
+    (25, "USER PID PPID VSIZE RSS WCHAN PC NAME", "u0_a1 17 2 9 8 f 0 S app:worker", 2, "S"),
+    (25, "PID USER VSZ STAT COMMAND", "17 u0_a1 30 S N {wrapper} app:worker -v", 0, "S N"),
+    (34, "PID PPID USER VSZ STAT COMMAND", "17 2 u0_a1 30 S< app:worker --arg", 2, "S<"),
+    (34, "PID USER TIME COMMAND", "17 u0_a1 0:01 app:worker --arg", 0, ""),
+    (34, "USER PID PPID VSZ RSS WCHAN S NAME", "u0_a1 17 2 9 8 f S app:worker -f", 2, "S"),
+])
+def test_process_table_keeps_identity_and_state_by_header(sdk, header, row, ppid, state):
+    adb = ADB.__new__(ADB)
+    adb._sdk_version = sdk
+    adb.run_shell_cmd = Mock(return_value=f"  {header}\r\n{row}\r\n")
+    assert adb.list_process() == [{
+        "pid": 17, "ppid": ppid, "uid": "u0_a1", "status": state, "proc_name": "app:worker",
+    }]
+    adb.run_shell_cmd.assert_called_once_with("ps" if sdk < 26 else "ps -A")
+
+
+def test_installed_packages_rejects_partial_records_without_losing_legal_rows():
+    adb = ADB.__new__(ADB)
+    adb.run_shell_cmd = Mock(return_value=(
+        "package:android\r\npackage:org.example\npackage:other:partial\n"
+        "warning: bad package\npackage:\npackage"
+    ))
+    assert adb.list_installed_app() == ["android", "org.example"]
+    adb.run_shell_cmd.assert_called_once_with("pm list packages")
 
 
 def test_traffic_snapshot_matches_uid_exactly_not_substring():
