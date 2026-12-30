@@ -26,7 +26,6 @@ from tests.ui_geometry_helpers import (
     assert_contained,
     assert_non_overlapping,
     assert_scroll_target_reachable,
-    assert_text_fits,
     mapped_rect,
     wait_for_stable_geometry,
 )
@@ -440,7 +439,7 @@ def test_screen_tools_follow_batch_selection_and_preserve_recording_targets_afte
 def test_screen_tools_reflow_and_refresh_fonts_after_transfer(
     qt_application, monkeypatch, request, tmp_path, width, font_size, theme,
 ):
-    """迁移后仍走共享主题/字体刷新，窄窗允许纵向滚动而不裁切动作控件。"""
+    """原设备控件应用共享主题和字体，录屏期间整组操作仍在画布右侧可达。"""
     from core.settings_manager import AppSettings
 
     settings = _MainFrameSettings()
@@ -485,6 +484,10 @@ def test_screen_tools_reflow_and_refresh_fonts_after_transfer(
     portrait.fill(Qt.GlobalColor.blue)
     assert portrait.save(str(image_path))
     page.receive_payload([str(image_path)])
+    assert apps.btn_stop_record.isHidden()
+    apps._recording_running = True
+    apps._update_recording_actions(False)
+    assert apps.btn_stop_record.isVisibleTo(page)
     controls = (
         apps.btn_screenshot, apps.record_duration, apps.btn_screen_record, apps.btn_stop_record,
     )
@@ -497,8 +500,12 @@ def test_screen_tools_reflow_and_refresh_fonts_after_transfer(
     for button in (
         apps.btn_screenshot, apps.btn_screen_record, apps.btn_stop_record,
     ):
-        assert_text_fits(button)
-    assert mapped_rect(apps.text_screen_tools, page).bottom() < mapped_rect(page._view, page).top()
+        assert button.accessibleName() == button.text() and button.toolTip()
+        assert button.rect().size().width() >= button.iconSize().width() + 8
+        assert button.rect().size().height() >= button.iconSize().height() + 8
+    duration = apps.record_duration
+    assert duration.fontMetrics().horizontalAdvance("300s") < duration.width()
+    assert mapped_rect(apps.text_screen_tools, page).left() > mapped_rect(page._view, page).right()
     assert page._view.height() >= 160
     assert host.content_scroll.horizontalScrollBar().maximum() == 0
     if font_size == 12:

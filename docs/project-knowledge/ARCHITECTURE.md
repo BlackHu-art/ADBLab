@@ -53,7 +53,7 @@ flowchart LR
     Service -->|曲线解析、目录解析与排序、日志头| Compute["core.native_backend"]
     GUI -->|会话日志缓存、查找与正文定位| Compute
     MP -->|汇总工作簿| Compute
-    Compute -->|API 10 校验通过| Binding["PyO3 参数与结果转换"]
+    Compute -->|API 11 校验通过| Binding["PyO3 参数与结果转换"]
     Binding --> Kernel["adblab-core 纯计算"]
     Compute -->|缺失或不兼容| Failure["提示重建或重装，终止当前业务入口"]
     GUI --> Store["设置 / 设备元数据 / 测试结果库 / 日志"]
@@ -64,7 +64,7 @@ flowchart LR
 
 ## 原生计算边界
 
-[适配器](../../core/native_backend.py)要求 API 10，按进程缓存当前解释器或当前应用包里的扩展。`API_VERSION` 由加载器定义，[构建时](../../native/crates/adblab-python/build.rs)读入同一字面量。正常启动只检查来源、API、构建标识和实际方法。`check_backend()` 在完整自检时另外执行曲线、查找、报告、目录和日志样本。源码同 API 的过期安装由[原生构建脚本](../../scripts/build_native.py)比对源码、目标与构建标识。
+[适配器](../../core/native_backend.py)要求 API 11，按进程缓存当前解释器或当前应用包里的扩展。`API_VERSION` 由加载器定义，[构建时](../../native/crates/adblab-python/build.rs)读入同一字面量。正常启动只检查来源、API、构建标识和实际方法。`check_backend()` 在完整自检时另外执行曲线、查找、报告、目录和日志样本。源码同 API 的过期安装由[原生构建脚本](../../scripts/build_native.py)比对源码、目标与构建标识。
 
 [主窗口](../../main.py)与 MobilePerf 采集进程分别校验，不共享解析状态。失败时主入口先保存故障阶段，提供重建或重装提示，命令行子进程通过管道返回错误而不弹窗。帮助、独立启动图和工具启动器不触发业务初始化。安装方法见[构建指南](../guides/BUILD_AND_RUN.md#rust-计算扩展)。
 
@@ -74,30 +74,30 @@ flowchart LR
 
 | 调用位置 | 传入和返回 | Python 保留的职责 |
 | --- | --- | --- |
-| [结果线程](../../services/perf_chart_data.py) | `MetricReader.feed` 返回已消费的物理行数，`add_sample` 接收兼容记录，`take` 交付坐标 | 打开文件、解析表头、取消、错误标注、归档与界面交付 |
+| [结果线程](../../services/perf_chart_data.py) | `MetricReader.feed` 接受任意字符分块，`summary` 返回有效列与起点，`take` 交付坐标 | 打开文件、取消检查、错误标注、跨文件共同原点与界面交付 |
 | [日志页面](../../gui/features/logcat/search.py) | `LogStore` 按记录 ID 管理历史、视图、命中索引和只读 `LogSnapshot` | 会话归属、绘制、选区、导出任务和文件写入 |
 | [任务与诊断正文](../../services/tasks/result_search.py) | `ResultQuery.scan` 交付原文半开区间，`result_selection` 换算段落和 UTF-16 | 分片调度、回绕、预览、高亮与取消 |
-| [采集子进程](../../mobileperf/android/excel_stream.py) | `report_batch` 接收字段，`report_csv_batch` 接收普通物理行。两者返回行与图表片段，后者还返回消费行数、最大列数和进程名位置 | 表头、复杂 CSV 解析、工作表登记、文件句柄、样式、封装、校验和发布 |
+| [采样计算](../../native/crates/adblab-core/src/metrics/sample.rs) | `SampleMetrics` 计算 CPU、PSS、FD、线程、帧时和流量差值 | 采集时机、PID 和用户归属、命令、计数器基线、输出文件 |
+| [采集子进程](../../mobileperf/android/excel_stream.py) | `ReportReader` 输出类型化行 XML、系列、图表缓存和链接关系 | 文件、句柄、工作表登记、样式、封装、校验和发布 |
 | [目录服务](../../services/file_explorer.py) | `DirectorySnapshot.parse` 接收完整 V1 数据。`DirectoryRows` 按页取七个显示与身份字段，并可批量提取原名 | 命令、尾标、会话归属、状态提交、列表选区和设备操作 |
 | [目录排序线程](../../gui/workers/file_explorer.py) | `ordered` 重排共享快照，`permuted` 校验 Qt 提供的原行号，`filtered_indices` 返回可见位置 | 区域化名称比较、线程取消和交付、操作目标复验 |
 | [Android 日志协调线程](../../gui/features/logcat/worker.py) | `android_batch` 返回本代次通过 PID 条件的原行、等级、PID 和首条候选位置 | 采集、筛选代次、获取 PID、投递配额、首次确认与停止 |
 
-主程序要求原生扩展。目录、日志和任务查找各自只有一套生产计算实现。CSV 和报告仍有待迁移的输入，具体边界如下。
-磁盘故障、取消和已经提交的副作用沿原调用路径处理，不能据此从头重试整项任务。
+主程序要求原生扩展。目录、日志、任务查找、性能指标解析与报告数据生成各自只有一套生产计算实现。
+磁盘故障、取消和已经提交的副作用沿原调用路径处理，不通过重复执行设备命令恢复。
 
-- 结果线程按文件新建[曲线解析器](../../native/crates/adblab-core/src/metrics.rs)，读取完整物理行，
-  每批以 256 Ki 字符为提示值。普通行只拆到时间列与所选指标列中最靠右的一列，省去后续进程明细。
-  长度、换行与引号边界仍检查整行。窗口名可以带引号、逗号或双引号转义。时间或指标列需要解引号、
-  字段跨行等情况从未消费的原行交给 `csv.reader`，读完一条逻辑记录后在同批最多重试一次。
-  再遇特殊输入时兼容读取到本批最后一条完整记录，下一批仍用同一个原生解析器。
-  普通行和兼容行共享各列的[峰谷区间](DATA_FLOW.md#性能指标口径)。`take(true)` 归并尾段后交付，
-  `take(false)` 直接交付当前点。两者均重置解析器内的点列和区间记录。
-  后台兼容读取每 2,048 条记录让出执行权。传入逐行取消回调时以逻辑记录为单位读取，仍由同一 Rust 内核维护峰谷和区间。
-  I/O 失败保留已消费的采样并标注异常，主动取消丢弃部分曲线。归档交付、真实线程退出和
-  最新代次仍由[结果加载器](../../gui/features/performance/result_tasks.py)确认。
+- 曲线和工作簿共用 [CSV 逻辑记录解析器](../../native/crates/adblab-core/src/csv.rs)。
+  表头、引号内换行、转义、字段上限和跨块状态均由同一内核处理。Python 打开文件，保留原始换行，
+  按 `utf-8-sig` 解码。曲线用替代字符标记无效字节，工作簿遇到非法编码停止生成。
+- 结果线程按文件新建[曲线解析器](../../native/crates/adblab-core/src/metrics.rs)，每块最多 256 Ki 字符。
+  只保留到所需的最右列，尾列仍检查引号和长度。Rust 处理时间、数值和[峰谷区间](DATA_FLOW.md#性能指标口径)。
+  `Event` 在块间检查。逐记录取消回调只在当前调用中生效，原生对象不保留 Python 回调。
+  I/O 或 CSV 错误保留已消费的采样并标注原因。主动取消丢弃部分曲线，归档与代次由[结果加载器](../../gui/features/performance/result_tasks.py)确认。
 - 每页创建独立的[日志缓存](../../native/crates/adblab-core/src/logcat/store.rs)。原行只保存一次，队首淘汰时移动起点，
   可见行号与单调记录 ID 分开。等级和 iOS 进程决定可见序列，关键词只改变命中前缀和导航。
   同一查询下，已有计数跟随原记录复用。导出按点击时的命中记录冻结只读引用，选文件期间的淘汰或清空不改变内容。
+  大日志不换行且没有启用辅助阅读时，[阅读窗口](../../gui/features/logcat/window.py)依照已交付记录维护 Qt 段落。
+  `sync_display` 固定这一帧的引用，`display_text` 按区间取得正文。切换筛选、清空和关页释放相应引用。
   [分片预算](UI_IMPLEMENTATION.md)由 Qt 控制，释放 GIL 不会自动让出 GUI 线程。
 - [查找内核](../../native/crates/adblab-core/src/search.rs)共享[字符表](../../scripts/generate_directory_unicode.py)及
   [原文坐标](../../native/crates/adblab-core/src/search/body.rs)。日志按 `casefold` 逐原字符查找，部分命中 ß 后也跳过完整原字符。
@@ -107,16 +107,10 @@ flowchart LR
   回绕覆盖跨过起点的候选。`find_result` 的项目内调用保留 `start()`、`end()`、`span()` 和 `group()`。
   视图只加载 64,000 字符预览，命中前保留最多 2,048 字符上下文，避开 CRLF 中间的切点。
   连按 Enter 顺序推进。改词、换正文、撤销交互或隐藏时取消未完成查找。原文复制与导出不依赖预览长度。
-- MobilePerf 子进程用标准 CSV 读取器确定表头。普通行块可在[报告内核](../../native/crates/adblab-core/src/report.rs)
-  直接拆分、校验并编码。引号所在记录从未消费的位置交回标准读取器，后续字段继续用原生编码。
-  自动模式下仅 macOS arm64 非冻结进程采用行块。其余宿主默认使用字段接口，
-  通过 `ADBLAB_NATIVE_BACKEND=rust` 可独立验证行块。两种接口返回 `None` 时仅当前工作表改走兼容写入器。
-  macOS arm64 的两种输入共用按浮点位模式索引的小数缓存。每批至多 128 个结果，
-  命中稀少时停止查询。整数走原编码路径，其他平台保留原先逐值编码。
-  两种输入的首列数据若完全符合采集器的 ASCII `YYYY-MM-DD HH-MM-SS` 形状，按原文本写入。
-  第 2 至 64 列分别借用本批最近一次无需转义、无首尾空白的普通文本，完全相同时复用校验结果。
-  数值、兼容写入判定和图表空点规则不变，跨批不保留字段。
-  工作簿边界和文件归属见[数据流](DATA_FLOW.md#excel-汇总报告)。
+- MobilePerf 按表使用独立的[报告内核](../../native/crates/adblab-core/src/report.rs)。每块最多 64 Ki 字符，
+  输出批次由完整逻辑记录组成。公式、链接、内联字符串和超宽表沿用同一入口，所有目标架构使用同一规则。
+  首列采集时间和最近的普通字符串可快速复用，数字按相同精度编码。低波动小数的结果缓存每批最多 128 项。
+  句柄上限、临时文件和原子发布见[数据流](DATA_FLOW.md#excel-汇总报告)。
 - [目录解析器](../../native/crates/adblab-core/src/directory.rs)接收已经核对本次随机尾标的完整 V1 字节，最多 8 MiB。小目录和大目录执行相同校验，拒绝非法 UTF-8、重名、危险路径、元数据残缺、溢出及链接字段不一致。交付后保留不可变字节和字段区间，每个排列持有独立的行号索引。父项为合成记录，不计入统计。目录失败既不重读设备也不改用 `ls`。
   默认按原名小写值稳定排序，目录和链接在前。大小、日期将父项和真实目录排在前面，链接按文件处理。完整日期、缺年、未知组序不随方向反转。类型按未翻译的字符串排序。显式名称交给 [Qt 区域比较](../../gui/features/file_explorer/name_order.py)。[固定字符表](../../scripts/generate_directory_unicode.py)由项目 Python 3.11 生成，避免系统 Unicode 版本差异。大小按 1,024 进位，先选单位再保留一位小数，最高到 TB。计算和排序都无设备控制权。
 
@@ -126,7 +120,7 @@ flowchart LR
   [USB 日志线程](../../gui/features/logcat/ios_worker.py)按已到达的小批顺序处理，
   在控制行和筛选代次处分段。交接、终态及回执见[实时日志](BUSINESS_FLOW.md#5-实时日志)。
 
-现行决策见 [ADR-0010](../architecture/adr/0010-required-native-compute.md) 和 [ADR-0011](../architecture/adr/0011-native-log-and-result-search.md)。历史取舍见 [ADR-0008](../architecture/adr/0008-native-compute-boundary.md) 和
+现行决策见 [ADR-0012](../architecture/adr/0012-native-metrics-and-report.md)、[ADR-0010](../architecture/adr/0010-required-native-compute.md) 和 [ADR-0011](../architecture/adr/0011-native-log-and-result-search.md)。历史取舍见 [ADR-0008](../architecture/adr/0008-native-compute-boundary.md) 和
 [ADR-0009](../architecture/adr/0009-report-xml-streaming.md)。
 
 ## 启动与组合根

@@ -52,9 +52,9 @@ PyCharm 等 IDE 执行 `pip install -r requirements.txt` 时会报 `No module na
 
 ### Rust 计算扩展
 
-主窗口和 MobilePerf 需要 [API 10](../architecture/adr/0011-native-log-and-result-search.md)。在项目根目录使用 PyCharm 运行配置中选中的同一 Python 3.11 虚拟环境。安装 Python 依赖后，选择本地构建或安装已经核验的同版制品。运行已打包应用不需要 Rust 工具链。
+主窗口和 MobilePerf 需要 [API 11](../architecture/adr/0012-native-metrics-and-report.md)。在项目根目录使用 PyCharm 运行配置中选中的同一 Python 3.11 虚拟环境。安装 Python 依赖后，选择本地构建或安装已经核验的同版制品。运行已打包应用不需要 Rust 工具链。
 
-从批次 0–5 切到批次 6–7 后，须先退出载入旧扩展的应用和控制台，再用当前解释器执行下方构建、安装和校验命令。旧 API 9 扩展不含新的日志存储与正文查找接口。
+更新到批次 8–9 后，须先退出载入旧扩展的应用和控制台，再用当前解释器执行下方命令。API 10 及更早版本缺少本轮新增的指标、报告和日志接口。
 
 [构建脚本](../../scripts/build_native.py)自举仅依赖标准库。构建使用 Rust、Cargo 1.91.1 和 [maturin 1.17.3](../../native/crates/adblab-python/pyproject.toml)。工作区使用 2024 edition，声明的最低 Rust 版本为 1.85，复现构建以锁定版本为准。Windows x64 需要 MSVC C++ 工具和 Windows SDK，macOS 需要 Xcode Command Line Tools，Ubuntu x64 需要本地链接工具。macOS arm64 与 Intel 分开构建，保留 `strip = "none"`，避免损坏 LINKEDIT。准备工具链可参考 [Rust 安装说明](https://rust-lang.github.io/rustup/installation/other.html)。
 
@@ -79,8 +79,8 @@ if ($LASTEXITCODE) { throw "Native extension setup failed" }
 - `--check` 核对当前解释器、目标与工具版本。`--build` 在独立临时目录用 `native/Cargo.lock` 构建、预装并执行自检。默认保留在 `build/native/` 下的唯一子目录，`--out` 可指定其他目录。检查阶段不修改现有扩展。安装仅更新本项目扩展，不拉取其余依赖。
 - 已有可信本地 wheel 时，让同名 `.whl.json` 清单与之同目录。运行 `python scripts/build_native.py --install --wheel <实际文件.whl> --verify`。wheel 要匹配源码、架构与 ABI。清单用于防止误配，不能证明下载来源可信。不能跨架构复制动态库。
 - 切分支、修改 Rust 源码或更换解释器后，先运行 `python scripts/build_native.py --verify`。无需编译器，能发现 API 相同但源码已变化的扩展。加 `--wheel <实际文件.whl>` 还能逐字节核验已装模块。若报错，使用该项目解释器重建并重启。恢复旧版要使用匹配旧源码的原制品和清单。
-- 正常启动按进程缓存检查结果，只核验来源、版本、构建标识和接口。不会自动编译、下载或遍历源码。若提示 API 9 或更早版本，请核对 PyCharm 解释器和 `PYTHONPATH`，移除同名遮蔽包。冻结包报错应重装匹配架构的完整应用。
-- 未设置 `ADBLAB_NATIVE_BACKEND` 或设为 `auto`、`rust` 时都要求扩展。旧 `python` 模式和其他值须从启动环境移除。`rust` 仍可用于验收 Excel 普通行块。跨行 CSV、复杂字符和兼容工作表的现状见[计算边界](../project-knowledge/ARCHITECTURE.md#原生计算边界)。
+- 正常启动按进程缓存检查结果，只核验来源、版本、构建标识和接口。不会自动编译、下载或遍历源码。若提示 API 10 或更早版本，请核对 PyCharm 解释器和 `PYTHONPATH`，移除同名遮蔽包。冻结包报错应重装匹配架构的完整应用。
+- 未设置 `ADBLAB_NATIVE_BACKEND` 或设为 `auto`、`rust` 时都要求扩展。旧 `python` 模式和其他值须从启动环境移除。曲线和工作表在所有目标上共用 Rust 逻辑记录解析器。跨行 CSV、复杂字符和失败处理见[计算边界](../project-knowledge/ARCHITECTURE.md#原生计算边界)。
 
 [制品检查器](../../scripts/check_build_artifacts.py)的 `native --wheel <实际文件.whl>` 比对真实动态库和 wheel 内成员并执行计算样本。构建清单另记 Git 基线、工作区状态、目标、工具版本、源码和制品摘要。检查器不更新应用版本。`ADBLab.spec` 要求原生包存在，[资源清单](../../scripts/packaging_manifest.py)收集原生许可文件。仅发现许可文件不足以验证模块可用。
 
@@ -90,7 +90,7 @@ if ($LASTEXITCODE) { throw "Native extension setup failed" }
 python scripts/check_build_artifacts.py frozen --executable <实际入口> --timeout 60 --report-backend default
 ```
 
-`default` 清除继承的模式覆盖，按默认配置执行资源、计算、worker 帮助、UTF-8 错误管道及独立[报告](../../mobileperf/android/report_check.py)验证。`rust` 可另测行块路径。自检应实际生成并读回临时 XLSX，核对缓存里的缺样、零和正常值。Windows 无控制台主入口按退出码判断，报告子进程仍要在管道中返回 `mobileperf-report: rust ok`。`--self-check packaging` 成功时含 `OK runtime:compute-rust` 和 `OK resource:native-license`。平台进度见[风险账本](../project-knowledge/RISKS_AND_DEBT.md)。
+`default` 清除继承的模式覆盖，按默认配置执行资源、计算、worker 帮助、UTF-8 错误管道及独立[报告](../../mobileperf/android/report_check.py)验证。`rust` 显式指定原生后端，两个入口均走 API 11 的同一套计算。自检应实际生成并读回临时 XLSX，核对缓存里的缺样、零和正常值。Windows 无控制台主入口按退出码判断，报告子进程仍要在管道中返回 `mobileperf-report: rust ok`。`--self-check packaging` 成功时含 `OK runtime:compute-rust` 和 `OK resource:native-license`。平台进度见[风险账本](../project-knowledge/RISKS_AND_DEBT.md)。
 
 ### PyCharm 导入与解释器
 

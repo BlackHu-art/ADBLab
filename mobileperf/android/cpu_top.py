@@ -3,13 +3,13 @@
 """
 
 import csv
-import math
 import os
 import re
 import threading
 import time
 import traceback
 
+from core.native_backend import native_backend
 from mobileperf.android.globaldata import RuntimeData
 from mobileperf.android.tools.androiddevice import AndroidDevice
 from mobileperf.common.log import logger
@@ -46,7 +46,7 @@ class PckCpuinfo:
         self.source = source
         self.sdkversion = sdkversion
         self.datetime = ""
-        self.packages = packages
+        self.packages = packages or ()
         self.pid = 0
         self.uid = ""
         self.pck_cpu_rate = ""
@@ -56,28 +56,23 @@ class PckCpuinfo:
         # 记录字段包括时间、包名、PID、UID、进程 CPU、调度策略等信息。
         self.package_list = []
 
-        self.device_cpu_rate = ""  # 整机 CPU 使用率
         self.system_rate = ""
         self.user_rate = ""
         self.nice_rate = ""
         self.idle_rate = ""
         self.iow_rate = ""
         self.irq_rate = ""
-        self.total_pid_cpu = 0
         self._parse_cpu_usage()
         self._parse_package()
 
     def _parse_package(self):
         """一次索引目标行，再按请求顺序生成记录。短行末尾的进程名不属于指标列。"""
         self._cpu_index, self._uid_index = 2, 8
-        if not self.packages:
-            logger.error("no process name input, please input")
-            return
-
         targets = set(self.packages)
         matches: dict[str, tuple[str, str, str] | None] = {}
         name_index = -1
-        for line in self.source.split("\n"):
+        lines = self.source.split("\n") if targets else ()
+        for line in lines:
             if "PID" in line:
                 # 排序标记也可出现在首列或紧贴 PID，先按同一规则拆列再判断表头。
                 names = self._columns(line)
@@ -108,19 +103,19 @@ class PckCpuinfo:
             if matches.setdefault(package, candidate) != candidate:
                 matches[package] = None
 
-        for package in self.packages:
-            row = matches.get(package)
-            self.pid, self.uid, cpu = row or ("", "", "")
-            self.pck_cpu_rate = ""
-            if cpu:
-                raw = cpu.removesuffix("%")
-                try:
-                    value = float(raw)
-                except ValueError:
-                    value = math.nan
-                if math.isfinite(value):
-                    self.pck_cpu_rate = raw
-                    self.total_pid_cpu += value
+        # 身份由本轮表头和目标集合唯一确定，再批量计算有效值和进程合计。
+        rows = [matches.get(package) for package in self.packages]
+        raw = [row[2].removesuffix("%") if row else "" for row in rows]
+        rates = (int(self.user_rate), int(self.system_rate)) if self.user_rate else None
+        device, measured, total = native_backend().samples.cpu(rates, raw)
+        self.device_cpu_rate = device if device is not None else ""
+        # 没有有效进程时保留旧属性的零值。单项有效但合计溢出时，CSV 该列必须留空。
+        self.total_pid_cpu = total if total is not None else ("" if any(measured) else 0)
+        logger.debug("整机 CPU %s，用户 %s，系统 %s", self.device_cpu_rate,
+                     self.user_rate, self.system_rate)
+        for package, row, cpu, valid in zip(self.packages, rows, raw, measured, strict=True):
+            self.pid, self.uid, _ = row or ("", "", "")
+            self.pck_cpu_rate = cpu if valid else ""
             if row and not self.datetime:
                 self.datetime = TimeUtils.getCurrentTime()
             self.package_list.append({
@@ -136,10 +131,6 @@ class PckCpuinfo:
                 self.system_rate = match.group(2)
                 self.iow_rate = match.group(3)
                 self.irq_rate = match.group(4)
-                self.device_cpu_rate = int(self.user_rate) + int(self.system_rate)
-                logger.debug(f"  cpuinfos,device system_rate: {self.system_rate}")
-                logger.debug(f"  cpuinfos, device user_rate: {self.user_rate}")
-                logger.debug(f"  cpuinfos, device device_cpu_rate: {self.device_cpu_rate}")
         else:  # Android 8.0 及以上版本的输出格式
             # 表头顺序与类定义处保留的 Android 8.0 输出样例一致。
             match = self.RE_CPU_O.search(self.source)
@@ -150,16 +141,6 @@ class PckCpuinfo:
                 self.idle_rate = match.group(5)
                 self.iow_rate = match.group(6)
                 self.irq_rate = match.group(7)
-                self.device_cpu_rate = int(self.user_rate) + int(self.system_rate)
-                logger.debug(
-                    "8.0 or higher, user_rate: "
-                    + str(self.user_rate)
-                    + ", sys: "
-                    + str(self.system_rate)
-                    + ",device cpu: "
-                    + str(self.device_cpu_rate)
-                )
-                logger.debug(f"idle_rate: {self.idle_rate}")
 
     def get_cpucol_index(self):
         """返回 CPU 百分比字段在当前 top 输出中的列索引。"""

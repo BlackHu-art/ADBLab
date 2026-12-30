@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping
 
 from PySide6.QtCore import QEvent, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QImage, QPixmap, QWheelEvent
-from PySide6.QtWidgets import QBoxLayout, QWidget
+from PySide6.QtWidgets import QWidget
 from qfluentwidgets import HeaderCardWidget
 from shiboken6 import isValid
 
@@ -17,6 +17,7 @@ from gui.styles import BaseStyles
 from gui.widgets.collapsible_tools import ContentReveal
 
 from .actions import ScreenshotViewerActions
+from .command_bar import ScreenshotCommandBar
 from .nav import ScreenshotViewerNav
 from .tasks import (
     ScreenshotDeleteWorker,
@@ -36,6 +37,7 @@ class ScreenshotPage(QWidget):
     image_count_changed = Signal(int)
 
     _view: ScreenshotFlipView
+    _command_bar: ScreenshotCommandBar
     _pager: ScreenshotPipsPager
     _info_reveal: ContentReveal
     _clear_results_action: QAction
@@ -185,26 +187,16 @@ class ScreenshotPage(QWidget):
             tools.separator.hide()
             # 页外边距统一负责阅读留白；归还卡片时恢复自身的独立排版。
             tools.viewLayout.setContentsMargins(0, 0, 0, 0)
-        layout = self.layout()
-        assert isinstance(layout, QBoxLayout)
-        layout.insertWidget(1, tools)
+        self._command_bar.set_device_tools(tools)
         self._view.setMinimumHeight(160)
         self._view.viewport().installEventFilter(self)
-        tools.show()
-
-    def heightForWidth(self, width: int) -> int:
-        """工具行按宽度换行，画布按剩余空间伸展，不用图像自然高度撑大宿主。"""
-
-        layout = self.layout()
-        if self._device_tools is not None and isinstance(layout, QBoxLayout):
-            return layout.minimumHeightForWidth(width)
-        return super().heightForWidth(width)
 
     def _release_device_tools(self) -> None:
         """截图页不拥有设备操作生命周期，销毁前将原控件移回隐藏宿主。"""
 
         tools, parking = self._device_tools, self._device_tools_parking
         self._device_tools = self._device_tools_parking = None
+        self._command_bar.set_device_tools(None)
         if tools is not None and parking is not None and isValid(tools) and isValid(parking):
             tools.hide()
             if isinstance(tools, HeaderCardWidget):

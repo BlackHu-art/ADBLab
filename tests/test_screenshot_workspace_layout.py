@@ -1,4 +1,4 @@
-"""验证截图画布与底部命令行的可用空间及鼠标、键盘焦点。"""
+"""验证截图画布与右侧命令列的可用空间及鼠标、键盘焦点。"""
 
 import pytest
 from PySide6.QtCore import QPoint, Qt
@@ -28,10 +28,10 @@ def _images(tmp_path, count):
 
 @pytest.mark.parametrize("with_image", [False, True], ids=["empty", "loaded"])
 @pytest.mark.parametrize("width,font_size", [(380, 12), (1000, 22)])
-def test_screenshot_commands_stay_below_expanding_canvas_with_balanced_insets(
+def test_screenshot_commands_stay_right_of_expanding_canvas_with_balanced_insets(
     qt_application, tmp_path, monkeypatch, with_image, width, font_size,
 ):
-    """窄屏、大字体和借用工具行不挤出底部命令；增加高度全部交还画布。"""
+    """窄屏、大字体下设备和图片操作保持单列，增加高度全部交还画布。"""
     monkeypatch.setattr(BaseStyles, "font_for_role", classmethod(
         lambda cls, role, size=None: QFont("Microsoft YaHei", size or font_size)
     ))
@@ -46,11 +46,11 @@ def test_screenshot_commands_stay_below_expanding_canvas_with_balanced_insets(
     try:
         canvas, bar = page._canvas_frame, page._command_bar
         wait_for_stable_geometry(qt_application, (page, tools, canvas, bar))
-        assert tools.y() == 8
-        assert canvas.y() == tools.geometry().bottom() + 9
-        assert bar.y() == canvas.geometry().bottom() + 9
+        assert tools.mapTo(page, QPoint()).y() == canvas.y() == bar.y() == 8
+        assert bar.geometry().bottom() == canvas.geometry().bottom()
+        assert bar.geometry().left() == canvas.geometry().right() + 11
         assert page.rect().bottom() - bar.geometry().bottom() == 8
-        assert bar.geometry().left() == canvas.geometry().left() == 20
+        assert canvas.geometry().left() == 20
         assert page.rect().right() - bar.geometry().right() == 20
         assert page.rect().contains(bar.geometry())
         previous_height = canvas.height()
@@ -59,9 +59,18 @@ def test_screenshot_commands_stay_below_expanding_canvas_with_balanced_insets(
         page._apply_theme()
         wait_for_stable_geometry(qt_application, (page, tools, canvas, bar))
         assert canvas.height() == previous_height + 120
-        assert bar.y() == canvas.geometry().bottom() + 9
+        assert bar.y() == canvas.y() and bar.height() == canvas.height()
         assert page.rect().bottom() - bar.geometry().bottom() == 8
         assert page._add_action.isEnabled()
+        for height in (520, 335, 720):
+            page.resize(width, height)
+            wait_for_stable_geometry(qt_application, (page, bar))
+            visible = [w for w in (*bar.commandButtons, bar.moreButton) if w.isVisibleTo(bar)]
+            assert page.height() == height and bar.moreButton in visible
+            assert all(bar.rect().contains(w.geometry()) for w in visible)
+            assert all(abs(w.geometry().center().x() - bar.rect().center().x()) <= 1
+                       for w in visible)
+            assert all(a.geometry().bottom() < b.y() for a, b in zip([tools, *visible], visible))
     finally:
         close_screenshot_page(page)
         parking.close()
@@ -88,8 +97,9 @@ def test_screenshot_borrowed_card_aligns_first_control_and_restores_its_spacing(
     page.show()
     try:
         wait_for_stable_geometry(qt_application, (page, tools, control, page._canvas_frame))
-        assert control.mapTo(page, QPoint()) == QPoint(20, 8)
-        assert page._canvas_frame.y() == control.mapTo(page, control.rect().bottomLeft()).y() + 9
+        top = control.mapTo(page, QPoint())
+        assert top == QPoint(page._command_bar.x(), 8)
+        assert page._canvas_frame.geometry().right() + 11 == top.x()
         close_screenshot_page(page)
         assert tools.parentWidget() is parking
         assert tools.viewLayout.contentsMargins() == original_margins
@@ -145,3 +155,40 @@ def test_screenshot_mouse_focus_has_no_outline_and_keyboard_navigation_keeps_it(
     finally:
         BaseStyles.set_accent_color(original_accent)
         close_screenshot_page(page)
+
+
+def test_duration_menu_uses_original_device_controls_and_is_keyboard_accessible(
+    qt_application, isolated_app_settings,
+):
+    """从停放区借入真实时长控件。回车选择仅更新原控件，关闭时焦点可回收。"""
+    from PySide6.QtTest import QSignalSpy
+
+    from gui.panels.side_panel import SidePanel
+
+    owner = SidePanel()
+    apps = owner._ensure_tab_loaded(0)
+    page = make_screenshot_page([])
+    page.prepare_for_workspace()
+    page.set_device_tools(apps.text_screen_tools, apps.text_screen_tools_parking)
+    page.resize(480, 540)
+    page.show()
+    combo = apps.record_duration
+    changed = QSignalSpy(combo.currentIndexChanged)
+    try:
+        wait_for_stable_geometry(qt_application, (page, combo))
+        assert combo.currentData() == "30s"
+        combo.setFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyClick(combo, Qt.Key.Key_Space)
+        wait_until(qt_application, lambda: combo.dropMenu and combo.dropMenu.isVisible())
+        menu = combo.dropMenu
+        assert menu.view.count() == 7
+        assert menu.x() < combo.mapToGlobal(QPoint()).x()
+        menu.view.setCurrentRow(combo.findData("300s"))
+        QTest.keyClick(menu.view, Qt.Key.Key_Return)
+        wait_until(qt_application, lambda: not combo.dropMenu)
+        assert combo.currentData() == "300s" and changed.count() == 1
+        assert combo.width() > combo.fontMetrics().horizontalAdvance(combo.currentText())
+        assert apps.btn_screen_record.parentWidget() is combo.parentWidget()
+    finally:
+        close_screenshot_page(page)
+        owner.close()

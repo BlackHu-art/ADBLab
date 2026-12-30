@@ -1516,3 +1516,39 @@ def test_first_input_after_submission_keeps_undo_boundary(text_page, qt_applicat
     assert page._preview_bytes() == submitted and not editor.document().isModified()
     editor.undo()
     assert page._preview_bytes() == initial and editor.document().isModified()
+
+
+@pytest.mark.ui
+def test_large_text_preview_only_saves_complete_original_and_cancels_old_slices(qt_application):
+    """长正文先读后编，连续切换时旧片段不能追加到新文件。"""
+    from gui.features.file_explorer import FileExplorerPage
+    from tests.ui_geometry_helpers import wait_until
+
+    page = FileExplorerPage(device_ip="synthetic")
+    page.resize(1050, 640)
+    page.show()
+    payload = b"\xef\xbb\xbf" + ("中🌐\xa0  " * 19 + "\r\n").encode() * 4200
+    try:
+        page._begin_preview_request("long.log")
+        page._show_text_viewer("long.log", payload, False, "/long.log")
+        edit = page.preview_text_edit
+        assert edit.isReadOnly() and 0 < edit.document().blockCount() < 4201
+        assert page._preview_bytes() is None and not page.preview_save_as_btn.isEnabled()
+        assert not page.preview_save_device_btn.isEnabled()
+        wait_until(qt_application, lambda: not edit.isReadOnly())
+        assert edit.document().blockCount() == 4201
+        assert page._preview_bytes() == payload and not edit.document().isUndoAvailable()
+        edit.insertPlainText("new ")
+        assert page._preview_bytes() == b"\xef\xbb\xbfnew " + payload[3:]
+        edit.undo()
+        assert page._preview_bytes() == payload
+        page._begin_preview_request("again.txt")
+        page._show_text_viewer("again.txt", payload, False, "/again.txt")
+        page._close_preview()
+        page._begin_preview_request("latest.txt")
+        page._show_text_viewer("latest.txt", b"latest\r\n", False, "/latest.txt")
+        qt_application.processEvents()
+        assert edit.preview_text() == "latest\n"
+        assert page._preview_bytes() == b"latest\r\n"
+    finally:
+        page.close()

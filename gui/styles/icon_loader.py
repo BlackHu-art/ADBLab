@@ -174,6 +174,8 @@ _FLUENT_ICONS = {
         (ResourceIcon("device-mobile-slash.svg"), ("remote-screen-off.svg",)),
         (ResourceIcon("speaker-slash.svg"), ("remote-no-audio.svg",)),
         (ResourceIcon("video-camera.svg"), ("remote-record.svg",)),
+        (ResourceIcon("camera.svg"), ("capture-camera.svg",)),
+        (ResourceIcon("stop-circle.svg"), ("capture-stop.svg",)),
         (ResourceIcon("record.svg"), ("remote-record-only.svg",)),
     )
     for name in names

@@ -29,6 +29,7 @@ def rust(monkeypatch):
 @pytest.mark.parametrize("mode", [None, "auto", "rust"])
 @pytest.mark.parametrize("broken", [
     "missing", "version", "method", "reader", "build", "store", "query", "snapshot",
+    "sample", "report",
 ])
 def test_missing_or_incompatible_extension_always_rejected(monkeypatch, mode, broken):
     import _adblab_native as native
@@ -44,11 +45,13 @@ def test_missing_or_incompatible_extension_always_rejected(monkeypatch, mode, br
         monkeypatch.setattr(native, "API_VERSION", native_backend.API_VERSION - 1)
     elif broken == "build":
         monkeypatch.setattr(native, "BUILD_ID", "", raising=False)
-    elif broken in ("store", "query", "snapshot"):
+    elif broken in ("store", "query", "snapshot", "sample", "report"):
         cls, method = {
             "store": (native.LogStore, "append"),
             "query": (native.ResultQuery, "scan"),
             "snapshot": (native.LogSnapshot, "lines"),
+            "sample": (native.SampleMetrics, "memory"),
+            "report": (native.ReportReader, "summary"),
         }[broken]
         monkeypatch.setattr(cls, method, None)
     elif broken == "method":
@@ -344,7 +347,7 @@ def test_native_report_matches_python_across_reductions(rust, tmp_path, rows):
         assert expected[key].values == stream_reference(samples, charts.MAX_METRIC_POINTS)
 
 
-def test_fallback_resumes_before_quoted_record_without_reopening(rust, tmp_path, monkeypatch):
+def test_native_quoted_and_offset_dates_do_not_reopen_source(rust, tmp_path, monkeypatch):
     report = tmp_path / "fps.csv"
     report.write_bytes(
         b"datetime,fps,jank,extra\r\n"
@@ -380,8 +383,11 @@ def test_native_cancel_after_first_batch_discards_all_series(rust, tmp_path, mon
         def __init__(self, *args):
             self.reader = rust.metric_reader(*args)
 
-        def feed(self, lines):
-            consumed = self.reader.feed(lines)
+        def missing_time(self):
+            return self.reader.missing_time()
+
+        def feed(self, lines, **options):
+            consumed = self.reader.feed(lines, **options)
             assert 0 < consumed < 100
             event.set()
             return consumed
@@ -505,95 +511,113 @@ def _xlsx_contents(path):
         )
 
 
-def test_native_xlsx_preserves_cells_missing_samples_and_complete_chart_caches(
-    rust, tmp_path, monkeypatch,
-):
+def _check_api10_sheet(path, fixture):
+    """旧提交 c599cbd4 的实际工作簿。整份单元格、使用区域、列宽、缓存及绘图锚点分别核对。"""
+    import hashlib
+    import json
+    from pathlib import Path
+
+    def digest(value):
+        if isinstance(value, bytes):
+            raw = value.replace(b"\r\n", b"\n")
+        else:
+            raw = json.dumps(value, sort_keys=True, ensure_ascii=False).encode()
+        return hashlib.sha256(raw).hexdigest()
+
+    golden = Path(__file__).parent / "fixtures" / "mobileperf-api10.json"
+    reference = json.loads(golden.read_text(encoding="utf-8"))[fixture]
+    cells, bounds, widths, chart, drawing = _xlsx_contents(path)
+    assert len(cells) == reference["count"]
+    assert digest(cells) == reference["cells"]
+    assert digest(bounds) == reference["bounds"]
+    assert digest([column.attrib for column in ET.fromstring(widths)]) == reference["widths"]
+    assert digest(chart) == reference["chart"]
+    assert digest(drawing) == reference["drawing"]
+    return cells
+
+
+def test_native_xlsx_preserves_cells_missing_samples_and_complete_chart_caches(rust, tmp_path):
     """跨批次保留名称首行、空洞、精度、重复指标列和内联文本，不复用界面抽稀数据。"""
-    from mobileperf.android import excel
     from mobileperf.android.report import Report
 
-    results = {}
-    for mode in ("python", "rust"):
-        directory = tmp_path / f"报告 空格 {mode}"
-        directory.mkdir()
-        with (directory / "cpuinfo.csv").open("w", encoding="utf-8-sig", newline="") as stream:
-            writer = csv.writer(stream)
-            writer.writerow(["datetime", "package", "pid", "pid_cpu%"] + [
-                "package", "pid", "pid_cpu%", "total_pid_cpu%",
+    directory = tmp_path / "报告 空格"
+    directory.mkdir()
+    with (directory / "cpuinfo.csv").open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["datetime", "package", "pid", "pid_cpu%"] + [
+            "package", "pid", "pid_cpu%", "total_pid_cpu%",
+        ])
+        values = ["", "NaN", "inf", "未知", "1e-8", "-0.0", "1.23456789012345678"]
+        for i in range(2051):
+            if i == 1100:
+                writer.writerow([])
+                continue
+            writer.writerow([
+                f"时刻 {i}", '进程 "<&>",一', 9, values[i % len(values)],
+                " worker " if i > 1200 else "", 10, i / 7, 2.5,
             ])
-            values = ["", "NaN", "inf", "未知", "1e-8", "-0.0", "1.23456789012345678"]
-            for i in range(2051):
-                if i == 1100:
-                    writer.writerow([])
-                    continue
-                writer.writerow([
-                    f"时刻 {i}", '进程 "<&>",一', 9, values[i % len(values)],
-                    " worker " if i > 1200 else "", 10, i / 7, 2.5,
-                ])
-        with monkeypatch.context() as patch:
-            if mode == "python":
-                # 用特殊单元格所需的兼容表写入器作独立标尺，正式入口仍要求原生后端。
-                patch.setattr(excel, "write_sheet", lambda *_: None)
-            Report(str(directory))
-        path, = directory.glob("*.xlsx")
-        with zipfile.ZipFile(path) as archive:
-            if mode == "rust":
-                assert b'inlineStr' in archive.read("xl/worksheets/sheet1.xml")
-        results[mode] = _xlsx_contents(path)
-        assert not list(directory.glob(".summary-*"))
-    assert results["rust"] == results["python"]
-    assert results["rust"][0]["G2052"] == (True, f"{2050 / 7:.16g}", None)
+    Report(str(directory))
+    path, = directory.glob("*.xlsx")
+    with zipfile.ZipFile(path) as archive:
+        assert b'inlineStr' in archive.read("xl/worksheets/sheet1.xml")
+    cells = _check_api10_sheet(path, "normal")
+    assert not list(directory.glob(".summary-*"))
+    assert cells["G2052"] == (True, f"{2050 / 7:.16g}", None)
 
 
-@pytest.mark.parametrize(("host", "arch", "frozen", "enabled"), [
-    ("darwin", "arm64", False, True), ("darwin", "arm64", True, False),
-    ("darwin", "x86_64", False, False), ("win32", "AMD64", False, False),
-    ("linux", "x86_64", False, False),
+_LIMITS = (1048576, 16384, 32767, csv.field_size_limit())
+
+
+@pytest.mark.parametrize(("host", "arch", "frozen"), [
+    ("darwin", "arm64", False), ("darwin", "arm64", True), ("darwin", "x86_64", False),
+    ("win32", "AMD64", False), ("linux", "x86_64", False),
 ])
-def test_automatic_csv_route_requires_verified_host(rust, monkeypatch, host, arch, frozen, enabled):
-    """强制模式能验收新路径，其他主机在自动模式沿用按字段编码。"""
-    from io import StringIO
-
-    from mobileperf.android.excel import _CsvTable
+def test_csv_route_is_identical_for_all_hosts(rust, monkeypatch, host, arch, frozen):
+    """模拟平台只核对分派约束，不能替代目标系统编译和冻结程序验收。"""
+    import platform
 
     monkeypatch.setattr(native_backend, "sys", SimpleNamespace(platform=host, frozen=frozen))
-    monkeypatch.setattr(native_backend, "platform", SimpleNamespace(machine=lambda: arch))
-    native_backend.native_backend.cache_clear()
-    try:
-        auto = native_backend._resolve("auto")
-        assert auto.use_csv_blocks == enabled and native_backend._resolve("rust").use_csv_blocks
-        table = _CsvTable(StringIO("t,package,m\n1,,0\n2,app,4\n"), ["m"])
-        batches = list(table.encoded_batches(auto, [0, 2]))
-        assert all(batches) and table.rows == 3 and table.packages == {1: (2, "app")}
-        assert "".join(batch[0] for batch in batches) == rust.report_batch(
-            0, [["t", "package", "m"], ["1", "", "0"], ["2", "app", "4"]],
-            table.metrics, [0, 2],
-        )[0]
-    finally:
-        native_backend.native_backend.cache_clear()
+    monkeypatch.setattr(platform, "machine", lambda: arch)
+    auto = native_backend._resolve("auto")
+    assert not hasattr(auto, "use_csv_blocks")
+    assert auto.report_reader is rust.report_reader is native_backend._resolve("rust").report_reader
+    table = auto.report_reader(["pid_cpu%"], _LIMITS, 1)
+    batches = table.feed("t,package,pid_cpu%\n1,,0\n2,app,4\n", eof=True)
+    assert len(batches) == 1 and batches[0][3] == 3
+    assert table.summary() == (
+        3, 3, [21, 14, 10], [(2, (2, 1), "app")], [0, 2], (0, 0, 2, 2), True, False, 0,
+    )
+    assert b'<c r="C2"><v>0</v></c>' in batches[0][0]
 
 
 def test_csv_xml_batches_preserve_shape_budget_and_package_positions(rust):
-    """只处理普通记录，空行占用逻辑行号，不跨过带引号的数据。"""
-    limits = (1048576, 16384, 32767, csv.field_size_limit())
-    source = [
-        "\r\n", "t,package,0\r", "x,  ,,,extra\n", "中&,应用,1\n", 'y,"a,b",2\n', "z,new,3",
-    ]
-    result = rust.report_csv_batch(7, source, [False, False, True], [0, 2],
-                                   [(1, "package")], limits)
-    batch, consumed, width, names = result
-    assert (consumed, width, names) == (4, 5, [(1, 10, "应用")])
-    assert batch == rust.report_batch(
-        7, list(csv.reader(source[:4])), [False, False, True], [0, 2],
-    )
-    for line, count in [("x\n", 1024), ("长" * 32767 + "\n", 8), ("," * 16383, 1)]:
-        result = rust.report_csv_batch(1, [line] * 1025, [], [], [], limits)
-        assert result[1] == count
-    assert rust.report_csv_batch(1, ["x,1", "y,=1+2"], [], [], [], limits) is None
+    """空行占逻辑行号。带引号及跨块记录与普通行使用相同分批预算。"""
+    table = rust.report_reader(["pid_cpu%"], _LIMITS, 1)
+    table.feed("t,package,pid_cpu%\n" + "\n" * 6)
+    source = "\r\nt,package,0\rx,  ,,,extra\n中&,应用,1\n" + 'y,"a,b",2\nz,new,3'
+    batch, = table.feed(source, eof=True)
+    info = table.summary()
+    assert (batch[3], info[1], info[3]) == (6, 5, [(2, (10, 1), "应用")])
+    assert b'r="B12" t="inlineStr"><is><t>a,b</t>' in batch[0]
+    assert b'<c r="C13"><v>3</v></c>' in batch[0]
+    for line, count in [("x\n", 1024), ("长" * 32767 + "\n", 8), ("," * 16383 + "\n", 1)]:
+        table = rust.report_reader([], _LIMITS, 1)
+        table.feed("first\n")
+        # 逐块送完 1,025 条记录。超宽样本不在测试进程中同时保留整份 XML。
+        consumed = []
+        for i in range(0, 1025, count + 1):
+            size = min(count + 1, 1025 - i)
+            consumed.extend(part[3] for part in table.feed(line * size, eof=i + size == 1025))
+        assert consumed[0] == count
+        assert sum(consumed) == 1025
+    table = rust.report_reader([], _LIMITS, 1)
+    encoded, = table.feed("x,1\ny,=1+2", eof=True)
+    assert b"<f>1+2</f><v>0</v>" in encoded[0]
+    assert encoded[3] == 2
 
 
 def test_report_numeric_blocks_match_16g_cells_and_chart_points(rust):
-    """两种输入共用数字编码，重复值、不同符号和临界指数不能借用彼此的文本。"""
+    """单块和跨块的重复值、不同符号和临界指数不能借用彼此的文本。"""
     values = [0.0, -0.0, 1 / 7, -1 / 7, 100.11, 100.11, 5e-324, 1.7976931348623157e308]
     for edge in (0.0001, 0.00001, 0.9999999999999999, 1e15, 1e16):
         values.extend([math.nextafter(edge, 0), edge, math.nextafter(edge, math.inf)])
@@ -607,13 +631,21 @@ def test_report_numeric_blocks_match_16g_cells_and_chart_points(rust):
         values * 32, [i / 97 for i in range(500)] + values * 10,
         (rounding + [-x for x in rounding]) * 32,
     ):
-        fields = [[str(x)] for x in numbers]
-        batch = rust.report_batch(1, fields, [True], [0])
-        parsed = rust.report_csv_batch(1, [str(x) + "\n" for x in numbers], [True], [0], [], limits)
-        assert parsed and parsed[0] == batch and parsed[1] == len(numbers)
-        assert batch
-        sheet = ET.fromstring(f"<sheet>{batch[0]}</sheet>")
-        chart = ET.fromstring(f'<chart xmlns:c="chart">{batch[1][0]}</chart>')
+        source = "".join(f"{value}\n" for value in numbers)
+        reader = rust.report_reader(["value"], limits, 1)
+        reader.feed("value\n")
+        blocks = reader.feed(source, eof=True)
+        assert sum(batch[3] for batch in blocks) == len(numbers)
+        xml = b"".join(batch[0] for batch in blocks).decode()
+        cache = b"".join(batch[1][0] for batch in blocks).decode()
+        split = rust.report_reader(["value"], limits, 1)
+        split.feed("value\n")
+        parts = [part for i in range(0, len(source), 37)
+                 for part in split.feed(source[i:i + 37], eof=i + 37 >= len(source))]
+        assert b"".join(part[0] for part in parts).decode() == xml
+        assert b"".join(part[1][0] for part in parts).decode() == cache
+        sheet = ET.fromstring(f"<sheet>{xml}</sheet>")
+        chart = ET.fromstring(f'<chart xmlns:c="chart">{cache}</chart>')
         expected = [format(x, ".16g") for x in numbers]
         assert [v.text for v in sheet.findall(".//v")] == expected
         assert [v.text for v in chart.findall(".//{*}v")] == expected
@@ -623,7 +655,7 @@ def test_report_numeric_blocks_match_16g_cells_and_chart_points(rust):
 def test_csv_xml_prefix_is_not_reparsed_at_quoted_or_plain_tail(
     rust, tmp_path, monkeypatch, tail,
 ):
-    """跨原始读块及批次迁移到标准解析器，字段包含换行时仍按逻辑行计算。"""
+    """字段跨越读取块后仍只编码一次，不能从记录中途重读。"""
     from mobileperf.android import excel
     from mobileperf.android.report import Report
 
@@ -633,29 +665,19 @@ def test_csv_xml_prefix_is_not_reparsed_at_quoted_or_plain_tail(
     )
     source = tmp_path / "cpuinfo.csv"
     source.write_bytes(data.encode("utf-8-sig"))
-    with monkeypatch.context() as patch:
-        patch.setattr(excel, "write_sheet", lambda *_: None)
-        Report(str(tmp_path))
-    book, = tmp_path.glob("*.xlsx")
-    reference = _xlsx_contents(book)
-    book.rename(tmp_path / "reference.xlsx")
-    reader, parsed = csv.reader, []
+    from mobileperf.android import excel_stream
 
-    def tracked(*args, **kwargs):
-        for row in reader(*args, **kwargs):
-            parsed.append(row[0])
-            yield row
-
-    monkeypatch.setattr(excel.csv, "reader", tracked)
+    monkeypatch.setattr(excel_stream, "_CHUNK_CHARS", 127)
+    monkeypatch.setattr(excel.csv, "reader", lambda *_: pytest.fail("不应使用 Python 接续 CSV"))
     Report(str(tmp_path))
-    assert parsed[0] == "datetime" and "t" not in parsed
-    assert parsed == (["datetime", "22", *(["23"] * 1200), "24"]
-                      if '"' in tail else ["datetime"])
     result, = tmp_path.glob("summary_*.xlsx")
-    assert _xlsx_contents(result) == reference
+    fixture = "multi" if "\n" in tail else ("quote" if '"' in tail else "plain")
+    cells = _check_api10_sheet(result, fixture)
+    assert cells["A1102"] == (True, "22", None)
+    assert cells["A2303"] == (True, "24", None)
 
 
-def test_native_xlsx_late_special_cell_replays_only_that_sheet(rust, tmp_path, monkeypatch):
+def test_native_xlsx_late_special_cell_never_replays_sheet(rust, tmp_path, monkeypatch):
     from mobileperf.android.excel_stream import ReportWorkbook
     from mobileperf.android.report import Report
 
@@ -665,10 +687,26 @@ def test_native_xlsx_late_special_cell_replays_only_that_sheet(rust, tmp_path, m
     def check_fragments_closed(book, name, *args, **kwargs):
         registered.append(name)
         if name == "cpuinfo":
-            assert not any("pid_cpu%" in part.read_text(encoding="utf-8")
-                           for part in tmp_path.rglob("rows.xml"))
+            complete, = (xml for path in tmp_path.rglob("rows.xml")
+                         if "pid_cpu%" in (xml := path.read_text(encoding="utf-8")))
+            assert complete.count("<row ") == 1202
+            assert "<f>1+2</f>" in complete
         return add_sheet(book, name, *args, **kwargs)
 
+    from mobileperf.android import excel
+    from mobileperf.extlib.xlsxwriter.worksheet import Worksheet
+
+    opened = []
+
+    def open_once(path, *args, **kwargs):
+        assert path not in opened
+        opened.append(path)
+        stream = open(path, *args, **kwargs)
+        stream.seek = lambda *_: pytest.fail("不得从头重写工作表")
+        return stream
+
+    monkeypatch.setattr(excel, "open", open_once, raising=False)
+    monkeypatch.setattr(Worksheet, "write", lambda *_: pytest.fail("禁止逐格回写"))
     monkeypatch.setattr(ReportWorkbook, "add_worksheet", check_fragments_closed)
 
     (tmp_path / "cpuinfo.csv").write_text(
@@ -680,13 +718,85 @@ def test_native_xlsx_late_special_cell_replays_only_that_sheet(rust, tmp_path, m
     )
     Report(str(tmp_path))
     assert sorted(registered) == ["cpuinfo", "thread_num"]
+    assert len(opened) == 2
     with zipfile.ZipFile(next(tmp_path.glob("*.xlsx"))) as archive:
         sheets = [archive.read(f"xl/worksheets/sheet{i}.xml") for i in (1, 2)]
         formula_sheet, = (sheet for sheet in sheets if b"<f>1+2</f>" in sheet)
         assert formula_sheet.count(b"<row ") == 1202
-        assert sum(b"inlineStr" in sheet for sheet in sheets) == 1
+        assert sum(b"inlineStr" in sheet for sheet in sheets) == 2
         assert archive.testzip() is None
     assert not list(tmp_path.glob(".summary-*"))
+
+
+def test_report_cell_types_and_links_survive_chunk_boundaries(tmp_path, monkeypatch):
+    from mobileperf.android import excel_stream
+    from mobileperf.android.excel import Excel
+
+    rich = ('<r><rPr><b/><color rgb="FF00AA00"/></rPr><t>A &amp; B</t></r>'
+            '<r><t xml:space="preserve"> 中文</t></r>')
+    literal = "<r><t>text</t></r><r><extra/></r>"
+    url = "https://example.org/a b?q=x&k=1#new here"
+    source = tmp_path / "summary.csv"
+    with source.open("w", encoding="utf-8-sig", newline="") as stream:
+        csv.writer(stream).writerows([
+            ("time", "value", "note"), ("a", "０", url), ("b", "{=MAX(B2:B2)}", rich),
+            ("c", "=2+2", "_x000D_\r\x0b\0"), ("d", "1_234", literal),
+        ])
+    monkeypatch.setattr(excel_stream, "_CHUNK_CHARS", 3)
+    path = tmp_path / "summary.xlsx"
+    writer = Excel(str(path), temp_directory=str(tmp_path))
+    writer.csv_to_xlsx(source, "单元格", "t", "y", ["value"])
+    writer.save()
+    cells, *_ = _xlsx_contents(path)
+    assert cells["B2"] == (True, "0", None)
+    assert cells["B3"] == (True, "0", "MAX(B2:B2)")
+    assert cells["B4"] == (True, "0", "2+2")
+    assert cells["B5"] == (True, "1234", None)
+    assert cells["C2"] == (False, url, None)
+    assert cells["C4"][1] == "_x005F_x000D__x000D__x000B__x0000_"
+    assert cells["C5"][1] == literal
+    with zipfile.ZipFile(path) as archive:
+        sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+        rels = ET.fromstring(archive.read("xl/worksheets/_rels/sheet1.xml.rels"))
+    assert sheet.find('.//{*}c[@r="B3"]/{*}f').attrib == {"t": "array", "ref": "B3"}
+    assert sheet.find('.//{*}hyperlink[@ref="C2"]').get("location") == "new%20here"
+    assert rels[0].get("Target") == "https://example.org/a%20b?q=x&k=1"
+    assert rels[0].get("TargetMode") == "External"
+    runs = sheet.findall('.//{*}c[@r="C3"]/{*}is/{*}r')
+    assert [r.findtext("{*}t") for r in runs] == ["A & B", " 中文"]
+    assert runs[0].find("{*}rPr/{*}b") is not None
+    assert set(tmp_path.iterdir()) == {source, path}
+
+
+def test_many_series_include_first_column_and_sparse_caches(tmp_path, monkeypatch):
+    from mobileperf.android import excel_stream
+    from mobileperf.android.excel import Excel
+
+    source = tmp_path / "wide.csv"
+    with source.open("w", encoding="utf-8", newline="") as stream:
+        csv.writer(stream).writerows([
+            ["m"] * 70, [*range(70)], ["word"] + [None] * 69, [*range(100, 170)],
+        ])
+    monkeypatch.setattr(excel_stream, "_CHUNK_CHARS", 31)
+    monkeypatch.setattr(excel_stream, "_OPEN_COLUMN_LIMIT", 2)
+    path = tmp_path / "wide.xlsx"
+    writer = Excel(str(path), temp_directory=str(tmp_path))
+    writer.csv_to_xlsx(source, "wide", "t", "y", ["m"])
+    writer.save()
+    with zipfile.ZipFile(path) as archive:
+        assert archive.testzip() is None
+        chart = ET.fromstring(archive.read("xl/charts/chart1.xml"))
+    series = chart.findall(".//{*}ser")
+    assert len(series) == 70
+    for index, line in enumerate(series):
+        points = line.find("{*}val/{*}numRef/{*}numCache")
+        assert points.find("{*}ptCount").get("val") == "3"
+        expected = {"0": str(index), "2": str(index + 100)}
+        if index == 0:
+            expected["1"] = "0"
+        assert {pt.get("idx"): pt.findtext("{*}v") for pt in points.findall("{*}pt")} == expected
+        assert line.findtext('{*}cat/{*}strRef/{*}strCache/{*}pt[@idx="1"]/{*}v') == "word"
+    assert set(tmp_path.iterdir()) == {source, path}
 
 
 @pytest.mark.parametrize("part", ["rows.xml", "column-1.xml"])
@@ -732,22 +842,23 @@ def test_repeated_multiline_records_resume_next_batch(rust, tmp_path, monkeypatc
     def observed(*args):
         reader = rust.metric_reader(*args)
 
-        def feed(lines):
-            parsed = reader.feed(lines)
+        def feed(lines, **options):
+            parsed = reader.feed(lines, **options)
             batches.append(parsed)
             return parsed
 
-        return SimpleNamespace(feed=feed, add_sample=reader.add_sample, take=reader.take)
+        return SimpleNamespace(feed=feed, missing_time=reader.missing_time,
+                               summary=reader.summary, take=reader.take)
 
     monkeypatch.setattr(charts, "native_backend", lambda: SimpleNamespace(metric_reader=observed))
     assert charts.load_result_metrics(str(tmp_path), cancelled=Event()) == expected
-    assert sum(batches) >= 4096
+    assert sum(batches) == 4102
 
 
 def test_one_multiline_record_does_not_disable_remaining_native_batches(
     rust, tmp_path, monkeypatch,
 ):
-    """单行异常或跨行字段交给标准库，下一条普通记录仍能用原生内核。"""
+    """含跨行字段和无效指标的记录也由同一内核一次解析。"""
     report = tmp_path / "fps.csv"
     report.write_bytes(
         b"datetime,activity window,fps,jank\n"
@@ -762,8 +873,8 @@ def test_one_multiline_record_does_not_disable_remaining_native_batches(
         def __init__(self, *args):
             self.reader = rust.metric_reader(*args)
 
-        def feed(self, lines):
-            parsed = self.reader.feed(lines)
+        def feed(self, lines, **options):
+            parsed = self.reader.feed(lines, **options)
             consumed.append(parsed)
             return parsed
 
@@ -774,7 +885,7 @@ def test_one_multiline_record_does_not_disable_remaining_native_batches(
         metric_reader=ObservedReader,
     ))
     assert charts.load_result_metrics(str(tmp_path)) == expected
-    assert sum(consumed) == 8199
+    assert sum(consumed) == 8199 + 1
     assert expected["jank"].values[-1] == (2, 2)
 
 
@@ -798,13 +909,11 @@ def test_failed_read_preserves_completed_native_batches_with_error(rust, tmp_pat
     import io
 
     class InterruptedStream(io.StringIO):
-        def __next__(self):
+        def read(self, size=-1):
             if self.tell() == len(self.getvalue()):
                 raise OSError("读取失败")
-            return super().__next__()
-
-        def readlines(self, hint=-1):
-            return [next(self), next(self)]
+            assert 0 < size <= charts._CHUNK_CHARS
+            return super().read(size)
 
     original = type(tmp_path).open
 
@@ -905,7 +1014,11 @@ def test_pyo3_registration_and_stub_signatures_match():
                 if not key.startswith("_") or key in ("__len__", "__getitem__")
             }
             for method in methods:
-                args = [a.arg for a in method.args.args]
+                args = [a.arg for a in (*method.args.args, *method.args.kwonlyargs)]
+                if method.args.kwonlyargs:
+                    params = inspect.signature(getattr(cls, method.name)).parameters
+                    for param in method.args.kwonlyargs:
+                        assert params[param.arg].kind == inspect.Parameter.KEYWORD_ONLY
                 if method.name == "__init__":
                     assert list(inspect.signature(cls).parameters) == args[1:]
                 else:

@@ -727,11 +727,17 @@ def _replay(app, raw, rounds, rate, *, render, keyword_case=None, ios_udid=None,
                 page.output.viewport().removeEventFilter(receiver)
                 paint.append(1000 * (receiver.paint - start))
                 # 按块核对完整原文，避免为长行压力测试再创建两份整页文本，抬高进程峰值。
-                block = page.output.document().firstBlock()
-                for line in received:
-                    assert block.isValid() and block.text() == line
-                    block = block.next()
-                assert not block.isValid()
+                # 就绪计时结束后逐屏滚过原生控件，未物化的屏外块也必须还原成原文。
+                document = page.output.document()
+                assert document.blockCount() == max(1, len(received))
+                bar = page.output.verticalScrollBar()
+                for number, line in enumerate(received):
+                    if page.output.windowed is not None and number % 16 == 0:
+                        bar.setValue(number)
+                        page.output.ensure_rows()
+                    block = document.findBlockByNumber(number)
+                    assert block.isValid() and block.text() == line, number
+                assert not document.findBlockByNumber(len(received)).isValid()
             dropped.append(receiver.dropped)
             first.append(1000 * (receiver.first - start))
             page.worker = None

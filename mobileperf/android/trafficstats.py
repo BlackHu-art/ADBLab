@@ -8,6 +8,7 @@ import threading
 import time
 import traceback
 
+from core.native_backend import native_backend
 from mobileperf.android.globaldata import RuntimeData
 from mobileperf.android.process_target import unique_process_pids
 from mobileperf.android.tools.androiddevice import AndroidDevice, _shq
@@ -443,85 +444,33 @@ class TrafficCollecor:
                 logger.debug(s)
                 self._wait_for_next_sample(self._interval, end_time)
 
+    # UID 计数各自保留样本起点，不能与整机逐接口增量混用。
+    _UID_COUNTERS = (
+        ("total", "total_uid_bytes"), ("total_packets", "total_uid_packets"),
+        ("rx", "rx_uid_bytes"), ("rx_packets", "rx_uid_packets"),
+        ("tx", "tx_uid_bytes"), ("tx_packets", "tx_uid_packets"),
+        ("fg", "fg_bytes"), ("bg", "bg_bytes"), ("lo", "lo_uid_bytes"),
+    )
+
     def get_traffic_init_data(self, traffic_snapshot):
-        # 设备返回的是开机累计值，保存首轮快照才能计算本次采集增量。
-        traffic_data_dic = {}
-        traffic_data_dic["package"] = traffic_snapshot.packagename
-        traffic_data_dic["total"] = traffic_snapshot.total_uid_bytes
-        traffic_data_dic["total_packets"] = traffic_snapshot.total_uid_packets
-        traffic_data_dic["rx"] = traffic_snapshot.rx_uid_bytes
-        traffic_data_dic["rx_packets"] = traffic_snapshot.rx_uid_packets
-        traffic_data_dic["tx"] = traffic_snapshot.tx_uid_bytes
-        traffic_data_dic["tx_packets"] = traffic_snapshot.tx_uid_packets
-        traffic_data_dic["fg"] = traffic_snapshot.fg_bytes
-        traffic_data_dic["bg"] = traffic_snapshot.bg_bytes
-        traffic_data_dic["lo"] = traffic_snapshot.lo_uid_bytes
-        logger.debug(traffic_data_dic)
-        return traffic_data_dic
+        data = {key: getattr(traffic_snapshot, attr) for key, attr in self._UID_COUNTERS}
+        return {"package": traffic_snapshot.packagename, **data}
 
     def get_data_from_threadstart(self, traffic_snapshot):
-        # 从累计值中扣除本次采集基线，并把计数器回退保护为零。
-        traffic_snapshot.total_uid_bytes = (
-            traffic_snapshot.total_uid_bytes - self.traffic_init_dic["total"]
-            if (traffic_snapshot.total_uid_bytes - self.traffic_init_dic["total"]) >= 0
-            else 0
-        )
-        traffic_snapshot.total_uid_packets = (
-            traffic_snapshot.total_uid_packets - self.traffic_init_dic["total_packets"]
-            if (traffic_snapshot.total_uid_packets - self.traffic_init_dic["total_packets"]) >= 0
-            else 0
-        )
-        traffic_snapshot.rx_uid_bytes = (
-            traffic_snapshot.rx_uid_bytes - self.traffic_init_dic["rx"]
-            if (traffic_snapshot.rx_uid_bytes - self.traffic_init_dic["rx"]) >= 0
-            else 0
-        )
-        traffic_snapshot.rx_uid_packets = (
-            traffic_snapshot.rx_uid_packets - self.traffic_init_dic["rx_packets"]
-            if (traffic_snapshot.rx_uid_packets - self.traffic_init_dic["rx_packets"]) >= 0
-            else 0
-        )
-        traffic_snapshot.tx_uid_bytes = (
-            traffic_snapshot.tx_uid_bytes - self.traffic_init_dic["tx"]
-            if (traffic_snapshot.tx_uid_bytes - self.traffic_init_dic["tx"]) >= 0
-            else 0
-        )
-        traffic_snapshot.tx_uid_packets = (
-            traffic_snapshot.tx_uid_packets - self.traffic_init_dic["tx_packets"]
-            if (traffic_snapshot.tx_uid_packets - self.traffic_init_dic["tx_packets"]) >= 0
-            else 0
-        )
-        traffic_snapshot.fg_bytes = (
-            traffic_snapshot.fg_bytes - self.traffic_init_dic["fg"]
-            if (traffic_snapshot.fg_bytes - self.traffic_init_dic["fg"]) >= 0
-            else 0
-        )
-        traffic_snapshot.bg_bytes = (
-            traffic_snapshot.bg_bytes - self.traffic_init_dic["bg"]
-            if (traffic_snapshot.bg_bytes - self.traffic_init_dic["bg"]) >= 0
-            else 0
-        )
-        traffic_snapshot.lo_uid_bytes = (
-            traffic_snapshot.lo_uid_bytes - self.traffic_init_dic["lo"]
-            if (traffic_snapshot.lo_uid_bytes - self.traffic_init_dic["lo"]) >= 0
-            else 0
-        )
-        logger.debug(traffic_snapshot)
+        pairs = [(self.traffic_init_dic[key], getattr(traffic_snapshot, attr))
+                 for key, attr in self._UID_COUNTERS]
+        increments = native_backend().samples.uid_delta(pairs)
+        for (_, attr), value in zip(self._UID_COUNTERS, increments, strict=True):
+            setattr(traffic_snapshot, attr, value)
         return traffic_snapshot
 
     def get_net_from_begin(self, begin_net_info, current_net_info):
-        """只累计连续存在且收发计数均未回退的接口；新接口或重置只建立基线。"""
+        """仅对两轮同时存在的接口计算差值，新增接口只建立基线。"""
+        before = begin_net_info.interfaces
+        pairs = [(*before[name], rx, tx) for name, (rx, tx) in current_net_info.interfaces.items()
+                 if name in before]
         net_info = NetDevInfo("")
-        for interface, (rx, tx) in current_net_info.interfaces.items():
-            previous = begin_net_info.interfaces.get(interface)
-            if previous is None:
-                continue
-            old_rx, old_tx = previous
-            if rx < old_rx or tx < old_tx:
-                continue
-            net_info.rx += rx - old_rx
-            net_info.tx += tx - old_tx
-        net_info.total = net_info.rx + net_info.tx
+        net_info.rx, net_info.tx, net_info.total = native_backend().samples.device_delta(pairs)
         return net_info
 
     def stop(self):

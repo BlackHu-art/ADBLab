@@ -44,7 +44,7 @@ PySide6、执行基础设施及业务服务；gui/workers 和 gui/adapters 包�
 [pyproject.toml](../../native/crates/adblab-python/pyproject.toml)，许可见
 [第三方说明](../../THIRD_PARTY_NOTICES.md#rust-计算模块)。Python 侧只有
 [适配器](../../core/native_backend.py)加载扩展，类型边界见[接口声明](../../typings/_adblab_native.pyi)。
-API 10 复用[固定字符表](../../scripts/generate_directory_unicode.py)。目录、日志折叠及任务字面匹配以 Python 3.11 生成的数据为准，不依赖目标系统的 Unicode 版本。仅生成工具读取同版 CPython 正则等价类。安装、源码构建标识和四个目标的校验见[Rust 计算扩展](../guides/BUILD_AND_RUN.md#rust-计算扩展)。
+API 11 复用[固定字符表](../../scripts/generate_directory_unicode.py)。目录、日志折叠及任务字面匹配以 Python 3.11 生成的数据为准，不依赖目标系统的 Unicode 版本。仅生成工具读取同版 CPython 正则等价类。安装、源码构建标识和四个目标的校验见[Rust 计算扩展](../guides/BUILD_AND_RUN.md#rust-计算扩展)。
 
 ## 第三方 Python 依赖
 
@@ -62,6 +62,7 @@ API 10 复用[固定字符表](../../scripts/generate_directory_unicode.py)。�
 | virtualenv、python-discovery、filelock | pre-commit 的开发环境依赖 | 三者需配套解析，运行清单不会因约束而自动安装它们 |
 | PyInstaller、setuptools | 本地/CI 打包 | `requirements-build.txt`、`ADBLab.spec`、workflow |
 | psutil | TCP 端口占用查找、进程终止，以及 PID/创建时间组成的进程身份核验 | `core/process_utils.py`、`core/native_process.py`、`core/owned_process.py` |
+| PySide6.QtPdf | [PDF 当前页解码](../../gui/features/file_explorer/preview_tasks.py) | 随已锁定的 PySide6 Addons 提供。按需导入，缺失时提示用户。许可与制品检查见[第三方说明](../../THIRD_PARTY_NOTICES.md#qt-pdf) |
 | PySide6-Fluent-Widgets (qfluentwidgets) | 窗口、导航、控件、主题和消息 | `requirements.txt`、`gui/`；许可记录见 [THIRD_PARTY_NOTICES](../../THIRD_PARTY_NOTICES.md) |
 | PySideSix-Frameless-Window (qframelesswindow) | 项目直接使用的无边框对话框 | `requirements.txt`、`gui/dialogs/fluent_dialog.py`；显式声明，避免依赖 Fluent 的传递安装行为 |
 | XlsxWriter 移植副本 | MobilePerf CSV 转 XLSX，工作簿可指定折线图类以接收 [Rust 生成的缓存](DATA_FLOW.md#excel-汇总报告) | [工作簿](../../mobileperf/extlib/xlsxwriter/workbook.py)、[适配](../../mobileperf/android/excel_stream.py) |

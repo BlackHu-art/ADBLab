@@ -12,7 +12,6 @@ from qfluentwidgets import (
     InfoBadge,
     InfoLevel,
     LineEdit,
-    PlainTextEdit,
     TransparentPushButton,
 )
 
@@ -28,7 +27,7 @@ from gui.styles import BaseStyles
 from gui.styles.tokens import WORKSPACE_INSET
 
 from .export import LogReports
-from .form import LiveLogcatForm, _LogcatStatusLabel
+from .form import LiveLogcatForm, _LogcatOutput, _LogcatStatusLabel
 from .lifecycle import LiveLogcatLifecycle
 from .search import LogcatSearch
 from .stream import LiveLogcatStream
@@ -59,7 +58,7 @@ class LiveLogcatPage(QWidget):
     btn_get_pkg: TransparentPushButton
     _filters_layout: QGridLayout
     _controls: QWidget
-    output: PlainTextEdit
+    output: _LogcatOutput
     start_action: QAction
     stop_action: QAction
     follow_action: QAction
@@ -662,6 +661,7 @@ class LiveLogcatPage(QWidget):
             event.ignore()
         should_stop_owner = False
         self._stream_controller._cancel_render()
+        self.output.drop_window()
         self.entries.clear()
         self._rendered_count = self._pending_evicted_visible = 0
         self._worker_release_timer.stop()

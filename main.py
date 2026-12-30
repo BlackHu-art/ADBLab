@@ -221,6 +221,7 @@ def _self_check_packaging() -> int:
 
     importable("PySide6")
     importable("PySide6.QtNetwork")
+    importable("PySide6.QtPdf")
     importable("segno")
     importable("qfluentwidgets")
     importable("mobileperf.android.startup")

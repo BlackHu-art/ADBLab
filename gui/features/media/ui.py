@@ -1,6 +1,6 @@
 """使用官方 Fluent 图片翻页、命令栏和圆点分页构建截图页面。"""
 
-from PySide6.QtCore import QAbstractAnimation, QSize, Qt
+from PySide6.QtCore import QAbstractAnimation, QRect, QSize, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QFrame,
@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
 from qfluentwidgets import (
     Action,
     BodyLabel,
-    CommandBar,
     FluentIcon,
     InfoBadge,
     InfoLevel,
@@ -26,8 +25,8 @@ from gui.styles.tokens import WORKSPACE_INSET
 from gui.styles.typography import FontRole
 from gui.widgets.collapsible_tools import ContentReveal
 from gui.widgets.material_card import MaterialCard as CardWidget
-from gui.widgets.transient_menu import WorkspaceCommandBar
 
+from .command_bar import ScreenshotCommandBar
 from .widgets import (
     ScreenshotDetailsBar,
     ScreenshotFlipView,
@@ -91,27 +90,17 @@ class ScreenshotViewerUI:
         frame._path_label.setFont(BaseStyles.font_for_role(FontRole.MONO))
         for label in (frame._info_label, frame._nav_label, frame._zoom_label):
             label.setFont(small_font)
-        overlay_style = "background-color: transparent; border: none;"
-        frame._details_bar.setStyleSheet(f"#screenshotDetails {{ {overlay_style} }}")
-        frame._pager_bar.setStyleSheet(f"#screenshotPagerOverlay {{ {overlay_style} }}")
-        frame._zoom_label.setStyleSheet(f"#zoomLabel {{ {overlay_style} padding: 5px 8px; }}")
-
         bar = frame._command_bar
         bar.setFont(ui_font)
         for action, icon in frame._command_icons:
             action.setIcon(icon.icon())
         for button in (*bar.commandButtons, bar.moreButton):
             button.setFont(ui_font)
-            hint = button.sizeHint()
-            button.setFixedSize(
-                hint.width(), max(hint.height(), button.fontMetrics().height() + 16)
-            )
             if button is not bar.moreButton:
                 button.setAccessibleName(button.action().text())
                 button.setAccessibleDescription(button.action().toolTip())
             apply_focus_indicator(button, selector="QToolButton")
-        bar.setFixedHeight(max(button.height() for button in (*bar.commandButtons, bar.moreButton)))
-        bar.updateGeometry()
+        bar.apply_metrics()
         apply_focus_indicator(frame._view, selector="QListWidget", keyboard_only=True)
         apply_focus_indicator(frame._pager, selector="QListWidget", keyboard_only=True)
         # 原生圆点固定高只包含内容；键盘焦点的预留边框不能裁掉分页圆点。
@@ -175,8 +164,11 @@ class ScreenshotViewerUI:
         frame._image_stack.addWidget(frame._empty_label)
         frame._image_stack.addWidget(frame._view)
         canvas.addWidget(frame._image_stack)
-        root.addWidget(frame._canvas_frame, 1)
-        root.addWidget(self._build_command_bar())
+        body = QHBoxLayout()
+        body.setSpacing(10)
+        body.addWidget(frame._canvas_frame, 1)
+        body.addWidget(self._build_command_bar())
+        root.addLayout(body, 1)
 
         frame._pager_bar = QWidget(frame._canvas_frame)
         frame._pager_bar.setObjectName("screenshotPagerOverlay")
@@ -195,16 +187,16 @@ class ScreenshotViewerUI:
         pager_row.addWidget(frame._nav_label)
         self._build_details()
 
-    def _build_command_bar(self) -> CommandBar:
+    def _build_command_bar(self) -> ScreenshotCommandBar:
         """按钮和窄屏更多菜单共享同一 Action，确保禁用、确认和图标状态一致。"""
 
         frame = self._frame
-        bar = WorkspaceCommandBar(frame)
+        bar = ScreenshotCommandBar(frame)
         frame._command_bar = bar
         bar.setObjectName("screenshotCommandBar")
-        bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         bar.setButtonTight(True)
-        bar.setIconSize(QSize(16, 16))
+        bar.setIconSize(QSize(18, 18))
         frame._command_icons = []
         specifications = (
             ("add", FluentIcon.ADD, "Add images", "Add local images (Ctrl+O)", frame._add_images),
@@ -224,8 +216,6 @@ class ScreenshotViewerUI:
              frame._delete_all_files),
         )
         for name, icon, title, tooltip, callback in specifications:
-            if name in {"fit", "copy"}:
-                bar.addSeparator()
             action = Action(icon.icon(), tr(title), frame)
             action.setObjectName(f"screenshot_{name}")
             action.setToolTip(tr(tooltip))
@@ -233,10 +223,14 @@ class ScreenshotViewerUI:
             action.triggered.connect(callback)
             setattr(frame, f"_{name}_action", action)
             frame._command_icons.append((action, icon))
+            if name == "delete_all":
+                bar.addHiddenAction(action)
+                continue
             button = bar.addAction(action)
             assert button is not None
             if name == "info":
                 frame._info_button = button
+            button.setToolTip(action.toolTip())
             button.setAccessibleName(action.text())
             button.setAccessibleDescription(action.toolTip())
             action.changed.connect(
@@ -261,6 +255,7 @@ class ScreenshotViewerUI:
 
         button.setAccessibleName(action.text())
         button.setAccessibleDescription(action.toolTip())
+        button.setToolTip(action.toolTip())
 
     def _build_details(self) -> ScreenshotDetailsBar:
         frame = self._frame
@@ -341,9 +336,52 @@ class ScreenshotViewerUI:
             max(1, (pager_space - frame._nav_label.sizeHint().width() - 90) // 24),
         ))
         frame._pager_bar.adjustSize()
+        if frame._pager.isVisibleTo(frame._pager_bar) and frame._pager_bar.width() > pager_space:
+            frame._pager.hide()
+            frame._pager_bar.adjustSize()
+        elif len(frame._image_paths) > 1 and frame._pager.sizeHint().width() + 20 <= (
+            pager_space - frame._nav_label.sizeHint().width()
+        ):
+            frame._pager.show()
+            frame._pager_bar.adjustSize()
         frame._pager_bar.move(area.left(), area.bottom() - frame._pager_bar.height() + 1)
+        self._avoid_caption_overlap(has_image, keep_width)
         for overlay in (details, frame._pager_bar, frame._zoom_label):
             overlay.raise_()
+
+    def _avoid_caption_overlap(self, has_image: bool, expanded: bool) -> None:
+        """按完整画布预测适应模式下的占位，不让已经缩小的图片反过来取消留白。"""
+        frame = self._frame
+        canvas = frame._canvas_frame
+        pixmap = frame._display_pixmap
+        top = bottom = 0
+        if has_image and pixmap is not None and not pixmap.isNull():
+            bounds = canvas.rect().adjusted(8, 8, -8, -8)
+            factor = min(1.0, bounds.width() / pixmap.width(), bounds.height() / pixmap.height())
+            target = QRect(0, 0, round(pixmap.width() * factor), round(pixmap.height() * factor))
+            target.moveCenter(bounds.center())
+            label = frame._path_label
+            caption = QRect(10, 10, label.fontMetrics().horizontalAdvance(label.text()) + 18,
+                            label.sizeHint().height() + 10)
+            if target.intersects(caption):
+                top = caption.bottom() + 1
+            for item in (frame._pager_bar, frame._zoom_label):
+                if target.intersects(item.geometry()):
+                    bottom = max(bottom, canvas.height() - item.y())
+        # 在很矮的窗口和手动放大时保持原平移区域，由局部底色保证标签可读。
+        cramped = canvas.height() < 160 + top + bottom
+        if cramped:
+            top = bottom = 0
+        canvas.layout().setContentsMargins(0, top, 0, bottom)
+        for overlay in (frame._details_bar, frame._pager_bar, frame._zoom_label):
+            opaque = (cramped or not frame._fit_to_window
+                      or (expanded and overlay is frame._details_bar))
+            color = BaseStyles.color("CONTENT_BG") if opaque else "transparent"
+            padding = "padding: 5px 8px;" if overlay is frame._zoom_label else ""
+            style = (f"#{overlay.objectName()} {{ background: {color}; border: none; "
+                     f"border-radius: 6px; {padding} }}")
+            if overlay.styleSheet() != style:
+                overlay.setStyleSheet(style)
 
     def _schedule_metadata_reflow(self) -> None:
         """合并尺寸回调；页面释放后不再启动刷新计时器。"""

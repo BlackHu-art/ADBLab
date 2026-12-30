@@ -604,6 +604,7 @@ class FileExplorerList:
         )
         self._filter_subset = None
         self._revision += 1
+        self._frame._view_controller.cancel_pending_view()
         self._set_loading(True)
         self._filter_text = self._frame.search_field.text().strip().lower()
         self._work = self._populate(
@@ -954,6 +955,7 @@ class FileExplorerList:
     def _filter(self, text):
         self._filter_text = text.strip().lower()
         self._revision += 1
+        self._frame._view_controller.cancel_pending_view()
         if self._uncommitted or getattr(self._frame, "_closing", False):
             return
         self._stop_work()

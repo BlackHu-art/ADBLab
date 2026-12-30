@@ -9170,5 +9170,53 @@ Android 裝置管理、應用程式操作與診斷工作台</translation>
             <source>当前 WDA 不支持此输入操作，请检查版本。</source>
             <translation>目前的 WDA 不支援此輸入操作，請檢查版本。</translation>
         </message>
+        <message>
+            <source>上一页</source>
+            <translation>上一頁</translation>
+        </message>
+        <message>
+            <source>下一页</source>
+            <translation>下一頁</translation>
+        </message>
+        <message>
+            <source>文档预览</source>
+            <translation>文件預覽</translation>
+        </message>
+        <message>
+            <source>录屏时长</source>
+            <translation>螢幕錄影時長</translation>
+        </message>
+        <message>
+            <source>选择录屏时长</source>
+            <translation>選擇螢幕錄影時長</translation>
+        </message>
+        <message>
+            <source>只读文字预览，完整内容请右键下载。</source>
+            <translation>唯讀文字預覽。請按右鍵下載完整文件。</translation>
+        </message>
+        <message>
+            <source>该类型不支持预览，请右键选择操作。</source>
+            <translation>此類型不支援預覽，請按右鍵選擇操作。</translation>
+        </message>
+        <message>
+            <source>文档读取失败，请检查设备连接和访问权限。</source>
+            <translation>無法讀取文件，請檢查裝置連線和存取權限。</translation>
+        </message>
+        <message>
+            <source>文档超过 16 MiB，请右键下载后查看。</source>
+            <translation>文件超過 16 MiB，請按右鍵下載後查看。</translation>
+        </message>
+        <message>
+            <source>不支持加密文档预览，请右键下载后查看。</source>
+            <translation>不支援預覽加密文件，請按右鍵下載後查看。</translation>
+        </message>
+        <message>
+            <source>缺少 Qt PDF 组件，请检查安装或右键下载。</source>
+            <translation>缺少 Qt PDF 元件，請檢查安裝或按右鍵下載。</translation>
+        </message>
+        <message>
+            <source>无法预览此文档，请右键下载后查看。</source>
+            <translation>無法預覽此文件，請按右鍵下載後查看。</translation>
+        </message>
     </context>
 </TS>

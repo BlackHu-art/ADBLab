@@ -1970,3 +1970,107 @@ def test_user_scroll_during_rebuild_supersedes_saved_reading_position(page, qt_a
     assert page.output.firstVisibleBlock().text() == anchor
     assert page.output.textCursor().selectedText() == "record 0"
     assert page._unseen_lines == 3
+
+
+def test_large_log_view_retains_full_text_across_pages_and_reclaims_body(
+    page, qt_application, monkeypatch,
+):
+    """大日志只在当前窗口排版。复制、切页、筛选和换行仍保留原始记录及选区方向。"""
+    from PySide6.QtGui import QAccessible
+
+    monkeypatch.setattr(QAccessible, "isActive", staticmethod(lambda: False))
+    page.set_logcat_max_lines(12000)
+    page.show()
+    rows = [
+        (f"{n:05} 设备🌐 " + ("中间命中" if n == 6060 else "") + "." * 224,
+         "W" if n % 4 else "I", 7)
+        for n in range(12000)
+    ]
+    stream = page._stream_controller
+    for i in range(0, len(rows), 100):
+        stream._append_lines(rows[i:i + 100])
+    _finish(page, qt_application)
+    output = page.output
+    document = output.document()
+    whole = "\n".join(r[0] for r in rows)
+    assert output.toPlainText() == whole
+    assert document.blockCount() == len(rows)
+    assert document.characterCount() < len(whole) // 2
+    for n in (1000, 10000, 800, 7100):
+        output.verticalScrollBar().setValue(n)
+        qt_application.processEvents()
+        top = output.firstVisibleBlock()
+        assert top.blockNumber() == n and top.text() == rows[n][0]
+    output.selectAll()
+    if qt_application.platformName() == "offscreen":
+        output.copy()
+        assert qt_application.clipboard().text() == whole
+    assert output.createMimeDataFromSelection().text() == whole
+    cursor = QTextCursor(document.findBlockByNumber(7100))
+    cursor.setPosition(cursor.position() + 5)
+    output.setTextCursor(cursor)
+    output.verticalScrollBar().setValue(1000)
+    qt_application.processEvents()
+    cursor = output.textCursor()
+    cursor.setPosition(
+        document.findBlockByNumber(1000).position() + 3, QTextCursor.MoveMode.KeepAnchor,
+    )
+    output.setTextCursor(cursor)
+    selected = "\n".join(r[0] for r in rows[1000:7101])
+    assert output.createMimeDataFromSelection().text() == selected[3:selected.rfind("\n") + 6]
+    assert output.textCursor().anchor() > output.textCursor().position()
+    page.keyword_input.setText("中间命中")
+    wait_until(qt_application, lambda: page.search.total == 1 and not page.search.indexing)
+    assert output.textCursor().block().text() == rows[6060][0]
+    assert stream.visible_lines() == (rows[6060][0],)
+    page.level_combo.setCurrentIndex(page.level_combo.findData("W"))
+    _finish(page, qt_application)
+    assert output.toPlainText() == "\n".join(r[0] for r in rows if r[1] == "W")
+    page.level_combo.setCurrentIndex(0)
+    _finish(page, qt_application)
+    page.wrap_action.trigger()
+    _finish(page, qt_application)
+    assert output.toPlainText() == document.toPlainText() == whole
+    page.wrap_action.trigger()
+    _finish(page, qt_application)
+    assert output.toPlainText() == whole
+    page.set_logcat_max_lines(8000)
+    _finish(page, qt_application)
+    stream._append_lines([("new", "W", 7)])
+    _finish(page, qt_application)
+    assert output.toPlainText() == "\n".join([*(r[0] for r in rows[-7999:]), "new"])
+    page._clear()
+    assert output.toPlainText() == ""
+
+
+def test_windowed_eviction_freezes_display_and_accessibility_restores_native_text(
+    page, qt_application, monkeypatch,
+):
+    """淘汰已发生而屏幕尚未提交时，仍能复制原选区。无障碍激活后恢复逐字浏览。"""
+    from PySide6.QtGui import QAccessible
+
+    from gui.features.logcat.window import LogWindow
+
+    active = [False]
+    monkeypatch.setattr(QAccessible, "isActive", staticmethod(lambda: active[0]))
+    monkeypatch.setattr(LogWindow, "CHAR_LIMIT", 6000)
+    page.set_logcat_max_lines(8000)
+    page.show()
+    rows = [("" if i % 10 == 0 else f"old {i} 🤖", "W", 9) for i in range(8000)]
+    stream, output = page._stream_controller, page.output
+    for i in range(0, len(rows), 100):
+        stream._append_lines(rows[i:i + 100])
+    _finish(page, qt_application)
+    assert output.windowed is not None
+    output.selectAll()
+    stream._append_lines([("tail", "W", 9)] * 100)
+    assert output.createMimeDataFromSelection().text() == "\n".join(r[0] for r in rows)
+    _finish(page, qt_application)
+    expected = "\n".join([*(r[0] for r in rows[100:]), *(["tail"] * 100)])
+    assert output.toPlainText() == expected
+    active[0] = True
+    output.viewport().update()
+    wait_until(
+        qt_application, lambda: output.windowed is None and not page._line_flush_timer.isActive(),
+    )
+    assert output.document().toPlainText() == expected

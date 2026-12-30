@@ -95,6 +95,10 @@ class ComboMenuMotion(QObject):
     ) -> None:
         """原工厂先完成材质和定位，返回同一事件栈后接管尚未绘制的原动画。"""
         self.cancel()
+        host = self._menu.parentWidget()
+        if host is not None and host.property("adblabMenuLeft"):
+            # 右侧工具列的选项朝画布展开，仍由原菜单处理屏幕边界与方向。
+            pos = QPoint(host.mapToGlobal(QPoint()).x() - self._menu.width(), pos.y())
         original(pos, ani, ani_type)
         manager = cast(MenuAnimationManager | None, self._menu.aniManager)
         if manager is None:

@@ -124,9 +124,9 @@ def read_directory(
 def read_text(
     device: str, args: list[str], byte_limit: int, completion_marker: bytes, *,
     timeout: float, capture: CaptureCommand, cancelled: CancelCheck,
-    decoded: Callable[[TextPreview], None], publish: TextPublish,
+    decoded: Callable[[TextPreview], None] | None, publish: TextPublish,
 ) -> None:
-    """在成功、失败与取消路径都关闭并删除原始字节暂存文件。"""
+    """校验完成标记再发布原始字节。二进制预览不解码，所有路径都清理暂存文件。"""
     if cancelled():
         return
     try:
@@ -145,6 +145,9 @@ def read_text(
                 if not raw.endswith(completion_marker):
                     raise OSError("Unable to read complete text preview")
                 raw = raw[:-len(completion_marker)]
+                if decoded is None:
+                    publish(raw, False)
+                    return
                 try:
                     preview = explorer_service.decode_text_preview(
                         raw, byte_limit,

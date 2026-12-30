@@ -13,7 +13,7 @@ from qfluentwidgets import CommandBar, RoundMenu
 
 from gui.features.file_explorer import FileExplorerPage
 from gui.features.file_explorer.list import file_explorer_icon
-from gui.i18n import install_translators
+from gui.i18n import install_translators, tr
 from gui.styles import BaseStyles
 from tests.icon_cleanup_probe import assert_icon_cleanup
 from tests.test_main_window_layout import _FakeScreen, _FakeScreenAdapter, build_main_frame
@@ -61,12 +61,47 @@ def file_menu_page(qt_application, monkeypatch, tmp_path):
         qt_application.processEvents()
 
 
-def _open_file_menu(page, name, qt_application):
+def _double_click_file(page, name):
     row = next(row for row in range(page.table.rowCount()) if page._file_name_at(row) == name)
     point = page.table.visualRect(page.table.model().index(row, page.NAME_COL)).center()
     QTest.mouseClick(page.table.viewport(), Qt.MouseButton.LeftButton, pos=point)
     QTest.mouseDClick(page.table.viewport(), Qt.MouseButton.LeftButton, pos=point)
     QTest.mouseRelease(page.table.viewport(), Qt.MouseButton.LeftButton, pos=point)
+
+
+@pytest.mark.parametrize(("name", "command"), [
+    ("notes.txt", "exec-out"), ("demo.png", "shell"), ("sample.apk", None),
+])
+def test_double_click_previews_once_without_a_menu(file_menu_page, qt_application, name, command):
+    page, submitted = file_menu_page
+    _double_click_file(page, name)
+    qt_application.processEvents()
+    assert not any(menu.isVisible() for menu in page.findChildren(RoundMenu))
+    if command is None:
+        assert not submitted and not page._preview_active
+        return
+    assert page._preview_active and page.preview_stack.currentWidget() is page.preview_loading_page
+    assert len(submitted) == 1 and submitted[0].args[0] == command
+    page._on_double_click(page.table.currentRow(), page.NAME_COL)
+    assert len(submitted) == 1
+
+
+def _file_action(menu, action_index):
+    text = tr("Pull") if action_index == 0 else tr("View")
+    items = [
+        menu.view.item(i) for i in range(menu.view.count())
+        if menu.view.item(i).text().strip() == text
+    ]
+    assert len(items) == 1
+    return items[0]
+
+
+def _open_file_menu(page, name, qt_application):
+    row = next(row for row in range(page.table.rowCount()) if page._file_name_at(row) == name)
+    point = page.table.visualRect(page.table.model().index(row, page.NAME_COL)).center()
+    QTest.mouseClick(page.table.viewport(), Qt.MouseButton.RightButton, pos=point)
+    if not any(menu.isVisible() for menu in page.findChildren(RoundMenu)):
+        page.table.customContextMenuRequested.emit(point)
     menus = [menu for menu in page.findChildren(RoundMenu) if menu.isVisible()]
     assert len(menus) == 1
     menu = menus[0]
@@ -80,14 +115,16 @@ def _open_file_menu(page, name, qt_application):
     ("notes.txt", 0), ("sample.apk", 0), ("notes.txt", 1), ("demo.png", 1),
 ])
 @pytest.mark.parametrize("failed", [False, True])
-def test_file_double_click_menu_reaches_transfer_or_inline_preview(
+def test_file_context_menu_reaches_transfer_or_inline_preview(
     file_menu_page, qt_application, tmp_path, name, action_index, failed,
 ):
     page, submitted = file_menu_page
     menu = _open_file_menu(page, name, qt_application)
-    assert menu.view.count() == (1 if name == "sample.apk" else 2)
+    actions = [menu.view.item(i).text().strip() for i in range(menu.view.count())]
+    assert actions.count(tr("Pull")) == 1 and actions.count(tr("View")) == 1
+    assert actions.count(tr("Install APK")) == int(name == "sample.apk")
     assert submitted == []
-    point = menu.view.visualItemRect(menu.view.item(action_index)).center()
+    point = menu.view.visualItemRect(_file_action(menu, action_index)).center()
     QTest.mouseClick(menu.view.viewport(), Qt.MouseButton.LeftButton, pos=point)
     assert len(submitted) == 1
     worker = submitted[0]
@@ -150,12 +187,12 @@ def test_file_double_click_menu_reaches_transfer_or_inline_preview(
 
 @pytest.mark.parametrize("action_index", [0, 1])
 @pytest.mark.parametrize("revoke", ["selection", "close"])
-def test_file_double_click_menu_rechecks_admission_after_open(
+def test_file_context_menu_rechecks_admission_after_open(
     file_menu_page, qt_application, action_index, revoke,
 ):
     page, submitted = file_menu_page
     menu = _open_file_menu(page, "notes.txt", qt_application)
-    action = menu.view.item(action_index).data(Qt.ItemDataRole.UserRole)
+    action = _file_action(menu, action_index).data(Qt.ItemDataRole.UserRole)
     if revoke == "selection":
         page.set_device_selected(False)
     else:
@@ -164,21 +201,21 @@ def test_file_double_click_menu_rechecks_admission_after_open(
     assert submitted == []
 
 
-def test_file_double_click_menu_dismissal_does_not_start_work(file_menu_page, qt_application):
+def test_file_context_menu_dismissal_does_not_start_work(file_menu_page, qt_application):
     page, submitted = file_menu_page
     menu = _open_file_menu(page, "notes.txt", qt_application)
     menu.close()
     assert submitted == []
 
 
-def test_file_double_click_menu_cancel_save_does_not_download(
+def test_file_context_menu_cancel_save_does_not_download(
     file_menu_page, qt_application, monkeypatch,
 ):
     page, submitted = file_menu_page
     save_dialog = Mock(return_value=("", ""))
     monkeypatch.setattr("gui.features.file_explorer.ops.QFileDialog.getSaveFileName", save_dialog)
     menu = _open_file_menu(page, "notes.txt", qt_application)
-    menu.view.item(0).data(Qt.ItemDataRole.UserRole).trigger()
+    _file_action(menu, 0).data(Qt.ItemDataRole.UserRole).trigger()
     save_dialog.assert_called_once()
     assert submitted == []
 

@@ -1014,7 +1014,7 @@ def test_context_menu_uses_only_the_original_visible_file(
 
 
 @pytest.mark.parametrize("change", ["refresh", "navigate", "filter", "root"])
-def test_double_click_menu_rechecks_directory_before_both_commands(
+def test_context_menu_rechecks_directory_before_both_commands(
     page, qt_application, monkeypatch, change,
 ):
     respond(page, listing(2048))
@@ -1026,8 +1026,10 @@ def test_double_click_menu_rechecks_directory_before_both_commands(
     monkeypatch.setattr(page, "_pull_file", pull)
     monkeypatch.setattr(page, "_view_file", view)
     page.table.setCurrentCell(3, page.NAME_COL)
-    page._on_double_click(3, page.NAME_COL)
-    assert len(menu.actions()) == 2
+    page._context_menu(page.table.visualRect(page.table.currentIndex()).center())
+    actions = [a for a in menu.actions() if a.text() in (tr("View"), tr("Pull"))]
+    assert len(actions) == 2
+    assert {a.text() for a in actions} == {tr("View"), tr("Pull")}
     if change == "filter":
         page.search_field.setText("00002")
     elif change == "root":
@@ -1035,7 +1037,7 @@ def test_double_click_menu_rechecks_directory_before_both_commands(
     else:
         respond(page, listing(2048), path="/other" if change == "navigate" else None)
     drain(qt_application, lambda: page._can_use_directory_snapshot())
-    for action in menu.actions():
+    for action in actions:
         action.trigger()
     pull.assert_not_called()
     view.assert_not_called()

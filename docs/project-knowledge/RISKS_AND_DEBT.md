@@ -13,7 +13,9 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 
 | 等级 | 未闭环事项 | 当前保护与剩余工作 | 状态 |
 | --- | --- | --- | --- |
-| Medium | 必需 Rust 扩展缺少全平台冻结验收 | [强制自检](../guides/BUILD_AND_RUN.md#rust-计算扩展)会运行[计算样本](ARCHITECTURE.md#原生计算边界)并检查随包许可。批次 6–7 提交中的发布流程尚未构建原生扩展，独立 CI 草稿也未接入统一构建身份和清单验证。发布前需经授权接入、逐架构安装、在完整冻结程序运行强制自检，并在 Windows 复核性能、Excel 打开与清理、原生工具启动路径。交叉检查和 Rosetta 不能替代目标系统验收 | Partial |
+| Medium | 大日志的完整 Qt 文档仍占用较多内存 | [分窗](UI_IMPLEMENTATION.md)覆盖不换行的普通阅读。开启换行或辅助阅读、极端单行文本需在实际平台监控峰值、事件间隔和清理后占用 | Partial |
+| Medium | PDF 冻结包与桌面文档兼容性 | 发布前确认 PySide6.QtPdf、Qt PDF 和对应许可已收集，逐系统用真实冻结包打开、翻页、关闭，检查 Office 样本字符与生成报告。详见[批次 8–9](../reviews/2026-12-30-rust-stage-8-batches-8-9-acceptance.md) | 待验证 |
+| Medium | 必需 Rust 扩展缺少全平台冻结验收 | [强制自检](../guides/BUILD_AND_RUN.md#rust-计算扩展)会运行[计算样本](ARCHITECTURE.md#原生计算边界)并检查随包许可。批次 6–7 基线提交中的发布流程尚未构建原生扩展，独立 CI 草稿也未接入统一构建身份和清单验证。发布前需经授权接入、逐架构安装、在完整冻结程序运行强制自检，并在 Windows 复核性能、Excel 打开与清理、原生工具启动路径。交叉检查和 Rosetta 不能替代目标系统验收 | Partial |
 | Medium | 外部进程在已有文件最终复核与替换之间改写同一目标 | [下载](../../services/file_download.py)和[应用备份](../../services/apps/archives.py)已检查名称、文件身份并防止进程内并发写。已有文件仍未跨进程互斥。新文件独占发布，POSIX 目标卷不支持硬链接时明确提示另选位置。录屏和 APK 校验长度无法识别等长内容损坏 | Partial |
 | Medium | Windows 开发环境的进程文件读取视图不一致阻塞 APK 与 onedir 验收 | 已确认同一 APK 和 `base_library.zip` 在开发解释器与冻结进程中长度、文件头和摘要不同，资源中的 `encodings` 成员完整且可由开发解释器导入；需要环境管理员核对原生工具、主程序和 helper 的文件访问授权，再复验指定 APK 与实际产物。处理边界见 [构建指南](../guides/BUILD_AND_RUN.md#文件访问策略与解析失败) | 待确认 |
 | Medium | 内置 AAPT2 尚缺 Ubuntu 实际解析验收 | Linux x86_64 官方归档、ELF 依赖与执行权限链已静态核对；仍需目标 Ubuntu 的版本命令、APK 解析及实际冻结产物验证，不能把 AAPT2 的 glibc 符号要求当作整个应用的最低系统版本。兼容范围见 [Linux 本地开发](../guides/BUILD_AND_RUN.md#linux-本地开发) | 待确认 |

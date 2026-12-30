@@ -88,8 +88,11 @@ class AppManagerIcons(QObject):
         self._prefetching = False
         self._prefetch_misses: set[str] = set()
         self._jumps = QElapsedTimer()
+        self._moved = False
+        self._after_paint = False
         self._down = True
         self._hidden = False
+        page.icon_list.installEventFilter(self)
         page.icon_list.viewport().installEventFilter(self)
         vertical = page.icon_list.verticalScrollBar()
         self._position = vertical.value()
@@ -111,7 +114,29 @@ class AppManagerIcons(QObject):
         )
 
     def eventFilter(self, watched, event):
-        if event.type() == QEvent.Type.Show:
+        if watched is self.page.icon_list:
+            if (event.type() == QEvent.Type.KeyRelease and self._moved
+                    and not event.isAutoRepeat() and event.key() in (
+                        Qt.Key.Key_Home, Qt.Key.Key_End, Qt.Key.Key_PageUp, Qt.Key.Key_PageDown,
+                    )):
+                self._settled()
+            return False
+        if self._after_paint and event.type() == QEvent.Type.Paint:
+            self._after_paint = False
+            # 绘制未结束就启动设备线程，会再次抢在滑块的首个输入事件前。
+            # 已经开始绘制时留半帧给输入，不推迟先前排好的任务。
+            timer = self.page._detail_timer
+            delay = max(1, timer.interval() // 2)
+            if timer.remainingTime() > delay:
+                timer.start(delay)
+        elif (event.type() == QEvent.Type.Paint and self._moved
+              and self._jumps.isValid() and self._timer.remainingTime() > 16):
+            # 回到已核验的缓存屏无需等整个跳转窗口。绘制时行映射已稳定，
+            # 只检查当前视口，下一次滚动仍可在派发前合并掉这次补全。
+            visible = self._viewport_packages()
+            if visible and self._verified.issuperset(visible):
+                self._timer.start(8)
+        elif event.type() == QEvent.Type.Show:
             self._hidden = False
             self.schedule()
         elif event.type() == QEvent.Type.Resize:
@@ -140,6 +165,12 @@ class AppManagerIcons(QObject):
         if not self._allowed():
             return
         self._idle.stop()
+        # 详情计时器也接收 valueChanged。跳转时撤销尚未发出的屏外补全，
+        # 已经发出的批次仍按原有的取消预算结算，不能在松手时多发清理命令。
+        self._moved = not self.busy and not self.page._detail_worker_running
+        self._after_paint = False
+        if self._moved:
+            self.page._detail_timer.stop()
         if abs(distance) >= max(1, self.page.icon_list.verticalScrollBar().pageStep()):
             if not self._jumps.isValid():
                 self._jumps.start()
@@ -150,6 +181,16 @@ class AppManagerIcons(QObject):
     def _settled(self) -> None:
         self._jumps.invalidate()
         self.schedule(immediate=True)
+
+    def merge_pending_jump(self) -> bool:
+        """若详情交付和筛选发生在两次跳转之间，由已有的滚动定时器接手。"""
+        if (not self._jumps.isValid() or not self._timer.isActive()
+                or self.busy or self.page._detail_worker_running
+                or self._cancelled or not self._allowed()):
+            return False
+        self.page._detail_timer.stop()
+        self._moved = True
+        return True
 
     def prioritize_visible(self, *, missing_names: bool = False) -> bool:
         """仅可见列表可抢占后台读取。缺少文字时先补文字，再读图标。"""
@@ -170,6 +211,8 @@ class AppManagerIcons(QObject):
     def pause(self) -> None:
         """停止继续加载，已接收的图标保留；在途 worker 由页面原有关闭屏障管理。"""
         self._resume_names = False
+        self._moved = False
+        self._after_paint = False
         self._timer.stop()
         self._idle.stop()
         self._jumps.invalidate()
@@ -285,6 +328,7 @@ class AppManagerIcons(QObject):
 
     def _load_visible(self) -> None:
         self._jumps.invalidate()
+        moved, self._moved = self._moved, False
         if not self._allowed():
             return
         if self._worker is not None:
@@ -301,13 +345,16 @@ class AppManagerIcons(QObject):
         if self.page._detail_worker_running:
             return
         if self.page._visible_detail_packages():
-            self.page._schedule_visible_detail_load()
+            # 移动已由图标调度合并，最后一屏不再叠加详情的 120 ms 等待。
+            self.page._schedule_visible_detail_load(delay_ms=0 if moved else 120)
             return
         packages = self._visible_packages()
         if not packages:
             self.page._views_controller.update_loaded_summary()
             if not self.page._has_unloaded_details():
                 self._idle.start(90)
+            elif moved:
+                self.page._schedule_visible_detail_load(delay_ms=0)
             return
         self._start_batch(packages, prefetch=False)
 
@@ -418,6 +465,7 @@ class AppManagerIcons(QObject):
         self._worker = None
         if not self.page._closing and not replaced:
             self.page._views_controller.update_loaded_summary()
+        displayed = current and not self._prefetching
         self._prefetching = False
         self.schedule(immediate=current)
         resume_names = (
@@ -425,5 +473,16 @@ class AppManagerIcons(QObject):
         )
         self._resume_names = False
         if not self.page._closing:
+            if (displayed and self._allowed() and not self.page._visible_detail_packages()
+                    and self.page._has_unloaded_details()):
+                # 先等可见区重绘。若窗口被遮住或图标未变化，至多让出一个刷新周期。
+                self._after_paint = True
+                screen = self.page.icon_list.screen()
+                refresh = screen.refreshRate() if screen is not None else 60
+                self.page._detail_timer.stop()
+                self.page._schedule_visible_detail_load(
+                    delay_ms=max(8, round(1000 / max(30, refresh))),
+                )
+                return
             immediate = current or replaced or resume_names
             self.page._schedule_visible_detail_load(delay_ms=0 if immediate else 120)

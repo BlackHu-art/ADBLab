@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import platform
 import sys
 import sysconfig
 from collections.abc import Callable
@@ -21,9 +20,9 @@ if TYPE_CHECKING:
         LogRecord,
         LogStore,
         MetricReader,
-        ReportBatch,
-        ReportCsvBatch,
+        ReportReader,
         ResultQuery,
+        SampleMetrics,
     )
 
 
@@ -32,14 +31,11 @@ class NativeBackend:
     """整套接口匹配后才启用原生路径，避免同一进程使用不兼容的计算结果。"""
 
     metric_reader: type[MetricReader]
+    samples: type[SampleMetrics]
     reduce_extrema: Callable[[list[tuple[float, float]], int], list[tuple[float, float]]]
     log_store: type[LogStore]
     android_levels: Callable[[list[str]], list[str]]
-    report_batch: Callable[[int, list[list[str]], list[bool], list[int]], ReportBatch | None]
-    report_csv_batch: Callable[
-        [int, list[str], list[bool], list[int], list[tuple[int, str]], tuple[int, int, int, int]],
-        ReportCsvBatch | None,
-    ]
+    report_reader: type[ReportReader]
     directory_snapshot: type[DirectorySnapshot]
     directory_modified_key: Callable[[str], tuple[int, list[int], str]]
     directory_size_label: Callable[[float], str]
@@ -49,10 +45,9 @@ class NativeBackend:
     ]
     result_query: type[ResultQuery]
     result_selection: Callable[[str, str], tuple[int, int]]
-    use_csv_blocks: bool
 
 
-API_VERSION = 10
+API_VERSION = 11
 
 
 class NativeLoadError(RuntimeError):
@@ -107,9 +102,10 @@ def _resolve(mode: str, *, module_root: Path | None = None) -> NativeBackend:
             detail = "动态库不属于当前应用包" if bundle else "动态库不属于当前解释器"
             raise ImportError(detail)
         for name in (
-            "MetricReader", "reduce_extrema", "LogStore", "LogSnapshot", "ResultQuery",
+            "MetricReader", "SampleMetrics", "reduce_extrema",
+            "LogStore", "LogSnapshot", "ResultQuery",
             "android_batch", "android_levels", "result_selection",
-            "report_batch", "report_csv_batch", "DirectorySnapshot", "directory_modified_key",
+            "ReportReader", "DirectorySnapshot", "directory_modified_key",
             "directory_extension", "directory_size_label",
         ):
             if not callable(getattr(native, name, None)):
@@ -126,7 +122,12 @@ def _resolve(mode: str, *, module_root: Path | None = None) -> NativeBackend:
                 "__len__", "__getitem__", "limit", "records", "visible_count", "visible_id",
                 "position", "append", "clear", "resize", "discard_from", "filter", "set_query",
                 "indexing", "total", "index_block", "select", "occurrence", "span", "hit_rows",
-                "highlights", "export_snapshot", "char_count", "display",
+                "highlights", "export_snapshot", "char_count", "display", "sync_display",
+                "display_text",
+            )),
+            (native.ReportReader, ("feed", "is_number", "summary")),
+            (native.SampleMetrics, (
+                "cpu", "memory", "status", "frames", "legacy_fps", "device_delta", "uid_delta",
             )),
             (native.LogSnapshot, ("count", "lines")),
             (native.ResultQuery, ("scan",)),
@@ -134,7 +135,7 @@ def _resolve(mode: str, *, module_root: Path | None = None) -> NativeBackend:
             for name in methods:
                 if not callable(getattr(component, name, None)):
                     raise ImportError(f"原生计算接口缺少 {component.__name__}.{name}")
-        for name in ("feed", "add_sample", "take"):
+        for name in ("feed", "missing_time", "summary", "add_sample", "take"):
             if not callable(getattr(native.MetricReader, name, None)):
                 raise ImportError(f"原生计算接口缺少 MetricReader.{name}")
     except (ImportError, OSError) as exc:
@@ -147,15 +148,11 @@ def _resolve(mode: str, *, module_root: Path | None = None) -> NativeBackend:
         message = f"无法加载 Rust 计算模块 API {API_VERSION}。{detail}。{action}"
         raise NativeLoadError(message) from exc
     return NativeBackend(
-        native.MetricReader, native.reduce_extrema, native.LogStore, native.android_levels,
-        native.report_batch, native.report_csv_batch, native.DirectorySnapshot,
+        native.MetricReader, native.SampleMetrics, native.reduce_extrema,
+        native.LogStore, native.android_levels,
+        native.ReportReader, native.DirectorySnapshot,
         native.directory_modified_key, native.directory_size_label, native.directory_extension,
         native.android_batch, native.ResultQuery, native.result_selection,
-        # 其他目标先按逻辑行解码 CSV，再由同一 Rust 编码器生成工作表。
-        use_csv_blocks=mode == "rust" or (
-            sys.platform == "darwin" and not getattr(sys, "frozen", False)
-            and platform.machine() == "arm64"
-        ),
     )
 
 
@@ -163,16 +160,20 @@ def check_backend(*, module_root: Path | None = None) -> str:
     """实际执行曲线、日志、报告、目录和正文查找，避免冻结包仅能导入模块。"""
     # 只有独立构建探针传入隔离安装目录。业务进程始终核对自身解释器或冻结包。
     backend = native_backend() if module_root is None else _resolve("rust", module_root=module_root)
-    parser = backend.metric_reader(0, [1], 4, 1024)
-    consumed = parser.feed("1970_01_01_00_00_01,7\n")
+    parser = backend.metric_reader(None, ["fps"], 4, 1024)
+    parser.feed('datatime,window,fps\r\n1970-01-01 00-00-01.000,"first\r')
+    consumed = parser.feed('\nsecond","7"', eof=True)
     parser.add_sample(2.0, [8.0])
     # 小上限下越过多次归并，确认加载的扩展使用原始样本区间。
+    if (backend.samples.status("Pid: 1\nFDSize: 0") != (True, 1, 0, None)
+            or backend.samples.frames([1., 1.5], 0.1) != (2, 1)
+            or backend.samples.memory(["128", "384"], 0) != ([0.12, 0.38], 0.5)):
+        raise RuntimeError("原生采样指标计算异常")
     history = backend.metric_reader(0, [1], 8, 1024)
     history_rows = history.feed("".join(f"{i},{i}\n" for i in range(48)))
-    sheet = backend.report_batch(1, [["t&", "7"]], [False, True], [0, 1])
-    csv_sheet = backend.report_csv_batch(
-        1, ["t&,7\r\n", '"t,2",1\n'], [False, True], [0, 1], [(0, "t")], (10, 2, 32, 32),
-    )
+    sheet = backend.report_reader(["value"], (10, 2, 32, 32), 1)
+    sheet.feed("time,value\r\n")
+    batches = sheet.feed('t&,7\r\n"t,2",=1+2', eof=True)
     raw = b"ADBLAB_LIST_V1\0a\0lrwxrwxrwx|7|2026-01-01 01:02:03 +0000\n\0b\n\0"
     listing = backend.directory_snapshot.parse(raw)
     view = listing.with_parent(True).ordered("size", True)
@@ -191,8 +192,10 @@ def check_backend(*, module_root: Path | None = None) -> str:
     logs.set_query("s")
     logs.index_block(3, 100)
     snapshot = logs.export_snapshot()
+    logs.sync_display(0, 0, 0, 3)
     query = backend.result_query("kE")
-    if (consumed != 1 or parser.take(True) != [[(1.0, 7.0), (2.0, 8.0)]]
+    if (consumed != 1 or parser.summary() != (True, [True], 1.0)
+            or parser.take(True, 1.0) != [[(0.0, 7.0), (1.0, 8.0)]]
             or backend.reduce_extrema([(i, 4) for i in range(18)], 8)
             != [(i, 4) for i in (0, 1, 7, 13, 17)]
             or history_rows != 48
@@ -201,10 +204,12 @@ def check_backend(*, module_root: Path | None = None) -> str:
             or backend.android_levels(["I/Test: ok", "无头"]) != ["I", "U"]
             or query.scan("中🔋\0K", 0) is not None or query.scan("Error", 4) != (3, 5)
             or backend.result_selection("中🔋\r\n", "K") != (4, 5)
-            or csv_sheet != (sheet, 1, 2, [(0, 1, "t&")])
-            or sheet is None or '<c r="B2"><v>7</v></c>' not in sheet[0]
-            or "t&amp;" not in sheet[1][0] or sheet[2:] != ((1, 0, 1, 1), True, True)
+            or len(batches) != 1 or batches[0][3] != 2
+            or b'<c r="B2"><v>7</v></c>' not in batches[0][0] or b'<f>1+2</f>' not in batches[0][0]
+            or b"t&amp;" not in batches[0][1][0]
+            or sheet.summary()[5:] != ((0, 0, 2, 1), True, True, 1)
             or logs.total() != 3 or logs.select(2) != (1, 0) or logs.span(1, 1) != (4, 5)
+            or logs.display_text(0, 3) != "ß\n中→s\0S\n"
             or snapshot.count() != 2 or snapshot.lines(0, 2) != ["ß", "中→s\0S"]):
         raise RuntimeError("原生计算模块结果异常")
     return "rust"

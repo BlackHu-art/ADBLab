@@ -31,6 +31,13 @@ ADBLab 直接引用已安装的 `HorizontalFlipView`、`HorizontalPipsPager`、`
 [上游 LICENSE](https://github.com/zhiyiYo/PyQt-Fluent-Widgets/blob/356665d9db87090db43305b98ac6cde2071d8f4d/LICENSE)。
 分发应用或构建产物前，必须选择并遵守适用的 GPL-3.0 或商业许可条款。
 
+## Qt PDF
+
+设备文件中的 PDF 由 [PySide6.QtPdf](https://doc.qt.io/qtforpython-6/PySide6/QtPdf/index.html)
+在本地按页渲染。绑定和 Qt PDF 库来自与项目 PySide6 同版的 Addons。Qt PDF 包含 PDFium，
+其第三方组件另有许可和声明，参见 [Qt PDF 官方许可清单](https://doc.qt.io/qt-6/qtpdf-licensing.html)。
+发布前应针对实际分发的 Qt 版本和平台核对模块、PDFium 及相应第三方许可文本，随制品提供适用声明。
+
 <a id="可选-rust-计算模块"></a>
 
 ## Rust 计算模块

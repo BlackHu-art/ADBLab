@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import math
 import threading
 from collections import OrderedDict
 
-from PySide6.QtCore import QSize, QThread
+from PySide6.QtCore import QBuffer, QIODevice, QSize, QThread
 from PySide6.QtGui import QImage, QImageReader
 
+from core.exec import CommandRunner
+from gui.workers.file_explorer import TextReadWorker
+from services import file_operations
+from services.document_preview import MAX_DOCUMENT_BYTES, office_text
 from services.file_explorer import PreviewVersion
 from utils.raster_image import raster_image_reader
 
@@ -108,3 +113,91 @@ class PreviewReadWorker(QThread):
                 self.error = "invalid" if image.isNull() else ""
         except (OSError, RuntimeError):
             self.error = "invalid"
+
+
+class DocumentReadWorker(TextReadWorker):
+    """首次打开读取完整的受限快照。翻页只渲染原字节，不再次访问设备。"""
+
+    def __init__(
+        self, device: str, path: str, use_root: bool, kind: str, *,
+        source: bytes | None = None, page: int = 0,
+    ):
+        super().__init__(device, path, use_root, MAX_DOCUMENT_BYTES)
+        self.kind = kind
+        self.source = source
+        self.page = page
+        self.pages = 0
+        self.image = QImage()
+        self.text = ""
+        self.error = ""
+
+    def run(self):
+        """只交付当前页图像或纯文本。设备错误不回显路径或标识。"""
+        try:
+            if self._aborted.is_set():
+                return
+            if self.source is None:
+                file_operations.read_text(
+                    self.device_ip, self.args, self.byte_limit, self._completion_marker,
+                    timeout=self.timeout, capture=CommandRunner.run_to_file,
+                    cancelled=self._aborted.is_set, decoded=None, publish=self._received,
+                )
+            if self._aborted.is_set() or self.source is None:
+                return
+            if len(self.source) > self.byte_limit:
+                self.error = "size"
+                return
+            if self.kind == "pdf":
+                self._render(self.source)
+            else:
+                self.text = office_text(self.source, self.kind, cancelled=self._aborted.is_set)
+        except ImportError:
+            self.error = "module"
+        except InterruptedError:
+            if not self._aborted.is_set():
+                self.error = "read"
+        except (OSError, ValueError, OverflowError, RuntimeError):
+            self.error = "invalid"
+        finally:
+            if self._aborted.is_set() or self.error:
+                self.text = ""
+                self.image = QImage()
+            if self.image.isNull():
+                self.source = None
+
+    def _received(self, data: str | bytes, error: bool) -> None:
+        if not error and isinstance(data, bytes):
+            self.source = data
+        else:
+            self.error = "read"
+
+    def _render(self, source: bytes) -> None:
+        # 在工作线程内创建并关闭文档，缓冲区在 PDFium 完成页面渲染前始终有效。
+        from PySide6.QtPdf import QPdfDocument
+
+        buffer = QBuffer()
+        buffer.setData(source)
+        if not buffer.open(QIODevice.OpenModeFlag.ReadOnly):
+            raise OSError("无法准备文档缓冲区")
+        document = QPdfDocument()
+        try:
+            document.load(buffer)
+            if document.error() == QPdfDocument.Error.IncorrectPassword:
+                self.error = "password"
+                return
+            self.pages = document.pageCount()
+            if (document.status() != QPdfDocument.Status.Ready
+                    or not 0 <= self.page < self.pages <= 10_000):
+                raise ValueError("无法读取文档页")
+            size = document.pagePointSize(self.page)
+            dimensions = size.width(), size.height()
+            if not all(math.isfinite(n) and 0 < n <= 144_000 for n in dimensions):
+                raise ValueError("文档尺寸超限")
+            scale = MAX_IMAGE_PREVIEW_DIMENSION / max(size.width(), size.height())
+            if not self._aborted.is_set():
+                self.image = document.render(self.page, QSize(
+                    max(1, round(size.width() * scale)), max(1, round(size.height() * scale)),
+                ))
+        finally:
+            document.close()
+            buffer.close()

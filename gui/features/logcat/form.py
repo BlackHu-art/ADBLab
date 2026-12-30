@@ -2,8 +2,8 @@
 
 import weakref
 
-from PySide6.QtCore import QEvent, QRect, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QTextCursor
+from PySide6.QtCore import QEvent, QMimeData, QRect, QSize, Qt, QTimer
+from PySide6.QtGui import QAccessible, QColor, QFont, QFontMetrics, QPainter, QTextCursor
 from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
@@ -39,6 +39,7 @@ from .controls import LogcatCommandBar
 from .highlighter import LogcatHighlighter
 from .material import LogcatMaterial
 from .search import LogcatSearch
+from .window import LogWindow
 from .worker import LEVEL_LABELS
 
 
@@ -47,7 +48,49 @@ class _LogcatOutput(PlainTextEdit):
 
     def __init__(self, frame):
         self._frame_ref = weakref.ref(frame)
+        self.windowed: LogWindow | None = None
+        self._full_text_pending = False
         super().__init__(frame)
+        self.verticalScrollBar().valueChanged.connect(self._ensure_viewport)
+
+    def clear(self) -> None:
+        self.drop_window()
+        super().clear()
+
+    def drop_window(self) -> None:
+        if self.windowed is not None:
+            self.windowed.store.sync_display(0, 0, 0, 0)
+            self.windowed = None
+
+    def _ensure_viewport(self) -> None:
+        if (frame := self._frame_ref()) is not None and not frame._updating_output:
+            self.ensure_rows()
+
+    def ensure_rows(self, row: int | None = None) -> None:
+        frame = self._frame_ref()
+        if self.windowed is not None and frame is not None and not frame._closing:
+            self.windowed.ensure(self, frame, row)
+
+    def _restore_accessible_document(self) -> None:
+        self._full_text_pending = False
+        frame = self._frame_ref()
+        if self.windowed is not None and frame is not None and QAccessible.isActive():
+            frame._stream_controller._rebuild(force=True)
+
+    def toPlainText(self) -> str:
+        if self.windowed is not None:
+            return self.windowed.text()
+        return super().toPlainText()
+
+    def createMimeDataFromSelection(self) -> QMimeData:
+        if self.windowed is None:
+            return super().createMimeDataFromSelection()
+        # 使用 Qt 自身分配的剪贴板对象，避免平台剪贴板在 Python 退出后再析构绑定对象。
+        data = super().createMimeDataFromSelection()
+        data.text()  # 先兑现 Qt 延迟生成的选区，否则下次读取会覆盖完整原文。
+        data.clear()
+        data.setText(self.windowed.selection(self.textCursor()))
+        return data
 
     def appendPlainText(self, text: str) -> None:
         """一次编辑提交分隔符和正文，不让 Qt 在中途滚到文档尾部并重复排版。"""
@@ -93,6 +136,11 @@ class _LogcatOutput(PlainTextEdit):
             frame._updating_output = was_updating
 
     def paintEvent(self, event) -> None:
+        if self.windowed is not None and not self._full_text_pending and QAccessible.isActive():
+            # 运行中启用屏幕阅读器时，等本次绘制返回后按原阅读位置恢复完整的无障碍文本。
+            self._full_text_pending = True
+            QTimer.singleShot(0, self, self._restore_accessible_document)
+        self.ensure_rows()
         if not self.document().isEmpty() or not self.placeholderText():
             if (highlighter := getattr(self._frame_ref(), "highlighter", None)) is not None:
                 highlighter.format_visible(self)

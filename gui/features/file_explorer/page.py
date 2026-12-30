@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 
 from PySide6.QtCore import QItemSelectionModel, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QPainter
+from PySide6.QtGui import QAction, QPainter, QTextCursor, QTextOption
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -59,6 +59,7 @@ from gui.widgets.material_card import MaterialCard as CardWidget
 from gui.widgets.transient_menu import WorkspaceCommandBar
 from gui.workers.file_explorer import ADBWorker, TransferWorker
 from services import file_explorer as explorer_service
+from services.document_preview import OFFICE_TYPES
 
 from .image import FileExplorerImagePreview
 from .list import (
@@ -197,9 +198,11 @@ class FileExplorerPage(QWidget):
         "hpp",
         "c",
         "rc",
-        "",
+        "toml", "yaml", "yml", "properties", "config", "cfg", "ts", "tsx", "jsx", "rs", "go",
+        "java", "kt", "swift", "rb", "sql", "jsonl", "ndjson", "gradle", "tsv", "svg",
     }
-    IMAGE_EXTS = {"png", "jpg", "jpeg", "gif", "bmp"}
+    IMAGE_EXTS = {"png", "jpg", "jpeg", "gif", "bmp", "webp"}
+    DOCUMENT_EXTS = OFFICE_TYPES | {"pdf"}
     ARCHIVE_EXTS = {"zip", "gz", "tar", "tgz", "xz", "7z", "rar"}
     AUDIO_EXTS = {"mp3", "wav", "ogg", "m4a", "aac", "flac"}
     VIDEO_EXTS = {"mp4", "mkv", "webm", "mov", "avi"}
@@ -210,6 +213,11 @@ class FileExplorerPage(QWidget):
         self._ops_controller = FileExplorerOps(self)
         self._preview_text_source: explorer_service.TextPreview | None = None
         self._preview_text_device = ""
+        self._text_timer = QTimer(self)
+        self._text_timer.setSingleShot(True)
+        self._text_timer.timeout.connect(self._append_preview_text)
+        self._pending_text: tuple[int, explorer_service.TextPreview, bool] | None = None
+        self._text_offset = 0
         self._preview_device_generation = 0
         self.device_ip = device_ip
         self._device_connected = bool(device_ip)
@@ -459,6 +467,9 @@ class FileExplorerPage(QWidget):
         self.table.doubleClicked.connect(
             lambda index: self._on_double_click(index.row(), index.column())
         )
+        self.table.selectionModel().selectionChanged.connect(
+            self._view_controller.cancel_pending_view,
+        )
         self.table.horizontalHeader().sectionClicked.connect(self._header_clicked)
         type_header = self.table.horizontalHeader()
         type_header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
@@ -518,9 +529,22 @@ class FileExplorerPage(QWidget):
         self.preview_title = apply_label_role(
             BodyLabel(tr("Preview")), FontRole.UI, color_key="TITLE_COLOR"
         )
+        self.preview_title.setTextFormat(Qt.TextFormat.PlainText)
         self.preview_title.setWordWrap(True)
         self.preview_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         header.addWidget(self.preview_title, 1)
+        self.preview_previous_btn = TransparentToolButton(panel)
+        self.preview_next_btn = TransparentToolButton(panel)
+        for button, label in (
+            (self.preview_previous_btn, tr("上一页")),
+            (self.preview_next_btn, tr("下一页")),
+        ):
+            button.setAccessibleName(label)
+            button.setToolTip(label)
+            button.hide()
+            header.addWidget(button)
+        self.preview_previous_btn.clicked.connect(lambda: self._view_controller.turn_page(-1))
+        self.preview_next_btn.clicked.connect(lambda: self._view_controller.turn_page(1))
         self.preview_close_btn = PushButton(panel)
         self.preview_close_btn.setIcon(file_explorer_icon("x.svg"))
         self.preview_close_btn.setToolTip(tr("Close preview"))
@@ -605,6 +629,7 @@ class FileExplorerPage(QWidget):
         self._preview_suspended = False
         self._preview_hint_revision = None
         self._preview_track_hint = False
+        self._cancel_preview_text()
         self._view_controller.cancel_preview()
         self._preview_request_id += 1
         self._preview_text_source = None
@@ -627,16 +652,100 @@ class FileExplorerPage(QWidget):
         self._preview_active = True
         self._preview_name = name
         self._preview_full_path = full_path
-        source = source or explorer_service.decode_text_preview(
-            content.encode("utf-8"), len(content.encode("utf-8")),
-        )
+        if source is None:
+            raw = content.encode("utf-8")
+            source = explorer_service.decode_text_preview(raw, len(raw))
         self._preview_text_source = None
         self._preview_hint_revision = None
         self._preview_track_hint = False
         self._preview_dirty = False
         self._preview_suspended = False
         self.preview_title.setText(name)
-        self.preview_text_edit.setPlainText(content)
+        self._cancel_preview_text()
+        edit = self.preview_text_edit
+        # 超长的无分词段落会让 Qt 反复向前寻找单词边界。仅修改视觉折行，不插入字符。
+        large_line = any(
+            content.find("\n", i, i + 8192) < 0 and content.find("\r", i, i + 8192) < 0
+            for i in range(0, len(content) - 8191, 8192)
+        )
+        mode = QTextOption.WrapMode
+        wrap = mode.WrapAnywhere if large_line else mode.WrapAtWordBoundaryOrAnywhere
+        if edit.wordWrapMode() != wrap:
+            edit.clear()
+            edit.setWordWrapMode(wrap)
+        editable = editable and source.editable
+        if (len(source.raw) <= 512 * 1024 and not large_line
+                and self._paragraphs(content, 0, len(content)) <= 4800):
+            edit.setPlainText(content)
+            self._finish_text_preview(source, editable)
+        else:
+            edit.setReadOnly(True)
+            self.preview_save_device_btn.setEnabled(False)
+            self.preview_save_as_btn.setEnabled(False)
+            self._pending_text = self._preview_request_id, source, editable
+            edit.setUndoRedoEnabled(False)
+            self._append_preview_text()
+        self.preview_stack.setCurrentWidget(self.preview_text_page)
+        self._sync_preview_layout()
+        edit.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _cancel_preview_text(self) -> None:
+        """使旧的分片任务失效，不改变已完整载入的编辑器撤销栈。"""
+        self._text_timer.stop()
+        if self._pending_text is not None:
+            self._pending_text = None
+            self.preview_text_edit.setUndoRedoEnabled(True)
+        self._text_offset = 0
+
+    @staticmethod
+    def _paragraphs(text: str, start: int, end: int) -> int:
+        """限制单批布局的段落数，CRLF 只计一次。"""
+        return (text.count("\n", start, end) + text.count("\r", start, end)
+                - text.count("\r\n", start, end) + text.count("\u2029", start, end))
+
+    def _append_preview_text(self) -> None:
+        if self._pending_text is None:
+            return
+        request_id, source, editable = self._pending_text
+        if not self._preview_request_is_current(request_id):
+            self._cancel_preview_text()
+            return
+        content = source.text
+        start = self._text_offset
+        end = min(len(content), start + (512 if start else 160) * 1024)
+        # 优先在自然段末尾切片。遇到巨大的单行先给出前屏，避免逐次追加重排同一行。
+        if end < len(content):
+            breaks = "\n\r\u2029"
+            line = max(content.rfind(char, start, end) for char in breaks)
+            if line >= start:
+                end = line + 1
+            elif start == 0:
+                end = 4096
+            else:
+                tail = min((i for char in breaks if (i := content.find(char, end)) >= 0),
+                           default=len(content) - 1)
+                end = tail + 1
+        budget = 4800 if start else 2048
+        while end - start > budget and self._paragraphs(content, start, end) > budget:
+            end = start + (end - start) // 2
+        if content[end - 1:end + 1] == "\r\n":
+            end += 1
+        if not start:
+            self.preview_text_edit.setPlainText(content[:end])
+        else:
+            cursor = QTextCursor(self.preview_text_edit.document())
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            cursor.insertText(content[start:end])
+        if self._pending_text is None or not self._preview_request_is_current(request_id):
+            return
+        if end < len(content):
+            self._text_offset = end
+            self._text_timer.start(0)
+            return
+        self._cancel_preview_text()
+        self._finish_text_preview(source, editable)
+
+    def _finish_text_preview(self, source: explorer_service.TextPreview, editable: bool) -> None:
         self._preview_clean_length = self.preview_text_edit.document().characterCount()
         self.preview_text_edit.document().setModified(False)
         # Qt 展示会归一换行和段落分隔符。以实际显示的正文判断变化，未编辑时仍保存原始字节。
@@ -645,25 +754,24 @@ class FileExplorerPage(QWidget):
         self.preview_text_edit.setReadOnly(not editable)
         self.preview_save_as_btn.setEnabled(editable and not self._ops_controller.saving_local)
         self.preview_save_device_btn.setEnabled(self._can_save_preview())
-        self.preview_stack.setCurrentWidget(self.preview_text_page)
-        self._sync_preview_layout()
         if not editable:
             self.status_bar.setText(
                 tr("Preview truncated; editing is disabled")
-                if source is None or source.truncated
+                if source.truncated
                 else tr("Invalid UTF-8 text; editing is disabled")
             )
         else:
-            self.status_bar.setText(tr('Previewing {value0}').format(value0=name))
-        self.preview_text_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+            self.status_bar.setText(tr('Previewing {value0}').format(value0=self._preview_name))
 
-    def _show_image_preview(self, name: str, pixmap, native_size=None) -> None:
+    def _show_image_preview(
+        self, name: str, pixmap, native_size=None, *, pdf_page: tuple[int, int] | None = None,
+    ) -> None:
         self._preview_active = True
         self._preview_name = name
         self._preview_full_path = ""
         self._preview_text_source = None
         self.preview_title.setText(name)
-        self.preview_image.set_image_source(pixmap, name, native_size)
+        self.preview_image.set_image_source(pixmap, name, native_size, pdf_page=pdf_page)
         self.preview_stack.setCurrentWidget(self.preview_image)
         self._sync_preview_layout()
 
@@ -673,6 +781,8 @@ class FileExplorerPage(QWidget):
         self._preview_full_path = ""
         self._preview_text_source = None
         self.preview_title.setText(tr('Output: {value0}').format(value0=name))
+        self.preview_output.setAccessibleName(tr("Script output preview"))
+        self.preview_output.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self.preview_output.setPlainText(output)
         self.preview_output.setProperty("previewError", bool(error))
         self.preview_stack.setCurrentWidget(self.preview_output)
@@ -681,6 +791,19 @@ class FileExplorerPage(QWidget):
             if error
             else tr("Script finished: {value0}").format(value0=name)
         )
+        self._sync_preview_layout()
+        self.preview_output.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _show_document_text(self, name: str, text: str) -> None:
+        """办公文档只有文字摘录，不进入可写正文或脚本回执的状态。"""
+        self._preview_name = name
+        self.preview_title.setText(name)
+        self.preview_output.setAccessibleName(tr("文档预览"))
+        self.preview_output.setProperty("previewError", False)
+        self.preview_output.setWordWrapMode(QTextOption.WrapMode.WrapAnywhere)
+        self.preview_output.setPlainText(text)
+        self.preview_stack.setCurrentWidget(self.preview_output)
+        self.status_bar.setText(tr("只读文字预览，完整内容请右键下载。"))
         self._sync_preview_layout()
         self.preview_output.setFocus(Qt.FocusReason.OtherFocusReason)
 
@@ -698,7 +821,8 @@ class FileExplorerPage(QWidget):
         """浏览时暂时收起已展示内容，保留编辑器、撤销栈及图像，加载中的请求仍取消。"""
         if not self._preview_active:
             return
-        if self.preview_stack.currentWidget() is self.preview_loading_page:
+        if (self._pending_text is not None
+                or self.preview_stack.currentWidget() is self.preview_loading_page):
             self._close_preview()
             return
         self._preview_suspended = True
@@ -724,6 +848,7 @@ class FileExplorerPage(QWidget):
         self._preview_suspended = False
         self._preview_hint_revision = None
         self._preview_track_hint = False
+        self._cancel_preview_text()
         self._view_controller.cancel_preview()
         self._preview_request_id += 1
         self.preview_image.release_image_source()
@@ -955,6 +1080,8 @@ class FileExplorerPage(QWidget):
             (self.push_action, "upload-simple.svg"),
             (self.delete_action, "trash.svg"),
             (self.preview_back_btn, "arrow-left.svg"),
+            (self.preview_previous_btn, "arrow-left.svg"),
+            (self.preview_next_btn, "arrow-right.svg"),
             (self.preview_close_btn, "x.svg"),
             (self.preview_image.image_close, "x.svg"),
         ):
@@ -1341,7 +1468,7 @@ class FileExplorerPage(QWidget):
         )
 
     def _file_menu_actions(self, menu, row, name, add_action):
-        """双击和右键菜单均为非阻塞控件，动作触发时仍须匹配打开时的行和选择。"""
+        """右键菜单为非阻塞控件，触发动作时仍须匹配打开时的行和选择。"""
         context = self._directory_context()
         model = self.table.selectionModel()
         selection = model.selection()
@@ -1567,6 +1694,8 @@ class FileExplorerPage(QWidget):
         self._preview_device_generation += 1
         self._list_controller.cancel_link_requests()
         self._view_controller.invalidate_cache()
+        if self._view_controller.pdf_source is not None:
+            self._close_preview()
 
     def _can_operate(self) -> bool:
         """固定会话只允许对当前已选且在线的原设备发起新操作。"""
@@ -1661,6 +1790,7 @@ class FileExplorerPage(QWidget):
         self._active_refresh = None
         self._pending_navigation = None
         self._preview_request_id += 1
+        self._cancel_preview_text()
         self._transfers.request_stop()
         self._transfers.cancel_pending()
         safe_disconnect(BaseStyles.theme_changed, self._apply_theme)

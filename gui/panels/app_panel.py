@@ -5,8 +5,15 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QStackedLayout, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, QSize, Qt, Signal
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QPushButton,
+    QSizePolicy,
+    QStackedLayout,
+    QVBoxLayout,
+    QWidget,
+)
 from qfluentwidgets import (
     BodyLabel,
     ComboBox,
@@ -14,6 +21,9 @@ from qfluentwidgets import (
     HeaderCardWidget,
     InfoBadge,
     InfoLevel,
+    PrimaryToolButton,
+    TransparentToolButton,
+    setCustomStyleSheet,
 )
 
 from core.tasks.cancellation import CancellationToken
@@ -22,7 +32,8 @@ from gui.dialogs.lifecycle import is_qobject_alive
 from gui.i18n import tr
 from gui.panels.base_panel import BasePanel
 from gui.styles import BaseStyles, FontRole
-from gui.styles.fluent import apply_label_role, set_function_tooltip
+from gui.styles.fluent import apply_label_role, configure_fluent_control, set_function_tooltip
+from gui.styles.icon_loader import cached_fluent_icon, get_fluent_icon
 from gui.widgets.category_stack import AdaptiveCategoryStack
 from gui.widgets.collapsible_tools import ContentReveal
 from gui.widgets.responsive_layout import (
@@ -35,6 +46,59 @@ from gui.widgets.responsive_layout import (
 )
 from gui.widgets.run_preset_bar import RunPresetBar
 from utils.adb_values import normalize_android_package
+
+
+class _RecordingDuration(ComboBox):
+    """窄列中用实际时长取代下拉箭头，保留原菜单、值和读屏语义。"""
+
+    def __init__(self):
+        super().__init__()
+        configure_fluent_control(self, ensure_height=False)
+        self.setProperty("adblabMenuLeft", True)
+        self.setProperty("adblabKeyboardMenu", True)
+        self.setAccessibleName(tr("录屏时长"))
+        set_function_tooltip(self, tr("选择录屏时长"))
+        style = ("QPushButton { padding: 0px; text-align: center; border-radius: 7px; "
+                 "background-color: transparent; }")
+        setCustomStyleSheet(self, style, style)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        for duration in ("10s", "20s", "30s", "60s", "120s", "180s", "300s"):
+            self.addItem(tr(duration), userData=duration)
+        self.setCurrentIndex(self.findData("30s"))
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+    def sizeHint(self) -> QSize:
+        fm = self.fontMetrics()
+        width = max((fm.horizontalAdvance(i.text) for i in getattr(self, "items", ())), default=0)
+        return QSize(max(42, width + 8), max(30, fm.height() + 6))
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Space, Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Down):
+            self._toggleComboMenu()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, event):
+        QPushButton.paintEvent(self, event)
+
+
+def _capture_button(title: str, icon_name: str, hint: str, *, primary: bool = False):
+    """设备操作使用原按钮实例和信号，移入截图页时不复制按钮或状态。"""
+    button = PrimaryToolButton() if primary else TransparentToolButton()
+    configure_fluent_control(button, ensure_height=False)
+    button.setIcon(cached_fluent_icon(get_fluent_icon(icon_name)))
+    button.setProperty("iconName", icon_name)
+    button.setProperty("captureTool", True)
+    button.setIconSize(QSize(18, 18))
+    button.setFixedSize(38, 36)
+    button.setText(title)
+    button.setAccessibleName(title)
+    set_function_tooltip(button, hint)
+    return button
 
 
 @dataclass(frozen=True)
@@ -102,7 +166,7 @@ class AppPanel(BasePanel):
         g_ts.setParent(self.text_screen_tools_parking)
         g_ts.hide()
         gts_l = g_ts.viewLayout
-        gts_l.setSpacing(2)
+        gts_l.setSpacing(4)
         self.email_text_sender = self._in(tr("输入邮箱、验证码或其他文本…"))
         self._field_feedback(self.email_text_sender)
         self.btn_send_text = self._b(
@@ -117,28 +181,23 @@ class AppPanel(BasePanel):
             medium_columns=2,
             wide_columns=2,
         )
-        self.btn_screenshot = self._b(
-            tr("截图"), "camera.svg", tooltip=tr("截取所选设备屏幕")
+        self.btn_screenshot = _capture_button(
+            tr("截图"), "capture-camera.svg", tr("截取所选设备屏幕"), primary=True,
         )
-        self.record_duration = self._combo(["10s", "20s", "30s", "60s", "120s", "180s", "300s"])
-        self.record_duration.setCurrentText("30s")
-        self.btn_screen_record = self._b(
-            tr("开始录屏"), "video-camera.svg", tooltip=tr("开始录制所选设备屏幕")
+        self.record_duration = _RecordingDuration()
+        self.btn_screen_record = _capture_button(
+            tr("开始录屏"), "remote-record.svg", tr("开始录制所选设备屏幕"),
         )
-        self.btn_stop_record = self._b(
-            tr("停止录屏"), "stop-circle.svg", tooltip=tr("停止正在进行的屏幕录制")
+        self.btn_stop_record = _capture_button(
+            tr("停止录屏"), "capture-stop.svg", tr("停止正在进行的屏幕录制"),
         )
         self.btn_stop_record.setEnabled(False)
-        self._add_responsive_row(
-            gts_l,
-            (self.btn_screenshot, 1),
-            (self.record_duration, 1),
-            (self.btn_screen_record, 1),
-            (self.btn_stop_record, 1),
-            compact_columns=2,
-            medium_columns=2,
-            wide_columns=4,
-        )
+        self.btn_stop_record.hide()
+        for control in (self.btn_screenshot, self.btn_screen_record, self.record_duration,
+                        self.btn_stop_record):
+            gts_l.addWidget(control, 0, Qt.AlignmentFlag.AlignHCenter)
+        QWidget.setTabOrder(self.btn_screen_record, self.record_duration)
+        QWidget.setTabOrder(self.record_duration, self.btn_stop_record)
         g_pm = self._card_group(tr("应用包管理"))
         self.package_tools_card = g_pm
         gl_pm = g_pm.viewLayout
@@ -1115,9 +1174,16 @@ class AppPanel(BasePanel):
             title, hint = tr("停止录屏"), tr("停止正在进行的屏幕录制")
             reason = tr("正在停止录屏") if stopping else tr("当前没有正在运行的录屏")
         if self.btn_stop_record.text() != title:
+            icon_name = "capture-stop.svg"
+            if saving_only:
+                icon_name = ("arrows-clockwise.svg" if self._recording_retryable_devices
+                             else "floppy-disk.svg")
+            self.btn_stop_record.setProperty("iconName", icon_name)
+            self.btn_stop_record.setIcon(cached_fluent_icon(get_fluent_icon(icon_name)))
             self.btn_stop_record.setText(title)
             self.btn_stop_record.setAccessibleName(title)
             set_function_tooltip(self.btn_stop_record, hint)
+        self.btn_stop_record.setVisible(running)
         self._set_action_enabled(
             "btn_stop_record", running and not stopping and bool(self._recording_stop_targets()),
             reason,

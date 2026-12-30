@@ -308,12 +308,12 @@ def test_screenshot_flip_view_keeps_eight_image_navigation_visible_through_resiz
 
 
 def test_screenshot_command_bar_overflow_shares_action_state(qt_application, tmp_path):
-    """窄窗菜单复用原始命令，信息勾选和单击删除后的禁用同步到全部入口。"""
+    """高度不足时复用原始命令，信息勾选和删除后的禁用同步到全部入口。"""
 
     path = _write_image(tmp_path / "commands.png", Qt.GlobalColor.blue)
     page = make_screenshot_page([path])
     try:
-        page.resize(380, 620)
+        page.resize(380, 310)
         page.show()
         bar = page._command_bar
         wait_for_stable_geometry(qt_application, (page, bar))
@@ -339,10 +339,13 @@ def test_screenshot_command_bar_overflow_shares_action_state(qt_application, tmp
 
         wait_for_screenshot(page)
         assert not os.path.exists(path)
+        assert page._delete_all_action not in buttons
         for action in (page._copy_action, page._delete_all_action, page._info_action):
             assert not action.isEnabled()
-            assert not buttons[action].isEnabled()
+            if action is not page._delete_all_action:
+                assert not buttons[action].isEnabled()
             assert action in menu.menuActions()
+            assert not action.property("item").flags() & Qt.ItemFlag.ItemIsEnabled
         menu.close()
     finally:
         close_screenshot_page(page)
@@ -528,7 +531,7 @@ def test_screenshot_add_images_rejects_reentry_and_late_dialog_result_after_disp
 def test_borrowed_screen_tools_keep_fit_current_and_preserve_manual_zoom(
     qt_application, tmp_path,
 ):
-    """工具高度变化只重算适应窗口模式；手动缩放和归还控件不受影响。"""
+    """工具高度只改变右侧可见按钮数，不挤压视口、破坏适应模式或手动缩放。"""
     parking = QWidget()
     tools = QWidget(parking)
     tools.setFixedHeight(100)
@@ -555,9 +558,11 @@ def test_borrowed_screen_tools_keep_fit_current_and_preserve_manual_zoom(
         assert image_fits_current_viewport()
         original_page_size = page.size()
         original_view_height = page._view.height()
+        previous_top = page._command_bar.commandButtons[0].y()
         tools.setFixedHeight(220)
         QTest.qWait(30)
-        assert page._view.height() < original_view_height
+        assert page._view.height() == original_view_height
+        assert page._command_bar.commandButtons[0].y() == previous_top + 120
         wait_until(qt_application, image_fits_current_viewport)
         assert page.size() == original_page_size
         assert page._fit_to_window
@@ -845,11 +850,11 @@ def test_screenshot_copy_notifies_without_replacing_current_image_metadata(
         close_screenshot_page(page)
 
 
-@pytest.mark.parametrize("entry", ["button", "more_menu", "context_menu"])
+@pytest.mark.parametrize("entry", ["keyboard", "more_menu", "context_menu"])
 def test_screenshot_delete_entries_remove_all_or_current_image_once(
     qt_application, tmp_path, monkeypatch, entry,
 ):
-    """命令栏和更多菜单删除全部，右键删除当前图；每次点击只更新一次数量。"""
+    """键盘和鼠标均可打开更多菜单删除全部，右键删除当前图；数量只更新一次。"""
 
     from gui.dialogs import screenshot_viewer_actions as actions
 
@@ -865,20 +870,22 @@ def test_screenshot_delete_entries_remove_all_or_current_image_once(
     )
     page = make_screenshot_page(paths)
     try:
-        page.resize(1500 if entry == "button" else 380, 700)
+        page.resize(1500 if entry == "keyboard" else 380, 700)
         page.show()
         page._pager.setCurrentIndex(1)
         wait_for_stable_geometry(qt_application, (page, page._view, page._command_bar))
         changes = QSignalSpy(page.image_count_changed)
         delete_action = page._delete_action if entry == "context_menu" else page._delete_all_action
         assert page._current_path() == paths[1]
-        if entry == "button":
-            button = next(
-                button for button in page._command_bar.commandButtons
-                if button.action() is delete_action
-            )
+        if entry == "keyboard":
+            button = page._command_bar.moreButton
             assert button.isVisibleTo(page)
-            QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+            button.setFocus(Qt.FocusReason.TabFocusReason)
+            QTest.keyClick(button, Qt.Key.Key_Space)
+            menu = next(menu for menu in page.findChildren(RoundMenu) if menu.isVisible())
+            assert delete_action in menu.menuActions()
+            menu.view.setCurrentItem(delete_action.property("item"))
+            QTest.keyClick(menu.view, Qt.Key.Key_Return)
         else:
             # 先关闭再重开菜单，验证重复打开不会为同一动作重复连接删除回调。
             for opening in range(2):
@@ -1035,11 +1042,7 @@ def test_screenshot_metadata_and_pager_live_inside_expanded_canvas(
         assert page._zoom_label.geometry().right() >= canvas.width() - 12
         assert page._zoom_label.geometry().bottom() >= canvas.height() - 12
         assert not page._pager_bar.geometry().intersects(page._zoom_label.geometry())
-        assert canvas.height() == (
-            _available_layout_height(page)
-            - page._command_bar.height()
-            - page.layout().spacing()
-        )
+        assert canvas.height() == page._command_bar.height() == _available_layout_height(page)
         assert page._nav_label.text() == "1 / 12"
     finally:
         close_screenshot_page(page)

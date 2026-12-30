@@ -115,7 +115,7 @@ Build 和本地 pre-commit 均不运行 pytest。按上述条件选择本地测�
 ### 计算后端与性能对照
 
 先[安装本机扩展](BUILD_AND_RUN.md#rust-计算扩展)，再用相同解释器检查实际加载的模块。
-API 10 的业务入口要求 Rust，历史 `auto` 和 `rust` 配置都不会自动退回 Python。为复核旧算法，
+API 11 的业务入口要求 Rust，历史 `auto` 和 `rust` 配置都不会自动退回 Python。为复核旧算法，
 在独立目录用对应提交与匹配的 wheel 运行相同样本。保留输入摘要、首轮、原始计时和退出状态。
 不要在日常虚拟环境反复切换 API 版本。以下命令以 macOS 为例，按改动范围选取相关组。
 
@@ -126,7 +126,9 @@ cargo test --locked --manifest-path native/Cargo.toml -p adblab-core
 PYO3_PYTHON="$PWD/.venv/bin/python" cargo clippy --locked --manifest-path native/Cargo.toml --workspace --all-targets -- -D warnings
 .venv/bin/python -m pytest -q tests/test_build_native.py tests/test_native_metrics.py tests/test_gui_bootstrap.py
 .venv/bin/python -m pytest -q tests/test_perf_chart_data.py tests/test_performance_result_loading.py
-.venv/bin/python -m pytest -q tests/test_mobileperf_output_integrity.py tests/test_model_mobileperf.py::test_mobileperf_excel_truncates_long_csv_sheet_names_for_report
+.venv/bin/python -m pytest -q tests/test_mobileperf_output_integrity.py tests/test_mobileperf_metric_semantics.py tests/test_mobileperf_parsers.py tests/test_model_mobileperf.py::test_mobileperf_excel_truncates_long_csv_sheet_names_for_report
+.venv/bin/python main.py --mobileperf-worker --self-check-report
+.venv/bin/python -m pytest -q tests/test_document_preview.py tests/test_file_explorer_preview.py tests/test_screenshot_page.py tests/test_screenshot_workspace_layout.py
 .venv/bin/python -m pytest -q tests/test_directory_snapshot.py tests/test_file_listing_security.py tests/test_file_explorer_population.py tests/test_file_modified_sort.py tests/test_file_explorer_text.py
 QT_QPA_PLATFORM=cocoa .venv/bin/python -m pytest -q tests/test_phase2_live_logcat_gate.py tests/test_ios_live_log_worker.py tests/test_live_logcat_render_batches.py tests/test_log_export_ui.py
 ```
@@ -134,6 +136,7 @@ QT_QPA_PLATFORM=cocoa .venv/bin/python -m pytest -q tests/test_phase2_live_logca
 缺失扩展、错误架构或版本不符应明确失败。源代码和打包环境分别核对实际导入位置，
 用专用自检验证报告子进程和工作簿。安装器和真实目标系统的验证不可用跨目标静态检查替代。
 
+对报告抽查末行公式、超宽表、链接、富文本、空缓存和错误关系，验证旧文件与源 CSV 保留。PDF 翻页确认只传输一次。截图页分别验证工具借还、右侧单列的菜单焦点和待保存目标。
 图表检查同时关注缺列、混合时间、跨行字段、中途 I/O 错误、取消和归档。日志检查覆盖
 高亮与导出、查询期间追加和淘汰、重复命中、扩展大小写折叠和关闭。任务正文另查原文区间、回绕、连按及取消。
 [批次 6–7](../reviews/2026-12-30-rust-stage-8-batches-6-7-acceptance.md)区分两种字符语义及平台结果。Excel 对照检查
@@ -254,6 +257,9 @@ done
   `--sampled-memory` 只在第 1、10、20 等轮写整机内存，其他高频表保持原采样数。
   对比同一写入器的压缩策略时，核对 `sheets_sha256`、`charts_sha256` 和 `xlsx_bytes`。
   与旧 Python 写入器的字符串存储形式不同，跨写入器需读回比较单元格内容。
+  归档前用 [输出完整性用例](../../tests/test_mobileperf_output_integrity.py)核对工作表和图表结构中尚未写入数据行及坐标点。
+  归档后解析实际 ZIP 成员，检查行数、横轴和系列值。模拟取消、磁盘满及 CRC 错误时在 ZIP 成员打开或归档关闭处注入，
+  以便覆盖流式写入和普通文件两种封装方式。失败时旧报告须保持原样，所有暂存句柄都须已关闭。
   大样本可用 `report --rows 259200 --rounds 0`，只记录首轮，不计算稳态百分位。
 - `submit_cpu_ms` 和 `first_hit_cpu_ms` 分别记录报告加载至控件抓取、查找至首次定位的进程 CPU 时间。
   计入同一进程内的多个线程，排除等待，不能解释为系统 CPU 占用率。

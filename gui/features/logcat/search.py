@@ -282,6 +282,7 @@ class LogcatSearch(QObject):
     def _jump(self):
         page = self._page
         output = page.output
+        output.ensure_rows(self._row + page._pending_evicted_visible)
         block = output.document().findBlockByNumber(self._row + page._pending_evicted_visible)
         if not block.isValid():
             return

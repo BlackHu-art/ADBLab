@@ -14,6 +14,7 @@ import traceback
 from collections.abc import Sequence
 from typing import Literal, TypedDict
 
+from core.native_backend import native_backend
 from mobileperf.android.globaldata import RuntimeData
 from mobileperf.android.tools.androiddevice import AndroidDevice, _shq, require_local_adb
 from mobileperf.common.basemonitor import Monitor
@@ -104,89 +105,9 @@ class SurfaceStatsCollector:
     def _calculate_results_new(self, refresh_period, timestamps):
         """根据帧数量选择对应算法计算 FPS 和卡顿次数。"""
 
-        frame_count = len(timestamps)
-        if frame_count == 0:
-            fps = 0
-            jank = 0
-        elif frame_count == 1:
-            fps = 1
-            jank = 0
-        elif frame_count == 2 or frame_count == 3 or frame_count == 4:
-            seconds = timestamps[-1][1] - timestamps[0][1]
-            if seconds > 0:
-                fps = int(round((frame_count - 1) / seconds))
-                jank = self._calculate_janky(timestamps)
-            else:
-                fps = 1
-                jank = 0
-        else:
-            seconds = timestamps[-1][1] - timestamps[0][1]
-            if seconds > 0:
-                fps = int(round((frame_count - 1) / seconds))
-                jank = self._calculate_jankey_new(timestamps)
-            else:
-                fps = 1
-                jank = 0
-        return fps, jank
-
-    def _calculate_jankey_new(self, timestamps):
-        """同时满足以下条件时计为一次卡顿。
-
-        1. Display FrameTime 大于前三帧平均耗时的两倍。
-        2. Display FrameTime 大于两帧电影帧耗时，约 83.33 毫秒。
-        """
-
-        twofilmstamp = 83.3 / 1000.0
-        tempstamp = 0
-        # 统计丢帧引起的卡顿。
-        jank = 0
-        for index, timestamp in enumerate(timestamps):
-            # 前四帧缺少完整历史窗口，按固定阈值判断卡顿。
-            if (index == 0) or (index == 1) or (index == 2) or (index == 3):
-                if tempstamp == 0:
-                    tempstamp = timestamp[1]
-                    continue
-                # 当前绘制帧耗时。
-                costtime = timestamp[1] - tempstamp
-                # 超过配置阈值时记为一次可感知卡顿。
-                if costtime > self.jank_threshold:
-                    jank = jank + 1
-                tempstamp = timestamp[1]
-            elif index > 3:
-                currentstamp = timestamps[index][1]
-                lastonestamp = timestamps[index - 1][1]
-                lasttwostamp = timestamps[index - 2][1]
-                lastthreestamp = timestamps[index - 3][1]
-                lastfourstamp = timestamps[index - 4][1]
-                tempframetime = (
-                    (
-                        (lastthreestamp - lastfourstamp)
-                        + (lasttwostamp - lastthreestamp)
-                        + (lastonestamp - lasttwostamp)
-                    )
-                    / 3
-                    * 2
-                )
-                currentframetime = currentstamp - lastonestamp
-                if (currentframetime > tempframetime) and (currentframetime > twofilmstamp):
-                    jank = jank + 1
-        return jank
-
-    def _calculate_janky(self, timestamps):
-        tempstamp = 0
-        # 统计丢帧引起的卡顿。
-        jank = 0
-        for timestamp in timestamps:
-            if tempstamp == 0:
-                tempstamp = timestamp[1]
-                continue
-            # 当前绘制帧耗时。
-            costtime = timestamp[1] - tempstamp
-            # 超过配置阈值时记为一次可感知卡顿。
-            if costtime > self.jank_threshold:
-                jank = jank + 1
-            tempstamp = timestamp[1]
-        return jank
+        return native_backend().samples.frames(
+            [stamp[1] for stamp in timestamps], self.jank_threshold
+        )
 
     def _legacy_fps(self, sample: _SurfaceSample) -> int | None:
         """首个有效样本、时钟回拨和计数器重置只建立基准，不生成虚假帧率。"""
@@ -196,9 +117,7 @@ class SurfaceStatsCollector:
             return None
         seconds = (sample["timestamp"] - previous["timestamp"]).total_seconds()
         frames = sample["page_flip_count"] - previous["page_flip_count"]
-        if seconds <= 0 or frames < 0:
-            return None
-        return min(60, round(frames / seconds))
+        return native_backend().samples.legacy_fps(frames, seconds)
 
     def _calculator_thread(self, start_time, directory: str | None = None):
         """消费 SurfaceFlinger 数据并将 FPS 结果写入文件或上报队列。"""

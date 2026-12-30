@@ -20,6 +20,7 @@ class FileExplorerImagePreview(QWidget):
         super().__init__(parent)
         self._source_pixmap = QPixmap()
         self._fit_pending = False
+        self._first_fit = False
         self._fit_timer = QTimer(self)
         self._fit_timer.setSingleShot(True)
         self._fit_timer.setInterval(80)
@@ -42,6 +43,7 @@ class FileExplorerImagePreview(QWidget):
         self.image_info.setMinimumWidth(0)
         self.image_info.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.image_info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.image_info.setTextFormat(Qt.TextFormat.PlainText)
         self.image_info.setAccessibleName(tr("Image details"))
         layout.addWidget(self.image_info)
 
@@ -55,13 +57,19 @@ class FileExplorerImagePreview(QWidget):
 
     def set_image_source(
         self, source: QPixmap, name: str, native_size: QSize | None = None,
+        *, pdf_page: tuple[int, int] | None = None,
     ) -> None:
-        """展示有界预览像素，说明文字使用解码前取得的源尺寸。"""
+        """图片标注原始尺寸，PDF 标注页码，避免把渲染分辨率当成文件属性。"""
         self._source_pixmap = QPixmap(source)
-        size = (
-            native_size if native_size is not None and not native_size.isEmpty() else source.size()
-        )
-        details = f"{size.width()}x{size.height()}  |  {name}"
+        self._first_fit = True
+        self.image_label.setImage(QImage())
+        if pdf_page is not None:
+            details = f"PDF  ·  {pdf_page[0]} / {pdf_page[1]}"
+            self.image_info.setAccessibleName(tr("文档预览"))
+        else:
+            size = native_size if native_size and not native_size.isEmpty() else source.size()
+            details = f"{size.width()}x{size.height()}  |  {name}"
+            self.image_info.setAccessibleName(tr("Image details"))
         self.image_info.setText(details)
         self.image_info.setToolTip(details)
         self.image_info.setAccessibleDescription(details)
@@ -85,6 +93,7 @@ class FileExplorerImagePreview(QWidget):
         self._fit_pending = False
         if self._source_pixmap.isNull():
             return
+        self._first_fit = False
         pixmap = self._fit_image_to_viewport(self._source_pixmap)
         self.image_label.setPixmap(pixmap)
         self.image_label.setFixedSize(pixmap.size())
@@ -94,14 +103,23 @@ class FileExplorerImagePreview(QWidget):
 
         self._fit_timer.stop()
         self._fit_pending = False
+        self._first_fit = False
         self._source_pixmap = QPixmap()
         # Fluent 的图像由 image 属性持有，QLabel.clear() 不会释放这份像素。
         self.image_label.setImage(QImage())
 
     def _schedule_fit(self, delay_ms: int = 80) -> None:
         """连续 resize 只保留尾沿一次缩放；首次显示源图仍立即请求。"""
+        if self._source_pixmap.isNull():
+            return
         self._fit_pending = True
-        self._fit_timer.start(max(0, int(delay_ms)))
+        # 切换预览栈会紧接着触发显示和尺寸事件，不能把首帧推迟到用户拖动的防抖周期。
+        self._fit_timer.start(0 if self._first_fit else max(0, int(delay_ms)))
+
+    def hideEvent(self, event) -> None:
+        self._fit_timer.stop()
+        self._fit_pending = False
+        super().hideEvent(event)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)

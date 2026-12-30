@@ -63,8 +63,9 @@ def recording_actions(qt_application, isolated_app_settings, request):
     )
     signal.connect(dispatch, request.param)
     try:
-        assert apps.btn_screen_record.isVisible() and apps.btn_stop_record.isVisible()
+        assert apps.btn_screen_record.isVisible() and apps.btn_stop_record.isHidden()
         apps.btn_screen_record.click()
+        assert apps.btn_screen_record.isVisible() and apps.btn_stop_record.isVisible()
         batch = apps._recording_batch_id
         for device in panel.selected_devices:
             assert controller.screen_records.start(device, batch, "", 30)

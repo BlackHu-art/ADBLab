@@ -9170,5 +9170,53 @@ If shutdown or saving fails, the installer will not run. The downloaded installe
             <source>当前 WDA 不支持此输入操作，请检查版本。</source>
             <translation>This input action is unsupported. Check the WDA version.</translation>
         </message>
+        <message>
+            <source>上一页</source>
+            <translation>Previous page</translation>
+        </message>
+        <message>
+            <source>下一页</source>
+            <translation>Next page</translation>
+        </message>
+        <message>
+            <source>文档预览</source>
+            <translation>Document preview</translation>
+        </message>
+        <message>
+            <source>录屏时长</source>
+            <translation>Recording duration</translation>
+        </message>
+        <message>
+            <source>选择录屏时长</source>
+            <translation>Choose recording duration</translation>
+        </message>
+        <message>
+            <source>只读文字预览，完整内容请右键下载。</source>
+            <translation>Read-only text. Right-click and choose Pull for the full document.</translation>
+        </message>
+        <message>
+            <source>该类型不支持预览，请右键选择操作。</source>
+            <translation>No preview for this file type. Right-click for actions.</translation>
+        </message>
+        <message>
+            <source>文档读取失败，请检查设备连接和访问权限。</source>
+            <translation>Cannot read the document. Check the device connection and permissions.</translation>
+        </message>
+        <message>
+            <source>文档超过 16 MiB，请右键下载后查看。</source>
+            <translation>Document exceeds 16 MiB. Right-click and choose Pull to view it locally.</translation>
+        </message>
+        <message>
+            <source>不支持加密文档预览，请右键下载后查看。</source>
+            <translation>Encrypted document. Right-click and choose Pull to view it locally.</translation>
+        </message>
+        <message>
+            <source>缺少 Qt PDF 组件，请检查安装或右键下载。</source>
+            <translation>Qt PDF is missing. Check the installation or right-click and choose Pull.</translation>
+        </message>
+        <message>
+            <source>无法预览此文档，请右键下载后查看。</source>
+            <translation>Preview unavailable. Right-click and choose Pull to view the document locally.</translation>
+        </message>
     </context>
 </TS>

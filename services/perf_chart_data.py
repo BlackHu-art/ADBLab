@@ -3,22 +3,19 @@
 from __future__ import annotations
 
 import csv
-import math
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from itertools import chain, islice
 from pathlib import Path
 from threading import Event
-from time import sleep
-from typing import TextIO
+from typing import TYPE_CHECKING
 
 from core.native_backend import native_backend
 
+if TYPE_CHECKING:
+    from _adblab_native import MetricReader
+
 MAX_METRIC_POINTS = 2000
 _CHUNK_CHARS = 256 * 1024
-_PYTHON_BATCH_ROWS = 2048
-_UTC_EPOCH = datetime(1970, 1, 1)
 _Cancellation = Callable[[], bool] | Event | None
 METRIC_UNITS = {
     "cpu": "%", "mem_total": "MB", "mem_free": "MB", "fps": "FPS",
@@ -49,169 +46,96 @@ def reduce_extrema(points: list[tuple[float, float]], limit: int) -> list[tuple[
     """保留首末点及每桶首次峰谷，按原序返回，不修改绘图调用方持有的点列。"""
     if len(points) <= limit:
         return points
-    if limit < 4:
-        return points[:1] + points[-1:] if limit >= 2 else points[:limit]
-    return native_backend().reduce_extrema(points, limit)
+    return native_backend().reduce_extrema(points, max(-len(points), limit))
 
 
-def _number(value: str) -> float | None:
-    try:
-        result = float(value)
-    except (TypeError, ValueError):
-        return None
-    return result if math.isfinite(result) else None
+@dataclass
+class _Reading:
+    """各文件保留已归并的原生点列，全部读完才按共同原点交付。"""
+
+    series: dict[str, MetricSeries]
+    reader: MetricReader | None = None
+    origin: float | None = None
 
 
-def _timestamp(value: str) -> float | None:
-    text = value.strip()
-    # 兼容模式 FPS 写入下划线日期；float 也接受下划线，必须先排除日期歧义。
-    if text.count("_") == 5:
-        if (len(text) == 19 and text[4::3] == "_____" and text.isascii()
-                and text.replace("_", "").isdigit()):
-            text = text[:10].replace("_", "-") + " " + text[11:].replace("_", ":")
-        else:
-            try:
-                return datetime.strptime(text, "%Y_%m_%d_%H_%M_%S").replace(
-                    tzinfo=timezone.utc,
-                ).timestamp()
-            except (ValueError, OverflowError):
-                return None
-    # 旧版 MobilePerf 时间部分使用横线，日期与时区仍按日期时间解析。
-    if len(text) >= 19 and text[13] == "-" and text[16] == "-":
-        text = text[:11] + text[11:19].replace("-", ":") + text[19:]
-    elif len(text) < 19 or text[4] != "-" or text[7] != "-":
-        numeric = _number(text)
-        if numeric is not None:
-            return numeric
-    try:
-        stamp = datetime.fromisoformat(text)
-        if stamp.tzinfo is None:
-            return (stamp - _UTC_EPOCH).total_seconds()
-        return stamp.timestamp()
-    except (ValueError, OverflowError):
-        return None
-
-
-def _feed_batch(
-    lines: list[str], stream: TextIO, feed: Callable[[str], int], cancelled: Callable[[], bool],
-) -> Iterable[list[str]]:
-    """按原顺序提交普通记录，只把未消费的特殊记录交还调用方。"""
-    consumed = 0
-    # 提示值不会截断单行。超长行避免拼接副本，直接由标准库检查字段上限。
-    if len(lines[-1]) <= _CHUNK_CHARS:
-        consumed = feed("".join(lines))
-        if consumed == len(lines) or cancelled():
-            return
-        # 首个特殊记录可能跨越批次边界，必须读完整条逻辑记录后再续用原解析器。
-        reader = csv.reader(chain(islice(lines, consumed, None), stream))
-        yield next(reader)
-        consumed += reader.line_num
-        if consumed >= len(lines) or cancelled():
-            return
-        consumed += feed("".join(lines[consumed:]))
-
-    # 每批最多重拼一次。密集特殊值只影响这一批，避免反复复制长后缀。
-    if consumed < len(lines) and not cancelled():
-        reader = csv.reader(chain(islice(lines, consumed, None), stream))
-        for row in _cooperative_rows(reader):
-            yield row
-            if consumed + reader.line_num >= len(lines):
-                break
-
-
-def _read_batches(
-    stream: TextIO, feed: Callable[[str], int], cancelled: Callable[[], bool],
-) -> Iterable[list[str]]:
-    """批量交付普通物理行。复杂记录从未消费的位置解码后送回同一个累积器。"""
-    while not cancelled():
-        lines = stream.readlines(_CHUNK_CHARS)
-        if not lines:
-            break
-        yield from _feed_batch(lines, stream, feed, cancelled)
-
-
-def _cooperative_rows(rows: Iterable[list[str]]) -> Iterable[list[str]]:
-    """只在结果线程走 Python 解析时让出 GIL，保留同一 CSV 读取器和逐行取消检查。"""
-    iterator = iter(rows)
-    yield from islice(iterator, _PYTHON_BATCH_ROWS)
-    for row in iterator:
-        # 热文件连续短读会反复抢回解释器，macOS 上 sleep(0) 仍可能让 Qt 等待数百毫秒。
-        sleep(0.000001)
-        yield row
-        yield from islice(iterator, _PYTHON_BATCH_ROWS - 1)
-
-
-def _cancel_check(cancelled: _Cancellation) -> Callable[[], bool]:
-    if isinstance(cancelled, Event):
-        return cancelled.is_set
-    return cancelled if cancelled is not None else (lambda: False)
-
-
-def _read_file(path: Path, columns: dict[str, str], cancelled: _Cancellation = None):
-    """每个 CSV 只遍历一次，多列同时提取；缓存从不超过每序列两倍绘制预算。"""
+def _read_file(
+    path: Path, columns: dict[str, str], cancelled: _Cancellation = None,
+) -> _Reading | None:
     result = {name: MetricSeries(name) for name in columns}
-    indices: dict[str, int] = {}
-    parser = None
-    stopped = _cancel_check(cancelled)
+    reading = _Reading(result)
+    event = cancelled if isinstance(cancelled, Event) else None
+    callback = cancelled if callable(cancelled) else None
+    error = ""
     try:
         with path.open(encoding="utf-8-sig", errors="replace", newline="") as stream:
-            reader = csv.reader(stream)
-            header = [cell.strip() for cell in next(reader, [])]
-            time_index = next((header.index(key) for key in ("datetime", "datatime")
-                               if key in header), None)
-            for name, column in columns.items():
-                if column in header:
-                    indices[name] = header.index(column)
-                else:
-                    result[name].error = f"column {column!r} not found"
-            if time_index is None:
-                for series in result.values():
-                    series.error = series.error or "time column missing"
-                return result
-            positions = list(indices.values())
-            parser = native_backend().metric_reader(
-                time_index, positions, MAX_METRIC_POINTS, csv.field_size_limit(),
+            reader = native_backend().metric_reader(
+                None, list(columns.values()), MAX_METRIC_POINTS, max(0, csv.field_size_limit()),
             )
-            # 逐行回调按逻辑记录触发，不能一次预先消费整批。两种输入共用峰谷历史。
-            rows = reader if callable(cancelled) else _read_batches(stream, parser.feed, stopped)
-            for row in rows:
-                if stopped():
-                    return {}
-                if time_index >= len(row):
-                    continue
-                stamp = _timestamp(row[time_index])
-                if stamp is None:
-                    continue
-                parser.add_sample(stamp, [
-                    _number(row[i]) if i < len(row) else None for i in positions
-                ])
+            reading.reader = reader
+            while event is None or not event.is_set():
+                chunk = stream.read(_CHUNK_CHARS)
+                try:
+                    count = reader.feed(chunk, eof=not chunk, cancelled=callback)
+                except ValueError as exc:
+                    if len(exc.args) != 2 or exc.args[0] != "csv":
+                        raise
+                    error = csv.Error.__name__
+                    break
+                if count is None:
+                    return None
+                if not chunk or reader.missing_time():
+                    break
     except FileNotFoundError:
+        error = "file missing"
+    except OSError as exc:
+        error = type(exc).__name__
+
+    # I/O 中断或 CSV 超限仍交付已确认的前缀。取消时不取回任何部分点列。
+    if event is not None and event.is_set():
+        return None
+    if reading.reader is not None:
+        has_time, present, reading.origin = reading.reader.summary()
+        for name, found in zip(columns, present, strict=True):
+            if not found:
+                result[name].error = f"column {columns[name]!r} not found"
+            elif not has_time:
+                result[name].error = "time column missing"
+    if error:
         for series in result.values():
-            series.error = "file missing"
-    except (OSError, csv.Error) as exc:
-        for series in result.values():
-            series.error = type(exc).__name__
-    # 读取失败时仍交付已确认的采样。事件可能恰好在最后一批触发，取消时不取回部分点列。
-    if isinstance(cancelled, Event) and cancelled.is_set():
+            series.error = error
+    return reading
+
+
+def _load(
+    result_dir: str, sources: dict[str, dict[str, str]], cancelled: _Cancellation = None,
+) -> dict[str, MetricSeries]:
+    stopped = cancelled.is_set if isinstance(cancelled, Event) else cancelled
+    files = []
+    for filename, columns in sources.items():
+        if stopped is not None and stopped():
+            return {}
+        reading = _read_file(Path(result_dir) / filename, columns, cancelled)
+        if reading is None:
+            return {}
+        files.append(reading)
+    if stopped is not None and stopped():
         return {}
-    if parser is not None:
-        for name, points in zip(indices, parser.take(True), strict=True):
-            result[name].values = points
-    for series in result.values():
-        if not series.values:
-            series.error = series.error or "no valid samples"
+    origin = min((f.origin for f in files if f.origin is not None), default=0.0)
+    result = {}
+    for item in files:
+        if item.reader is not None:
+            for series, points in zip(
+                item.series.values(), item.reader.take(True, origin), strict=True,
+            ):
+                series.values = points
+                if not points:
+                    series.error = series.error or "no valid samples"
+        result.update(item.series)
     return result
 
 
-def _relative(metrics: dict[str, MetricSeries]) -> dict[str, MetricSeries]:
-    origin = min((x for series in metrics.values() for x, _ in series.values), default=0)
-    for series in metrics.values():
-        series.values = [(x - origin, y) for x, y in series.values]
-    return metrics
-
-
 def _parse_source(result_dir: str, filename: str) -> dict[str, MetricSeries]:
-    return _relative(_read_file(Path(result_dir) / filename, _SOURCES[filename]))
+    return _load(result_dir, {filename: _SOURCES[filename]})
 
 
 def parse_cpu_series(result_dir: str) -> dict[str, MetricSeries]:
@@ -240,12 +164,5 @@ def load_result_metrics(
     """事件可在各批次间取消。既有逐行回调仍逐行执行，取消后不交付部分曲线。"""
     if not result_dir:
         return {}
-    stopped = _cancel_check(cancelled)
-    metrics = {}
-    for filename, columns in _SOURCES.items():
-        if stopped():
-            return {}
-        metrics.update(_read_file(Path(result_dir) / filename, columns, cancelled))
-    if stopped():
-        return {}
-    return _relative({name: series for name, series in metrics.items() if not series.is_empty()})
+    metrics = _load(result_dir, _SOURCES, cancelled)
+    return {name: series for name, series in metrics.items() if not series.is_empty()}

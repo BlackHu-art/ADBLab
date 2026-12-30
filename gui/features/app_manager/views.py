@@ -544,6 +544,9 @@ class AppManagerViews:
             or not is_qobject_alive(self._frame._detail_timer)
         ):
             return
+        icons = getattr(self._frame, "_icons_controller", None)
+        if icons is not None and icons.merge_pending_jump():
+            return
         if self._frame._detail_timer.isActive() and delay_ms:
             return
         self._frame._detail_timer.start(delay_ms)
@@ -672,6 +675,12 @@ class AppManagerViews:
         if not packages:
             if self._frame._view_mode and self._frame._icons_controller.prioritize_visible():
                 return
+            if self._frame._view_mode and self._filter_timer.isActive():
+                # 仍在连续输入时不抢发屏外批次。若单字已生效，空闲后仍会恢复补全。
+                self._frame._schedule_visible_detail_load(
+                    delay_ms=max(1, self._filter_timer.remainingTime() + 1),
+                )
+                return
             packages = self._frame._next_unloaded_detail_packages()
         if not packages:
             return
@@ -788,6 +797,7 @@ class AppManagerViews:
 
     def _filter(self, *, details_only: bool = False):
         # 明确提交搜索已经应用完整条件，取消连续打字留下的末次扫描。
+        submitted = not details_only and self._filter_timer.isActive()
         if not details_only:
             self._filter_timer.stop()
         self._frame._detail_filter_timer.stop()
@@ -809,8 +819,10 @@ class AppManagerViews:
                 item = self._frame.icon_list.topLevelItem(i)
                 self._filter_icon(item, text, ft)
         self._renamed_packages.clear()
-        self._frame._schedule_visible_detail_load()
         icons = getattr(self._frame, "_icons_controller", None)
+        ready = (submitted and text and self._frame._view_mode and icons is not None
+                 and not icons.busy and not self._frame._detail_worker_running)
+        self._frame._schedule_visible_detail_load(delay_ms=0 if ready else 120)
         if icons is not None:
             icons.schedule()
 

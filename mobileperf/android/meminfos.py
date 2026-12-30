@@ -3,13 +3,13 @@
 """
 
 import csv
-import math
 import os
 import re
 import threading
 import time
 import traceback
 
+from core.native_backend import native_backend
 from mobileperf.android.globaldata import RuntimeData
 from mobileperf.android.process_target import process_file_segment
 from mobileperf.android.tools.androiddevice import AndroidDevice, _shq, require_local_adb
@@ -17,12 +17,6 @@ from mobileperf.common.log import logger
 from mobileperf.common.utils import TimeUtils
 
 _KB_NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
-
-
-def _mb(kb: str) -> float | str:
-    """保留实际零值，过大或非有限的输入不能进入 CSV 和指标合计。"""
-    value = float(kb.replace(",", ""))
-    return round(value / 1024, 2) if math.isfinite(value) else ""
 
 
 class MemInfoPackage:
@@ -61,29 +55,24 @@ class MemInfoPackage:
                 self.dump = ""
         self._parse()
 
-    def _pss_mb(self, field: re.Pattern[str]) -> float | str:
-        match = field.search(self.dump)
-        if not match:
-            return ""
-        return _mb(match[1])
-
     def _parse(self):
-        """从进程级 dumpsys meminfo 输出中提取稳定的内存指标。
-
-        不同 Android 版本的输出结构差异较大，此处优先提取较稳定且具有代表性的
-        Total PSS、Java Heap、Native Heap 和 System 指标。
-        """
-        # 采集器只接受非零 TOTAL。明细缺样独立留空，实测零仍是有效数据点。
-        self.totalPSS = self._pss_mb(self.RE_TOTAL_PSS) or 0
-        self.javaHeap = self._pss_mb(self.RE_JAVA_HEAP)
-        self.nativeHeap = self._pss_mb(self.RE_Native_HEAP)
-        self.system = self._pss_mb(self.RE_System)
-
+        """在已确认的进程段取数。各项独立缺样，TOTAL 为零时仍不发布采样。"""
         total = self.RE_TOTAL_PSS.search(self.dump)
+        values = [total[1] if total else ""]
+        for pattern in (self.RE_JAVA_HEAP, self.RE_Native_HEAP, self.RE_System):
+            match = pattern.search(self.dump)
+            values.append(match[1] if match else "")
+        heap = ""
         if total:
             fields = self.dump[total.start():].partition("\n")[0].split()
             if len(fields) >= 4 and re.fullmatch(_KB_NUMBER, fields[-2]):
-                self.totalAllocHeap = _mb(fields[-2]) or 0
+                heap = fields[-2]
+        values.append(heap)
+        data, _ = native_backend().samples.memory(values, len(values))
+        self.totalPSS, self.totalAllocHeap = data[0] or 0, data[4] or 0
+        self.javaHeap, self.nativeHeap, self.system = [
+            value if value is not None else "" for value in data[1:4]
+        ]
 
 
 class MemInfoDevice:
@@ -117,17 +106,10 @@ class MemInfoDevice:
 
     def _parse(self):
         """解析并保存 Total RAM、Free RAM、Used RAM 及目标进程 PSS。"""
-        match = self.RE_TOTAL_MEMORY.search(self.dump)
-        if match:
-            self.totalmem = _mb(match[1]) or 0
-        match = self.RE_FREE_MEMORY.search(self.dump)
-        if match:
-            self.freemem = _mb(match[1])
-        match = self.RE_USED_MEMORY.search(self.dump)
-        if match:
-            self.usedmem = _mb(match[1]) or 0
-
-        logger.debug("整机内存总量 %s，已用 %s，可用 %s", self.totalmem, self.usedmem, self.freemem)
+        raw = []
+        for field in (self.RE_TOTAL_MEMORY, self.RE_FREE_MEMORY, self.RE_USED_MEMORY):
+            match = field.search(self.dump)
+            raw.append(match[1] if match else "")
         lines = self.dump.splitlines()
         # 新版先输出 RSS；存在分类标题时只接纳进程 PSS 段，旧版无标题片段仍可解析。
         in_process_pss = not any(
@@ -144,17 +126,16 @@ class MemInfoDevice:
                 # 从行首读取第一列 PSS，避免双数值格式中的第二列抢先匹配。
                 name = match["process"]
                 process_samples[name] = None if name in process_samples else match
-        total = 0.0
-        for package in self.packages:
-            # 子进程可能尚未启动，先填充空值以保持输出结构一致。
-            mem_dic = {"package": package, "pid": "", "pss": ""}
-            match = process_samples.get(package)
-            if match:
-                pss = _mb(match["pss"])
-                mem_dic = {"package": package, "pid": match["pid"], "pss": str(pss)}
-                if isinstance(pss, float):
-                    total += pss
-                    self.total_pss = total if math.isfinite(total) else ""
+        targets = [process_samples.get(package) for package in self.packages]
+        raw.extend(item["pss"] if item else "" for item in targets)
+        values, total = native_backend().samples.memory(raw, 3)
+        self.totalmem, self.usedmem = values[0] or 0, values[2] or 0
+        self.freemem = values[1] if values[1] is not None else ""
+        self.total_pss = total if total is not None else ""
+        logger.debug("整机内存总量 %s，已用 %s，可用 %s", self.totalmem, self.usedmem, self.freemem)
+        for package, item, pss in zip(self.packages, targets, values[3:], strict=True):
+            mem_dic = {"package": package, "pid": item["pid"] if item else "",
+                       "pss": str(pss) if pss is not None else ""}
             self.package_pid_pss_list.append(mem_dic)
             logger.debug(mem_dic)
 

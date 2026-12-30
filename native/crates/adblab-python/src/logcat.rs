@@ -257,6 +257,25 @@ impl LogStore {
         self.0.char_count(start, count)
     }
 
+    fn sync_display(
+        &mut self,
+        drop: usize,
+        keep: usize,
+        start: usize,
+        count: usize,
+    ) -> PyResult<()> {
+        self.0
+            .sync_display(drop, keep, start, count)
+            .ok_or_else(index_error)
+    }
+
+    fn display_text(&self, py: Python<'_>, start: usize, count: usize) -> PyResult<Py<PyString>> {
+        let line = py
+            .detach(|| self.0.display_text(start, count))
+            .ok_or_else(index_error)?;
+        python(py, &line)
+    }
+
     fn display(
         &self,
         py: Python<'_>,

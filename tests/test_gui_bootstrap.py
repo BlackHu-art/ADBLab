@@ -388,6 +388,18 @@ def test_packaging_rejects_missing_required_native_extension(
         native_backend.native_backend.cache_clear()
 
 
+def test_packaging_check_detects_missing_document_renderer(
+    qt_application, isolated_app_settings, isolated_packaging_tools, tmp_path, monkeypatch, capsys,
+):
+    """Qt 主包正常时也应能发现制品遗漏 PDF 绑定或其运行库。"""
+    monkeypatch.setattr(main, "user_data_root", lambda: tmp_path)
+    monkeypatch.setenv("MOBILEPERF_LOG_DIR", str(tmp_path / "logs"))
+    monkeypatch.setitem(sys.modules, "PySide6.QtPdf", None)
+    result = main._self_check_packaging()
+    assert "FAIL import:PySide6.QtPdf" in capsys.readouterr().out
+    assert result == 1
+
+
 def test_packaging_check_reports_missing_tls_without_network(
     qt_application, isolated_app_settings, isolated_packaging_tools, tmp_path, monkeypatch, capsys,
 ):

@@ -2,6 +2,7 @@
 
 import os
 import tempfile
+import xml.etree.ElementTree as ET
 import zipfile
 
 from mobileperf.android.excel import Excel
@@ -9,6 +10,40 @@ from mobileperf.android.excel import ReportError as ReportError
 from mobileperf.android.process_target import process_file_segment
 from mobileperf.common.log import logger
 from mobileperf.common.utils import TimeUtils
+
+
+def _verify_links(book: zipfile.ZipFile, sheets: int, charts: int) -> None:
+    """只核对本程序生成的工作簿索引和内部引用。大表和图表缓存不再次展开成对象树。"""
+    def links(member: str, kind: str) -> dict[str, str]:
+        result = {}
+        with book.open(member) as stream:
+            for _, node in ET.iterparse(stream):
+                if (node.get("Type", "").endswith(f"/{kind}")
+                        and node.get("TargetMode") != "External"):
+                    result[node.attrib["Id"]] = node.attrib["Target"]
+                node.clear()
+        return result
+
+    index = ET.fromstring(book.read("xl/workbook.xml")).findall("{*}sheets/{*}sheet")
+    targets = links("xl/_rels/workbook.xml.rels", "worksheet")
+    rel_id = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+    if len(index) != sheets or any(
+        targets.get(sheet.get(rel_id, "")) != f"worksheets/sheet{i}.xml"
+        for i, sheet in enumerate(index, 1)
+    ):
+        raise ReportError("性能报告工作表索引不完整，已保留采集数据和原报告。")
+    drawings = []
+    members = set(book.namelist())
+    for i in range(1, sheets + 1):
+        member = f"xl/worksheets/_rels/sheet{i}.xml.rels"
+        if member in members:
+            drawings.extend(links(member, "drawing").values())
+    if drawings != [f"../drawings/drawing{i}.xml" for i in range(1, charts + 1)]:
+        raise ReportError("性能报告绘图引用不完整，已保留采集数据和原报告。")
+    for i in range(1, charts + 1):
+        chart = links(f"xl/drawings/_rels/drawing{i}.xml.rels", "chart")
+        if list(chart.values()) != [f"../charts/chart{i}.xml"]:
+            raise ReportError("性能报告图表引用不完整，已保留采集数据和原报告。")
 
 
 def _verify_workbook(path: str, sheets: int, charts: int) -> None:
@@ -22,7 +57,8 @@ def _verify_workbook(path: str, sheets: int, charts: int) -> None:
             members = {part.filename for part in book.infolist() if part.file_size}
             if not required.issubset(members) or book.testzip() is not None:
                 raise ReportError("性能报告内容不完整，已保留采集数据和原报告。")
-    except zipfile.BadZipFile as error:
+            _verify_links(book, sheets, charts)
+    except (zipfile.BadZipFile, ET.ParseError, KeyError) as error:
         raise ReportError("性能报告文件损坏，已保留采集数据和原报告。") from error
 
 

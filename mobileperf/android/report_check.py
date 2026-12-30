@@ -16,8 +16,9 @@ def _verify_sheet(directory: Path) -> None:
 
     numbers = ("", "0", "7", "-0.0", "100.11", "0.00001", "0.0001", "1e16", "100.11")
     (directory / "thread_num.csv").write_text(
-        "datatime,thread_num\r\n"
-        + "".join(f"10:00:{i:02},{number}\r\n" for i, number in enumerate(numbers, 1)),
+        "datatime,thread_num,note\r\n"
+        + "".join(f"10:00:{i:02},{number},\r\n" for i, number in enumerate(numbers, 1))
+        + '10:01:00,,"跨\r\n行"\r\n10:01:01,,=1+2\r\n',
         encoding="utf-8", newline="",
     )
     Report(str(directory))
@@ -30,6 +31,9 @@ def _verify_sheet(directory: Path) -> None:
     label = sheet.find(".//{*}c[@r='A1']")
     if label is None or label.get("t") != "inlineStr":
         raise RuntimeError("报告写入器与计算后端不一致")
+    if (sheet.findtext(".//{*}c[@r='C11']/{*}is/{*}t") != "跨_x000D_\n行"
+            or sheet.findtext(".//{*}c[@r='C12']/{*}f") != "1+2"):
+        raise RuntimeError("报告跨行记录或公式未完整写入")
     points = chart.findall(".//{*}val/{*}numRef/{*}numCache/{*}pt")
     expected = [(str(i), format(float(x), ".16g")) for i, x in enumerate(numbers) if x]
     if [(p.get("idx"), p.findtext("{*}v")) for p in points] != expected:

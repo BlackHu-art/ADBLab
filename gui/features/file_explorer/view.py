@@ -10,12 +10,13 @@ from PySide6.QtGui import QImageReader, QPixmap, QPixmapCache
 
 from core.log_service import LogService
 from gui.i18n import tr
-from gui.styles.fluent import add_menu_action
+from gui.styles.fluent import add_menu_action as add_menu_action
 from gui.workers.file_explorer import TextReadWorker
 from services import file_explorer as explorer_service
 from utils.raster_image import raster_image_reader
 
 from .preview_tasks import (
+    DocumentReadWorker,
     PreviewIdentity,
     PreviewImageCache,
     PreviewReadWorker,
@@ -77,7 +78,11 @@ class FileExplorerView:
         self._cache_generation = 0
         self._session_id = uuid.uuid4().hex
         self._request: _ImageRequest | None = None
-        self._text_request_id: int | None = None
+        self._read_request_id: int | None = None
+        self._read_target: PreviewIdentity | None = None
+        self.pdf_source: bytes | None = None
+        self._pdf_page = 0
+        self._pdf_pages = 0
 
     # ── 双击操作 ────────────────────────────────────────────────────────
 
@@ -86,36 +91,38 @@ class FileExplorerView:
         if (self._frame._directory_context() is None or row < 0
                 or self._frame._file_name_at(row) != name or self._frame.table.isRowHidden(row)):
             return
-        menu = self._frame._create_context_menu()
-        # RoundMenu 非阻塞展示且不返回所选动作；业务入口必须连接到动作信号。
-        add = self._frame._file_menu_actions(menu, row, name, add_menu_action)
-        add(tr("Pull File"), lambda: self._frame._pull_file(name))
-        ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
-        viewable = ext in self._frame.TEXT_EXTS or ext in self._frame.IMAGE_EXTS
-        if viewable:
-            add(tr("View"), lambda: self._frame._view_file(name, ext in self._frame.IMAGE_EXTS))
-        menu.exec(
-            self._frame.table.mapToGlobal(
-                self._frame.table.visualRect(
-                    self._frame.table.model().index(row, self._frame.NAME_COL)
-                ).center()
-            )
-        )
+        ext = self._frame._ext(name).lower()
+        if (ext in self._frame.IMAGE_EXTS or ext in self._frame.TEXT_EXTS
+                or ext in self._frame.DOCUMENT_EXTS
+                or name.lower() in {"readme", "license", "hosts", "build", "makefile"}):
+            self._frame._view_file(name, ext in self._frame.IMAGE_EXTS)
+        else:
+            self._frame.status_bar.setText(tr("该类型不支持预览，请右键选择操作。"))
 
     # ── 查看与编辑文件 ──────────────────────────────────────────────────
 
     def _view_file(self, name: str, is_image: bool = False):
         if not self._frame._can_operate():
             return
+        kind = self._frame._ext(name).lower()
+        if kind in {"doc", "xls", "ppt", "docm", "xlsm", "pptm"}:
+            self._frame.status_bar.setText(tr("该类型不支持预览，请右键选择操作。"))
+            return
         full = self._frame._dpath(self._frame.current_path, name)
         if is_image:
             self._view_image(name, full)
+        elif kind in self._frame.DOCUMENT_EXTS:
+            self._view_document(name, full, kind)
         else:
-            if self._frame._protect_text_preview():
+            generation = self._cache_generation
+            target = self._frame.device_ip, full, self._frame.root_cb.isChecked(), generation
+            if (self._read_target == target or (
+                self._frame._pending_text is not None and self._frame._preview_full_path == full
+            ) or self._frame._protect_text_preview()):
                 return
             request_id = self._frame._begin_preview_request(name)
-            self._text_request_id = request_id
-            generation = self._cache_generation
+            self._read_request_id = request_id
+            self._read_target = target
             w = self._frame._track_worker(TextReadWorker(
                 self._frame.device_ip, full, self._frame.root_cb.isChecked(), MAX_TEXT_VIEW_BYTES,
             ))
@@ -145,7 +152,71 @@ class FileExplorerView:
                     )
 
             self._frame._connect_worker_ui(w, w.result_ready, show_legacy_result)
-            self._frame._transfers.enqueue(w, preview=True)
+            def finished():
+                if self._read_request_id == request_id:
+                    self._read_request_id = None
+                    self._read_target = None
+                    if self._frame._preview_request_is_current(request_id):
+                        self._frame._show_preview_error(name, tr("Unable to open {value0}").format(
+                            value0=name,
+                        ))
+
+            self._frame._transfers.enqueue(w, preview=True, on_terminal=finished)
+
+    def turn_page(self, step: int) -> None:
+        """下一页始终来自同一快照，页面关闭或换机后不再接受翻页。"""
+        page = self._pdf_page + step
+        frame = self._frame
+        if (self.pdf_source is None or not 0 <= page < self._pdf_pages
+                or not frame._can_operate() or frame._preview_suspended):
+            return
+        name = frame._preview_name
+        self._view_document(name, frame._dpath(frame.current_path, name), "pdf",
+                            source=self.pdf_source, page=page)
+
+    def _view_document(
+        self, name: str, path: str, kind: str, *, source: bytes | None = None, page: int = 0,
+    ) -> None:
+        frame = self._frame
+        target = frame.device_ip, path, frame.root_cb.isChecked(), self._cache_generation
+        if self._read_target == target or frame._protect_text_preview():
+            return
+        request_id = frame._begin_preview_request(name)
+        self._read_request_id = request_id
+        self._read_target = target
+        worker = DocumentReadWorker(*target[:3], kind, source=source, page=page)
+
+        def finished():
+            if request_id != self._read_request_id:
+                return
+            self._read_request_id = self._read_target = None
+            if not frame._preview_request_is_current(request_id) or not frame._can_operate():
+                return
+            if worker.text:
+                frame._show_document_text(name, worker.text)
+            elif not worker.image.isNull():
+                self.pdf_source = worker.source
+                self._pdf_page = page
+                self._pdf_pages = worker.pages
+                frame._show_image_preview(
+                    name, QPixmap.fromImage(worker.image), pdf_page=(page + 1, worker.pages),
+                )
+                frame.preview_previous_btn.setEnabled(page > 0)
+                frame.preview_next_btn.setEnabled(page + 1 < worker.pages)
+                for button in (frame.preview_previous_btn, frame.preview_next_btn):
+                    button.setVisible(worker.pages > 1)
+            else:
+                message = {
+                    "read": tr("文档读取失败，请检查设备连接和访问权限。"),
+                    "size": tr("文档超过 16 MiB，请右键下载后查看。"),
+                    "password": tr("不支持加密文档预览，请右键下载后查看。"),
+                    "module": tr("缺少 Qt PDF 组件，请检查安装或右键下载。"),
+                }.get(worker.error, tr("无法预览此文档，请右键下载后查看。"))
+                frame._show_preview_error(name, message)
+
+        frame._transfers.enqueue(
+            frame._track_worker(worker), preview=True, on_terminal=finished,
+        )
 
     def _view_image(self, name: str, full_path: str):
         if not self._frame._can_operate() or self._frame._protect_text_preview():
@@ -332,7 +403,11 @@ class FileExplorerView:
 
     def cancel_preview(self) -> None:
         """只请求取消当前预览，资源由终态回调收口，不等待或中止普通传输。"""
-        self._text_request_id = None
+        self._read_request_id = None
+        self._read_target = None
+        self.pdf_source = None
+        self._frame.preview_previous_btn.hide()
+        self._frame.preview_next_btn.hide()
         if self._request is not None:
             self._request.cancelled = True
             self._request = None
@@ -342,7 +417,12 @@ class FileExplorerView:
         """刷新或连接边界失效缓存，阻止旧请求重新写回这一代像素。"""
         self._cache_generation += 1
         self._cache.clear()
-        if self._request is not None or self._text_request_id is not None:
+        self.cancel_pending_view()
+
+    def cancel_pending_view(self) -> None:
+        """选择、目录或权限改变时，只取消未完成的读取，保留已完成的编辑草稿。"""
+        if (self._request is not None or self._read_request_id is not None
+                or self._frame._pending_text is not None):
             self._frame._close_preview()
 
     def _show_image(
@@ -384,8 +464,9 @@ class FileExplorerView:
     ):
         if request_id is not None and not self._frame._preview_request_is_current(request_id):
             return
-        if request_id == self._text_request_id:
-            self._text_request_id = None
+        if request_id == self._read_request_id:
+            self._read_request_id = None
+            self._read_target = None
         if error:
             self._frame._show_preview_error(name, str(content))
             return
@@ -418,3 +499,4 @@ class FileExplorerView:
         for path in tuple(self._temporary_files):
             self._remove_temporary_file(path)
         self._cache.clear()
+        self.pdf_source = None

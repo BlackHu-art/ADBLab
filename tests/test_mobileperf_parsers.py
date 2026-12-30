@@ -52,6 +52,18 @@ def test_netdev_info_mobile_total_uses_mobile_counters():
     assert info.total == info.wifi_total + info.mobile_total
 
 
+def test_cpu_device_only_and_unrepresentable_process_sum_are_not_fake_zeroes():
+    source = "User 31%, System 4%, IOW 0%, IRQ 0%\n"
+    device = PckCpuinfo(None, source, sdkversion=25)
+    assert device.device_cpu_rate == 35 and not device.package_list
+    info = PckCpuinfo(["app", "app:worker"], (
+        source + "PID CPU% ARGS\n1 1e308 app\n2 1e308 app:worker\n"
+    ), sdkversion=25)
+    assert info.device_cpu_rate == 35
+    assert [row["pid_cpu"] for row in info.package_list] == ["1e308", "1e308"]
+    assert info.total_pid_cpu == ""
+
+
 def test_pck_cpuinfo_short_line_without_cpu_column_does_not_crash():
     # 无 CPU% 表头时 get_cpucol_index 回退为默认 2，目标行不足 3 列导致 CPU 字段为空。
     source = "123 com.example.app\n"

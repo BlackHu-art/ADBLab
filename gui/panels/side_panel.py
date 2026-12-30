@@ -5,10 +5,11 @@ from typing import cast
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QResizeEvent
 from PySide6.QtWidgets import (
+    QAbstractButton,
     QPushButton,
     QWidget,
 )
-from qfluentwidgets import HeaderCardWidget, PushButton, SmoothScrollArea
+from qfluentwidgets import HeaderCardWidget, PushButton, SmoothScrollArea, ToolButton
 
 from gui.panels.app_panel import AppPanel
 from gui.panels.device_manager import DeviceManager
@@ -458,15 +459,17 @@ class SidePanel(QWidget):
 
     _THEME_ICON_BATCH_SIZE = 16
 
-    def _apply_theme_icon(self, button: QPushButton, icon_name: str) -> None:
+    def _apply_theme_icon(self, button: QAbstractButton, icon_name: str) -> None:
         """按按钮类型同步主题图标；只处理调用方已确认存在的语义名。"""
         icon = get_fluent_icon(icon_name)
-        if isinstance(button, PushButton):
+        if isinstance(button, PushButton) or (
+            isinstance(button, ToolButton) and button.property("captureTool")
+        ):
             button.setIcon(cached_fluent_icon(icon))
         else:
             button.setIcon(icon.qicon())
 
-    def _refresh_theme_icons(self, buttons: tuple[QPushButton, ...], generation: int) -> None:
+    def _refresh_theme_icons(self, buttons: tuple[QAbstractButton, ...], generation: int) -> None:
         """分帧刷新隐藏页按钮图标；代次变化或页面已销毁时停止后续批次。"""
         from shiboken6 import isValid
 
@@ -491,7 +494,7 @@ class SidePanel(QWidget):
         visited = set()
         self._theme_icon_generation = getattr(self, "_theme_icon_generation", 0) + 1
         generation = self._theme_icon_generation
-        deferred: list[QPushButton] = []
+        deferred: list[QAbstractButton] = []
         # 可见按钮立即换图标；隐藏页按钮分帧刷新，避免阻塞主题切换首帧。
         for root in self._visual_roots():
             for child in (root, *root.findChildren(QWidget)):
@@ -501,7 +504,9 @@ class SidePanel(QWidget):
                 visited.add(child_id)
                 if isinstance(child, HeaderCardWidget):
                     child.update()
-                elif isinstance(child, QPushButton):
+                elif isinstance(child, QPushButton) or (
+                    isinstance(child, QAbstractButton) and child.property("captureTool")
+                ):
                     # qfluentwidgets 按钮自维护主题，这里同步原生 Fluent 操作图标。
                     icon_name = child.property("iconName")
                     if not icon_name:

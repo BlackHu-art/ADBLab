@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod csv;
 pub mod directory;
 pub mod logcat;
 pub mod metrics;

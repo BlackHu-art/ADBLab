@@ -8,6 +8,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from core.native_backend import native_backend
+
 
 @dataclass(frozen=True)
 class ProcessStatusSample:
@@ -22,18 +24,8 @@ class ProcessStatusSample:
     @classmethod
     def from_status(cls, pid: int, status: str) -> ProcessStatusSample | None:
         """错误文本不能证明进程存在。若有 Pid 则必须匹配，两个计数各自只接受唯一完整字段。"""
-        values: dict[str, int | None] = {}
-        for line in status.splitlines():
-            key, separator, raw = line.partition(":")
-            if not separator or key not in ("Pid", "FDSize", "Threads"):
-                continue
-            value = raw.strip()
-            if key in values or not re.fullmatch(r"[0-9]{1,10}", value):
-                values[key] = None
-            else:
-                values[key] = int(value)
-        fd_size, threads = values.get("FDSize"), values.get("Threads")
-        if values.get("Pid", pid) != pid or (fd_size is None and threads is None):
+        has_pid, observed, fd_size, threads = native_backend().samples.status(status)
+        if (has_pid and observed != pid) or (fd_size is None and threads is None):
             return None
         return cls(time.time(), pid, status, fd_size, threads)
 

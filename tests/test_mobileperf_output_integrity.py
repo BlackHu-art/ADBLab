@@ -3,6 +3,7 @@
 import builtins
 import csv
 import errno
+import io
 import xml.etree.ElementTree as ET
 import zipfile
 from concurrent.futures import CancelledError
@@ -36,10 +37,10 @@ def _write_cpu_csv(directory):
 
 def _fail_second_zip_member(monkeypatch):
     class FullDisk(zipfile.ZipFile):
-        def write(self, filename, arcname=None, *args, **kwargs):
-            if len(self.namelist()) == 1:
+        def open(self, name, mode="r", *args, **kwargs):
+            if mode == "w" and len(self.namelist()) == 1:
                 raise OSError(errno.ENOSPC, "synthetic full disk")
-            return super().write(filename, arcname, *args, **kwargs)
+            return super().open(name, mode, *args, **kwargs)
 
     monkeypatch.setattr(workbook, "ZipFile", FullDisk)
 
@@ -95,8 +96,43 @@ def test_direct_excel_uses_native_rows_and_releases_temporary_files(tmp_path, mo
     assert set(tmp_path.iterdir()) == {target, tmp_path / "cpuinfo.csv"}
 
 
+def test_report_writes_rows_and_chart_points_directly_to_zip(tmp_path, monkeypatch):
+    """封装前只有结构 XML。原生数据只能在 ZIP 成员内组装一次。"""
+    from mobileperf.android.excel_stream import ReportWorkbook
+
+    write_files = ReportWorkbook._write_package_files
+    sheet = "xl/worksheets/sheet1.xml"
+    chart = "xl/charts/chart1.xml"
+    observed = set()
+
+    def inspect(book, archive, files):
+        for path, member, _ in files:
+            if member in {sheet, chart}:
+                observed.add(member)
+                template = ET.fromstring(Path(path).read_bytes())
+                if member == sheet:
+                    assert not template.findall(".//{*}row")
+                else:
+                    # 系列名属于图表结构，只有横轴和数值缓存延后插入。
+                    names = template.findall(".//{*}pt/{*}v")
+                    assert [v.text for v in names] == ["com.example.app"]
+        write_files(book, archive, files)
+
+    monkeypatch.setattr(ReportWorkbook, "_write_package_files", inspect)
+    _write_cpu_csv(tmp_path)
+    Report(str(tmp_path), ["com.example.app"])
+    assert observed == {sheet, chart}
+    with zipfile.ZipFile(next(tmp_path.glob("summary_*.xlsx"))) as book:
+        assert len(ET.fromstring(book.read(sheet)).findall(".//{*}row")) == 3
+        points = ET.fromstring(book.read(chart)).findall(".//{*}pt/{*}v")
+        assert [v.text for v in points] == [
+            "com.example.app", "2026-09-29 10:00:00", "2026-09-29 10:00:01", "10", "11",
+        ]
+        assert book.testzip() is None
+
+
 def test_report_compression_is_scoped_to_each_report(tmp_path, monkeypatch):
-    """流式工作簿单独调节压缩。含兼容表或独立创建的工作簿保留默认策略。"""
+    """流式工作簿单独调节压缩。含公式的报告或独立创建的工作簿保留默认压缩。"""
     opened = []
 
     def capture(*args, **kwargs):
@@ -129,7 +165,7 @@ def test_report_rejects_incomplete_sheet_and_keeps_original_files(tmp_path, monk
         # 用含表头的三行模拟越过上限，避免生成百万行文件。
         monkeypatch.setattr(excel, "_MAX_SHEET_ROWS", 2, raising=False)
     elif overflow == "writer":
-        monkeypatch.setattr(workbook.Worksheet, "write", lambda *args: -3)
+        monkeypatch.setattr(workbook.Worksheet, "set_column", lambda *args: -3)
     extra = {
         "text": "长" * 32768, "columns": "," * 16382 + "end", "writer": "=1+1",
     }.get(overflow, "")
@@ -160,11 +196,14 @@ def test_report_accepts_exact_cell_and_column_limits(tmp_path):
         assert int(drawing.findtext(".//{*}to/{*}col")) < 16384
 
 
-@pytest.mark.parametrize("failure", ["missing-chart", "bad-crc", "cancelled", "sharing-violation"])
+@pytest.mark.parametrize("failure", [
+    "missing-chart", "bad-crc", "cancelled", "sharing-violation",
+    "missing-drawing-link", "wrong-chart-target", "truncated-index",
+])
 def test_report_validation_or_publication_failure_never_replaces_previous_result(
     tmp_path, monkeypatch, failure,
 ):
-    """模拟缺图、校验失败、封装时取消和 Windows 占用目标文件，均不能二次执行或覆盖。"""
+    """即使 ZIP 的 CRC 正确，残缺的工作簿索引和断开的图表引用也不能替换旧报告。"""
     from mobileperf.android import report
 
     _write_cpu_csv(tmp_path)
@@ -175,17 +214,33 @@ def test_report_validation_or_publication_failure_never_replaces_previous_result
     opened = []
 
     class InterruptedBook(zipfile.ZipFile):
-        def write(self, filename, arcname=None, *args, **kwargs):
-            if arcname == "xl/charts/chart1.xml":
+        def open(self, name, mode="r", *args, **kwargs):
+            arcname = name.filename if isinstance(name, zipfile.ZipInfo) else name
+            if mode == "w" and arcname == "xl/charts/chart1.xml":
                 opened.append(self)
                 attempts.append(arcname)
                 if failure == "missing-chart":
-                    return
+                    return io.BytesIO()
                 if failure == "cancelled":
                     raise CancelledError
+            return super().open(name, mode, *args, **kwargs)
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            if failure == "bad-crc" and exc_type is None:
+                self.getinfo("xl/worksheets/sheet1.xml").CRC ^= 1
+            return super().__exit__(exc_type, exc_value, traceback)
+
+        def write(self, filename, arcname=None, *args, **kwargs):
+            if (failure == "missing-drawing-link"
+                    and arcname == "xl/worksheets/_rels/sheet1.xml.rels"):
+                return
+            if failure == "wrong-chart-target" and arcname == "xl/drawings/_rels/drawing1.xml.rels":
+                original = Path(filename).read_bytes()
+                assert b"chart1.xml" in original
+                return self.writestr(arcname, original.replace(b"chart1.xml", b"chart7.xml"))
+            if failure == "truncated-index" and arcname == "xl/workbook.xml":
+                return self.writestr(arcname, Path(filename).read_bytes()[:-10])
             super().write(filename, arcname, *args, **kwargs)
-            if failure == "bad-crc" and arcname == "xl/worksheets/sheet1.xml":
-                self.getinfo(arcname).CRC ^= 1
 
     monkeypatch.setattr(workbook, "ZipFile", InterruptedBook)
     expected = CancelledError if failure == "cancelled" else report.ReportError

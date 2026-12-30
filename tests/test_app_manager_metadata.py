@@ -792,3 +792,111 @@ def test_switch_to_table_cancels_icons_and_waits_before_loading_visible_names(
     assert set(workers[2].packages).isdisjoint(workers[0].packages)
     assert sum(worker.running for worker in workers) == 1
     assert page._icons_controller.failures == set()
+
+
+@pytest.mark.parametrize("in_flight", [False, True])
+def test_final_viewport_name_dispatch_keeps_in_flight_cleanup_budget(
+    metadata_page, qt_application, in_flight,
+):
+    """首屏刚画完就松手，直接读目标屏。已有的短查询不因松手被提前取消。"""
+    page, workers = metadata_page
+    page._populate(apps(170))
+    wait_until(qt_application, lambda: len(workers) == 1)
+    metadata(workers[0])
+    wait_until(qt_application, lambda: len(workers) == 2)
+    images(workers[1])
+    wait_until(qt_application, lambda: not page._icons_controller.busy)
+    if in_flight:
+        wait_until(qt_application, lambda: len(workers) == 3)
+        assert workers[2]._app_background_details
+    else:
+        assert len(workers) == 2
+        assert page._detail_timer.isActive() and page._detail_timer.interval() > 0
+    bar = page.icon_list.verticalScrollBar()
+    for fraction in (0.3, 0.8, 0.5, 1):
+        bar.setValue(round(bar.maximum() * fraction))
+    bar.sliderReleased.emit()
+    qt_application.processEvents()
+    if in_flight:
+        assert len(workers) == 3 and not workers[2].aborted
+        metadata(workers[2])
+    else:
+        assert page._detail_timer.interval() == 0
+    wait_until(qt_application, lambda: len(workers) == 3 + int(in_flight))
+    final = workers[-1]
+    assert final.operation == "load_metadata_batch"
+    assert final.packages == page._visible_detail_packages()
+    assert not final._app_background_details and not any(worker.aborted for worker in workers)
+    metadata(final)
+    wait_until(qt_application, lambda: len(workers) == 4 + int(in_flight))
+    assert workers[-1].operation == "load_icon_batch" and workers[-1].packages == final.packages
+
+
+def test_large_jump_during_background_finish_keeps_only_the_final_viewport(
+    metadata_page, qt_application,
+):
+    """后台详情在两次拖动之间收尾时，不为中间屏建立新请求。"""
+    page, workers = metadata_page
+    page._populate(apps(200))
+    wait_until(qt_application, lambda: len(workers) == 1)
+    metadata(workers[0])
+    wait_until(qt_application, lambda: len(workers) == 2)
+    images(workers[1])
+    wait_until(qt_application, lambda: len(workers) == 3)
+    bar = page.icon_list.verticalScrollBar()
+    bar.setValue(bar.maximum() // 2)
+    metadata(workers[2])
+    wait_until(qt_application, lambda: page._detail_worker is not workers[2])
+    assert len(workers) == 3
+    assert not page._detail_timer.isActive()
+    bar.setValue(bar.maximum())
+    bar.sliderReleased.emit()
+    wait_until(qt_application, lambda: len(workers) == 4)
+    assert workers[3].packages == page._visible_detail_packages()
+    assert "example.app199" in workers[3].packages
+    assert not any(worker.aborted for worker in workers)
+    metadata(workers[3])
+    wait_until(qt_application, lambda: len(workers) == 5)
+    images(workers[4])
+    wait_until(qt_application, lambda: not page._icons_controller.busy)
+    bar.setValue(0)
+    page.icon_list.viewport().repaint()
+    controller = page._icons_controller
+    assert controller._verified.issuperset(controller._viewport_packages())
+    assert controller._timer.isActive() and controller._timer.interval() <= 20
+    wait_until(qt_application, lambda: len(workers) == 6)
+    assert workers[5]._app_background_details
+    assert set(workers[5].packages).isdisjoint(workers[0].packages)
+    assert not any(worker.aborted for worker in workers)
+
+
+@pytest.mark.parametrize("action", ["search", "end"])
+def test_final_app_selection_precedes_background_names(metadata_page, qt_application, action):
+    """Enter 确认搜索或 End 松键后，当前屏不排在尚未发出的后台补全之后。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    page, workers = metadata_page
+    page._populate(apps(200))
+    wait_until(qt_application, lambda: len(workers) == 1)
+    metadata(workers[0])
+    wait_until(qt_application, lambda: len(workers) == 2)
+    images(workers[1])
+    wait_until(qt_application, lambda: not page._icons_controller.busy)
+    if action == "search":
+        page.search_input.setText("e")
+        page.search_input.setText("example.app19")
+        page._load_visible_details()
+        assert len(workers) == 2
+        QTest.keyClick(page.search_input, Qt.Key.Key_Return)
+        assert page._detail_timer.interval() == 0
+    else:
+        page.icon_list.setFocus()
+        QTest.keyClick(page.icon_list, Qt.Key.Key_End)
+        assert page.icon_list.currentIndex().row() == 199
+        assert page.icon_list.verticalScrollBar().value() > 0
+        assert not page._icons_controller._jumps.isValid()
+    wait_until(qt_application, lambda: len(workers) == 3)
+    assert not workers[2]._app_background_details
+    assert workers[2].packages == page._visible_detail_packages()
+    assert all(pkg.startswith("example.app19") for pkg in workers[2].packages)

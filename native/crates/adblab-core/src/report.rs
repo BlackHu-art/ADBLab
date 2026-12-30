@@ -1,533 +1,433 @@
-//! 分批生成 Excel 工作表数据和完整曲线缓存。文件及工作簿生命周期由调用方管理。
+//! 逐块读取 MobilePerf 报告。只保留表头、首个有效进程名、列信息和当前块，不回放 CSV。
 
-use std::collections::HashMap;
+mod format;
+mod link;
+mod rich;
+
+pub use link::Link;
+
+use crate::csv::{self, Error, Row};
+use format::{DecimalCache, capture_time, column_name, escape, excel_text};
 use std::fmt::Write;
 
 const MAX_ROWS: usize = 1_048_576;
 const MAX_COLUMNS: usize = 16_384;
+const MAX_CHARS: usize = 32_767;
 const ROWS_PER_BATCH: usize = 1024;
 const BATCH_BUDGET: usize = 256 * 1024;
 
-/// 坐标从零开始，空行计入曲线范围，但不扩展工作表的实际使用区域。
+pub type Limits = (usize, usize, usize, usize);
+pub type Bounds = (usize, usize, usize, usize);
+/// 指标列、可选名称来源（行和列）、名称缓存。坐标全部从零开始。
+pub type Series = (usize, Option<(usize, usize)>, String);
+
 #[derive(Default)]
 pub struct Batch {
     pub rows: String,
     pub points: Vec<String>,
-    pub bounds: Option<(usize, usize, usize, usize)>,
+    pub links: Vec<Link>,
+    pub count: usize,
+    weight: usize,
+}
+
+#[derive(Default)]
+pub struct Summary {
+    pub rows: usize,
+    pub columns: usize,
+    pub widths: Vec<usize>,
+    pub series: Vec<Series>,
+    /// 若首列同时作为指标，额外的 None 表示首列的数值缓存，不与文本横轴混用。
+    pub caches: Vec<Option<usize>>,
+    pub bounds: Option<Bounds>,
     pub has_samples: bool,
     pub text_axis: bool,
+    pub formulas: usize,
 }
 
-/// 只返回本批实际消费的普通记录。行号和进程名位置都从零开始。
-pub struct CsvBatch {
-    pub batch: Batch,
-    pub consumed: usize,
-    pub width: usize,
-    pub names: Vec<(usize, usize, String)>,
+struct Package {
+    row: usize,
+    label: String,
 }
 
-/// 物理行由解码器切分。遇见引号时在该行之前停下，交由标准 CSV 解析器接续。
-pub fn encode_csv<T: AsRef<str>>(
-    first_row: usize,
-    lines: &[T],
-    metrics: &[bool],
-    cache_columns: &[usize],
-    missing: &[(usize, T)],
-    limits: (usize, usize, usize, usize),
-) -> Result<Option<CsvBatch>, (&'static str, usize)> {
-    let (max_rows, max_columns, max_chars, field_limit) = limits;
-    let max_columns = max_columns.min(MAX_COLUMNS);
-    let mut rows = Vec::with_capacity(lines.len().min(ROWS_PER_BATCH));
-    let (mut size, mut width) = (0, 0);
-    for line in lines.iter().take(ROWS_PER_BATCH) {
-        let text = line.as_ref();
-        let text = text.strip_suffix('\n').unwrap_or(text);
-        let text = text.strip_suffix('\r').unwrap_or(text);
-        if text.contains('"') {
-            break;
-        }
-        let row = first_row.saturating_add(rows.len() + 1);
-        if row > max_rows.min(MAX_ROWS) {
-            return Err(("rows", row));
-        }
-        if text.is_empty() {
-            rows.push(Vec::new());
-            continue;
-        }
-        // 常规短行无需预扫；超宽行在分配字段向量之前拒绝。
-        if text.len() >= max_columns && text.bytes().filter(|&c| c == b',').count() >= max_columns {
-            return Err(("columns", row));
-        }
-        let mut cells = Vec::with_capacity(metrics.len().min(64));
-        cells.extend(text.split(','));
-        if text.len() > max_chars.min(field_limit) {
-            let longest = cells.iter().map(|s| s.chars().count()).max().unwrap_or(0);
-            if longest > field_limit {
-                return Err(("csv", row));
-            }
-            if longest > max_chars {
-                return Err(("cell", row));
-            }
-        }
-        // 扣除逗号，每个字段再计 16。只以完整记录为边界。
-        let weight = text.chars().count() + 1 + 15 * cells.len();
-        if weight >= BATCH_BUDGET && !rows.is_empty() {
-            break;
-        }
-        width = width.max(cells.len());
-        size += weight;
-        rows.push(cells);
-        if size >= BATCH_BUDGET {
-            break;
-        }
-    }
-    let Some(batch) = encode(first_row, &rows, metrics, cache_columns) else {
-        return Ok(None);
-    };
-    let mut names = Vec::new();
-    for (column, heading) in missing {
-        for (offset, row) in rows.iter().enumerate() {
-            let Some(&name) = row.get(*column) else {
-                continue;
-            };
-            if !name.trim().is_empty() && name != heading.as_ref() {
-                names.push((*column, first_row + offset, name.to_owned()));
-                break;
-            }
-        }
-    }
-    Ok(Some(CsvBatch {
-        batch,
-        consumed: rows.len(),
-        width,
-        names,
-    }))
-}
-
-/// 同一行块内的低波动 MB 指标会重复出现，缓存已舍入的最终文本，不保留输入切片。
 #[derive(Default)]
-struct DecimalCache {
-    values: HashMap<u64, String>,
-    hits: usize,
+struct Sheet {
+    fields: Vec<String>,
+    headings: Vec<String>,
+    metrics: Vec<bool>,
+    indices: Vec<usize>,
+    cache: Vec<Option<usize>>,
+    packages: Vec<Option<Package>>,
+    names: Vec<String>,
+    summary: Summary,
+    max_rows: usize,
+    max_chars: usize,
+    link_style: usize,
+    links: usize,
 }
 
-impl DecimalCache {
-    fn format(&mut self, value: f64, output: &mut String) {
-        const LIMIT: usize = 128;
-        // 两种输入路径都经过这里。未实测的目标沿用原编码，整数不查询字典。
-        if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
-            || value.fract() == 0.0
-            || (self.values.len() == LIMIT && self.hits < 8)
-        {
-            format_number(value, output);
-            return;
+#[derive(Default)]
+struct Scratch {
+    coordinate: String,
+    point: String,
+    number: String,
+    decimals: DecimalCache,
+    plain: Vec<String>,
+}
+
+pub struct ReportReader {
+    csv: csv::Reader,
+    sheet: Sheet,
+    scratch: Scratch,
+    finished: bool,
+    failed: bool,
+}
+
+impl ReportReader {
+    pub fn is_number(text: &str) -> bool {
+        csv::number(text).is_some()
+    }
+
+    pub fn new(fields: Vec<String>, limits: Limits, link_style: usize) -> Self {
+        let (rows, columns, chars, field_limit) = limits;
+        Self {
+            csv: csv::Reader::new(field_limit, columns.min(MAX_COLUMNS)),
+            sheet: Sheet {
+                fields,
+                max_rows: rows.min(MAX_ROWS),
+                max_chars: chars.min(MAX_CHARS),
+                link_style,
+                ..Sheet::default()
+            },
+            scratch: Scratch::default(),
+            finished: false,
+            failed: false,
         }
-        let key = value.to_bits();
-        if let Some(text) = self.values.get(&key) {
-            self.hits += 1;
-            output.clear();
-            output.push_str(text);
-            return;
+    }
+
+    /// 调用者按固定字符预算读入，编码后按完整记录分批交付。出错的表不能再取摘要或发布。
+    pub fn feed(&mut self, chunk: &str, eof: bool) -> Result<Vec<Batch>, Error> {
+        if self.finished || self.failed {
+            return Err(("closed", self.sheet.summary.rows));
         }
-        format_number(value, output);
-        if self.values.len() < LIMIT {
-            self.values.insert(key, output.clone());
+        self.failed = true;
+        let mut batches = Vec::new();
+        let mut batch = Batch::default();
+        let sheet = &mut self.sheet;
+        self.csv.feed(chunk, eof, |row, fields| {
+            if row >= sheet.max_rows {
+                return Err(("rows", row + 1));
+            }
+            if row == 0 {
+                sheet.header(fields.fields())?;
+            }
+            // 仅极宽行有可能独自用完预算。让这种记录单独交付，不能把前缀重复送入编码器。
+            if batch.count > 0 && large_record(&fields) {
+                batches.push(std::mem::take(&mut batch));
+            }
+            if batch.count == 0 {
+                batch
+                    .points
+                    .resize_with(sheet.summary.caches.len(), String::new);
+            }
+            match fields {
+                Row::Plain(line) => sheet.row(line.split(','), &mut batch, &mut self.scratch)?,
+                Row::Decoded(cells) => sheet.row(
+                    cells.iter().map(String::as_str),
+                    &mut batch,
+                    &mut self.scratch,
+                )?,
+            }
+            if batch.count == ROWS_PER_BATCH || batch.weight >= BATCH_BUDGET {
+                batches.push(std::mem::take(&mut batch));
+            }
+            Ok(())
+        })?;
+        if batch.count != 0 {
+            batches.push(batch);
         }
+        if eof {
+            sheet.finish();
+            self.finished = true;
+        }
+        self.failed = false;
+        Ok(batches)
+    }
+
+    pub fn summary(&self) -> Option<&Summary> {
+        (self.finished && !self.failed).then_some(&self.sheet.summary)
     }
 }
 
-/// 与工作簿的 %.16g 一致。先按 16 位有效数字舍入，再按舍入后的指数选择表示法。
-fn format_number(value: f64, output: &mut String) {
-    output.clear();
-    if value.is_sign_negative() {
-        output.push('-');
-    }
-    let value = value.abs();
-    if value < 1e16 && value.fract() == 0.0 {
-        write!(output, "{}", value as u64).unwrap();
-        return;
-    }
-    if (1.0..1e16).contains(&value) {
-        // 非整数必小于 2^52，进位也不会触及 1e16 的科学计数阈值。
-        // 从整数部分精确取得十进制位数，直接在复用缓冲区内舍入到 16 位有效数字。
-        let precision = 15 - (value as u64).ilog10() as usize;
-        write!(output, "{value:.precision$}").unwrap();
-        if precision != 0 {
-            let end = output.trim_end_matches('0').trim_end_matches('.').len();
-            output.truncate(end);
-        }
-        return;
-    }
-    let scientific = format!("{value:.15e}");
-    let (mantissa, exponent) = scientific.split_once('e').unwrap();
-    let exponent: i32 = exponent.parse().unwrap();
-    let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
-    if !(-4..16).contains(&exponent) {
-        write!(output, "{mantissa}e{exponent:+03}").unwrap();
-        return;
-    }
-    let digits = mantissa.replace('.', "");
-    if exponent < 0 {
-        output.push_str("0.");
-        output.extend(std::iter::repeat_n('0', (-1 - exponent) as usize));
-        output.push_str(&digits);
-    } else {
-        let pos = exponent as usize + 1;
-        if pos >= digits.len() {
-            output.push_str(&digits);
-            output.extend(std::iter::repeat_n('0', pos - digits.len()));
-        } else {
-            output.push_str(&digits[..pos]);
-            output.push('.');
-            output.push_str(&digits[pos..]);
-        }
-    }
-}
-
-fn column_name(mut column: usize) -> String {
-    let mut letters = String::with_capacity(3);
-    loop {
-        letters.insert(0, (b'A' + (column % 26) as u8) as char);
-        if column < 26 {
-            return letters;
-        }
-        column = column / 26 - 1;
-    }
-}
-
-/// 公式、链接、Excel 特殊转义、超长文本和 Python 特有的数字转换由旧写入器处理。
-fn needs_compatibility(text: &str) -> bool {
-    if text.starts_with('=')
-        || (text.starts_with("{=") && text.ends_with('}'))
-        || (text.starts_with("<r>") && text.ends_with("</r>"))
-        || text.match_indices("_x").any(|(offset, _)| {
-            let digits = &text.as_bytes()[offset + 2..];
-            digits.get(4) == Some(&b'_') && digits[..4].iter().all(u8::is_ascii_hexdigit)
-        })
-        || (text.contains(':')
-            && [
-                "http://",
-                "https://",
-                "ftp://",
-                "ftps://",
-                "mailto:",
-                "internal:",
-                "external:",
-            ]
-            .iter()
-            .any(|prefix| text.starts_with(prefix)))
-        || text
-            .chars()
-            .any(|c| matches!(c, '\0'..='\u{8}' | '\u{b}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}'))
-        || (text.len() > 32_767 && text.chars().count() > 32_767)
-    {
-        return true;
-    }
-    let token = text.trim();
-    (token.contains('_') || !token.is_ascii())
-        && token
-            .chars()
-            .all(|c| c.is_numeric() || matches!(c, '_' | '+' | '-' | '.' | 'e' | 'E'))
-}
-
-fn escape(text: &str, output: &mut String) {
-    let mut start = 0;
-    for (index, byte) in text.bytes().enumerate() {
-        let replacement = match byte {
-            b'&' => "&amp;",
-            b'<' => "&lt;",
-            b'>' => "&gt;",
-            _ => continue,
-        };
-        output.push_str(&text[start..index]);
-        output.push_str(replacement);
-        start = index + 1;
-    }
-    output.push_str(&text[start..]);
-}
-
-/// 采集器首列的固定文本只含数字、连字符与空格。只确认能直接写入，不解释日期。
-fn capture_time(text: &str) -> bool {
-    let Ok(b) = <&[u8; 19]>::try_from(text.as_bytes()) else {
+fn large_record(row: &Row<'_>) -> bool {
+    if matches!(row,Row::Plain(line) if line.len() < BATCH_BUDGET / 16 - 1) {
         return false;
-    };
-    [b[4], b[7], b[10], b[13], b[16]] == *b"-- --"
-        && [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18]
-            .into_iter()
-            .all(|i| b[i].is_ascii_digit())
+    }
+    row.fields().map(|s| s.chars().count() + 16).sum::<usize>() >= BATCH_BUDGET
 }
 
-/// 表头在第 0 行，时间在第 0 列。返回空值要求丢弃本表的暂存片段，不能发布半张表。
-pub fn encode<T: AsRef<str>>(
-    first_row: usize,
-    rows: &[Vec<T>],
-    metrics: &[bool],
-    cache_columns: &[usize],
-) -> Option<Batch> {
-    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
-    if first_row.checked_add(rows.len())? > MAX_ROWS || width > MAX_COLUMNS {
-        return None;
+impl Sheet {
+    fn header<'a>(&mut self, fields: impl Iterator<Item = &'a str>) -> Result<(), Error> {
+        for raw in fields {
+            let width = raw.chars().count();
+            if width > self.max_chars {
+                return Err(("cell", 1));
+            }
+            let first = self.headings.is_empty();
+            self.summary
+                .widths
+                .push((width + 2).clamp(if first { 21 } else { 10 }, 60));
+            self.metrics.push(
+                !first
+                    && (!matches!(raw, "package" | "packagename" | "pid")
+                        || self.fields.iter().any(|k| k == raw)),
+            );
+            self.headings.push(raw.to_owned());
+        }
+        self.packages.resize_with(self.headings.len(), || None);
+        self.cache.resize(self.headings.len(), None);
+        for key in &self.fields {
+            for (i, name) in self.headings.iter().enumerate() {
+                if key != name {
+                    continue;
+                }
+                self.indices.push(i);
+                if self.summary.caches.is_empty() {
+                    self.summary.caches.push(Some(0));
+                    self.cache[0] = Some(0);
+                }
+                if self.cache[i].is_none() {
+                    self.cache[i] = Some(self.summary.caches.len());
+                    self.summary.caches.push(Some(i));
+                }
+            }
+        }
+        if self.indices.contains(&0) {
+            self.summary.caches.push(None);
+        }
+        Ok(())
     }
-    let columns: Vec<_> = (0..width).map(column_name).collect();
-    let mut caches = vec![None; width];
-    for (index, &col) in cache_columns.iter().enumerate() {
-        if let Some(slot) = caches.get_mut(col) {
-            *slot = Some(index);
+
+    fn finish(&mut self) {
+        for (n, &col) in self.indices.iter().enumerate() {
+            let heading = &self.headings[col];
+            let (location, label) =
+                if matches!(heading.as_str(), "pid" | "pid_cpu%" | "pid_pss(MB)") {
+                    let mut package = col.checked_sub(1);
+                    if let Some(i) = package.filter(|&i| i > 0 && self.headings[i] == "pid") {
+                        package = Some(i - 1);
+                    }
+                    match package.and_then(|i| self.packages[i].as_ref().map(|p| (i, p))) {
+                        Some((index, p)) => (Some((p.row, index)), p.label.clone()),
+                        None => (None, format!("{heading} #{}", n + 1)),
+                    }
+                } else {
+                    (Some((0, col)), self.headings[col].clone())
+                };
+            self.summary.series.push((col, location, label));
         }
     }
-    let mut batch = Batch {
-        points: vec![String::new(); cache_columns.len()],
-        ..Batch::default()
-    };
-    let mut number = String::new();
-    let mut decimals = DecimalCache::default();
-    // 每列只借用本批上次确认可原样写入的文本。进程名跨行重复，数值不进入此表。
-    let mut plain_text = [""; 64];
-    // 一行共用相同的坐标和图表索引，避免每个单元格都重新格式化行号。
-    let mut coordinate = String::new();
-    let mut point = String::new();
-    for (offset, cells) in rows.iter().enumerate() {
-        let row = first_row + offset;
+
+    fn row<'a>(
+        &mut self,
+        fields: impl Iterator<Item = &'a str>,
+        batch: &mut Batch,
+        tmp: &mut Scratch,
+    ) -> Result<(), Error> {
+        let row = self.summary.rows;
         let mut started = false;
-        for (col, raw) in cells.iter().enumerate() {
-            let raw = raw.as_ref();
+        for (col, raw) in fields.enumerate() {
+            if col == self.names.len() {
+                self.names.push(column_name(col));
+                if col < 64 {
+                    tmp.plain.push(String::new());
+                }
+            }
+            let length = raw.chars().count();
+            if length > self.max_chars {
+                return Err(("cell", row + 1));
+            }
+            batch.weight += length + 16;
             if raw.is_empty() {
                 continue;
             }
             if !started {
-                coordinate.clear();
-                write!(coordinate, "{}", row + 1).unwrap();
-                if row > 0 {
-                    point.clear();
-                    write!(point, "<c:pt idx=\"{}\"><c:v>", row - 1).unwrap();
+                tmp.coordinate.clear();
+                let _ = write!(tmp.coordinate, "{}", row + 1);
+                if row != 0 {
+                    tmp.point.clear();
+                    let _ = write!(tmp.point, "<c:pt idx=\"{}\"><c:v>", row - 1);
                 }
                 batch.rows.push_str("<row r=\"");
-                batch.rows.push_str(&coordinate);
+                batch.rows.push_str(&tmp.coordinate);
                 batch.rows.push_str("\">");
                 started = true;
             }
-            let bounds = batch.bounds.get_or_insert((row, col, row, col));
+            let bounds = self.summary.bounds.get_or_insert((row, col, row, col));
             bounds.1 = bounds.1.min(col);
             bounds.2 = row;
             bounds.3 = bounds.3.max(col);
-            batch.rows.push_str("<c r=\"");
-            batch.rows.push_str(&columns[col]);
-            batch.rows.push_str(&coordinate);
-            batch.rows.push('"');
-            let plain = if col == 0 {
-                row > 0 && capture_time(raw)
-            } else {
-                col < plain_text.len() && plain_text[col] == raw
-            };
-            let parsed = if plain {
-                None
-            } else {
-                raw.trim().parse::<f64>().ok()
-            };
-            let token = if let Some(value) = parsed.filter(|n| n.is_finite()) {
-                decimals.format(value, &mut number);
-                batch.rows.push_str("><v>");
-                batch.rows.push_str(&number);
-                batch.rows.push_str("</v></c>");
-                batch.has_samples |= row > 0 && metrics.get(col) == Some(&true);
-                number.as_str()
-            } else {
-                if !plain && needs_compatibility(raw) {
-                    return None;
-                }
-                batch.rows.push_str(" t=\"inlineStr\"><is><t");
-                let padded = !plain && raw.trim() != raw;
-                if padded {
-                    batch.rows.push_str(" xml:space=\"preserve\"");
-                }
-                batch.rows.push('>');
-                if plain {
-                    batch.rows.push_str(raw);
-                } else {
-                    let start = batch.rows.len();
-                    escape(raw, &mut batch.rows);
-                    if col > 0
-                        && col < plain_text.len()
-                        && parsed.is_none()
-                        && !padded
-                        && batch.rows.len() - start == raw.len()
-                    {
-                        plain_text[col] = raw;
-                    }
-                }
-                batch.rows.push_str("</t></is></c>");
-                raw
-            };
-            if row == 0 {
-                continue;
-            }
-            if let Some(index) = caches[col] {
-                let data = &mut batch.points[index];
-                data.push_str(&point);
-                if col == 0 {
-                    batch.text_axis |= parsed.is_none();
-                    if plain {
-                        data.push_str(token);
-                    } else {
-                        escape(token, data);
-                    }
-                } else {
-                    // 与旧图表一致，空白不生成点，非数字文本占原位置且显示为零。
-                    data.push_str(if parsed.is_some() { token } else { "0" });
-                }
-                data.push_str("</c:v></c:pt>");
-            }
+            self.cell(col, raw, length, batch, tmp)?;
         }
         if started {
             batch.rows.push_str("</row>");
         }
+        batch.count += 1;
+        self.summary.rows += 1;
+        self.summary.columns = self.names.len();
+        Ok(())
     }
-    Some(batch)
+
+    /// 生成一份单元格和值缓存。空字段由行迭代器跳过，其原始列号仍保留。
+    fn cell(
+        &mut self,
+        col: usize,
+        raw: &str,
+        length: usize,
+        batch: &mut Batch,
+        tmp: &mut Scratch,
+    ) -> Result<(), Error> {
+        let row = self.summary.rows;
+        let xml = &mut batch.rows;
+        xml.push_str("<c r=\"");
+        xml.push_str(&self.names[col]);
+        xml.push_str(&tmp.coordinate);
+        xml.push('"');
+        let plain = if col == 0 {
+            row > 0 && capture_time(raw)
+        } else {
+            tmp.plain.get(col).is_some_and(|v| v == raw)
+        };
+        let parsed = if plain { None } else { csv::parsed_number(raw) };
+        let mut numeric = parsed.is_some();
+        let escaped;
+        let token = if let Some(value) = parsed.filter(|n| n.is_finite()) {
+            tmp.decimals.format(value, &mut tmp.number);
+            xml.push_str("><v>");
+            xml.push_str(&tmp.number);
+            xml.push_str("</v></c>");
+            self.summary.has_samples |= row > 0 && self.metrics.get(col) == Some(&true);
+            tmp.number.as_str()
+        } else if raw.starts_with('=') || (raw.starts_with("{=") && raw.ends_with('}')) {
+            // 只保留原公式及工作簿初始缓存值，不执行任何表达式。
+            let formula = if raw.starts_with('{') {
+                xml.push_str("><f t=\"array\" ref=\"");
+                xml.push_str(&self.names[col]);
+                xml.push_str(&tmp.coordinate);
+                xml.push_str("\">");
+                &raw[2..raw.len() - 1]
+            } else {
+                xml.push_str("><f>");
+                raw.trim_start_matches('=')
+            };
+            self.summary.formulas += 1;
+            if formula.chars().any(format::control) {
+                escape(&excel_text(formula), xml);
+            } else {
+                escape(formula, xml);
+            }
+            xml.push_str("</f><v>0</v></c>");
+            numeric = true;
+            "0"
+        } else if raw.starts_with("<r>") && rich::is_run_sequence(raw) {
+            escaped = excel_text(raw);
+            xml.push_str(" t=\"inlineStr\"><is>");
+            xml.push_str(&escaped);
+            xml.push_str("</is></c>");
+            escaped.as_ref()
+        } else if plain {
+            xml.push_str(" t=\"inlineStr\"><is><t>");
+            xml.push_str(raw);
+            xml.push_str("</t></is></c>");
+            raw
+        } else {
+            escaped = self.text(col, raw, xml, &mut batch.links)?;
+            let token = escaped.as_ref();
+            let padded = csv::strip(token) != token;
+            xml.push_str(" t=\"inlineStr\"><is><t");
+            if padded {
+                xml.push_str(" xml:space=\"preserve\"");
+            }
+            xml.push('>');
+            let start = xml.len();
+            escape(token, xml);
+            if col > 0
+                && col < tmp.plain.len()
+                && !link::is_link(raw)
+                && !numeric
+                && !padded
+                && xml.len() - start == raw.len()
+                && raw == token
+                && raw.len() <= 256
+            {
+                tmp.plain[col].clear();
+                tmp.plain[col].push_str(raw);
+            }
+            xml.push_str("</t></is></c>");
+            token
+        };
+        if row == 0 {
+            if token != raw {
+                self.headings[col] = token.to_owned();
+            }
+            return Ok(());
+        }
+        if col < self.packages.len()
+            && self.packages[col].is_none()
+            && matches!(self.headings[col].as_str(), "package" | "packagename")
+            && raw != self.headings[col]
+            && !csv::strip(raw).is_empty()
+        {
+            self.packages[col] = Some(Package {
+                row,
+                label: token.to_owned(),
+            });
+            self.summary.widths[col] = (length + 2).clamp(14, 60);
+        }
+        if let Some(&Some(index)) = self.cache.get(col) {
+            let data = &mut batch.points[index];
+            data.push_str(&tmp.point);
+            if col == 0 {
+                self.summary.text_axis |= !numeric;
+                if plain {
+                    data.push_str(token);
+                } else {
+                    escape(token, data);
+                }
+            } else {
+                data.push_str(if numeric { token } else { "0" });
+            }
+            data.push_str("</c:v></c:pt>");
+            if col == 0 && self.summary.caches.last() == Some(&None) {
+                let values = batch.points.last_mut().ok_or(("cache", row + 1))?;
+                values.push_str(&tmp.point);
+                values.push_str(if numeric { token } else { "0" });
+                values.push_str("</c:v></c:pt>");
+            }
+        }
+        Ok(())
+    }
+
+    fn text<'a>(
+        &mut self,
+        col: usize,
+        raw: &'a str,
+        xml: &mut String,
+        links: &mut Vec<Link>,
+    ) -> Result<std::borrow::Cow<'a, str>, Error> {
+        if !link::is_link(raw) {
+            return Ok(excel_text(raw));
+        }
+        let row = self.summary.rows;
+        self.links += 1;
+        if self.links > 65530 {
+            return Err(("url", row + 1));
+        }
+        let (data, label) = link::encode(raw, row, col).ok_or(("url", row + 1))?;
+        links.push(data);
+        let _ = write!(xml, " s=\"{}\"", self.link_style);
+        Ok(std::borrow::Cow::Owned(excel_text(&label).into_owned()))
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn csv_boundaries_use_characters_and_keep_large_records_separate() {
-        let limits = (20, MAX_COLUMNS, 32767, 131072);
-        let wide = ",".repeat(MAX_COLUMNS - 1);
-        let input = ["\r\n", "x,值,1\r", &wide, "n,4,5"];
-        let encode_lines = |lines: &[&str]| {
-            encode_csv(7, lines, &[false, false, true], &[2], &[(1, "列")], limits)
-                .unwrap()
-                .unwrap()
-        };
-        let prefix = encode_lines(&input);
-        assert_eq!((prefix.consumed, prefix.width), (2, 3));
-        assert_eq!(prefix.names, [(1, 8, "值".to_owned())]);
-        let single = encode_lines(&input[2..]);
-        assert_eq!((single.consumed, single.width), (1, MAX_COLUMNS));
-        let too_wide = ",".repeat(MAX_COLUMNS);
-        assert_eq!(
-            encode_csv(7, &[too_wide], &[], &[], &[], limits).err(),
-            Some(("columns", 8))
-        );
-        for (limit, expected) in [(2, "csv"), (10, "cell")] {
-            assert_eq!(
-                encode_csv(7, &["\n", "三字符"], &[], &[], &[], (20, 3, 2, limit)).err(),
-                Some((expected, 9))
-            );
-        }
-    }
-
-    #[test]
-    fn precision_matches_workbook_and_uses_rounded_exponent() {
-        let mut text = String::new();
-        for (value, expected) in [
-            (-0.0, "-0"),
-            (-0.00001, "-1e-05"),
-            (0.0001, "0.0001"),
-            (1e16, "1e+16"),
-            (1.0 / 7.0, "0.1428571428571428"),
-            (1.2345678901234567, "1.234567890123457"),
-            (8.04, "8.039999999999999"),
-            (19.999999999999996, "20"),
-            (100_000_000_000_000.25, "100000000000000.2"),
-            (100_000_000_000_000.75, "100000000000000.8"),
-            (-1_000_000_000_000_000.5, "-1000000000000000"),
-            (1_000_000_000_000_001.5, "1000000000000002"),
-        ] {
-            format_number(value, &mut text);
-            assert_eq!(text, expected);
-        }
-    }
-
-    #[test]
-    fn capture_times_keep_text_axis_and_require_exact_ascii_layout() {
-        let stamp = "2026-12-31 23-59-58";
-        let batch = encode(4, &[vec![stamp], vec![], vec!["a&b"]], &[true], &[0]).unwrap();
-        assert_eq!(batch.bounds, Some((4, 0, 6, 0)));
-        assert!(!batch.has_samples && batch.text_axis);
-        assert_eq!(
-            batch.rows,
-            concat!(
-                "<row r=\"5\"><c r=\"A5\" t=\"inlineStr\"><is><t>2026-12-31 23-59-58</t></is></c></row>",
-                "<row r=\"7\"><c r=\"A7\" t=\"inlineStr\"><is><t>a&amp;b</t></is></c></row>"
-            )
-        );
-        assert_eq!(
-            batch.points[0],
-            concat!(
-                "<c:pt idx=\"3\"><c:v>2026-12-31 23-59-58</c:v></c:pt>",
-                "<c:pt idx=\"5\"><c:v>a&amp;b</c:v></c:pt>"
-            )
-        );
-        let no_cache = encode(1, &[vec![stamp]], &[true], &[]).unwrap();
-        assert!(!no_cache.has_samples && !no_cache.text_axis);
-        let header = encode(0, &[vec![stamp]], &[], &[0]).unwrap();
-        assert!(!header.text_axis && header.points[0].is_empty());
-        for i in 0..stamp.len() {
-            let mut changed = stamp.to_string();
-            changed.replace_range(i..i + 1, "&");
-            let batch = encode(1, &[vec![changed]], &[], &[0]).unwrap();
-            assert!(batch.rows.contains("&amp;") && batch.points[0].contains("&amp;"));
-        }
-    }
-
-    #[test]
-    fn repeated_text_preserves_the_uncached_cell_and_chart_encodings() {
-        let values = [
-            "org.example:child",
-            "org.example:child",
-            "a&b",
-            "a&b",
-            " 空格 ",
-            " 空格 ",
-            "12.50",
-            "12.50",
-            "NaN",
-            "NaN",
-            "",
-            "org.example:child",
-            "新进程",
-            "新进程",
-        ];
-        let mut rows: Vec<_> = values
-            .iter()
-            .map(|&name| vec!["2026-12-31 23-59-58", name])
-            .collect();
-        let batch = encode(1, &rows, &[false, true], &[1]).unwrap();
-        let mut xml = String::new();
-        let mut points = String::new();
-        for (i, row) in rows.iter().enumerate() {
-            let one = encode(i + 1, std::slice::from_ref(row), &[false, true], &[1]).unwrap();
-            xml.push_str(&one.rows);
-            points.push_str(&one.points[0]);
-        }
-        assert_eq!(batch.rows, xml);
-        assert_eq!(batch.points[0], points);
-        assert!(batch.has_samples);
-        rows.push(vec!["2026-12-31 23-59-59", "=1+2"]);
-        assert!(encode(1, &rows, &[false, true], &[1]).is_none());
-    }
-
-    #[test]
-    fn chart_holes_do_not_shift_cells_or_count_pid_as_a_sample() {
-        let rows = [vec!["a&b", "42", ""], vec![], vec!["ts", "43", "未知"]];
-        let batch = encode(12, &rows, &[false, false, true], &[0, 2]).unwrap();
-        assert_eq!(batch.bounds, Some((12, 0, 14, 2)));
-        assert!(!batch.has_samples && batch.text_axis);
-        assert!(batch.points[0].contains("a&amp;b"));
-        assert_eq!(batch.points[1], "<c:pt idx=\"13\"><c:v>0</c:v></c:pt>");
-        assert_eq!(column_name(26), "AA");
-        assert_eq!(column_name(MAX_COLUMNS - 1), "XFD");
-        assert!(!needs_compatibility("org.example_xr:worker"));
-        for cell in [
-            "=1",
-            "_x00FE_",
-            "123_456",
-            "４",
-            "a\rb",
-            "https://example.org",
-        ] {
-            assert!(encode(1, &[vec![cell]], &[], &[]).is_none());
-        }
-    }
-}
+mod tests;

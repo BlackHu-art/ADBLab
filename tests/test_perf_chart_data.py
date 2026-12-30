@@ -162,7 +162,7 @@ def test_plot_uses_one_native_reduction_instead_of_streaming(monkeypatch):
     for limit, expected in [(-1, samples[:-1]), (0, []), (1, samples[:1]),
                             (2, samples[::17]), (3, samples[::17])]:
         assert charts.reduce_extrema(samples, limit) == expected
-    assert calls == [(samples, 8)]
+    assert calls == [(samples, n) for n in (8, -1, 0, 1, 2, 3)]
 
 
 @pytest.mark.parametrize("limit", [4, 5, 8, 19, 2000])
@@ -228,7 +228,7 @@ def test_mixed_timestamps_share_utc_origin_and_keep_fractional_seconds(tmp_path)
     ]
 
 
-def test_background_python_reader_yields_between_records_and_honors_cancellation(
+def test_background_reader_observes_event_at_chunk_boundary_inside_quoted_record(
     tmp_path, monkeypatch,
 ):
     from threading import Event
@@ -237,17 +237,35 @@ def test_background_python_reader_yields_between_records_and_honors_cancellation
 
     _write(tmp_path / "fps.csv", 'datetime,activity window,fps\n1,"two\nlines",50\n'
            '2,next,51\n3,last,52\n')
-    monkeypatch.setattr(charts, "_PYTHON_BATCH_ROWS", 2)
+    from types import SimpleNamespace
+
     stopped = Event()
-    monkeypatch.setattr(charts, "sleep", lambda _delay: stopped.set())
     expected = charts.load_result_metrics(str(tmp_path))
     assert not stopped.is_set()
-    # 引号使第二次普通块读取也在首行停下，剩余三条逻辑记录由标准库连续解码。
     _write(tmp_path / "fps.csv", 'datetime,activity window,fps\n1,"two\nlines",50\n'
            '2,next,"51"\n3,last,52\n4,missing,\n')
-    assert charts.load_result_metrics(str(tmp_path), cancelled=stopped) == {}
-    assert stopped.is_set()
-    monkeypatch.setattr(charts, "sleep", lambda _delay: None)
+    native = charts.native_backend()
+    calls = []
+
+    class Reader:
+        def __init__(self, *args):
+            self.reader = native.metric_reader(*args)
+
+        def __getattr__(self, name):
+            return getattr(self.reader, name)
+
+        def feed(self, chunk, **options):
+            calls.append(self.reader.feed(chunk, **options))
+            if len(calls) == 2:
+                stopped.set()
+            return calls[-1]
+
+    with monkeypatch.context() as context:
+        context.setattr(charts, "_CHUNK_CHARS", 18)
+        context.setattr(charts, "native_backend", lambda: SimpleNamespace(metric_reader=Reader))
+        assert charts.load_result_metrics(str(tmp_path), cancelled=stopped) == {}
+        assert stopped.is_set()
+        assert calls == [0, 0]
     assert charts.load_result_metrics(str(tmp_path), cancelled=Event()) == expected
     assert expected["fps"].values == [(0, 50), (1, 51), (2, 52)]
 
@@ -278,8 +296,11 @@ def test_streaming_metrics_open_each_csv_once_and_bound_summary_memory(
             assert limit == module.MAX_METRIC_POINTS
             self.reader = native.metric_reader(time_index, positions, limit, field_limit)
 
-        def feed(self, lines):
-            consumed = self.reader.feed(lines)
+        def __getattr__(self, name):
+            return getattr(self.reader, name)
+
+        def feed(self, lines, **options):
+            consumed = self.reader.feed(lines, **options)
             calls["feed"] += consumed
             return consumed
 
@@ -287,10 +308,10 @@ def test_streaming_metrics_open_each_csv_once_and_bound_summary_memory(
             calls["add_sample"] += 1
             self.reader.add_sample(stamp, values)
 
-        def take(self, eof):
+        def take(self, eof, origin):
             assert eof
             calls["take"] += 1
-            series = self.reader.take(eof)
+            series = self.reader.take(eof, origin)
             assert all(len(values) <= module.MAX_METRIC_POINTS for values in series)
             return series
 
@@ -300,10 +321,9 @@ def test_streaming_metrics_open_each_csv_once_and_bound_summary_memory(
     cancel = (lambda: False) if compatible else None
     metrics = load_result_metrics(str(result_dir), cancelled=cancel)
     assert sorted(opened) == ["cpuinfo.csv", "fps.csv", "meminfo.csv", "traffic.csv"]
-    # 每次归并前后的实际缓存上限由 Rust compatible_samples_use_the_same_bounded_storage_as_batches
+    # 每次归并前后的实际缓存上限由 Rust samples_use_the_same_bounded_storage_as_batches
     # 和 summary_is_bounded_even_across_partial_batches 在累积器内逐点检查。
-    assert calls == {"feed": 0 if compatible else 20006,
-                     "add_sample": 20006 if compatible else 0, "take": 4}
+    assert calls == {"feed": 20006, "add_sample": 0, "take": 4}
     assert metrics["traffic_total"].values == stream_reference(
         [(i, i) for i in range(20000)], module.MAX_METRIC_POINTS,
     )
@@ -334,18 +354,23 @@ def test_callback_cancellation_checks_logical_rows_and_never_takes_partial_value
     def reader(*args):
         parser = native.metric_reader(*args)
 
-        def add(stamp, values):
-            seen.append((stamp, values))
-            parser.add_sample(stamp, values)
+        def feed(lines, **options):
+            count = parser.feed(lines, **options)
+            # 每一次输入至多终结一条逻辑记录。由探针单独提取本次已生效的点。
+            if count:
+                seen.extend((stamp, [value]) for stamp, value in parser.take(False)[0])
+            return count
 
-        return SimpleNamespace(add_sample=add, take=lambda _: pytest.fail("取消后不交付部分点列"))
+        return SimpleNamespace(feed=feed, missing_time=parser.missing_time,
+                               take=lambda *_: pytest.fail("取消后不交付部分点列"))
 
     def cancelled():
         checks.append(len(seen))
         return len(checks) == 3
 
     monkeypatch.setattr(charts, "native_backend", lambda: SimpleNamespace(metric_reader=reader))
-    assert charts._read_file(path, {"fps": "fps"}, cancelled) == {}
+    monkeypatch.setattr(charts, "_CHUNK_CHARS", 1)
+    assert charts._read_file(path, {"fps": "fps"}, cancelled) is None
     assert checks == [0, 1, 1]
     assert seen == [(1, [51])]
 

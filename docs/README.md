@@ -63,11 +63,14 @@
 
 - [0010 必需的 Rust 计算内核与分批迁移](architecture/adr/0010-required-native-compute.md)
 - [0011 每会话日志缓存和任务正文查找](architecture/adr/0011-native-log-and-result-search.md)
+- [0012 性能曲线与 Excel 共用原生 CSV 读取器](architecture/adr/0012-native-metrics-and-report.md)
 
 历史阶段与验收索引见 [archive/README](archive/README.md)。
 
 ## 重构设计与验收索引
 
+[第八阶段批次 8–9 验收](reviews/2026-12-30-rust-stage-8-batches-8-9-acceptance.md)汇总 API 11、性能曲线、Excel、预览、截图单列、图标调度与日志专项。
+[第八阶段批次 8–9 与桌面操作提案](reviews/2026-12-30-rust-stage-8-batches-8-9.md)列出曲线与报告的实测、双击预览、截图单栏、应用调度和日志遗留。
 [第八阶段批次 6–7 验收](reviews/2026-12-30-rust-stage-8-batches-6-7-acceptance.md)汇总 API 10、字符差分、渲染性能、体积和待验平台。
 [第八阶段批次 6–7 提案](reviews/2026-12-30-rust-stage-8-batches-6-7.md)列出日志交错筛选、任务正文查找的实测耗时、复现输入和建议验收线。
 

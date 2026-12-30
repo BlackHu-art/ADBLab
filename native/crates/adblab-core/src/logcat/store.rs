@@ -54,6 +54,8 @@ impl Export {
 pub struct Store {
     limit: usize,
     next_id: u64,
+    // 排版可晚于采集。只为仍能被选中和复制的 Qt 行保留引用，随显示提交释放。
+    displayed: VecDeque<Arc<Line>>,
     rows: VecDeque<Record>,
     // 队首淘汰只移动基址。撤回尚未绘制的尾行时才压紧序号，稳定记录 ID 不变。
     base: usize,
@@ -71,6 +73,7 @@ impl Store {
         (limit > 0).then(|| Self {
             limit,
             next_id: 0,
+            displayed: VecDeque::new(),
             rows: VecDeque::new(),
             base: 0,
             visible: VecDeque::new(),
@@ -84,6 +87,7 @@ impl Store {
 
     pub fn clear(&mut self) {
         self.rows.clear();
+        self.displayed.clear();
         self.base = 0;
         self.visible.clear();
         self.reset_prefix();
@@ -369,36 +373,93 @@ impl Store {
         }
         // 全文只含一条空行时，appendPlainText 不会自动分段。
         let blank = start == 1 && self.row(0).is_some_and(|r| r.chars == 0);
-        let rows = self.visible.iter().skip(start).take(count).enumerate();
-        if raw {
-            let mut out = Vec::with_capacity(size);
-            for (j, &i) in rows {
-                if j != 0 || blank {
-                    out.push(10);
-                }
-                out.extend(self.rows[i - self.base].text.points().map(soft_break));
-            }
-            return (count, Body::Points(out));
-        }
-        let mut out = String::with_capacity(bytes);
-        for (j, &i) in rows {
-            if j != 0 || blank {
-                out.push('\n');
-            }
-            if let Body::Utf8(text) = &*self.rows[i - self.base].text {
-                let mut start = 0;
-                for (index, c) in
-                    text.match_indices(['\r', '\n', '\u{2029}', '\u{fdd0}', '\u{fdd1}'])
-                {
-                    out.push_str(&text[start..index]);
-                    out.push('\u{2028}');
-                    start = index + c.len();
-                }
-                out.push_str(&text[start..]);
-            }
-        }
-        (count, out.into())
+        let rows = self
+            .visible
+            .iter()
+            .skip(start)
+            .take(count)
+            .map(|&i| self.rows[i - self.base].text.as_ref());
+        (
+            count,
+            join_display(rows, raw, if raw { size } else { bytes }, blank),
+        )
     }
+
+    /// 一次提交视图头部淘汰、尾部保留范围及新增记录。非法区间不改变上一帧。
+    pub fn sync_display(
+        &mut self,
+        drop: usize,
+        keep: usize,
+        start: usize,
+        count: usize,
+    ) -> Option<()> {
+        if drop.checked_add(keep)? > self.displayed.len()
+            || start.checked_add(count)? > self.size()
+            || keep.checked_add(count)? > self.limit
+        {
+            return None;
+        }
+        self.displayed.drain(..drop);
+        self.displayed.truncate(keep);
+        self.displayed.extend(
+            self.visible
+                .iter()
+                .skip(start)
+                .take(count)
+                .map(|&i| Arc::clone(&self.rows[i - self.base].text)),
+        );
+        Some(())
+    }
+
+    /// 不按查找关键词删行。剪贴板读取屏幕上已提交的原文，导出另按点击时的命中记录取样。
+    pub fn display_text(&self, start: usize, count: usize) -> Option<Line> {
+        let rows = self.displayed.range(
+            start
+                ..start
+                    .checked_add(count)
+                    .filter(|&n| n <= self.displayed.len())?,
+        );
+        let raw = rows.clone().any(|s| matches!(**s, Body::Points(_)));
+        let capacity = rows
+            .clone()
+            .map(|s| if raw { s.chars() + 1 } else { s.bytes() + 1 })
+            .sum();
+        Some(join_display(rows.map(Arc::as_ref), raw, capacity, false))
+    }
+}
+
+fn join_display<'a>(
+    rows: impl Iterator<Item = &'a Line>,
+    raw: bool,
+    capacity: usize,
+    blank: bool,
+) -> Line {
+    if raw {
+        let mut out = Vec::with_capacity(capacity);
+        for (j, line) in rows.enumerate() {
+            if j != 0 || blank {
+                out.push(10);
+            }
+            out.extend(line.points().map(soft_break));
+        }
+        return Body::Points(out);
+    }
+    let mut out = String::with_capacity(capacity);
+    for (j, line) in rows.enumerate() {
+        if j != 0 || blank {
+            out.push('\n');
+        }
+        if let Body::Utf8(text) = line {
+            let mut start = 0;
+            for (index, c) in text.match_indices(['\r', '\n', '\u{2029}', '\u{fdd0}', '\u{fdd1}']) {
+                out.push_str(&text[start..index]);
+                out.push('\u{2028}');
+                start = index + c.len();
+            }
+            out.push_str(&text[start..]);
+        }
+    }
+    out.into()
 }
 
 fn soft_break(n: u32) -> u32 {
@@ -423,6 +484,24 @@ mod tests {
 
     fn terms(q: &str) -> Query {
         Query::new(&Body::from(q))
+    }
+
+    #[test]
+    fn screen_pins_only_rendered_rows_until_the_next_paint() {
+        let mut view = Store::new(2).unwrap();
+        view.append(vec![sample("a\rb", 'I', ""), sample("🌏", 'W', "")])
+            .unwrap();
+        view.sync_display(0, 0, 0, 2).unwrap();
+        let old = Arc::downgrade(&view.row(0).unwrap().text);
+        view.append(vec![sample("new", 'W', "")]).unwrap();
+        assert!(view.sync_display(1, 1, 2, 1).is_none());
+        assert!(view.display_text(usize::MAX, 4).is_none());
+        assert!(matches!(view.display_text(0, 2), Some(Body::Utf8(t)) if t == "a\u{2028}b\n🌏"));
+        view.sync_display(1, 1, 1, 1).unwrap();
+        assert!(old.upgrade().is_none());
+        assert!(matches!(view.display_text(0, 2), Some(Body::Utf8(t)) if t == "🌏\nnew"));
+        view.clear();
+        assert!(view.display_text(0, 1).is_none());
     }
 
     #[test]

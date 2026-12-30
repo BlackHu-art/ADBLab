@@ -27,6 +27,7 @@ from utils.adb_values import normalize_android_package
 
 from .ios_app_picker import IOSAppPicker
 from .ios_worker import IOSAppQueryWorker, IOSLogWorker, ios_log_process
+from .window import LogWindow
 from .worker import (
     LEVEL_ORDER,
     CurrentPackageWorker,
@@ -181,7 +182,7 @@ class LiveLogcatStream(QObject):
         )
         return self._frame.entries.filter(levels, self._ios_process)
 
-    def _rebuild(self):
+    def _rebuild(self, *, force: bool = False):
         frame = self._frame
         if frame._closing:
             return
@@ -200,7 +201,7 @@ class LiveLogcatStream(QObject):
         same_prefix = self._apply_store_filter()
         visible = store.visible_count()
         delta = visible - rendered
-        reuse = stable and same_prefix and abs(delta) <= self.RENDER_BATCH_LINES
+        reuse = not force and stable and same_prefix and abs(delta) <= self.RENDER_BATCH_LINES
         if reuse and delta == 0:
             self._update_content_actions()
             return
@@ -257,6 +258,8 @@ class LiveLogcatStream(QObject):
         if (cursor.selectionEnd() > start and (cursor.hasSelection() or not cursor.atEnd())
                 or document.characterCount() - start > self.RENDER_BATCH_CHARS):
             return False
+        if output.windowed is not None:
+            output.windowed.sync(0, visible, 0, 0)
         frame._rendered_count = visible
         search.changed(trimmed=True)
         frame._unseen_lines = 0
@@ -325,17 +328,29 @@ class LiveLogcatStream(QObject):
             return
         output = self._frame.output
 
-        def position(endpoint):
+        def mapped(endpoint):
             if endpoint is None:
                 return None
             row = self._frame.entries.position(endpoint[0])
             if row is None or row >= self._frame._rendered_count:
                 return None
-            block = output.document().findBlockByNumber(row + self._frame._pending_evicted_visible)
-            return block.position() + min(endpoint[1], block.length() - 1)
+            return row + self._frame._pending_evicted_visible, endpoint[1]
 
-        cursor_position = position(reading["cursor"])
-        anchor_position = position(reading["anchor"])
+        def position(point):
+            if point is None:
+                return None
+            block = output.document().findBlockByNumber(point[0])
+            return block.position() + min(point[1], block.length() - 1)
+
+        # 先准备全部端点再计算绝对位置。载入较早的行会移动后面光标的 UTF-16 偏移。
+        current, anchor = mapped(reading["cursor"]), mapped(reading["anchor"])
+        following = self._frame.follow_btn.isChecked()
+        top = None if following else mapped(reading["top"])
+        if output.windowed is not None:
+            for endpoint in (anchor, current, top):
+                if endpoint is not None:
+                    output.ensure_rows(endpoint[0])
+        cursor_position, anchor_position = position(current), position(anchor)
         if cursor_position is not None and anchor_position is not None:
             cursor = QTextCursor(output.document())
             cursor.setPosition(anchor_position)
@@ -345,7 +360,7 @@ class LiveLogcatStream(QObject):
         if self._frame.follow_btn.isChecked():
             vertical.setValue(vertical.maximum())
         else:
-            top_position = position(reading["top"])
+            top_position = position(top)
             if top_position is None:
                 vertical.setValue(reading["vertical"])
             else:
@@ -841,6 +856,12 @@ class LiveLogcatStream(QObject):
         self._frame._updating_output = True
         try:
             self._apply_wrap()
+            if (output.windowed is not None or (
+                not self._frame.wrap_btn.isChecked()
+                and output.document().characterCount() > LogWindow.CHAR_LIMIT
+            )):
+                self._rebuild(force=True)
+                return
             bar = output.verticalScrollBar()
             if follow_tail:
                 bar.setValue(bar.maximum())
@@ -1071,6 +1092,8 @@ class LiveLogcatStream(QObject):
             # 等级筛选或待绘制记录造成的剩余差额仍分批处理。
             removed = previous - document.blockCount()
             if removed:
+                if output.windowed is not None:
+                    output.windowed.sync(removed, previous - removed, 0, 0)
                 frame._pending_evicted_visible = max(0, frame._pending_evicted_visible - removed)
                 if frame.follow_action.isChecked():
                     bar.setValue(bar.maximum())
@@ -1168,11 +1191,15 @@ class LiveLogcatStream(QObject):
         budget = self.RENDER_BATCH_CHARS
         pending = self._frame._pending_count
         first_slice = not self._frame._rendered_count and not self._rebuild_remaining
-        if first_slice:
-            if self._frame.ios_udid is not None:
-                budget = 16 * 1024
-            elif pending and self._frame.entries.char_count(0, 1) > 513:
-                budget = 32 * 1024
+        if self._frame.ios_udid is not None and self._frame._rendered_count < 100:
+            # 长汉字首次越过屏高时 Qt 会同步测量整屏，拆开起始几片避免同帧反复排版。
+            budget = 16 * 1024
+        elif first_slice and pending and self._frame.entries.char_count(0, 1) > 513:
+            budget = 32 * 1024
+        output = self._frame.output
+        if output.windowed is None and LogWindow.needed(output, self._frame):
+            output.windowed = LogWindow(self._frame.entries, self._frame._rendered_count)
+        window = output.windowed
         limit = self.RENDER_BATCH_LINES
         if self._fast_history and self._rebuild_remaining >= 2 * limit:
             limit *= 2
@@ -1190,17 +1217,23 @@ class LiveLogcatStream(QObject):
             evicted += 1
             block = block.next()
         self._frame._pending_evicted_visible -= evicted
+        if window is not None and evicted:
+            window.sync(evicted, window.size - evicted, 0, 0)
         if not self._frame._pending_evicted_visible:
-            count, text = self._frame.entries.display(
-                self._frame._rendered_count, limit - evicted,
-                max(0, budget - char_count), not evicted,
-            )
+            if window is not None and pending:
+                # 未排版行只提交段落。已有淘汰或刚开页时仍限制首片大小。
+                count = min(pending, 2048 if window.size and not evicted else limit)
+                text = window.append(output, self._frame._rendered_count, count)
+            else:
+                count, text = self._frame.entries.display(
+                    self._frame._rendered_count, limit - evicted,
+                    max(0, budget - char_count), not evicted,
+                )
             self._frame._rendered_count += count
             history = min(self._rebuild_remaining, count)
             self._rebuild_remaining -= history
             new_lines = count - history
         # 每片按行数和字符预算收口；超长单行独占一片而不截断，下一片经事件循环续排。
-        output = self._frame.output
         horizontal_scroll = output.horizontalScrollBar()
         horizontal_position = horizontal_scroll.value()
         vertical_scroll = output.verticalScrollBar()
@@ -1240,6 +1273,7 @@ class LiveLogcatStream(QObject):
                     )
                 horizontal_scroll.setValue(horizontal_position)
             self._restore_rebuild_reading()
+            output.ensure_rows()
         finally:
             self._frame._updating_output = False
         if not follow_tail:

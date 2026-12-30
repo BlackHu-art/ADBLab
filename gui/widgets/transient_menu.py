@@ -1,7 +1,7 @@
 """隔离瞬态 RoundMenu 行对象与页面长期共享动作的生命周期。"""
 
 from PySide6.QtCore import QEvent, QObject, Qt, Slot
-from PySide6.QtGui import QAction, QHideEvent
+from PySide6.QtGui import QAction, QHideEvent, QKeyEvent
 from qfluentwidgets import CommandBar, RoundMenu
 from qfluentwidgets.components.widgets.command_bar import CommandMenu
 from shiboken6 import isValid
@@ -17,8 +17,19 @@ class TransientMenuFocusGuard(QObject):
         parent = menu.parent()
         if parent is not None:
             parent.destroyed.connect(menu.view.clearFocus)
+            if parent.property("adblabKeyboardMenu"):
+                menu.view.installEventFilter(self)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if (event.type() == QEvent.Type.KeyPress and isinstance(event, QKeyEvent)
+                and watched is self._menu.view
+                and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space)):
+            # Fluent 只连接 itemClicked。按键与鼠标共用同一准入和关闭路径，忽略长按重复。
+            item = self._menu.view.currentItem()
+            if (item is not None and item.flags() & Qt.ItemFlag.ItemIsEnabled
+                    and self._menu.isVisible() and not event.isAutoRepeat()):
+                self._menu.view.itemClicked.emit(item)
+            return True
         if watched is self._menu and event.type() == QEvent.Type.DeferredDelete:
             # close 后仍可能有排队的焦点事件；此时列表和 viewport 过滤链尚未开始析构。
             self._menu.view.clearFocus()
