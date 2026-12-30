@@ -21,8 +21,8 @@ from PySide6.QtWidgets import QWidget
 from utils.app_icon import icon_preset
 from utils.resource_path import resource_path
 
-SPLASH_SIZE = 180
-SPLASH_MARGIN = 18
+SPLASH_SIZE = 152
+SPLASH_MARGIN = 16
 SPLASH_ICON_SIZE = SPLASH_SIZE - SPLASH_MARGIN * 2
 
 
