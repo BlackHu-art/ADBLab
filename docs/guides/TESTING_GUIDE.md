@@ -115,7 +115,7 @@ Build 和本地 pre-commit 均不运行 pytest。按上述条件选择本地测�
 ### 计算后端与性能对照
 
 先[安装本机扩展](BUILD_AND_RUN.md#rust-计算扩展)，再用相同解释器检查实际加载的模块。
-API 9 的业务入口要求 Rust，历史 `auto` 和 `rust` 配置都不会自动退回 Python。为复核旧算法，
+API 10 的业务入口要求 Rust，历史 `auto` 和 `rust` 配置都不会自动退回 Python。为复核旧算法，
 在独立目录用对应提交与匹配的 wheel 运行相同样本。保留输入摘要、首轮、原始计时和退出状态。
 不要在日常虚拟环境反复切换 API 版本。以下命令以 macOS 为例，按改动范围选取相关组。
 
@@ -135,7 +135,8 @@ QT_QPA_PLATFORM=cocoa .venv/bin/python -m pytest -q tests/test_phase2_live_logca
 用专用自检验证报告子进程和工作簿。安装器和真实目标系统的验证不可用跨目标静态检查替代。
 
 图表检查同时关注缺列、混合时间、跨行字段、中途 I/O 错误、取消和归档。日志检查覆盖
-高亮与导出、查询期间追加和淘汰、重复命中、扩展大小写折叠和关闭。Excel 对照检查
+高亮与导出、查询期间追加和淘汰、重复命中、扩展大小写折叠和关闭。任务正文另查原文区间、回绕、连按及取消。
+[批次 6–7](../reviews/2026-12-30-rust-stage-8-batches-6-7-acceptance.md)区分两种字符语义及平台结果。Excel 对照检查
 单元格的值和类型、宽度、图表缓存及位置，另测特殊单元格重读、缺失图表、CRC 异常、
 磁盘写满、封装取消、共享冲突和旧报告保留。按[输入上限](../project-knowledge/DATA_FLOW.md#excel-汇总报告)
 分别测等于与超出边界，行数可以缩小上限模拟。多目标 CPU 须区分缺样、零和有效值，覆盖反序及子进程短行。
@@ -167,6 +168,11 @@ done
 for order in unique repeated mixed size size-all type; do
   .venv/bin/python -m scripts.benchmark_hotpaths directory --order "$order" --rows 50000 --rounds 20
 done
+.venv/bin/python -m scripts.benchmark_hotpaths task-search --rows 32768 --rounds 20
+for pattern in same last mixed wrap; do
+  .venv/bin/python -m scripts.benchmark_hotpaths log-filter --rows 50000 --pattern "$pattern" --rounds 20
+  .venv/bin/python -m scripts.benchmark_hotpaths log-filter --rows 50000 --pattern "$pattern" --rounds 20 --reverse
+done
 .venv/bin/python -m scripts.benchmark_hotpaths android-intake --keyword-case long --rows 8000 --rounds 20
 .venv/bin/python -m scripts.benchmark_hotpaths android-replay --keyword-case long --rows 8000 --rate 20000 --render --rounds 20
 .venv/bin/python -m scripts.benchmark_hotpaths report --rows 7200 --rounds 20
@@ -195,9 +201,15 @@ done
   `none`、`sparse`（默认）、`adjacent` 和 `all` 分别指没有、每万行一处、开头相邻两行和全部记录。
 - `result` 使用真实的结果线程、信号和 Qt 图表。耗时从提交结果查询到控件可抓图，
   目录发现用固定结果替代，排除设备采集、Excel 生成和显示器刷新。
+- `task-search` 使用 128 字符一行的正文。默认 32,768 行，分开报告英文、中英混排、相邻或间隔块含 K 的查找耗时。
+  每轮核对原文命中范围，查找计时不含样本构造及显示。交互另测 `test_action_feedback.py` 和 `test_task_timeline.py`。
+- `log-filter` 在 1080×640 页面切换等级。`same` 保留全部，`last` 只改末行，`mixed` 每八行剔除一条，
+  `wrap` 另打开软换行。`--reverse` 先恢复再筛选。每个方向分别取就绪、同步追加和事件间隔，
+  在计时外核对记录身份和命中数。相同结果还要核对零次清空、追加与搜索索引重建。
+  基线、测量方法及限制见[批次 6–7 验收](../reviews/2026-12-30-rust-stage-8-batches-6-7-acceptance.md)。
 - `logs` 在末尾安排 32 条命中，交替查找中文和英文，分别验证连续回车与 F3 的逐行定位和回绕。
   `--log-mix arrow` 和 `fold` 每 401 行插入一个箭头或 ß，`dense` 使每一行都有 ß，默认 `plain`。
-  大缓存的首次定位包含输入合并等待。`backend` 指可用后端，短日志仍走同步 Python 路径。
+  大缓存的首次定位包含输入合并等待。全部记录由 Rust 计数。短日志可以在一次界面时间片内完成。
 - [目录和实时日志回放](../../scripts/benchmark_live_views.py)在同一台机器交换两组运行顺序，每组
   首轮单列，再测 20 轮。`gap_ms` 是各轮 1 毫秒 Qt 定时器观察到的最长间隔，包含调度开销。
   `backend` 表示扩展可用性，是否调用见[输入边界](../project-knowledge/ARCHITECTURE.md#原生计算边界)。

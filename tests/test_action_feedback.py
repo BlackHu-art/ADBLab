@@ -603,6 +603,44 @@ def test_find_uses_original_offsets_but_qt_line_breaks(qt_application, prefix):
         view.close()
 
 
+def test_result_find_yields_keeps_enter_order_and_drops_superseded_work(
+    qt_application, monkeypatch,
+):
+    """强制每个未命中块让出事件循环，验证连按、清空和关闭不会交付过期正文。"""
+    from itertools import count
+
+    monkeypatch.setattr("gui.widgets.action_result_view.perf_counter", count().__next__)
+    view = ActionResultView()
+    try:
+        raw = "line\n" * 31000 + "ſignal🔋\r\n" + "next\n" * 30000 + "Signal🔋"
+        view._detail = raw
+        view._load_preview(0)
+        view.show()
+        view.search.setText("Signal🔋")
+        view._find()
+        view._find()
+        assert view._search_timer.isActive() and not view.output.textCursor().hasSelection()
+        wait_until(qt_application, lambda: view._search_blocks is None)
+        assert view.output.textCursor().selectedText() == "Signal🔋"
+        assert view._search_offset == len(raw)
+        view._find()
+        wait_until(qt_application, lambda: view._search_blocks is None)
+        assert view.output.textCursor().selectedText() == "ſignal🔋"
+        view.search.setText("missing")
+        view._find()
+        assert view._search_timer.isActive()
+        view.search.clear()
+        assert view._search_blocks is None and not view._search_timer.isActive()
+        view.search.setText("Signal🔋")
+        view._find()
+        assert view._search_timer.isActive()
+        view.close()
+        qt_application.processEvents()
+        assert view._search_blocks is None and not view._search_timer.isActive()
+        assert view.output.textCursor().selectedText() == "ſignal🔋"
+    finally:
+        view.close()
+
 @pytest.mark.parametrize("query", ["result", " "])
 def test_result_search_button_and_enter_find_once_and_clear_preserves_output(qt_application, query):
     """正文搜索每次点击或回车只前进一处，清空搜索不清除操作结果。"""

@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-29
+last_verified: 2026-12-30
 related: [MODULE_MAP.md, BUSINESS_FLOW.md, DATA_FLOW.md, DEPENDENCY_MAP.md, UI_IMPLEMENTATION.md]
 ---
 
@@ -51,9 +51,9 @@ flowchart LR
     Service --> MP["MobilePerf 隔离子进程"]
     MP --> Device
     Service -->|曲线解析、目录解析与排序、日志头| Compute["core.native_backend"]
-    GUI -->|日志查找与到达批次计数| Compute
+    GUI -->|会话日志缓存、查找与正文定位| Compute
     MP -->|汇总工作簿| Compute
-    Compute -->|API 9 校验通过| Binding["PyO3 参数与结果转换"]
+    Compute -->|API 10 校验通过| Binding["PyO3 参数与结果转换"]
     Binding --> Kernel["adblab-core 纯计算"]
     Compute -->|缺失或不兼容| Failure["提示重建或重装，终止当前业务入口"]
     GUI --> Store["设置 / 设备元数据 / 测试结果库 / 日志"]
@@ -64,7 +64,7 @@ flowchart LR
 
 ## 原生计算边界
 
-[适配器](../../core/native_backend.py)要求 API 9，按进程缓存当前解释器或当前应用包里的扩展。`API_VERSION` 由加载器定义，[构建时](../../native/crates/adblab-python/build.rs)读入同一字面量。正常启动只检查来源、API、构建标识和实际方法。`check_backend()` 在完整自检时另外执行曲线、查找、报告、目录和日志样本。源码同 API 的过期安装由[原生构建脚本](../../scripts/build_native.py)比对源码、目标与构建标识。
+[适配器](../../core/native_backend.py)要求 API 10，按进程缓存当前解释器或当前应用包里的扩展。`API_VERSION` 由加载器定义，[构建时](../../native/crates/adblab-python/build.rs)读入同一字面量。正常启动只检查来源、API、构建标识和实际方法。`check_backend()` 在完整自检时另外执行曲线、查找、报告、目录和日志样本。源码同 API 的过期安装由[原生构建脚本](../../scripts/build_native.py)比对源码、目标与构建标识。
 
 [主窗口](../../main.py)与 MobilePerf 采集进程分别校验，不共享解析状态。失败时主入口先保存故障阶段，提供重建或重装提示，命令行子进程通过管道返回错误而不弹窗。帮助、独立启动图和工具启动器不触发业务初始化。安装方法见[构建指南](../guides/BUILD_AND_RUN.md#rust-计算扩展)。
 
@@ -75,14 +75,14 @@ flowchart LR
 | 调用位置 | 传入和返回 | Python 保留的职责 |
 | --- | --- | --- |
 | [结果线程](../../services/perf_chart_data.py) | `MetricReader.feed` 返回已消费的物理行数，`add_sample` 接收兼容记录，`take` 交付坐标 | 打开文件、解析表头、取消、错误标注、归档与界面交付 |
-| [日志页面](../../gui/features/logcat/search.py) | `log_prefix` 按原行返回累计命中数，`log_counts` 提供逐行计数和需要复核的行 | 筛选、索引、原文定位、绘制和导出快照 |
-| [任务与诊断正文](../../services/tasks/result_search.py) | `result_find` 只接收当前原文块和 ASCII 查找词，返回字符起点、`-1` 或 `None` | 近端查找、边界重叠、回绕、正则复核、预览和 Qt 坐标 |
+| [日志页面](../../gui/features/logcat/search.py) | `LogStore` 按记录 ID 管理历史、视图、命中索引和只读 `LogSnapshot` | 会话归属、绘制、选区、导出任务和文件写入 |
+| [任务与诊断正文](../../services/tasks/result_search.py) | `ResultQuery.scan` 交付原文半开区间，`result_selection` 换算段落和 UTF-16 | 分片调度、回绕、预览、高亮与取消 |
 | [采集子进程](../../mobileperf/android/excel_stream.py) | `report_batch` 接收字段，`report_csv_batch` 接收普通物理行。两者返回行与图表片段，后者还返回消费行数、最大列数和进程名位置 | 表头、复杂 CSV 解析、工作表登记、文件句柄、样式、封装、校验和发布 |
 | [目录服务](../../services/file_explorer.py) | `DirectorySnapshot.parse` 接收完整 V1 数据。`DirectoryRows` 按页取七个显示与身份字段，并可批量提取原名 | 命令、尾标、会话归属、状态提交、列表选区和设备操作 |
 | [目录排序线程](../../gui/workers/file_explorer.py) | `ordered` 重排共享快照，`permuted` 校验 Qt 提供的原行号，`filtered_indices` 返回可见位置 | 区域化名称比较、线程取消和交付、操作目标复验 |
-| [Android 日志协调线程](../../gui/features/logcat/worker.py) | `threadtime_headers` 按原顺序返回各行的等级和 PID，未识别的位置留空 | 采集、原文、筛选代次与 PID 集、兼容识别、配额和停止 |
+| [Android 日志协调线程](../../gui/features/logcat/worker.py) | `android_batch` 返回本代次通过 PID 条件的原行、等级、PID 和首条候选位置 | 采集、筛选代次、获取 PID、投递配额、首次确认与停止 |
 
-主程序已无纯 Python 后端。尚未完成整条规则迁移的 CSV、特殊单元格、日志及搜索按以下边界处理。
+主程序要求原生扩展。目录、日志和任务查找各自只有一套生产计算实现。CSV 和报告仍有待迁移的输入，具体边界如下。
 磁盘故障、取消和已经提交的副作用沿原调用路径处理，不能据此从头重试整项任务。
 
 - 结果线程按文件新建[曲线解析器](../../native/crates/adblab-core/src/metrics.rs)，读取完整物理行，
@@ -95,24 +95,18 @@ flowchart LR
   后台兼容读取每 2,048 条记录让出执行权。传入逐行取消回调时以逻辑记录为单位读取，仍由同一 Rust 内核维护峰谷和区间。
   I/O 失败保留已消费的采样并标注异常，主动取消丢弃部分曲线。归档交付、真实线程退出和
   最新代次仍由[结果加载器](../../gui/features/performance/result_tasks.py)确认。
-- 日志页把大批查找中的原始行和已折叠的查找词交给[无状态函数](../../native/crates/adblab-core/src/search.rs)。
-  重建短行索引时，`log_prefix` 从已提交的命中数继续累计，不跨越行边界。
-  分隔数量不符、折叠不确定或累计值溢出时，整个批次不提交，重新把各行交给 `log_counts`。
-  逐行返回独立的非重叠命中数或空值，只有空值对应的行需要 Python 复核。
-  日志和任务正文可直接处理既有单位、状态图符、变体选择符 U+FE0F、框线与替换字符 U+FFFD。
-  Rust 只在遇到这组新符号后扩展后文检查，保留每个原文位置。API 8 扩展会在启动校验时被拒绝。
-  隐藏页收到的日志也可使用 `log_counts`，在本次接收结束前完成计数，不等待后续信号。
-  索引及原文 UTF-16 位置归 [LogcatSearch](../../gui/features/logcat/search.py) 管理。
-  定位只换算当前命中及相邻区间，折叠扩展按原字符越过，保留可见区内的提前停止。
-  释放 GIL 不会让 GUI 线程自动让出事件循环，仍须遵守[分片预算](UI_IMPLEMENTATION.md)。
-- [结果阅读器](../../gui/widgets/action_result_view.py)保留 `re.IGNORECASE` 的字面匹配语义。
-  短文本和超过 256 字符的词直接用正则。近端 2,048 字符未命中时，
-  [混排查找](../../services/tasks/result_search.py)可从词内的汉字等无大小写片段开始，
-  同一正则先核对前缀再匹配后文。高密度重复块和其他非 ASCII 词沿用完整词正则。
-  ASCII 词在纯 ASCII 正文中分块转小写。在混排文本中可用数字或标点缩小候选范围，剩余部分按 131,072
-  字符分块，额外覆盖查找词长度减一。扩展拒绝不确定的大小写映射，遇到无法编码或
-  无法判断的块时用原正则处理该块和重叠区，下一块继续尝试扩展。连续两块被拒绝或
-  候选位置未通过复核时，从本块起点用正则查完余文。原文保持不变，定位时才换算换行与 UTF-16。
+- 每页创建独立的[日志缓存](../../native/crates/adblab-core/src/logcat/store.rs)。原行只保存一次，队首淘汰时移动起点，
+  可见行号与单调记录 ID 分开。等级和 iOS 进程决定可见序列，关键词只改变命中前缀和导航。
+  同一查询下，已有计数跟随原记录复用。导出按点击时的命中记录冻结只读引用，选文件期间的淘汰或清空不改变内容。
+  [分片预算](UI_IMPLEMENTATION.md)由 Qt 控制，释放 GIL 不会自动让出 GUI 线程。
+- [查找内核](../../native/crates/adblab-core/src/search.rs)共享[字符表](../../scripts/generate_directory_unicode.py)及
+  [原文坐标](../../native/crates/adblab-core/src/search/body.rs)。日志按 `casefold` 逐原字符查找，部分命中 ß 后也跳过完整原字符。
+  任务正文沿用 `re.IGNORECASE` 单字符等价类，ß 不匹配 ss。孤立代理码按原码点传递，内嵌空字符不拆行。
+- [结果阅读器](../../gui/widgets/action_result_view.py)按原文交付首块 4,096 字符、后续每块最多 131,072 字符。
+  `ResultQuery` 只保留词和跨块前缀，单块未命中返回 `None`，由同一个原生查询继续。
+  回绕覆盖跨过起点的候选。`find_result` 的项目内调用保留 `start()`、`end()`、`span()` 和 `group()`。
+  视图只加载 64,000 字符预览，命中前保留最多 2,048 字符上下文，避开 CRLF 中间的切点。
+  连按 Enter 顺序推进。改词、换正文、撤销交互或隐藏时取消未完成查找。原文复制与导出不依赖预览长度。
 - MobilePerf 子进程用标准 CSV 读取器确定表头。普通行块可在[报告内核](../../native/crates/adblab-core/src/report.rs)
   直接拆分、校验并编码。引号所在记录从未消费的位置交回标准读取器，后续字段继续用原生编码。
   自动模式下仅 macOS arm64 非冻结进程采用行块。其余宿主默认使用字段接口，
@@ -126,13 +120,13 @@ flowchart LR
 - [目录解析器](../../native/crates/adblab-core/src/directory.rs)接收已经核对本次随机尾标的完整 V1 字节，最多 8 MiB。小目录和大目录执行相同校验，拒绝非法 UTF-8、重名、危险路径、元数据残缺、溢出及链接字段不一致。交付后保留不可变字节和字段区间，每个排列持有独立的行号索引。父项为合成记录，不计入统计。目录失败既不重读设备也不改用 `ls`。
   默认按原名小写值稳定排序，目录和链接在前。大小、日期将父项和真实目录排在前面，链接按文件处理。完整日期、缺年、未知组序不随方向反转。类型按未翻译的字符串排序。显式名称交给 [Qt 区域比较](../../gui/features/file_explorer/name_order.py)。[固定字符表](../../scripts/generate_directory_unicode.py)由项目 Python 3.11 生成，避免系统 Unicode 版本差异。大小按 1,024 进位，先选单位再保留一位小数，最高到 TB。计算和排序都无设备控制权。
 
-- [日志头解析器](../../native/crates/adblab-core/src/logcat.rs)只处理已到达的至少 16 行，
-  每行取前 64 个字符。非标准或截断的 `threadtime` 头逐行交回 Python，分隔符冲突或无法编码时
-  整批使用 Python。两种路径共用原文和过滤条件。iOS 的控制行、续行与进程识别仍在
+- [日志头解析器](../../native/crates/adblab-core/src/logcat.rs)按实际批次识别 Android 的 `threadtime`、`brief` 和行内等级。
+  未知 PID 不能进入指定应用。行内等级只影响颜色，首条确认还要求有效行头和投递配额。
+  iOS 的控制行、续行与进程识别仍在
   [USB 日志线程](../../gui/features/logcat/ios_worker.py)按已到达的小批顺序处理，
   在控制行和筛选代次处分段。交接、终态及回执见[实时日志](BUSINESS_FLOW.md#5-实时日志)。
 
-现行决策见 [ADR-0010](../architecture/adr/0010-required-native-compute.md)。历史取舍见 [ADR-0008](../architecture/adr/0008-native-compute-boundary.md) 和
+现行决策见 [ADR-0010](../architecture/adr/0010-required-native-compute.md) 和 [ADR-0011](../architecture/adr/0011-native-log-and-result-search.md)。历史取舍见 [ADR-0008](../architecture/adr/0008-native-compute-boundary.md) 和
 [ADR-0009](../architecture/adr/0009-report-xml-streaming.md)。
 
 ## 启动与组合根

@@ -1,112 +1,68 @@
-"""任务和诊断的原文字面查找，保留 Python 正则忽略大小写和原文字符坐标。"""
+"""任务和诊断正文的分片查找。原生查询只保存关键词和跨块进度，原文始终由阅读器持有。"""
 
-import re
+from collections.abc import Iterator
+from dataclasses import dataclass
 
 from core.native_backend import native_backend
 
-_NEAR = 2048
-_BLOCK = 131072
-_MAX_QUERY = 256
+# 两个预算只控制传输大小。首次按键避免编码整篇大文本，后续片段不重复发送接缝。
+_FIRST = 4096
+_BLOCK = 128 * 1024
 
 
-def _mixed_search(
-    text: str, query: str, start: int, pattern: re.Pattern[str],
-) -> re.Match[str] | None:
-    """混排词先找连续的无大小写片段，在同一表达式中复核前后文，保留重叠候选。"""
-    if not query[0].isascii() or not query[0].isalpha():
-        return pattern.search(text, start)
-    anchor = next((
-        i for i, ch in enumerate(query) if not ch.isascii() and ch.lower() == ch.upper()
-    ), None)
-    if anchor is None:
-        return pattern.search(text, start)
-    cut = next((
-        i for i in range(anchor + 1, len(query)) if query[i].lower() != query[i].upper()
-    ), len(query))
-    # 例如查找 App设备ID，从“设备”开始，立即回看 App设备，再比对 ID。
-    # 先核对前缀，避免反复扫描长后缀。三段都是转义后的字面量，大小写规则仍由正则决定。
-    probe = re.compile(
-        re.escape(query[anchor:cut]) + f"(?<={re.escape(query[:cut])})" + re.escape(query[cut:]),
-        pattern.flags,
-    )
-    while start < len(text):
-        end = start + _BLOCK + len(query) - 1
-        sample = start + min(len(text) - start, _BLOCK) // 2
-        if text.count(query[anchor], sample, sample + _NEAR) >= _NEAR // 4:
-            # 块中部取样。高密度重复字符逐个回看反而慢，本块使用完整词。
-            if hit := pattern.search(text, start, end):
-                return hit
-        elif match := probe.search(text, start + anchor, end):
-            return pattern.match(text, match.start() - anchor)
-        start += _BLOCK
-    return None
+@dataclass(frozen=True, slots=True)
+class ResultMatch:
+    """阅读器只需要原文字面区间。命中前不复制原文，也不在 Python 中重搜。"""
+
+    string: str
+    _start: int
+    _end: int
+
+    def start(self) -> int:
+        return self._start
+
+    def end(self) -> int:
+        return self._end
+
+    def span(self) -> tuple[int, int]:
+        return self._start, self._end
+
+    def group(self) -> str:
+        return self.string[self._start:self._end]
+
+    def selection(self, preview_start: int) -> tuple[int, int]:
+        """只转换当前预览中的前缀与命中范围，Qt 的 CRLF 只占一个段落位置。"""
+        return native_backend().result_selection(
+            self.string[preview_start:self._start], self.group(),
+        )
 
 
-def _search(
-    text: str, query: str, start: int, pattern: re.Pattern[str],
-) -> re.Match[str] | None:
-    if len(query) > _MAX_QUERY or len(text) - start <= 4096:
-        return pattern.search(text, start)
-    # 近端连按直接核对原文。每块额外覆盖一个查找词的尾部，跨边界匹配只归属起点所在块。
-    overlap = len(query) - 1
-    pos = start + _NEAR
-    hit = pattern.search(text, start, pos + overlap)
-    if hit:
-        return hit
-    if not query.isascii():
-        return _mixed_search(text, query, pos, pattern)
-
-    if not text.isascii():
-        # 数字和标点不受忽略大小写影响。稀疏时可以跳读，密集时限制候选复核次数。
-        anchor = next((i for i, char in enumerate(query) if not char.isalpha()), -1)
-        if anchor >= 0:
-            for _ in range(16):
-                at = text.find(query[anchor], pos + anchor)
-                if at < 0:
-                    return None
-                pos = at - anchor
-                hit = pattern.match(text, pos)
-                if hit:
-                    return hit
-                pos += 1
-    backend = native_backend()
-    lower = query.lower()
-    previous_unsupported = False
-    while pos < len(text):
-        part = text[pos:pos + _BLOCK + overlap]
-        try:
-            offset = backend.result_find(part, lower)
-        except UnicodeEncodeError:
-            # 孤立代理码无法转换为 UTF-8，保留原文从本块开始复核。
-            offset = None
-        if offset is None and not previous_unsupported:
-            # 罕见折叠字符只影响本块。连续两块都无法处理，再交给原正则搜索所有余文。
-            hit = pattern.search(text, pos, pos + _BLOCK + overlap)
-            if hit:
-                return hit
-            previous_unsupported = True
-            pos += _BLOCK
-            continue
-        if type(offset) is not int:
-            return pattern.search(text, pos)
-        if offset == -1:
-            previous_unsupported = False
-            pos += _BLOCK
-            continue
-        if 0 <= offset < _BLOCK and offset + len(query) <= len(part):
-            hit = pattern.match(text, pos + offset)
-            if hit:
-                return hit
-        return pattern.search(text, pos)
-    return None
+def search_blocks(text: str, query: str, offset: int) -> Iterator[ResultMatch | None]:
+    """每个未命中片段让出一次控制权。回绕保留跨过原起点的候选，不重复扫描整段尾文。"""
+    if not query or len(query) > len(text):
+        return
+    start = min(len(text), max(0, offset))
+    ranges = [(start, len(text))]
+    if start:
+        ranges.append((0, min(len(text), start + len(query) - 1)))
+    pattern = native_backend().result_query(query)
+    for begin, end in ranges:
+        pos = begin
+        while pos < end:
+            stop = min(end, pos + (_FIRST if pos == begin else _BLOCK))
+            hit = pattern.scan(text[pos:stop], pos)
+            if hit is not None:
+                if (not isinstance(hit, tuple) or len(hit) != 2
+                        or type(hit[0]) is not int or type(hit[1]) is not int
+                        or not begin <= hit[0] < hit[1] <= stop or hit[1] <= pos
+                        or hit[1] - hit[0] != len(query)):
+                    raise RuntimeError("原生正文查找返回无效区间")
+                yield ResultMatch(text, *hit)
+                return
+            pos = stop
+            yield None
 
 
-def find_result(text: str, query: str, offset: int) -> re.Match[str] | None:
-    """从上次命中尾部向后查找，非零起点未命中时才回绕。"""
-    if not query:
-        return None
-    pattern = re.compile(re.escape(query), re.IGNORECASE)
-    match = _search(text, query, offset, pattern)
-    if match is None and offset:
-        return _search(text, query, 0, pattern)
-    return match
+def find_result(text: str, query: str, offset: int) -> ResultMatch | None:
+    """同步调用与 Qt 分时调用使用同一条查找路径。"""
+    return next((hit for hit in search_blocks(text, query, offset) if hit is not None), None)

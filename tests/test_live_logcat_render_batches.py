@@ -1,7 +1,6 @@
 """Logcat 大批绘制让出事件循环，并保持过滤、保留及阅读语义。"""
 
 import threading
-from collections import deque
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -46,6 +45,70 @@ def _feed(page, count, *, prefix="record", level="I", width=225):
 
 def _finish(page, app):
     wait_until(app, lambda: not page._line_flush_timer.isActive())
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_grade_formatting_follows_the_viewport_without_preparing_hidden_rows(
+    page, qt_application, wrapped,
+):
+    """筛选后只为可见块设置等级色，跳页和换主题时须在绘制前更新完整 UTF-16 范围。"""
+    page.show()
+    if wrapped:
+        page.wrap_action.trigger()
+    stream = page._stream_controller
+    stream._append_lines([
+        (f"12-30 11:22:33.444 42 43 {level} Log: 🔋{n} " + "汉字 " * 45, level, 42)
+        for n in range(2400) for level in ("I", "E")
+    ])
+    _finish(page, qt_application)
+    page.level_combo.setCurrentIndex(page.level_combo.findData("E"))
+    _finish(page, qt_application)
+    output = page.output
+    document = output.document()
+    assert document.blockCount() == 2400
+    page.highlighter.set_theme({"E": "#dc3050"})
+    output.viewport().grab()
+    # 挑选距离首尾和首批边界都较远、尚未访问的行。
+    target = document.findBlockByNumber(1331)
+    assert not target.layout().formats()
+    cursor = QTextCursor(target)
+    cursor.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor, 8)
+    output.setTextCursor(cursor)
+    output.ensureCursorVisible()
+    output.viewport().grab()
+    painted, = target.layout().formats()
+    assert painted.length == target.length() - 1
+    assert painted.format.foreground().color().name() == "#dc3050"
+    page.highlighter.set_theme({"E": "#fa4455"})
+    output.viewport().grab()
+    assert target.layout().formats()[0].format.foreground().color().name() == "#fa4455"
+    assert output.textCursor().selectedText() == target.text()[:8]
+    assert stream.visible_lines()[1331] == target.text()
+
+
+def _watch_store(page, monkeypatch, method, record):
+    """在真实原生对象提交后观察批次，不用 Python 模拟计数、排序或筛选。"""
+    cls = type(page.entries)
+    run = getattr(cls, method)
+
+    def observed(store, *args):
+        result = run(store, *args)
+        if store is page.entries:
+            record(args, result)
+        return result
+
+    monkeypatch.setattr(cls, method, observed)
+
+
+def _spans(text, query):
+    from core.native_backend import native_backend
+
+    store = native_backend().log_store(1)
+    store.append([(text, "I", 0)], ())
+    store.set_query(query)
+    store.index_block(1, 1)
+    for i in range(store.total()):
+        yield store.span(0, i)
 
 
 def _query_in_first_slice(page, text, monkeypatch):
@@ -97,7 +160,7 @@ def test_termination_flushes_only_current_visible_tail(page, qt_application, hid
     assert page.output.toPlainText() == "first\nlast"
 
 
-def test_received_batch_reads_level_once_and_eviction_updates_export(page, monkeypatch):
+def test_level_is_read_once_per_change_and_eviction_updates_export(page, monkeypatch):
     controller = page._stream_controller
     controller.resize_buffer(3)
     worker = LogcatWorker("synthetic")
@@ -106,35 +169,38 @@ def test_received_batch_reads_level_once_and_eviction_updates_export(page, monke
     page.keyword_input.setText("target")
     levels = []
 
-    def minimum():
-        levels.append(True)
-        return 3
+    minimum = controller._min_level
+
+    def read_level():
+        levels.append(minimum())
+        return levels[-1]
 
     with monkeypatch.context() as patch:
-        patch.setattr(controller, "_min_level", minimum)
+        patch.setattr(controller, "_min_level", read_level)
+        page.level_combo.setCurrentIndex(page.level_combo.findData("W"))
         page._on_lines(worker, LogcatBatch((("target", "E", 2), ("target", "I", 2))))
         assert controller.visible_lines() == ("target",)
         assert page.export_action.isEnabled()
         page._on_lines(worker, LogcatBatch((("other", "W", 3), ("other", "W", 3))))
         assert not controller.visible_lines() and not page.export_action.isEnabled()
         assert page.clear_action.isEnabled() and len(page.entries) == 3
-        assert page.entries[-2] is not page.entries[-1]
-        assert len(levels) == 2
+        assert page.entries[-2] == page.entries[-1]
+        assert page.entries.visible_id(0) != page.entries.visible_id(1)
+        assert levels == [3]
 
 
 def test_hidden_keyword_batch_counts_only_retained_matches(page, qt_application, monkeypatch):
     """每批混入低级别日志，轮换三次后仍按原字符定位，并在回执前更新导出。"""
-    from gui.features.logcat import search
-
     calls, acknowledgements = [], []
-
-    def counts(lines, query):
-        calls.append(tuple(lines))
-        return [line.lower().count(query) if line.isascii() else None for line in lines]
-
-    monkeypatch.setattr(search, "native_backend", lambda: SimpleNamespace(log_counts=counts))
     stream = page._stream_controller
-    monkeypatch.setattr(stream, "_min_level", lambda: 3)
+    page.level_combo.setCurrentIndex(page.level_combo.findData("W"))
+
+    def accepted(_args, _result):
+        store = page.entries
+        calls.append(tuple(row[0] for rid, row, _ in store.records(0, len(store))
+                           if store.position(rid) is not None))
+
+    _watch_store(page, monkeypatch, "append", accepted)
     stream.resize_buffer(100)
     worker = page.worker = LogcatWorker("synthetic")
     monkeypatch.setattr(
@@ -160,19 +226,10 @@ def test_hidden_keyword_batch_counts_only_retained_matches(page, qt_application,
     assert [s.cursor.selectedText() for s in page.output.extraSelections()] == ["ß", "S", "s"]
 
 
-def test_hidden_keyword_unicode_retry_does_not_delay_small_batches(page, monkeypatch):
-    """全批需复核时只退让一个时间片。小批不等待，孤立代理项不丢失。"""
-    from gui.features.logcat import search
-
-    now = 1.0
+def test_hidden_keyword_unicode_and_single_lines_never_replay(page, monkeypatch):
+    """所有批次只提交一次。小批不等待，孤立代理项不丢失。"""
     calls = []
-
-    def counts(lines, query):
-        calls.append(len(lines))
-        return [None] * len(lines)
-
-    monkeypatch.setattr(search, "perf_counter", lambda: now)
-    monkeypatch.setattr(search, "native_backend", lambda: SimpleNamespace(log_counts=counts))
+    _watch_store(page, monkeypatch, "append", lambda args, _: calls.append(len(args[0])))
     page.deactivate()
     page.keyword_input.setText("s")
     worker = page.worker = LogcatWorker("synthetic")
@@ -180,10 +237,10 @@ def test_hidden_keyword_unicode_retry_does_not_delay_small_batches(page, monkeyp
     page._on_lines(worker, batch)
     page._on_lines(worker, batch)
     page._on_lines(worker, LogcatBatch((("s s", "I", 1),)))
-    assert page.search.total == 202 and calls == [100]
-    now += 1
+    assert page.search.total == 202 and calls == [100, 100, 1]
+    assert page._stream_controller.visible_lines() == ("ß\ud800",) * 200 + ("s s",)
     page._on_lines(worker, batch)
-    assert page.search.total == 302 and calls == [100, 100]
+    assert page.search.total == 302 and calls == [100, 100, 1, 100]
     page._clear()
     assert not page.search.total and not page.export_action.isEnabled()
 
@@ -331,16 +388,9 @@ def test_extending_at_the_same_cursor_replaces_the_old_highlight(page, qt_applic
 
 def test_wide_search_limits_blocks_and_keeps_outliers_in_order(page, monkeypatch):
     """长行不反复拼满再对半拆分，遇到更宽的下一行仍严格限制实际字符数。"""
-    from gui.features.logcat import search
-
     page.deactivate()
     batches = []
-
-    def counts(lines, query):
-        batches.append(sum(map(len, lines)))
-        return [line.casefold().count(query) for line in lines]
-
-    monkeypatch.setattr(search, "native_backend", lambda: SimpleNamespace(log_counts=counts))
+    _watch_store(page, monkeypatch, "index_block", lambda _, result: batches.append(result[1]))
     rows = [f"line {i} ".ljust(300, "x") for i in range(1024)]
     rows[3] = rows[3][:-3] + "hit"
     rows[880] = "HIT" + "中" * 96000
@@ -370,6 +420,7 @@ def test_mixed_log_block_can_pause_at_fold_and_resume_without_duplicate_hits(
     page.keyword_input.setText("ss")
     with monkeypatch.context() as patch:
         patch.setattr(page.search, "_SLICE_SECONDS", 0)
+        patch.setattr(page.search, "_BLOCK_ROWS", 2)
         page.search._index_batch()
     assert page.search.indexing and page.search.total == 2
     page._on_line("尾部 ss", "I")
@@ -482,6 +533,28 @@ def test_keyword_navigates_occurrences_across_batches_and_resumes_follow(
     assert page.follow_action.isChecked()
 
 
+def test_first_live_hit_does_not_scroll_past_the_match(page, qt_application):
+    """首批直接定位已有关键词，不能先滚到底部再折返。清空后仍跟随最新记录。"""
+    page.show()
+    qt_application.processEvents()
+    page.keyword_input.setText("target")
+    vertical = page.output.verticalScrollBar()
+    positions = []
+    vertical.valueChanged.connect(positions.append)
+    page._on_line("first target", "I")
+    _feed(page, 99, width=80)
+    page._flush_pending_lines()
+    qt_application.processEvents()
+    assert page.search.current == page.search.total == 1
+    assert page.output.textCursor().blockNumber() == 0
+    assert not page.follow_action.isChecked()
+    assert vertical.maximum() > 0 and vertical.value() == 0
+    assert not any(positions)
+    page.keyword_input.clear()
+    assert page.follow_action.isChecked()
+    assert vertical.value() == vertical.maximum()
+
+
 @pytest.mark.parametrize("resume", ["escape", "follow"])
 def test_resuming_after_long_line_search_restores_horizontal_position(page, qt_application, resume):
     """定位到长行末尾后，恢复跟随不能把后续短日志留在视口左侧。"""
@@ -517,6 +590,21 @@ def test_manual_horizontal_scroll_cancels_search_follow_restore(page):
     assert output.firstVisibleBlock().text() == top
     assert output.horizontalScrollBar().value() == 120
 
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_live_append_does_not_extend_selection_ending_at_document_tail(page, reverse):
+    page._on_line("first message", "I")
+    page._flush_pending_lines()
+    cursor = page.output.textCursor()
+    cursor.setPosition(13 if reverse else 6)
+    cursor.setPosition(6 if reverse else 13, QTextCursor.MoveMode.KeepAnchor)
+    page.output.setTextCursor(cursor)
+    page._on_line("new message", "I")
+    page._flush_pending_lines()
+    selection = page.output.textCursor()
+    assert page.output.toPlainText() == "first message\nnew message"
+    assert selection.selectedText() == "message"
+    assert (selection.position() < selection.anchor()) == reverse
 
 def test_selection_takes_priority_over_first_future_match(page):
     _feed(page, 5, width=0)
@@ -624,22 +712,22 @@ def test_filter_reuses_only_ordered_retained_rows_across_pending_and_rendered(
     page._flush_pending_lines()
     page.search.find_previous()
     assert page.search.current == page.search.total == 6
-    assert page._rendered_visible_entries and page._pending_visible_entries
+    assert page._rendered_count and page._pending_count
     calls = []
 
-    def counts(lines, query):
-        calls.append(len(lines))
-        return [line.count(query) for line in lines]
-
-    monkeypatch.setattr(search, "native_backend", lambda: SimpleNamespace(log_counts=counts))
+    _watch_store(page, monkeypatch, "index_block", lambda _, result: calls.append(result))
     with monkeypatch.context() as clock:
         clock.setattr(search, "perf_counter", lambda: 1.0)
         page.level_combo.setCurrentIndex(page.level_combo.findData("W"))
-        assert not calls and page.search.current == page.search.total == 4
+        assert calls and sum(r[2] for r in calls) == 0
+        assert page.search.current == page.search.total == 4
         assert page.search._row == 676 and page.search._occurrence == 1
+        calls.clear()
         page.level_combo.setCurrentIndex(0)
     _finish(page, qt_application)
-    assert calls and page.search.current == page.search.total == 6
+    # 同关键词下恢复隐藏行也只重组累计数，不重扫正文。
+    assert calls and sum(r[2] for r in calls) == 0
+    assert page.search.current == page.search.total == 6
     assert page.search._row == 902 and page.search._occurrence == 1
 
 
@@ -648,14 +736,7 @@ def test_level_change_indexes_in_batches_and_keeps_the_same_occurrence(
     page, qt_application, monkeypatch, target, steps, expected,
 ):
     """旧目标可能在首批、下一批或已被过滤。相同文本不能替代原记录。"""
-    from gui.features.logcat import search
-
     calls = []
-
-    def counts(lines, query):
-        calls.append(len(lines))
-        return [line.lower().count(query) if line.isascii() else None for line in lines]
-
     for i in range(1100):
         text = "hit hit" if i in (0, 10, 110, 500, 1099) else "record"
         if i == 480:
@@ -665,14 +746,16 @@ def test_level_change_indexes_in_batches_and_keeps_the_same_occurrence(
     _query_in_first_slice(page, "hit", monkeypatch)
     for _ in range(steps):
         page.search.find_next()
-    original = page._rendered_visible_entries[page.search._row]
+    original = page.entries.visible_id(page.search._row)
     assert page.search._occurrence == 1
-    monkeypatch.setattr(search, "native_backend", lambda: SimpleNamespace(log_counts=counts))
+    _watch_store(page, monkeypatch, "index_block", lambda _, result: calls.append(result[0]))
+    # 在含 ß 的原第 480 行结束第一片，制造和旧识别边界相同的抢占位置。
+    monkeypatch.setattr(page.search, "_BLOCK_ROWS", 480)
     monkeypatch.setattr(page.search, "_IMMEDIATE_SECONDS", 0)
     page.level_combo.setCurrentIndex(page.level_combo.findData("W"))
     assert page.search.indexing and not page.export_action.isEnabled()
-    assert calls == [512]
-    # 大小写展开让本批提前交回，未确认的行和新日志仍需参与同一轮计数。
+    assert calls == [480]
+    # 未确认的行和新日志仍需参与同一轮计数。
     assert page.search.total == 5
     if target == 500:
         # 目标已预取但还没计数。淘汰原第 10 行时，它的两个命中不能算进新编号。
@@ -684,7 +767,7 @@ def test_level_change_indexes_in_batches_and_keeps_the_same_occurrence(
     assert page.search.current == expected
     assert page.search._occurrence == int(target is not None)
     if target is not None:
-        assert page._rendered_visible_entries[page.search._row] is original
+        assert page.entries.visible_id(page.search._row) == original
     else:
         assert page.search._row == 9
     assert page.export_action.isEnabled()
@@ -726,21 +809,18 @@ def test_only_offscreen_append_can_reuse_the_same_highlights(page, qt_applicatio
 
 def test_highlight_skips_indexed_misses_while_head_removal_is_pending(page, monkeypatch):
     """文档尚未删除的旧块不属于当前索引，不能把下一行的命中数套给它。"""
-    from gui.features.logcat import search
-
     page._stream_controller.resize_buffer(8)
     for i in range(8):
         page._on_line("target" if i in (1, 3) else str(i) * 640, "I")
     page._flush_pending_lines()
     page.keyword_input.setText("target")
-    spans = search._spans
     checked = []
 
-    def track(text, query):
-        checked.append(text)
-        return spans(text, query)
+    def track(args, _):
+        texts = {rid: entry[0] for rid, entry, _ in page.entries.records(0, 8)}
+        checked.extend(texts[page.entries.visible_id(window[0])] for window in args[0])
 
-    monkeypatch.setattr(search, "_spans", track)
+    _watch_store(page, monkeypatch, "highlights", track)
     page._on_line("new", "I")
     assert page._pending_evicted_visible == 1
     page.search._highlight()
@@ -754,8 +834,6 @@ def test_highlight_skips_indexed_misses_while_head_removal_is_pending(page, monk
 
 @pytest.mark.parametrize("hits", [1, 2, 32, 33, 300])
 def test_long_line_matches_preserve_qt_positions_and_non_overlapping_ranges(hits):
-    from gui.features.logcat.search import _spans
-
     prefix = "文😀\ud800" * 200
     text = prefix + "😀ErrOr💡" * hits
     assert list(_spans(text, "error")) == [(802 + i * 9, 807 + i * 9) for i in range(hits)]
@@ -764,8 +842,6 @@ def test_long_line_matches_preserve_qt_positions_and_non_overlapping_ranges(hits
 
 
 def test_expanded_fold_uses_complete_source_chars_then_resumes_at_utf16_positions():
-    from gui.features.logcat.search import _spans
-
     # 仅命中连字的末尾和 ß 的开头，也须完整选中两个原字符。
     text = "😀ﬃß" + "文" * 600 + "🌙Is"
     assert list(_spans(text, "is")) == [(2, 4), (606, 608)]
@@ -810,66 +886,31 @@ def test_logcat_search_counts_each_source_character_once(page):
     assert page.output.textCursor().positionInBlock() == 3
 
 
-def test_search_prefix_skips_single_retained_string_after_clipping(page, monkeypatch):
-    from gui.features.logcat import search
-
+def test_search_prefix_isolates_oversized_rows_in_the_same_index(page, monkeypatch):
     batches = []
-
-    def prefix(text, query, rows, previous):
-        batches.append((rows, previous))
-        assert query not in text
-        return [previous] * rows
-
-    native = SimpleNamespace(
-        log_prefix=prefix, log_counts=lambda lines, key: [line.count(key) for line in lines],
-    )
-    monkeypatch.setattr(search, "native_backend", lambda: native)
+    _watch_store(page, monkeypatch, "index_block", lambda _, result: batches.append(result))
     monkeypatch.setattr(page.search, "_BLOCK_CHARS", 1024)
     rows = page.search._BLOCK_ROWS
     lines = ["中", "a" * 1025] + ["a"] * (rows - 2)
     page._stream_controller._append_lines([(line, "I", 1) for line in lines])
     _query_in_first_slice(page, "中", monkeypatch)
-    assert batches == [(rows - 2, 1)]
+    assert batches == [(1, 1, 1), (1, 1025, 1), (rows - 2, rows - 2, rows - 2)]
     assert page.search.total == 1 and page.search._row == 0
 
 
-@pytest.mark.parametrize("failure", ["separator", "expansion", "encoding", "length", "offset"])
-def test_search_prefix_falls_back_once_per_rebuild_across_slices(
-    page, qt_application, monkeypatch, failure,
+@pytest.mark.parametrize("middle", ["第\0二 SS", "第二 ßS", "第二\ud800 SS", "第二 SS", "第二 ſS"])
+def test_search_prefix_handles_special_rows_without_replaying_blocks(
+    page, qt_application, monkeypatch, middle,
 ):
-    from itertools import accumulate
-
-    from gui.features.logcat import search
-
     batches = []
-    split = []
-
-    def prefix(text, query, rows, previous):
-        batches.append((query, previous))
-        if len(batches) == 2:
-            if failure == "length":
-                return [previous]
-            if failure == "offset":
-                return [previous - 1] * rows
-            if failure == "encoding":
-                raise UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogate")
-        parts = text.split("\0")
-        if len(parts) != rows or "ß" in text:
-            return None
-        return list(accumulate((line.lower().count(query) for line in parts), initial=previous))[1:]
-
-    def counts(lines, query):
-        split.append(lines[0])
-        return [None if "ß" in line else line.lower().count(query) for line in lines]
-
-    native = SimpleNamespace(log_prefix=prefix, log_counts=counts)
-    monkeypatch.setattr(search, "native_backend", lambda: native)
+    _watch_store(page, monkeypatch, "index_block",
+                 lambda _, result: batches.append((result, page.entries.total())))
     monkeypatch.setattr(page.search, "_IMMEDIATE_SECONDS", 0)
     monkeypatch.setattr(page.search, "_SLICE_SECONDS", 0)
     size = page.search._BLOCK_ROWS
     lines = ["日志"] * (size * 3)
     lines[0] = "第一 S s"
-    lines[size] = {"separator": "第\0二 SS", "expansion": "第二 ßS"}.get(failure, "第二 SS")
+    lines[size] = middle
     lines[-1] = "末尾 S"
     stream = page._stream_controller
     stream._append_lines([(line, "I", 1) for line in lines])
@@ -877,32 +918,39 @@ def test_search_prefix_falls_back_once_per_rebuild_across_slices(
     assert page.search.indexing and page.search.total == 2
     page.search.find_next()
     wait_until(qt_application, lambda: not page.search.indexing)
-    assert batches == [("s", 0), ("s", 2)]
-    assert split[0] == lines[size] and len(split) >= 2
+    assert [total for _, total in batches] == [2, 4, 5]
+    assert all(result[0] == result[2] == size for result, _ in batches)
     assert (page.search.total, page.search.current, page.search._occurrence) == (5, 2, 1)
     assert stream.visible_lines() == (lines[0], lines[size], lines[-1])
     page.keyword_input.setText("末尾")
     wait_until(qt_application, lambda: not page.search.indexing)
-    assert batches[2] == ("末尾", 0)
+    assert [total for _, total in batches[3:]] == [0, 0, 1]
+    assert all(result[0] == size for result, _ in batches[3:])
     assert page.search.total == 1 and page.search._row == len(lines) - 1
 
 
-@pytest.mark.parametrize("backend", ["native", "missing", "partial"])
+@pytest.mark.parametrize("result", [
+    (0, 0, 0), (1,), (511, -1, 1), (512, 132000, 512), (512, 8, 513),
+])
+def test_invalid_index_progress_rejected_without_python_recount(page, monkeypatch, result):
+    page._on_line("target", "W")
+    page.entries.set_query("target")
+    calls = Mock(return_value=result)
+    monkeypatch.setattr(type(page.entries), "index_block", calls)
+    with pytest.raises((ValueError, RuntimeError)):
+        page.search._count_until(0)
+    assert calls.call_count == 1
+    assert page.entries.indexing() and page.entries.total() == 0
+
+
+@pytest.mark.parametrize("size", [128, 256, 512])
 def test_medium_search_yields_without_losing_appended_or_pending_entries(
-    page, qt_application, monkeypatch, backend,
+    page, qt_application, monkeypatch, size,
 ):
-    from gui.features.logcat import search
-
     calls = []
-
-    def counts(lines, query):
-        calls.append((len(lines), query))
-        if backend == "partial":
-            return [0]
-        return [line.lower().count(query) if line.isascii() else None for line in lines]
-
-    native = None if backend == "missing" else SimpleNamespace(log_counts=counts)
-    monkeypatch.setattr(search, "native_backend", lambda: native)
+    _watch_store(page, monkeypatch, "index_block",
+                 lambda _, result: calls.append((result[0], page.search.query)))
+    monkeypatch.setattr(page.search, "_BLOCK_ROWS", size)
     monkeypatch.setattr(page.search, "_IMMEDIATE_SECONDS", 0)
     stream = page._stream_controller
     lines = ["record"] * 1024
@@ -924,8 +972,7 @@ def test_medium_search_yields_without_losing_appended_or_pending_entries(
     assert page.output.toPlainText().splitlines() == [*lines, "tail S"]
     assert stream.visible_lines() == ("🔋ß S", "s", "tail S")
     assert page.export_action.isEnabled()
-    if backend != "missing":
-        assert calls[:2] == [(512, "none"), (512, "s")]
+    assert calls[:2] == [(size, "none"), (size, "s")]
     page.keyword_input.setText("other")
     assert page.search.indexing
     page.request_dispose()
@@ -945,6 +992,7 @@ def test_expanded_casefold_yields_in_default_buffer_without_losing_navigation(
     ticks = iter(range(10))
     with monkeypatch.context() as clock:
         clock.setattr(search, "perf_counter", lambda: next(ticks))
+        clock.setattr(page.search, "_BLOCK_ROWS", 1)
         page.keyword_input.setText("f")
         assert page.search.indexing
         assert not page.export_action.isEnabled()
@@ -1046,7 +1094,7 @@ def test_logcat_limit_trims_paused_session_and_keeps_live_search_in_sync(
     page.set_logcat_max_lines(8000)
     assert page.search.counter.text() == "0/0"
     assert not page.export_action.isEnabled()
-    assert page.entries.maxlen == page.output.document().maximumBlockCount() == 8000
+    assert page.entries.limit() == page.output.document().maximumBlockCount() == 8000
     page._on_line("target new", "I")
     assert page._stream_controller.visible_lines() == ("target new",)
     page.activate()
@@ -1356,12 +1404,12 @@ def test_long_live_first_slice_yields_then_drains_without_losing_rows(page, qt_a
     page.keyword_input.setText("record")
     lines = _feed(page, 200, width=1024)
     page._flush_pending_lines()
-    first = len(page._rendered_visible_entries)
+    first = page._rendered_count
     assert 0 < first < 100 and page._line_flush_timer.isActive()
     assert page.search.total == 200 and page._stream_controller.visible_lines() == tuple(lines)
     _finish(page, qt_application)
     assert page.output.toPlainText() == "\n".join(lines)
-    assert not page._pending_visible_entries and not page._pending_visible_lines
+    assert not page._pending_count and page._rendered_count == page.entries.visible_count()
 
 
 def test_search_layout_cache_tracks_viewport_and_releases_on_clear(page, qt_application):
@@ -1507,7 +1555,7 @@ def test_paused_filter_and_clear_do_not_restore_old_tail(page, qt_application):
     page.keyword_input.setText("hit")
     page.deactivate()
     page.level_combo.setCurrentIndex(page.level_combo.findData("W"))
-    assert len(page._pending_visible_entries) == 1 and not page._line_flush_timer.isActive()
+    assert page._pending_count == 1 and not page._line_flush_timer.isActive()
     page._clear()
     assert not page.search.total and not page.export_action.isEnabled()
     page._on_line("dropped hit", "I")
@@ -1545,12 +1593,12 @@ def test_history_render_adapts_to_slow_frames_without_changing_order(page, monke
 
     monkeypatch.setattr(stream, "perf_counter", clock, raising=False)
     page.level_combo.setCurrentIndex(page.level_combo.findData("E"))
-    first = len(page._rendered_visible_entries)
+    first = page._rendered_count
     step[0] = .020
     page._flush_pending_lines()
-    second = len(page._rendered_visible_entries) - first
+    second = page._rendered_count - first
     page._flush_pending_lines()
-    third = len(page._rendered_visible_entries) - first - second
+    third = page._rendered_count - first - second
     assert 0 < first < second and 0 < third < second
     assert page._line_flush_timer.isActive()
     assert page._stream_controller.visible_lines() == tuple(lines)
@@ -1680,10 +1728,7 @@ def test_close_during_export_still_stops_logcat_cleanup(page, qt_application):
 def test_backlog_eviction_keeps_retained_anchor_and_selection(
     page, qt_application, monkeypatch, wrapped,
 ):
-    monkeypatch.setattr(page, "MAX_BUFFER", 2000)
-    page.entries = deque(maxlen=2000)
-    page._pending_visible_lines = deque(maxlen=2000)
-    page.output.document().setMaximumBlockCount(2000)
+    page._stream_controller.resize_buffer(2000)
     if wrapped:
         page.wrap_btn.click()
     original = _feed(page, 1800, width=520)
@@ -1716,18 +1761,13 @@ def test_backlog_eviction_keeps_retained_anchor_and_selection(
     assert not page.follow_btn.isChecked()
 
 
-def test_level_rebuild_scans_history_linearly_and_tracks_concurrent_evictions(page, qt_application):
-    """分批绘制不能反复遍历已绘制前缀；重建期间淘汰旧行后仍选中原记录。"""
-    class CountedHistory(deque):
-        visited = 0
-
-        def __iter__(self):
-            for entry in super().__iter__():
-                self.visited += 1
-                yield entry
-
-    history = CountedHistory()
-    page._rendered_visible_entries = history
+def test_level_rebuild_scans_history_linearly_and_tracks_concurrent_evictions(
+    page, qt_application, monkeypatch,
+):
+    """分批绘制不能反复遍历已绘制前缀，重建期间淘汰旧行后仍选中原记录。"""
+    visited = []
+    _watch_store(page, monkeypatch, "display", lambda _, result: visited.append(result[0]))
+    _watch_store(page, monkeypatch, "records", lambda _, result: visited.append(len(result)))
     _feed(page, page.MAX_BUFFER, level="E", width=10)
     _finish(page, qt_application)
     cursor = QTextCursor(page.output.document().findBlockByNumber(6001))
@@ -1736,13 +1776,13 @@ def test_level_rebuild_scans_history_linearly_and_tracks_concurrent_evictions(pa
     page.output.verticalScrollBar().setValue(5995)
     selected = cursor.selectedText()
     top = page.output.firstVisibleBlock().text()
-    history.visited = 0
+    visited.clear()
     page.level_combo.setCurrentIndex(page.level_combo.findData("E"))
     _feed(page, 400, prefix="new", level="E", width=10)
     _finish(page, qt_application)
     assert page.output.textCursor().selectedText() == selected
     assert page.output.firstVisibleBlock().text() == top
-    assert history.visited <= 2 * page.MAX_BUFFER
+    assert 400 <= sum(visited) <= 2 * page.MAX_BUFFER
 
 
 def test_wrapped_level_change_keeps_selected_rows_and_top_line(page, qt_application, monkeypatch):
@@ -1773,7 +1813,7 @@ def test_wrapped_level_change_keeps_selected_rows_and_top_line(page, qt_applicat
 
     def layout_position(point):
         nonlocal adjusted
-        if not adjusted and page._pending_visible_entries and bar.value():
+        if not adjusted and page._pending_count and bar.value():
             # Qt 查询末行时可能同步更新换行布局，模拟一次由排版导致的滚动修正。
             adjusted = True
             bar.setValue(bar.value() - 1)

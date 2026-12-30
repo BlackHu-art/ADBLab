@@ -8,6 +8,9 @@ pub mod metrics;
 pub mod report;
 pub mod search;
 
+// 目录和两种查找共享固定版本的字符表，避免随宿主 Rust 的 Unicode 版本改变行为。
+use directory::text;
+
 /// 解析已由调用方核对分隔符的定长时间，目录与曲线使用同一日历范围。
 fn calendar_seconds(bytes: &[u8; 19]) -> Option<i64> {
     let pair = |i: usize| {

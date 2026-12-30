@@ -1153,12 +1153,40 @@ def test_mixed_logcat_batch_preserves_fallback_order_and_checks_pid_per_row(monk
         assert worker._filtered_batch(rows + [(generation, own + unusual)]).lines == (
             *expected, (own + unusual, "I", 113),
         )
-    # API 9 必须加载原生扩展。单独模拟批量头部无法识别时的逐行复核，保持相同输入。
+    # 单行与多行必须经过同一批次协议。保留原始分隔符与档位，不允许回到正则重算。
     from gui.features.logcat import worker as worker_module
-    headers = Mock(return_value=None)
-    monkeypatch.setattr(worker_module, "native_backend", lambda: Mock(threadtime_headers=headers))
+    backend = worker_module.native_backend()
+    parse = Mock(wraps=backend.android_batch)
+    monkeypatch.setattr(worker_module, "native_backend", lambda: Mock(android_batch=parse))
     assert worker._filtered_batch(rows).lines == expected
-    headers.assert_called_once_with("\0".join(text[:64] for _, text in rows), len(rows))
+    parse.assert_called_once_with(
+        rows, generation, [113], worker_module.sys.get_int_max_str_digits(),
+    )
+    assert worker._filtered_batch(rows[:1]).lines == expected[:1]
+    assert parse.call_count == 2
+
+
+def test_logcat_first_candidate_is_confirmed_only_after_admission():
+    worker = LogcatWorker("target")
+    worker._readers_ready = True
+    worker.MAX_INFLIGHT_BATCHES = 1
+    worker.ACK_GRACE_SECONDS = 0
+    worker._inflight_batches = 1
+    received = []
+    worker.lines_ready.connect(received.append)
+    batch = worker._filtered_batch([(0, "noise W/app: no"), (0, "I/Tag( ２): ok")])
+    assert batch.first_record == 1 and worker._confirmed_generation == -1
+    worker._emit_batch(list(batch.lines), generation=0, candidate=batch.first_record)
+    assert not received and worker._confirmed_generation == -1
+    worker.acknowledge_batch()
+    worker._emit_batch(list(batch.lines), generation=0, candidate=batch.first_record)
+    assert received[0].first_record == 1 and received[0].dropped_before == 2
+    assert worker._confirmed_generation == 0
+    worker.acknowledge_batch()
+    worker._emit_batch(list(batch.lines), generation=0, candidate=batch.first_record)
+    assert received[1].first_record is None
+    worker.acknowledge_batch()
+    assert worker._inflight_batches == 0
 
 
 def test_unreadable_pid_cannot_break_capture_or_enter_an_app_filter(monkeypatch):
@@ -1241,13 +1269,13 @@ def test_live_logcat_package_switch_discards_old_generation_pending_ui_lines():
                 generation=worker.filter_generation,
             ),
         )
-        assert dialog._pending_visible_lines
+        assert dialog._pending_count
         assert dialog._line_flush_timer.isActive()
 
         dialog._on_current_pkg("com.example.beta")
 
         assert worker.package == "com.example.beta"
-        assert not dialog._pending_visible_lines
+        assert not dialog._pending_count
         assert not dialog._line_flush_timer.isActive()
         dialog._flush_pending_lines()
         assert "pending-old" not in dialog.output.toPlainText()
@@ -1285,8 +1313,8 @@ def test_cross_thread_burst_keeps_transport_bounded():
     observed_inflight = []
     original_emit_batch = worker._emit_batch
 
-    def emit_batch(lines, *, generation=None):
-        original_emit_batch(lines, generation=generation)
+    def emit_batch(lines, **options):
+        original_emit_batch(lines, **options)
         observed_inflight.append(worker._inflight_batches)
         worker.acknowledge_batch()
 

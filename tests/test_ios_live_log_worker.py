@@ -143,7 +143,7 @@ def test_usb_long_first_paint_yields_before_tail_without_splitting_lines(qt_appl
         visible = page.output.toPlainText().splitlines()
         assert 0 < len(visible) < len(rows) and visible == rows[:len(visible)]
         assert page._stream_controller.visible_lines() == tuple(rows)
-        wait_until(qt_application, lambda: not page._pending_visible_entries)
+        wait_until(qt_application, lambda: not page._pending_count)
         assert page.output.toPlainText().splitlines() == rows
     finally:
         page.close()

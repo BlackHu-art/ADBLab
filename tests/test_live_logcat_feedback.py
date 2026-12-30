@@ -1,7 +1,6 @@
 """Logcat 交互反馈与正文边界回归，不启动设备命令。"""
 
 import threading
-from collections import deque
 from unittest.mock import Mock
 
 import pytest
@@ -94,7 +93,7 @@ def test_restart_failure_keeps_history_and_filter_until_a_real_log_arrives(
         assert page.export_action.isEnabled() and page.start_action.isEnabled()
         if ios:
             assert stream._ios_process == "Old"
-            assert tuple(stream._ios_senders) == ("Old", "Other")
+            assert tuple(sender for _, _, sender in page.entries.records(0, 2)) == ("Old", "Other")
 
         lines = ["unknown"] * 201 + [new, "continued"]
         monkeypatch.setattr(ProcessRunner, "start", lambda *a, **kw: FakeProcess(lines))
@@ -103,7 +102,8 @@ def test_restart_failure_keeps_history_and_filter_until_a_real_log_arrives(
         wait_until(qt_application, lambda: page.worker is None)
         assert page.search.total == 1 and stream.visible_lines() == (new,)
         if ios:
-            assert stream._ios_process == "New" and tuple(stream._ios_senders) == ("New", "New")
+            assert stream._ios_process == "New"
+            assert tuple(sender for _, _, sender in page.entries.records(0, 2)) == ("New", "New")
         page.activate()
         wait_until(qt_application, lambda: not page._line_flush_timer.isActive())
         assert page.output.toPlainText().splitlines() == [
@@ -490,11 +490,11 @@ def test_small_cache_increment_schedules_ring_repaint(qt_application):
     page.resize(980, 600)
     page.show()
     try:
-        page.entries = deque((("line", "I", 0),) * 1000, maxlen=page.MAX_BUFFER)
+        page.entries.append([("line", "I", 0)] * 1000, ())
         page._stream_controller._refresh_reading_status()
         QTest.qWait(100)
         counter = PaintCounter(page.cache_ring)
-        page.entries.append(("small increment", "I", 0))
+        page.entries.append([("small increment", "I", 0)], ())
         page._stream_controller._refresh_reading_status()
         QTest.qWait(30)
         assert page.cache_ring.value() == 1001

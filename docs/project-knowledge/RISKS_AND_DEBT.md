@@ -13,7 +13,7 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 
 | 等级 | 未闭环事项 | 当前保护与剩余工作 | 状态 |
 | --- | --- | --- | --- |
-| Medium | 必需 Rust 扩展缺少全平台冻结验收 | [强制自检](../guides/BUILD_AND_RUN.md#rust-计算扩展)会运行[计算样本](ARCHITECTURE.md#原生计算边界)并检查随包许可。工作区的发布流程草稿仍直接执行 `pip wheel`，尚未接入统一构建身份和清单验证。发布前需经授权接入、逐架构安装、在完整冻结程序运行强制自检，并在 Windows 复核性能、Excel 打开与清理、原生工具启动路径。交叉检查和 Rosetta 不能替代目标系统验收 | Partial |
+| Medium | 必需 Rust 扩展缺少全平台冻结验收 | [强制自检](../guides/BUILD_AND_RUN.md#rust-计算扩展)会运行[计算样本](ARCHITECTURE.md#原生计算边界)并检查随包许可。批次 6–7 提交中的发布流程尚未构建原生扩展，独立 CI 草稿也未接入统一构建身份和清单验证。发布前需经授权接入、逐架构安装、在完整冻结程序运行强制自检，并在 Windows 复核性能、Excel 打开与清理、原生工具启动路径。交叉检查和 Rosetta 不能替代目标系统验收 | Partial |
 | Medium | 外部进程在已有文件最终复核与替换之间改写同一目标 | [下载](../../services/file_download.py)和[应用备份](../../services/apps/archives.py)已检查名称、文件身份并防止进程内并发写。已有文件仍未跨进程互斥。新文件独占发布，POSIX 目标卷不支持硬链接时明确提示另选位置。录屏和 APK 校验长度无法识别等长内容损坏 | Partial |
 | Medium | Windows 开发环境的进程文件读取视图不一致阻塞 APK 与 onedir 验收 | 已确认同一 APK 和 `base_library.zip` 在开发解释器与冻结进程中长度、文件头和摘要不同，资源中的 `encodings` 成员完整且可由开发解释器导入；需要环境管理员核对原生工具、主程序和 helper 的文件访问授权，再复验指定 APK 与实际产物。处理边界见 [构建指南](../guides/BUILD_AND_RUN.md#文件访问策略与解析失败) | 待确认 |
 | Medium | 内置 AAPT2 尚缺 Ubuntu 实际解析验收 | Linux x86_64 官方归档、ELF 依赖与执行权限链已静态核对；仍需目标 Ubuntu 的版本命令、APK 解析及实际冻结产物验证，不能把 AAPT2 的 glibc 符号要求当作整个应用的最低系统版本。兼容范围见 [Linux 本地开发](../guides/BUILD_AND_RUN.md#linux-本地开发) | 待确认 |
@@ -100,10 +100,14 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 - [查询与导出](../../gui/features/logcat/stream.py)区分未启动和快速结束。已启动的线程继续等待退出。
   采集与查询的接收对象各自随工作对象释放，避免 Qt 复用旧地址后把排队的日志和结束通知交给新会话。
   见[切换与回收回归](../../tests/test_live_logcat_feedback.py)。
-- 两种解析器已识别的 Android `A` 记录按 `F` 的级别过滤并着色，导出仍保留原文。
+- [Android 行头](../../native/crates/adblab-core/src/logcat.rs)识别的 `A` 记录按 `F` 的级别过滤并着色，导出仍保留原文。
   具体设备是否产生此类日志取决于其日志工具。
 - [任务阅读器](../../gui/widgets/action_result_view.py)在当前预览片段内换算 CRLF 与 UTF-16 位置。
   复制和保存仍使用完整原文，大小写规则与实时日志不同。
+- [5 万行反复建页](../reviews/2026-12-30-rust-stage-8-batches-6-7-acceptance.md)在 macOS arm64 离屏环境中仍会增加进程内存。
+  页面包装对象和活跃堆已释放，单独用 Qt 分片写入和清空也能复现。不能只根据 Python 快照或单次 RSS 宣称不存在泄漏。
+  原生桌面还要对照相同容量下的长时间切换、增量淘汰和空闲回收。避免为了降低读数在 GUI 线程一次性重写全部正文。
+- 超长单行会独占一个日志索引或绘制批次。活动导出可以保留已淘汰原行的引用。评估内存时分开记录活动、导出结束和关闭后的进程占用。
 
 ### Windows 应用管理退出
 

@@ -1045,17 +1045,19 @@ def test_gui_native_failure_explains_repair_without_console_or_workspace(
         native_backend.native_backend.cache_clear()
     assert len(shown) == 1
     title, text = shown[0]
-    assert title == main.APP_NAME and "Rust" in text and "API 9" in text
+    assert title == main.APP_NAME and "Rust" in text and f"API {native_backend.API_VERSION}" in text
     assert ("完整应用" if frozen else "scripts/build_native.py --build --install --verify") in text
     assert ("scripts/build_native.py" not in text) == frozen
 
 
 def test_windowed_native_failure_uses_windows_dialog_without_qt(monkeypatch):
+    from core.native_backend import API_VERSION
+
     box = Mock()
     monkeypatch.setattr(main.ctypes, "windll", SimpleNamespace(user32=box), raising=False)
     monkeypatch.setattr(main, "configure_gui_platform", lambda _: pytest.fail("不应依赖 Qt"))
     monkeypatch.setattr(sys, "stderr", None)
-    main._report_native_failure("无法加载 Rust 计算模块 API 9。请重新安装。")
+    main._report_native_failure(f"无法加载 Rust 计算模块 API {API_VERSION}。请重新安装。")
     box.MessageBoxW.assert_called_once_with(
-        None, "无法加载 Rust 计算模块 API 9。请重新安装。", main.APP_NAME, 0x10,
+        None, f"无法加载 Rust 计算模块 API {API_VERSION}。请重新安装。", main.APP_NAME, 0x10,
     )

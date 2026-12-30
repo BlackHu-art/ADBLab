@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-29
+last_verified: 2026-12-30
 related: [BUSINESS_FLOW.md, DEPENDENCY_MAP.md, RISKS_AND_DEBT.md]
 ---
 
@@ -254,7 +254,7 @@ DeviceStore 使用持久化锁串行化加载与保存，内存状态由独立�
 | 行为 | `continuous_device_scan`、`device_scan_interval_ms`、`confirm_dangerous_ops`（兼容保留，不再驱动弹窗） | MainFrame/SettingsPage；其中 `device_scan_interval_ms` 仅由 MainFrame 读取，`confirm_dangerous_ops` 无生产消费者 |
 | ADB 客户端 | `adb_client` | 设置页「ADB 维护 → 客户端」选定的本地 ADB 客户端：`auto`（默认，按内置 → `ADB_PATH` → Android SDK → PATH）或命名来源/绝对路径；启动时注入 `utils/adb_resolver.set_client_preference()`，切换时清空解析与短命令两层缓存并重新检测 |
 | 控制台日志 | `console_log_level` | 源码运行时的开发控制台阈值：DEBUG（默认，保留现状）/INFO/WARNING/ERROR/OFF；环境变量 `ADBLAB_CONSOLE_LOG_LEVEL` 优先于配置，启动时读取；只过滤控制台显示层，界面缓冲、诊断摘要、诊断落盘与采集日志不受影响 |
-| 实时日志 | `logcat_max_lines` | [设置规范](../../core/settings/schema.py)中的 `LOGCAT_LINE_OPTIONS` 限定可选行数。缺省和无效值使用最低档。每个设备会话独立限额，缩小时淘汰最旧记录并更新查找与导出范围 |
+| 实时日志 | `logcat_max_lines` | [设置规范](../../core/settings/schema.py)中的 `LOGCAT_LINE_OPTIONS` 限定可选行数。缺省和无效值使用最低档。每个设备会话的 `LogStore` 独立限额，缩小时淘汰最旧记录并更新查找与导出范围，已冻结的导出不变 |
 | 日志/性能 | `log_max_lines`、`performance_log_threshold_ms` | 前者由设置页写入并限制性能采集文本缓冲，后者用于 `core.exec`/Controller 的慢操作诊断；通用任务正文容量由 [OPERATION_RESULTS](../guides/OPERATION_RESULTS.md#状态与资源边界) 单独维护 |
 | 文件 | `save_directory` | 截图、日志、备份、MobilePerf、文件浏览器 |
 | Monkey | `monkey_params` | AppPanel/Controller |

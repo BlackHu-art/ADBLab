@@ -2,7 +2,7 @@
 
 mod date;
 mod parser;
-mod text;
+pub(crate) mod text;
 mod unicode14;
 
 pub use date::key as modified_key;

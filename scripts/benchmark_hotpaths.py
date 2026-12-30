@@ -301,6 +301,28 @@ def _result(app, directory, rounds) -> dict[str, object]:
             "submit_cpu_ms": _samples(cpu)}
 
 
+def _task_search(rows: int, rounds: int) -> dict[str, object]:
+    """同一正文只改变特殊字符分布，单独计时完整查找，不把构造输入和校验算入。"""
+    from services.tasks.result_search import find_result
+
+    cases = {"ascii": ("ok", ()), "mixed": ("中文", ()),
+             "adjacent": ("中文", (4096, 135168)), "apart": ("中文", (4096, 266240))}
+    results = {}
+    for name, (token, positions) in cases.items():
+        row = f"12-30 09:10:11.123 444 5432 I Life: Device.current battery state ok {token}\n"
+        text = row.ljust(128, ".") * rows + "Signal"
+        for pos in positions:
+            text = text[:pos] + "K" + text[pos + 1:]
+        times = []
+        for _ in range(rounds + 1):
+            start = perf_counter()
+            match = find_result(text, "signal", 0)
+            times.append(1000 * (perf_counter() - start))
+            assert match and match.span() == (128 * rows, len(text)) and match.group() == "Signal"
+        results[name] = _samples(times)
+    return {"body_chars": len(text), "find_ms": results}
+
+
 def _logs(app, rows, rounds, mix="plain") -> dict[str, object]:
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -324,7 +346,7 @@ def _logs(app, rows, rounds, mix="plain") -> dict[str, object]:
             page._on_line(f"{row:05d} I/Render: 合成日志 " + marker + "x" * 79 + tail, "I")
         page.show()
         page.activate()
-        _wait(app, lambda: len(page._rendered_visible_entries) == rows)
+        _wait(app, lambda: page._rendered_count == rows)
         field = page.keyword_input
         field.setFocus()
         for turn in range(rounds + 1):
@@ -442,8 +464,8 @@ def _launcher_samples(executable: Path, rounds: int) -> dict[str, object]:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     replays = ("android-replay", "ios-replay")
-    live = ("directory", "android-intake", "ios-filter", *replays)
-    cases = ("metrics", "chart", "logs", "result", "report", "launcher", *live)
+    live = ("directory", "android-intake", "ios-filter", "log-filter", *replays)
+    cases = ("metrics", "chart", "logs", "task-search", "result", "report", "launcher", *live)
     parser.add_argument("case", choices=cases)
     parser.add_argument("--app", type=Path,
                         help="仅 launcher 使用，指定受信安装版或当前版本 Windows 便携版入口")
@@ -459,6 +481,9 @@ def main():
                         help="宽表中带逗号的 FPS 窗口名分布")
     parser.add_argument("--log-mix", choices=("plain", "arrow", "fold", "dense"),
                         help="普通日志、每 401 行含箭头或 ß、每行含 ß")
+    parser.add_argument("--pattern", choices=("same", "last", "mixed", "wrap"),
+                        help="log-filter 保留全量、去尾、交错或换行交错")
+    parser.add_argument("--reverse", action="store_true", help="log-filter 先恢复再筛选")
     parser.add_argument("--rate", type=int, help="日志回放每秒行数，默认 20000，0 为突发")
     parser.add_argument("--render", action="store_true", help="日志回放计入首屏和文档绘制")
     parser.add_argument("--ios-sample", choices=("short", "long", "short-legacy", "long-legacy"),
@@ -479,9 +504,15 @@ def main():
     default_rows = 50000 if args.case in ("logs", *live) else 7200
     if args.case == "ios-replay":
         default_rows = 8000
+    if args.case == "task-search":
+        default_rows = 32768
+    if (args.pattern or args.reverse) and args.case != "log-filter":
+        parser.error("--pattern 和 --reverse 只用于 log-filter")
     rows = args.rows if args.rows is not None else default_rows
     if args.rounds < (0 if args.case == "report" else 1) or rows < 1:
         parser.error("行数和轮次须为正整数，仅 report 支持 --rounds 0 单次压力测量")
+    if args.case == "task-search" and rows * 128 <= 266240:
+        parser.error("task-search 至少需要 2081 行以覆盖分块接缝")
     if args.wide_csv and args.case not in ("metrics", "chart", "result"):
         parser.error("--wide-csv 只用于 metrics、chart 和 result")
     if args.quoted_windows and not args.wide_csv:
@@ -530,6 +561,8 @@ def main():
                 report = _launcher(args.app, args.rounds)
             except argparse.ArgumentTypeError as error:
                 parser.error(str(error))
+        elif args.case == "task-search":
+            report = _task_search(rows, args.rounds)
         elif args.case == "metrics":
             report = _metrics(directory, args.rounds)
         elif args.case == "report":
@@ -552,6 +585,10 @@ def main():
                         report = views.directory_order(app, rows, args.rounds, args.order)
                     else:
                         report = views.directory(app, rows, args.rounds, from_rows=args.from_rows)
+                elif args.case == "log-filter":
+                    report = views.log_filter(
+                        app, rows, args.rounds, args.pattern or "mixed", args.reverse,
+                    )
                 elif args.case in replays:
                     rate = 20000 if args.rate is None else args.rate
                     if args.case == "ios-replay":

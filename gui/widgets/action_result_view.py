@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import re
 from collections import Counter, OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime
+from time import perf_counter
 
-from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal, Slot
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import (
     QIcon,
     QKeyEvent,
@@ -58,7 +59,7 @@ from services.tasks.action_results import (
     expired_action_results,
     task_artifact_name,
 )
-from services.tasks.result_search import find_result
+from services.tasks.result_search import ResultMatch, search_blocks
 
 _PREVIEW_CHARS = 64_000
 
@@ -119,6 +120,9 @@ class ActionResultView(QWidget):
         self._preview_start = 0
         self._search_query = ""
         self._search_offset = 0
+        self._search_blocks: Iterator[ResultMatch | None] | None = None
+        self._search_timer: QTimer | None = None
+        self._queued_finds = 0
         self._diagnostic = diagnostic
         self._inline = inline
         self._card = card
@@ -287,6 +291,7 @@ class ActionResultView(QWidget):
         self.search.searchButton.clicked.connect(self._find)
         self.search.returnPressed.connect(self._find)
         self.search.textChanged.connect(self._fit_search_margins)
+        self.search.textChanged.connect(self._cancel_find)
         self._interaction.bind_button(self.copy_button, self._copy_detail)
         self._interaction.bind_button(self.export_button, self._export_detail)
         self._interaction.bind_button(self.open_button, lambda: self._open(False))
@@ -400,6 +405,7 @@ class ActionResultView(QWidget):
 
     def revoke_interactions(self) -> None:
         """宿主撤销一次呈现时清除未完成激活和旧正文菜单，保留完整数据。"""
+        self._cancel_find()
         self._interaction.revoke()
         if self._card:
             self.retry.reset()
@@ -515,6 +521,7 @@ class ActionResultView(QWidget):
         self._sync_screenshot()
 
     def hideEvent(self, event) -> None:
+        self._cancel_find()
         if self.screenshot is not None:
             self.screenshot.present("")
         super().hideEvent(event)
@@ -776,6 +783,7 @@ class ActionResultView(QWidget):
                 else tr("操作已结束，无文本输出。")
             )
         if self._detail != self._last_detail:
+            self._cancel_find()
             self._load_preview(0)
             self._last_detail = self._detail
             self._search_offset = 0
@@ -868,19 +876,63 @@ class ActionResultView(QWidget):
         self.output.setTextCursor(cursor)
         self._update_preview_notice()
 
+    @Slot()
+    def _cancel_find(self) -> None:
+        """切换正文、隐藏卡片或改词时释放查询，旧计时器不能提交到新结果。"""
+        self._search_blocks = None
+        self._queued_finds = 0
+        if self._search_timer is not None:
+            self._search_timer.stop()
+
     def _find(self) -> None:
-        """搜索完整正文并按命中位置加载有界片段，避免超长 Qt 文档阻塞界面。"""
         query = self.search.text()
         if not query:
+            return
+        if self._search_blocks is not None:
+            self._queued_finds += 1
             return
         if query != self._search_query:
             self._search_query = query
             self._search_offset = 0
-        match = find_result(self._detail, query, self._search_offset)
-        if match is None:
-            self.preview_notice.setText(tr("未找到匹配内容"))
-            self.preview_notice.show()
+        self._search_blocks = search_blocks(self._detail, query, self._search_offset)
+        self._continue_find()
+
+    def _schedule_find(self) -> None:
+        if self._search_timer is None:
+            self._search_timer = QTimer(self)
+            self._search_timer.setSingleShot(True)
+            self._search_timer.timeout.connect(self._continue_find)
+        self._search_timer.start(0)
+
+    @Slot()
+    def _continue_find(self) -> None:
+        blocks = self._search_blocks
+        if blocks is None:
             return
+        deadline = perf_counter() + 0.004
+        for match in blocks:
+            if match is None:
+                if perf_counter() >= deadline:
+                    self._schedule_find()
+                    return
+                continue
+            self._show_match(match)
+            if self._search_blocks is not blocks:
+                return
+            if self._queued_finds:
+                self._queued_finds -= 1
+                self._search_blocks = search_blocks(
+                    self._detail, self._search_query, self._search_offset,
+                )
+                self._schedule_find()
+            else:
+                self._search_blocks = None
+            return
+        self._cancel_find()
+        self.preview_notice.setText(tr("未找到匹配内容"))
+        self.preview_notice.show()
+
+    def _show_match(self, match: ResultMatch) -> None:
         self._search_offset = match.end()
         start = 0
         truncated = len(self._detail) > _PREVIEW_CHARS
@@ -893,12 +945,7 @@ class ActionResultView(QWidget):
                 self._fit_hosted_output()
         cursor = self.output.textCursor()
         # 原文偏移供回绕和导出使用。Qt 的段落分隔只占一个 UTF-16 单位。
-        prefix = self._detail[start:match.start()]
-        if prefix.endswith("\r") and self._detail[match.start()] == "\n":
-            prefix = prefix[:-1]
-        begin = len(prefix.encode("utf-16-le", "surrogatepass")) // 2 - prefix.count("\r\n")
-        text = match.group()
-        end = begin + len(text.encode("utf-16-le", "surrogatepass")) // 2 - text.count("\r\n")
+        begin, end = match.selection(start)
         cursor.setPosition(begin)
         cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
         # 手动滚远后向上查找，仍从片段起点定位，保留命中前的上下文。

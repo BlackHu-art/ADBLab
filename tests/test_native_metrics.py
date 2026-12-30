@@ -27,7 +27,9 @@ def rust(monkeypatch):
 
 
 @pytest.mark.parametrize("mode", [None, "auto", "rust"])
-@pytest.mark.parametrize("broken", ["missing", "version", "method", "reader", "build"])
+@pytest.mark.parametrize("broken", [
+    "missing", "version", "method", "reader", "build", "store", "query", "snapshot",
+])
 def test_missing_or_incompatible_extension_always_rejected(monkeypatch, mode, broken):
     import _adblab_native as native
 
@@ -39,16 +41,23 @@ def test_missing_or_incompatible_extension_always_rejected(monkeypatch, mode, br
         monkeypatch.setitem(sys.modules, "_adblab_native", None)
     elif broken == "version":
         # 即使所有方法都存在，也不能混用旧版曲线算法与新版协议。
-        monkeypatch.setattr(native, "API_VERSION", 8)
+        monkeypatch.setattr(native, "API_VERSION", native_backend.API_VERSION - 1)
     elif broken == "build":
         monkeypatch.setattr(native, "BUILD_ID", "", raising=False)
+    elif broken in ("store", "query", "snapshot"):
+        cls, method = {
+            "store": (native.LogStore, "append"),
+            "query": (native.ResultQuery, "scan"),
+            "snapshot": (native.LogSnapshot, "lines"),
+        }[broken]
+        monkeypatch.setattr(cls, method, None)
     elif broken == "method":
         monkeypatch.setattr(native, "reduce_extrema", None, raising=False)
     else:
         monkeypatch.setattr(native, "MetricReader", SimpleNamespace(feed=lambda: None))
     native_backend.native_backend.cache_clear()
     try:
-        with pytest.raises(RuntimeError, match="Rust.*9.*安装"):
+        with pytest.raises(RuntimeError, match=rf"Rust.*{native_backend.API_VERSION}.*安装"):
             native_backend.native_backend()
         with pytest.raises(RuntimeError, match="Rust"):
             native_backend.check_backend()
@@ -67,13 +76,16 @@ def test_backend_default_and_override_use_the_checked_extension(monkeypatch):
         native_backend.native_backend()
 
 
-def test_result_find_returns_character_offsets_and_rejects_ambiguous_folding(rust):
-    assert rust.result_find("🔋中\0AbC", "aBc") == 3
-    assert rust.result_find("🔋中", "x") == -1
-    for text in ("ß", "İ", "ı", "ſ", "K", "ﬃ"):
-        assert rust.result_find(text + "signal", "signal") is None
-    for query in ("", "中文", "x" * 257):
-        assert rust.result_find("sample", query) is None
+def test_result_query_returns_original_spans_for_every_character_class(rust):
+    assert rust.result_query("aBc").scan("🔋中\0AbC", 0) == (3, 6)
+    assert rust.result_query("x").scan("🔋中", 0) is None
+    for text in ("ß", "İ", "ı", "ſ", "K", "ﬃ", "\ud800"):
+        assert rust.result_query("signal").scan(text + "signal", 0) == (1, 7)
+    with pytest.raises(ValueError, match="查找词不能为空"):
+        rust.result_query("")
+    for query in ("中文", "x" * 257):
+        assert rust.result_query(query).scan("sample", 0) is None
+        assert rust.result_query(query).scan("sample" + query, 0) == (6, 6 + len(query))
 
 
 @pytest.mark.parametrize("backend", ["auto", "rust"])
@@ -95,21 +107,35 @@ def test_result_search_preserves_regex_positions_at_chunk_edges(backend, monkeyp
     assert find_result("中" * 5000 + "ß", "ss", 0) is None
 
 
+def _watch_result_scans(rust, monkeypatch):
+    calls = []
+    scan = rust.result_query.scan
+
+    def observed(pattern, block, start):
+        calls.append((start, len(block)))
+        return scan(pattern, block, start)
+
+    monkeypatch.setattr(rust.result_query, "scan", observed)
+    return calls
+
+
 def test_ascii_task_search_uses_native_blocks_and_wraps(rust, monkeypatch):
     from services.tasks import result_search as search
 
-    calls = []
-
-    def find(part, query):
-        calls.append(len(part))
-        return rust.result_find(part, query)
-
-    monkeypatch.setattr(search, "native_backend", lambda: SimpleNamespace(result_find=find))
-    start = search._NEAR + search._BLOCK - 2
+    calls = _watch_result_scans(rust, monkeypatch)
+    edge = search._FIRST + search._BLOCK
+    start = edge - 2
     text = "z" * start + "sIGnal" + "y" * 5000
     for offset in (0, start + 1):
-        assert search.find_result(text, "signal", offset).span() == (start, start + 6)
-    assert calls == [search._BLOCK + 5, 5005 - search._NEAR, search._BLOCK + 5]
+        match = search.find_result(text, "signal", offset)
+        assert match.span() == (start, start + 6)
+        assert match.group() == "sIGnal"
+    # 不再复制重叠尾段，跨块匹配和跨回绕起点匹配都只能出现一次。
+    front = [(0, search._FIRST), (search._FIRST, search._BLOCK)]
+    assert calls == [
+        *front, (edge, 5004), (start+1, search._FIRST),
+        (start+1+search._FIRST, 5005-search._FIRST), *front, (edge, 4),
+    ]
 
 
 def test_mixed_result_search_keeps_overlapping_suffixes_and_wraps_at_original_start():
@@ -131,41 +157,65 @@ def test_mixed_result_search_keeps_overlapping_suffixes_and_wraps_at_original_st
         assert hit is not None and hit.start() == len(body)
 
 
-@pytest.mark.parametrize("unsupported,expected_calls", [
-    ((0,), 4), ((0, 2), 4), ((0, 1), 2),
-])
-def test_result_search_resumes_after_one_unsupported_block(
-    rust, monkeypatch, unsupported, expected_calls,
-):
+@pytest.mark.parametrize("markers", [(0,), (0, 2), (0, 1)])
+def test_result_search_scans_every_special_block_once(rust, monkeypatch, markers):
     from services.tasks import result_search as search
 
-    calls = []
-
-    def find(part, query):
-        calls.append(len(part))
-        return rust.result_find(part, query)
-
-    monkeypatch.setattr(search, "native_backend", lambda: SimpleNamespace(result_find=find))
-    size = search._NEAR + 4 * search._BLOCK
+    calls = _watch_result_scans(rust, monkeypatch)
+    size = search._FIRST + 4 * search._BLOCK
     text = "中" * size
-    for index in unsupported:
-        at = search._NEAR + index * search._BLOCK + 48
-        text = text[:at] + "ß" + text[at + 1:]
+    for index in markers:
+        at = search._FIRST + index * search._BLOCK + 48
+        text = text[:at] + "ßK" + text[at + 2:]
     text = text[:-6] + "siGNaL"
     match = search.find_result(text, "signal", 0)
     assert match is not None and match.span() == (size - 6, size)
-    assert len(calls) == expected_calls
-    assert max(calls) <= search._BLOCK + 5
+    assert calls == [(0, search._FIRST), *[
+        (search._FIRST + i * search._BLOCK, search._BLOCK) for i in range(4)
+    ]]
+    assert sum(length for _, length in calls) == size
 
 
-@pytest.mark.parametrize("offset", [True, -1.0, 0.5, "0", -2, 131072, 2])
+@pytest.mark.parametrize("offset", [
+    True, -1.0, 0.5, "0", -2, 131072, 2, (-1, 5), (4092, 4098), (0, 7), (True, 7),
+])
 def test_result_search_disallows_unconfirmed_native_offsets(monkeypatch, offset):
     from services.tasks import result_search as search
 
-    backend = SimpleNamespace(result_find=lambda _part, _query: offset)
-    monkeypatch.setattr(search, "native_backend", lambda: backend)
-    match = search.find_result("中" * 5000 + "SiGnal", "signal", 0)
-    assert match is not None and match.span() == (5000, 5006)
+    text = "中" * 5000 + "SiGnal"
+    backend = SimpleNamespace(result_query=lambda _: SimpleNamespace(scan=lambda *_: offset))
+    with monkeypatch.context() as patch:
+        patch.setattr(search, "native_backend", lambda: backend)
+        with pytest.raises(RuntimeError, match="无效区间"):
+            search.find_result(text, "signal", 0)
+    assert search.find_result(text, "signal", 0).span() == (5000, 5006)
+
+
+@pytest.mark.parametrize("token", ["信号", "📱信号", "信号仪📱", "信号ﬃ", "信号Σ"])
+def test_result_query_preserves_offsets_at_wide_block_edges(token):
+    from services.tasks.result_search import find_result
+
+    for start in (4095, 4096, 135167):
+        text = "中" * (start - 2) + "📱\ud800" + token + "余" * 2048
+        match = find_result(text, token, 0)
+        assert match.span() == (start, start + len(token))
+        assert match.group() == token
+        assert match.selection(0) == (start + 1, start + 1 + len(token) + token.count("📱"))
+    assert find_result("中" * 5000 + "\ud83d\udcf1", "📱", 0) is None
+
+@pytest.mark.parametrize("size", [1, 255, 256, 257, 258, 4097, 131075])
+def test_result_search_crosses_arbitrary_keyword_and_surrogate_boundaries(size):
+    from services.tasks.result_search import find_result
+
+    start = 4095
+    token = "a" * (size - 1) + "K"
+    text = "\ud800" + "a" * (start - 1) + token + "end"
+    hit = find_result(text, "A" * (size - 1) + "k", start + 1)
+    assert hit.span() == (start, start + size)
+    assert hit.group() == token
+    assert hit.selection(0) == hit.span()
+    assert find_result("\ud800\udc00", "𐀀", 0) is None
+    assert find_result("𐀀\ud800\udc00", "\ud800\udc00", 0).span() == (1, 3)
 
 
 def _directory_digest(listing):
@@ -342,44 +392,69 @@ def test_native_cancel_after_first_batch_discards_all_series(rust, tmp_path, mon
     assert event.is_set()
 
 
+def _log_counts(rust, lines, query):
+    """同一原生索引验证累计数、按序定位、导出与空行，不在测试里复制计数算法。"""
+    store = rust.log_store(len(lines))
+    store.append([(s, "I", 1) for s in lines], ())
+    store.set_query(query)
+    assert store.index_block(len(lines), 1 << 20) == (len(lines), sum(map(len, lines)), len(lines))
+    counts = [0] * len(lines)
+    for n in range(1, store.total() + 1):
+        row, which = store.select(n)
+        assert counts[row] == which
+        assert store.occurrence(store.visible_id(row), which) == n
+        counts[row] += 1
+    assert store.export_snapshot().lines(0, len(lines)) == [
+        line for line, count in zip(lines, counts, strict=True) if count
+    ]
+    return counts
+
+
 def test_native_log_prefix_does_not_approximate_casefold_or_split_original_lines(rust):
-    assert rust.log_prefix("中AAa\0\0中文🔋Aa", "aa", 3, 7) == [8, 8, 9]
-    assert rust.log_prefix("电量：95％，正在充电（USB）！", "usb", 1, 0) == [1]
-    for text in ("Straße", "İ", "ﬃ", "Σ", "line\0break", "ＵＳＢ"):
-        assert rust.log_prefix(text, "s", 1, 0) is None
+    from itertools import accumulate
+
+    rows = ["中AAa", "", "中文🔋Aa"]
+    assert list(accumulate(_log_counts(rust, rows, "aa"), initial=7)) == [7, 8, 8, 9]
+    assert _log_counts(rust, ["电量：95％，正在充电（USB）！"], "usb") == [1]
+    assert _log_counts(rust, ["Straße", "İ", "ﬃ", "Σ", "line\0break", "ＵＳＢ"], "s") == [
+        2, 0, 0, 0, 0, 0,
+    ]
 
 
 def test_native_search_handles_unit_symbols_without_expanding_case_rules(rust):
     for unit in "°±×÷℃℉":
         assert unit.casefold() == unit
         row = "a" * 17 + f"中🔋{unit}END{unit}"
-        assert rust.result_find(row, "end") == 20
-        assert rust.log_counts([row, "µ" + row, row + "ß"], unit) == [2, None, None]
-        assert rust.log_prefix(row, unit, 1, 0) == [2]
+        assert rust.result_query("end").scan(row, 0) == (20, 23)
+        assert _log_counts(rust, [row, "µ" + row, row + "ß"], unit) == [2, 2, 2]
+        assert _log_counts(rust, [row], unit) == [2]
 
 
 def test_native_search_preserves_task_symbols_and_text_offsets(rust):
     import re
 
-    # 控制器的状态标记、框线和解码替换符。逐个验证两种搜索规则及 UTF-8 块边界。
     symbols = "⏱⚠✅❌\ufe0f\ufffd" + "".join(map(chr, range(0x2500, 0x2580)))
     for i, mark in enumerate(symbols):
         assert mark.casefold() == mark and not re.search("[a-z]", mark, re.IGNORECASE)
         prefix = "a" * (i % 32) + "🔋中" + mark + "\ufe0f"
         row = prefix + "End" + mark
-        assert rust.result_find(row, "end") == len(prefix)
-        assert rust.log_prefix(row, "end", 1, 0) == [1]
-        assert rust.log_counts([row], mark) == [row.casefold().count(mark)]
+        assert rust.result_query("end").scan(row, 0) == (len(prefix), len(prefix) + 3)
+        assert _log_counts(rust, [row], "end") == [1]
+        assert _log_counts(rust, [row], mark) == [row.casefold().count(mark)]
     for letter in "ßİıſKﬃµＡ":
         text = "⚠️ " + letter + " " + "═" * 40
-        assert rust.result_find(text, "i") is None
-        assert rust.log_prefix(text, "s", 1, 0) is None
+        assert rust.result_query("i").scan(text, 0) == ((3, 4) if letter in "İı" else None)
+        assert _log_counts(rust, [text], "s") == [int(letter in "ßſ")]
 
 
-def test_only_ambiguous_log_rows_need_python_casefold(rust):
-    assert rust.log_counts(["→App: SS", "Straße", "ss\0ss", "K", "Ａ", "\ud800", "SSSS"], "ss") == [
-        1, None, 2, None, None, None, 2,
+def test_all_log_rows_use_the_same_native_casefold(rust):
+    rows = ["→App: SS", "Straße", "ss\0ss", "K", "Ａ", "\ud800", "SSSS"]
+    assert _log_counts(rust, rows, "ss") == [
+        1, 1, 2, 0, 0, 0, 2,
     ]
+    rows = ["ı", "İ", "i", "I", "ς", "İ\u0307", "K"]
+    assert _log_counts(rust, rows, "i") == [0, 1, 1, 1, 0, 1, 0]
+    assert _log_counts(rust, ["ABC\0", "\ud800\0S", "\ud800\udc00"], "\ud800") == [0, 1, 1]
 
 
 def test_native_threadtime_matches_only_complete_headers(rust):
@@ -387,10 +462,14 @@ def test_native_threadtime_matches_only_complete_headers(rust):
     rows = [prefix + "  101 52 E Demo: 中文", prefix + "00202\t53 A  extra",
             "E/other: msg", prefix + "13 33 WX malformed", prefix + "１３ 33 D unicode",
             prefix + "13 33 D", prefix + "4294967296 128 D too long"]
-    assert rust.threadtime_headers("\0".join(rows), len(rows)) == [
-        ("E", 101), ("A", 202), None, None, None, None, None,
+    lines, first = rust.android_batch([(0, s) for s in rows], 0, None, 4300)
+    assert first == 0
+    assert [text for text, _, _ in lines] == rows
+    assert [(level, pid) for _, level, pid in lines] == [
+        ("E", 101), ("A", 202), ("E", 0), ("U", 0), ("D", 13), ("U", 0), ("D", 4294967296),
     ]
-    assert rust.threadtime_headers("log\0body", 1) is None
+    assert rust.android_batch([(0, "log\0body")], 0, None, 4300) == ([("log\0body", "U", 0)], None)
+    assert rust.android_batch([(0, s) for s in rows], 0, [0, 13], 4300) == ([(rows[4], "D", 13)], 0)
 
 
 def test_native_reader_accepts_adjacent_quoted_windows_without_shifting_metrics(rust):
@@ -822,7 +901,8 @@ def test_pyo3_registration_and_stub_signatures_match():
             cls = getattr(native, node.name)
             methods = [item for item in node.body if isinstance(item, ast.FunctionDef)]
             assert {item.name for item in methods if item.name != "__init__"} == {
-                key for key in vars(cls) if not key.startswith("_")
+                key for key in vars(cls)
+                if not key.startswith("_") or key in ("__len__", "__getitem__")
             }
             for method in methods:
                 args = [a.arg for a in method.args.args]

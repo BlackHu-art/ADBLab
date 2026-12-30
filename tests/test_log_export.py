@@ -15,6 +15,36 @@ def _never():
     return False
 
 
+def test_native_visible_snapshot_is_frozen_across_chunks_and_replaced_only_on_success(tmp_path):
+    from core.native_backend import native_backend
+
+    store = native_backend().log_store(600)
+    lines = [f"保存 {i} 🔋" for i in range(517)]
+    store.append([(s, "I", 3) for s in lines] + [("忽略", "W", 4)], ())
+    store.set_query("保存")
+    store.index_block(2, 100)
+    assert store.indexing()
+    request = ExportRequest("visible", snapshot=store.export_snapshot())
+    store.clear()
+    store.append([("保存 \ud800", "I", 3)], ())
+    output = tmp_path / "history.log"
+    output.write_text("原文件", encoding="utf-8")
+    with pytest.raises(UnicodeEncodeError):
+        export(ExportRequest("visible", snapshot=store.export_snapshot()), output, _never)
+    calls = 0
+
+    def cancel_second_chunk():
+        nonlocal calls
+        calls += 1
+        return calls > 260
+
+    with pytest.raises(InterruptedError):
+        export(request, output, cancel_second_chunk)
+    assert list(tmp_path.iterdir()) == [output]
+    assert output.read_text(encoding="utf-8") == "原文件"
+    export(request, output, _never)
+    assert output.read_text(encoding="utf-8") == "\n".join(lines)
+
 def test_diagnostic_masks_generated_content_and_omits_raw_by_default(tmp_path):
     path = tmp_path / "result.zip"
     req = ExportRequest(

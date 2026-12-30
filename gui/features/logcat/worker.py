@@ -1,7 +1,7 @@
 """提供设备 Logcat 实时采集的工作线程、背压批处理与日志等级常量。"""
 
-import re
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -17,13 +17,6 @@ from core.exec import CommandResult, CommandRunner, ProcessRunner
 from core.native_backend import native_backend
 from models.base.focus_detector import detect_current_package
 from utils.adb_values import normalize_android_package
-
-THREADTIME_RE = re.compile(
-    r"^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+"
-    r"(?P<pid>\d+)\s+\d+\s+(?P<level>[VDIWEAFS])\s+"
-)
-FALLBACK_RE = re.compile(r"\b([VDIWEAFS])/[^\s:]+")
-_BRIEF_HEADER = re.compile(r"[VDIWEAFS]/[^\s:]+(?:\s*\(\s*\d+\))?:")
 
 LEVEL_ORDER = {"V": 0, "D": 1, "I": 2, "W": 3, "E": 4, "F": 5, "A": 5, "S": 6}
 LEVEL_LABELS = {
@@ -364,38 +357,11 @@ class LogcatWorker(QThread):
 
     def _filtered_batch(self, queued: list[tuple[int, str]]) -> LogcatBatch:
         """只处理同一筛选代次，跨线程投递前与送达后仍须再次核对代次。"""
-        headers = None
-        backend = native_backend() if len(queued) >= 16 else None
-        if backend is not None:
-            # 临时拼接行首，避免在长期保留的 Unicode 日志上常驻 UTF-8 副本。
-            # 长头、特殊空白和分隔符冲突由原正则复核，不改变进入页面的原始文本。
-            try:
-                headers = backend.threadtime_headers(
-                    "\0".join(text[:64] for _, text in queued), len(queued),
-                )
-            except UnicodeEncodeError:
-                headers = None
         package, generation, pids = self._package_snapshot()
-        lines = []
-        for index, (version, text) in enumerate(queued):
-            if version != generation:
-                continue
-            header = headers[index] if headers is not None else None
-            if header is not None:
-                level, pid = header
-                if not package or pid in pids:
-                    lines.append((text, level, pid))
-                continue
-            match = THREADTIME_RE.match(text)
-            if match:
-                pid = self._pid(match["pid"])
-                if not package or pid in pids:
-                    lines.append((text, match["level"], pid))
-            elif not package:
-                # 无 PID 的文本只能出现在全设备视图，不推测其进程归属。
-                fallback = FALLBACK_RE.search(text)
-                lines.append((text, fallback[1] if fallback else "U", 0))
-        return LogcatBatch(tuple(lines), generation=generation)
+        lines, candidate = native_backend().android_batch(
+            queued, generation, list(pids) if package else None, sys.get_int_max_str_digits(),
+        )
+        return LogcatBatch(tuple(lines), generation=generation, first_record=candidate)
 
     def _filtered_batches(self, queued: list[tuple[int, str]]) -> Iterator[LogcatBatch]:
         """通常整组解析。带控制行的来源可以在下一段报错前先返回有效前缀。"""
@@ -428,15 +394,17 @@ class LogcatWorker(QThread):
         batch_started_at: float | None = None
         batch_generation: int | None = None
 
+        candidate: int | None = None
+
         def flush_batch():
-            nonlocal batch_started_at, batch_generation
-            if senders:
-                self._emit_batch(batch, generation=batch_generation, ios_processes=tuple(senders))
-            else:
-                self._emit_batch(batch, generation=batch_generation)
+            nonlocal batch_started_at, batch_generation, candidate
+            self._emit_batch(
+                batch, generation=batch_generation, ios_processes=tuple(senders),
+                candidate=candidate,
+            )
             batch.clear()
             senders.clear()
-            batch_started_at = batch_generation = None
+            batch_started_at = batch_generation = candidate = None
 
         started_helpers: list[threading.Thread] = []
         raw_lines: Queue[tuple[int, str]] = Queue(maxsize=self.RAW_QUEUE_SIZE)
@@ -536,9 +504,12 @@ class LogcatWorker(QThread):
                     if batch and batch_generation != accepted.generation:
                         batch.clear()
                         senders.clear()
+                        candidate = None
                     if not batch:
                         batch_started_at = time.monotonic()
                         batch_generation = accepted.generation
+                    if candidate is None and accepted.first_record is not None:
+                        candidate = len(batch) + accepted.first_record
                     batch.extend(accepted.lines)
                     senders.extend(accepted.ios_processes)
                     if len(batch) >= self.BATCH_SIZE:
@@ -613,6 +584,7 @@ class LogcatWorker(QThread):
         *,
         generation: int | None = None,
         ios_processes: tuple[str, ...] = (),
+        candidate: int | None = None,
     ) -> None:
         current_generation = self.filter_generation
         emission_generation = current_generation if generation is None else generation
@@ -640,10 +612,7 @@ class LogcatWorker(QThread):
         first_record = None
         if self._readers_ready and self._confirmed_generation != emission_generation:
             # 仅在取得投递配额后确认。iOS 已在解析时剔除无来源的行，Android 兼容格式须从行首匹配。
-            first_record = 0 if ios_processes else next((
-                index for index, (text, _, _) in enumerate(lines)
-                if THREADTIME_RE.match(text) or _BRIEF_HEADER.match(text)
-            ), None)
+            first_record = 0 if ios_processes else candidate
             if first_record is not None:
                 self._confirmed_generation = emission_generation
         message = LogcatBatch(
@@ -660,11 +629,7 @@ class LogcatWorker(QThread):
 
     @staticmethod
     def _parse_level(line: str) -> str:
-        threadtime = THREADTIME_RE.search(line)
-        if threadtime:
-            return threadtime.group("level")
-        fallback = FALLBACK_RE.search(line)
-        return fallback.group(1) if fallback else "U"
+        return native_backend().android_levels([line])[0]
 
 
 class _InterruptiblePackageRunner:

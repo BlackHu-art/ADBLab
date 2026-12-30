@@ -233,12 +233,13 @@ def test_live_logcat_manual_package_filter_only_applies_after_enter():
         dialog.pkg_input.setText("com.example.manual")
         worker.update_package.assert_not_called()
 
-        dialog._pending_visible_lines.append("stale")
+        dialog._on_line("stale", "I")
+        assert dialog._pending_count == 1
         dialog._line_flush_timer.start(1000)
         QTest.keyClick(dialog.pkg_input, Qt.Key.Key_Return)
 
         worker.update_package.assert_called_once_with("com.example.manual")
-        assert not dialog._pending_visible_lines
+        assert not dialog._pending_count and not dialog.entries
         assert not dialog._line_flush_timer.isActive()
         assert dialog.status_bar.text() == ("正在切换应用过滤：com.example.manual")
     finally:

@@ -372,8 +372,9 @@ def ios_filter(app, rows, rounds, every) -> dict[str, object]:
                 start = perf_counter()
                 QTest.keyClick(field, Qt.Key.Key_Return)
                 first.append(1000 * (perf_counter() - start))
-                assert page._rendered_visible_entries[0][0] == hits[name][0]
-                gap.append(_wait_ready(start, lambda: not page._pending_visible_entries))
+                assert page._rendered_count
+                assert page.output.document().firstBlock().text() == hits[name][0]
+                gap.append(_wait_ready(start, lambda: not page._pending_count))
                 ready.append(1000 * (perf_counter() - start))
                 assert tuple(hits[name]) == stream.visible_lines()
                 assert page.output.document().blockCount() == len(hits[name])
@@ -382,6 +383,94 @@ def ios_filter(app, rows, rounds, every) -> dict[str, object]:
             app.processEvents()
     return {"matches": len(hits[names[0]]), "first_batch_ms": _samples(first),
             "ready_ms": _samples(ready), "gap_ms": _samples(gap)}
+
+
+def log_filter(app, rows, rounds, pattern, reverse) -> dict[str, object]:
+    """切换实际等级控件，分别统计同步文档写入和就绪时间，计时外按记录身份校验。"""
+    from PySide6.QtWidgets import QPlainTextEdit
+
+    from gui.features.logcat import LiveLogcatPage
+
+    page = LiveLogcatPage(device_ip="synthetic")
+    stream, output = page._stream_controller, page.output
+    results = {"filter": [], "restore": []}
+    elapsed = []
+    append = output.appendPlainText
+
+    def timed_append(text):
+        before = perf_counter()
+        append(text)
+        elapsed.append(1000 * (perf_counter() - before))
+
+    def ready():
+        return not (
+            page.search.indexing or page._pending_count or page._line_flush_timer.isActive()
+        )
+
+    try:
+        page.resize(1080, 640)
+        page.set_workspace_embedded(True)
+        page.set_logcat_max_lines(50000)
+        page.show()
+        page.activate()
+        if pattern == "wrap":
+            output.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        app.processEvents()
+        matches = {9, rows // 2 + 1, rows - 11, rows - 1}
+        keep = []
+        batch = []
+        for i in range(rows):
+            skip = (pattern in ("mixed", "wrap") and i % 8 == 0) or (
+                pattern == "last" and i == rows - 1
+            )
+            level = "I" if skip else "W"
+            token = " Render ping render" if i in matches else ""
+            text = (f"12-30 09:10:11.123 444 5432 {level} Life: 调试消息 Device.current{token} "
+                    f"{i:05d} battery state ok").ljust(230, ".")
+            batch.append((text, level, 444))
+            if not skip:
+                keep.append(i)
+            if len(batch) == 100 or i == rows - 1:
+                stream._append_lines(batch)
+                batch = []
+        _wait_ready(perf_counter(), ready)
+        page.keyword_input.setText("render")
+        _wait_ready(perf_counter(), ready)
+        ids = [page.entries.visible_id(i) for i in range(rows)]
+        combo = page.level_combo
+        warning = combo.findData("W")
+        assert warning > 0
+        if reverse:
+            combo.setCurrentIndex(warning)
+            _wait_ready(perf_counter(), ready)
+        with patch.object(output, "appendPlainText", timed_append), \
+                patch.object(output, "clear", wraps=output.clear) as clear, \
+                patch.object(page.search, "reindex", wraps=page.search.reindex) as index:
+            for _ in range(rounds + 1):
+                for name in (("restore", "filter") if reverse else ("filter", "restore")):
+                    expected = keep if name == "filter" else range(rows)
+                    elapsed.clear()
+                    clear.reset_mock()
+                    index.reset_mock()
+                    start = perf_counter()
+                    combo.setCurrentIndex(warning if name == "filter" else 0)
+                    gap = _wait_ready(start, ready)
+                    app.processEvents()
+                    duration = 1000 * (perf_counter() - start)
+                    assert page._rendered_count == output.blockCount() == len(expected)
+                    assert all(page.entries.visible_id(j) == ids[i] for j, i in enumerate(expected))
+                    assert page.search.total == 2 * len(matches.intersection(expected))
+                    if pattern == "same":
+                        assert not (elapsed or clear.called or index.called)
+                    results[name].append((duration, sum(elapsed), gap))
+        return {"pattern": pattern, "reverse": reverse, **{
+            name: {k: _samples(list(v)) for k, v in zip(
+                ("ready_ms", "append_ms", "gap_ms"), zip(*samples), strict=True,
+            )} for name, samples in results.items()
+        }}
+    finally:
+        page.close()
+        app.processEvents()
 
 
 def android_intake(app, rows, rounds, keyword_case=None) -> dict[str, object]:
@@ -427,8 +516,11 @@ def android_intake(app, rows, rounds, keyword_case=None) -> dict[str, object]:
             cpu.append(1000 * (process_time() - cpu_start))
             longest.append(1000 * maximum)
             retained = lines[-rows:]
-            assert len(page.entries) == rows == len(page._pending_visible_entries)
-            assert list(page._pending_visible_lines) == retained == [r[0] for r in page.entries]
+            assert len(page.entries) == rows == page._pending_count
+            assert [r[1][0] for r in page.entries.records(0, rows)] == retained
+            assert [page.entries.visible_id(i) for i in range(rows)] == [
+                r[0] for r in page.entries.records(0, rows)
+            ]
             _check_keyword(page, retained, keyword_case)
     finally:
         page.worker = None
@@ -546,7 +638,7 @@ def _replay(app, raw, rounds, rate, *, render, keyword_case=None, ios_udid=None,
 
         def eventFilter(self, obj, event):
             if (not self.paint and event.type() == QEvent.Type.Paint
-                    and page._rendered_visible_entries):
+                    and page._rendered_count):
                 self.paint = perf_counter()
             return False
 
@@ -557,7 +649,7 @@ def _replay(app, raw, rounds, rate, *, render, keyword_case=None, ios_udid=None,
             self.batches += 1
             self.dropped += batch.dropped_before
             page._on_lines(worker, batch)
-            self.peak_pending = max(self.peak_pending, len(page._pending_visible_entries))
+            self.peak_pending = max(self.peak_pending, page._pending_count)
 
         @Slot(int)
         def drop(self, count):
@@ -571,7 +663,7 @@ def _replay(app, raw, rounds, rate, *, render, keyword_case=None, ios_udid=None,
     def settled():
         if not receiver.ended or not worker.isFinished():
             return False
-        return not render or (receiver.paint and not page._pending_visible_entries)
+        return not render or (receiver.paint and not page._pending_count)
 
     page = LiveLogcatPage(device_ip="ios:test" if ios_udid else "synthetic", ios_udid=ios_udid)
     page.set_logcat_max_lines(rows)
@@ -618,13 +710,14 @@ def _replay(app, raw, rounds, rate, *, render, keyword_case=None, ios_udid=None,
             pending.append(receiver.peak_pending)
             # 主动暂停的页面保留待绘队列。此时只计到采集结束，不能视为前台绘制已完成。
             drain.append(1000 * (end - pipe.last_read))
-            rendered += len(page._rendered_visible_entries)
+            rendered += page._rendered_count
             assert len(page.entries) + receiver.dropped == rows
             # 被丢弃的区间不一定在队尾，验证幸存记录仍按完整原文顺序到达。
-            received = tuple(entry[0] for entry in page.entries)
+            records = page.entries.records(0, rows)
+            received = tuple(entry[0] for _, entry, _ in records)
             if expected is not None:
                 source = iter(expected)
-                cache = zip(page.entries, page._stream_controller._ios_senders, strict=True)
+                cache = ((entry, sender) for _, entry, sender in records)
                 assert all(item in source for item in cache)
             else:
                 source = iter(raw)

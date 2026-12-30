@@ -1,7 +1,6 @@
 """提供 Android 和 iOS 设备的实时日志读取、筛选和导出。"""
 
 import uuid
-from collections import deque
 
 from PySide6.QtCore import QTimer, Signal, Slot
 from PySide6.QtGui import QAction
@@ -17,6 +16,7 @@ from qfluentwidgets import (
     TransparentPushButton,
 )
 
+from core.native_backend import native_backend
 from core.settings.schema import LOGCAT_LINE_OPTIONS
 from core.settings_manager import AppSettings
 from core.tasks.qt_supervisor import QtTaskSupervisor
@@ -95,11 +95,9 @@ class LiveLogcatPage(QWidget):
         self._pkg_worker = None
         self._app_picker = None
         self.MAX_BUFFER = AppSettings.instance().get("logcat_max_lines", self.MAX_BUFFER)
-        self.entries = deque(maxlen=self.MAX_BUFFER)
-        self._pending_visible_lines = deque(maxlen=self.MAX_BUFFER)
-        # 原始记录引用用于区分已显示、待显示和已取消的批次，淘汰不依赖消息内容唯一。
-        self._rendered_visible_entries = deque()
-        self._pending_visible_entries = deque()
+        # 页面拥有本会话唯一的日志正文和索引，Qt 只记录已提交的可见前缀长度。
+        self.entries = native_backend().log_store(self.MAX_BUFFER)
+        self._rendered_count = 0
         self._pending_evicted_visible = 0
         self._updating_output = False
         self._unseen_lines = 0
@@ -143,6 +141,10 @@ class LiveLogcatPage(QWidget):
         self._task_supervisor.application_stopped.connect(
             self._on_application_stopped
         )
+
+    @property
+    def _pending_count(self) -> int:
+        return self.entries.visible_count() - self._rendered_count
 
     def prepare_for_workspace(self) -> None:
         """由宿主公开调用嵌入契约，设备与页面标题只在主窗口显示一次。"""
@@ -422,11 +424,6 @@ class LiveLogcatPage(QWidget):
     def _min_level(self):
         return (getattr(self, "_stream_controller", None) or LiveLogcatStream(self))._min_level()
 
-    def _passes(self, level: str) -> bool:
-        return (
-            getattr(self, "_stream_controller", None) or LiveLogcatStream(self)
-        )._passes(level)
-
     def _rebuild(self):
         return (getattr(self, "_stream_controller", None) or LiveLogcatStream(self))._rebuild()
 
@@ -665,6 +662,8 @@ class LiveLogcatPage(QWidget):
             event.ignore()
         should_stop_owner = False
         self._stream_controller._cancel_render()
+        self.entries.clear()
+        self._rendered_count = self._pending_evicted_visible = 0
         self._worker_release_timer.stop()
         safe_disconnect(BaseStyles.theme_changed, self._apply_theme)
         safe_disconnect(BaseStyles.fonts_changed, self._apply_theme)

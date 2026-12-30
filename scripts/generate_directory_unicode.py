@@ -1,4 +1,4 @@
-"""用项目解释器生成目录规则使用的 Unicode 14.0 表，仅开发期更新，不参与日常启动。"""
+"""用项目解释器生成目录、日志和正文查找使用的 Unicode 14.0 表，仅开发期更新，不参与日常启动。"""
 
 import argparse
 import sys
@@ -44,6 +44,10 @@ def _case_map(name, convert):
                 spans[-1] = (start, n, n - end, offset)
                 continue
         spans.append((n, n, 1, offset))
+    if name == "LITERAL":
+        if expansions:
+            raise RuntimeError("正则字面匹配必须保持单个原字符")
+        return _table(name, "(u32, u32, u32, i32)", spans)
     return _table(name, "(u32, u32, u32, i32)", spans) + _table(
         name + "_MULTI", "(u32, &str)", expansions,
     )
@@ -52,6 +56,16 @@ def _case_map(name, convert):
 def generate():
     if sys.version_info[:2] != (3, 11) or unicodedata.unidata_version != "14.0.0":
         raise RuntimeError("请使用项目 Python 3.11 和 Unicode 14.0.0 生成固定字符表")
+    # 只在生成期读取与项目解释器同版的正则等价类。字面忽略大小写不会展开 ß。
+    from _sre import unicode_tolower
+    from re._casefix import _EXTRA_CASES
+
+    def literal(ch):
+        lower = unicode_tolower(ord(ch))
+        if lower in _EXTRA_CASES:
+            lower = min(lower, *_EXTRA_CASES[lower])
+        return chr(lower)
+
     # Python 的条件小写规则跳过 Case_Ignorable 后才判断 Cased。用 Σ 的两个上下文
     # 直接观测两者，避免用 isalpha 等不等价的分类近似，或引入另一套 Unicode 库。
     cased, ignored, zeroes = [], [], []
@@ -72,6 +86,10 @@ def generate():
         _case_map("LOWER", str.lower),
         _case_map("UPPER", str.upper),
         _case_map("FOLD", str.casefold),
+        _case_map("LITERAL", literal),
+        _table("ALNUM", "(u32, u32)", _ranges(
+            n for n in range(128, sys.maxunicode + 1) if chr(n).isalnum()
+        )),
     ))
 
 
@@ -82,7 +100,7 @@ def main():
     data = generate()
     if args.check:
         if OUTPUT.read_text(encoding="utf-8") != data:
-            raise SystemExit("目录字符表与 Python 3.11 不一致")
+            raise SystemExit("原生字符表与 Python 3.11 不一致")
         return
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text(data, encoding="utf-8", newline="\n")

@@ -821,7 +821,7 @@ def test_logcat_level_combo_filters_history_pending_and_future_records(
         assert displayed_records() == [text for text, _level in records]
 
         ingest("pending")
-        assert page._pending_visible_lines
+        assert page._pending_count
         assert page._line_flush_timer.isActive()
         index = page.level_combo.findText(label)
         assert index > 0
@@ -829,7 +829,7 @@ def test_logcat_level_combo_filters_history_pending_and_future_records(
         expected = [text for text, level in records if level in visible_levels]
         assert displayed_records() == expected
         assert page.level_combo.currentData() == code
-        assert not page._pending_visible_lines
+        assert not page._pending_count
         assert not page._line_flush_timer.isActive()
         page._flush_pending_lines()
         assert displayed_records() == expected
@@ -840,12 +840,12 @@ def test_logcat_level_combo_filters_history_pending_and_future_records(
         assert len(page.entries) == len(records)
 
         ingest("pending-before-all")
-        assert page._pending_visible_lines
+        assert page._pending_count
         assert page._line_flush_timer.isActive()
         page.level_combo.setCurrentIndex(0)
         assert page.level_combo.currentData() is None
         assert displayed_records() == [text for text, _level in records]
-        assert not page._pending_visible_lines
+        assert not page._pending_count
         assert not page._line_flush_timer.isActive()
         page._flush_pending_lines()
         assert displayed_records() == [text for text, _level in records]

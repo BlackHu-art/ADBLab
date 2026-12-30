@@ -3,7 +3,7 @@
 import weakref
 
 from PySide6.QtCore import QEvent, QRect, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QTextCursor
 from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
@@ -49,6 +49,38 @@ class _LogcatOutput(PlainTextEdit):
         self._frame_ref = weakref.ref(frame)
         super().__init__(frame)
 
+    def appendPlainText(self, text: str) -> None:
+        """一次编辑提交分隔符和正文，不让 Qt 在中途滚到文档尾部并重复排版。"""
+        document = self.document()
+        cursor = QTextCursor(document)
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        # Qt 会把恰好停在末尾的选区随插入点扩展。固定两端和方向，避免复制时夹带新日志。
+        selection = self.textCursor()
+        tail = (selection.anchor(), selection.position()) if (
+            selection.hasSelection() and selection.selectionEnd() == cursor.position()
+        ) else None
+        cached = []
+        frame = self._frame_ref()
+        cursor.beginEditBlock()
+        try:
+            if not document.isEmpty():
+                cursor.insertBlock()
+            cursor.insertText(text)
+            if (len(text) >= 16 * 1024 and frame is not None and frame.follow_action.isChecked()
+                    and self.lineWrapMode() == self.LineWrapMode.NoWrap and self.isVisible()):
+                cached = frame.highlighter.prepare_tail(self)
+        finally:
+            cursor.endEditBlock()
+            # 编辑提交可删除旧段落。只短暂保存块号，避免保留失效的 QTextLayout。
+            for row in cached:
+                block = document.findBlockByNumber(row)
+                if block.isValid():
+                    block.layout().setCacheEnabled(False)
+        if tail is not None and max(tail) < document.characterCount():
+            selection.setPosition(tail[0])
+            selection.setPosition(tail[1], QTextCursor.MoveMode.KeepAnchor)
+            self.setTextCursor(selection)
+
     def event(self, event):
         frame = self._frame_ref()
         if frame is None or event.type() not in (QEvent.Type.Resize, QEvent.Type.FontChange):
@@ -62,6 +94,8 @@ class _LogcatOutput(PlainTextEdit):
 
     def paintEvent(self, event) -> None:
         if not self.document().isEmpty() or not self.placeholderText():
+            if (highlighter := getattr(self._frame_ref(), "highlighter", None)) is not None:
+                highlighter.format_visible(self)
             super().paintEvent(event)
             return
         # 提示只画在视口上，不占用文档行或创建浮动控件；主题和字号每次取当前设置。
@@ -387,10 +421,10 @@ class LiveLogcatForm:
         if ios:
             from .ios_worker import IOSLogWorker
             self._frame.highlighter = LogcatHighlighter(
-                self._frame.output.document(), parse_level=IOSLogWorker._parse_level,
+                self._frame.output, parse_level=IOSLogWorker._parse_level,
             )
         else:
-            self._frame.highlighter = LogcatHighlighter(self._frame.output.document())
+            self._frame.highlighter = LogcatHighlighter(self._frame.output)
         self._frame.search = LogcatSearch(self._frame)
         self._set_running_actions(False)
         self._frame._update_content_actions()

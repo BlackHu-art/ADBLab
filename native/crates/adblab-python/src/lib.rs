@@ -1,13 +1,14 @@
 //! PyO3 只传递成批文本和有界计算结果，不在计算过程中回调 Python。
 
 mod directory;
+mod logcat;
+mod text;
 
 use adblab_core::metrics;
 use adblab_core::report;
-use pyo3::exceptions::{PyUnicodeEncodeError, PyValueError};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::pybacked::{PyBackedBytes, PyBackedStr};
-use pyo3::types::PyString;
+use pyo3::pybacked::PyBackedStr;
 
 #[pyclass(module = "_adblab_native")]
 struct MetricReader(metrics::MetricReader);
@@ -100,50 +101,6 @@ fn report_batch(
         .map(report_parts)
 }
 
-#[pyfunction]
-fn log_counts(
-    py: Python<'_>,
-    lines: Vec<Bound<'_, PyString>>,
-    query: &str,
-) -> PyResult<Vec<Option<usize>>> {
-    // 对长期保留的日志调用 to_str 会给每个 Python 原串常驻一份 UTF-8 缓存。
-    // 编码结果只在批内存活，遇到孤立代理项仍只回退该行。
-    let mut encoded = Vec::with_capacity(lines.len());
-    for line in &lines {
-        match line.encode_utf8() {
-            Ok(bytes) => encoded.push(Some(PyBackedBytes::from(bytes))),
-            Err(err) if err.is_instance_of::<PyUnicodeEncodeError>(py) => encoded.push(None),
-            Err(err) => return Err(err),
-        }
-    }
-    Ok(py.detach(|| adblab_core::search::counts(&encoded, query)))
-}
-
-#[pyfunction]
-fn log_prefix(
-    py: Python<'_>,
-    text: &str,
-    query: &str,
-    rows: usize,
-    total: usize,
-) -> Option<Vec<usize>> {
-    py.detach(|| adblab_core::search::prefix(text, query, rows, total))
-}
-
-#[pyfunction]
-fn result_find(py: Python<'_>, text: &str, query: &str) -> Option<isize> {
-    py.detach(|| adblab_core::search::result_find(text, query))
-}
-
-#[pyfunction]
-fn threadtime_headers(
-    py: Python<'_>,
-    text: &str,
-    rows: usize,
-) -> Option<Vec<Option<adblab_core::logcat::Header>>> {
-    py.detach(|| adblab_core::logcat::headers(text, rows))
-}
-
 #[pymodule]
 fn _adblab_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let version = env!("ADBLAB_API_VERSION")
@@ -156,15 +113,17 @@ fn _adblab_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
         option_env!("ADBLAB_NATIVE_BUILD_ID").unwrap_or("local"),
     )?;
     module.add_function(wrap_pyfunction!(reduce_extrema, module)?)?;
-    module.add_function(wrap_pyfunction!(result_find, module)?)?;
+    module.add_class::<text::ResultQuery>()?;
+    module.add_function(wrap_pyfunction!(text::result_selection, module)?)?;
     module.add_class::<directory::DirectorySnapshot>()?;
     module.add_function(wrap_pyfunction!(directory::directory_modified_key, module)?)?;
     module.add_function(wrap_pyfunction!(directory::directory_size_label, module)?)?;
     module.add_function(wrap_pyfunction!(directory::directory_extension, module)?)?;
-    module.add_function(wrap_pyfunction!(threadtime_headers, module)?)?;
+    module.add_function(wrap_pyfunction!(logcat::android_batch, module)?)?;
     module.add_function(wrap_pyfunction!(report_batch, module)?)?;
     module.add_function(wrap_pyfunction!(report_csv_batch, module)?)?;
-    module.add_function(wrap_pyfunction!(log_counts, module)?)?;
-    module.add_function(wrap_pyfunction!(log_prefix, module)?)?;
+    module.add_function(wrap_pyfunction!(logcat::android_levels, module)?)?;
+    module.add_class::<logcat::LogStore>()?;
+    module.add_class::<logcat::LogSnapshot>()?;
     module.add_class::<MetricReader>()
 }

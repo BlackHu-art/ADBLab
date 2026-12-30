@@ -1,15 +1,21 @@
 """冻结页面数据，按需追加设备诊断，原子发布文本或 ZIP。"""
 
+from __future__ import annotations
+
 import os
 import tempfile
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from .devices import CollectionError, LogTarget, collect
 from .recording import recorded_lines, redact
+
+if TYPE_CHECKING:
+    from _adblab_native import LogSnapshot
 
 TimedRows = tuple[tuple[float, str], ...]
 ATTACHMENTS = {
@@ -42,14 +48,24 @@ class ExportRequest:
     filters: str = ""
     display_drops: int = 0
     storage_drops: int = 0
+    snapshot: LogSnapshot | None = None
 
     def lines(self, cancelled: Callable[[], bool]) -> Iterable[str]:
         """缓存与持续分卷分别查询，避免重叠记录被拼接两遍。"""
         if self.kind == "visible":
+            if self.snapshot is not None:
+                return _snapshot_lines(self.snapshot, cancelled)
             return self.visible
         if self.kind == "recorded":
             return recorded_lines(self.files, self.start, self.end, cancelled)
         return (line for t, line in self.cache if self.start <= t <= self.end)
+
+
+def _snapshot_lines(snapshot: LogSnapshot, cancelled: Callable[[], bool]) -> Iterable[str]:
+    """只在写入线程将点击时的原文分批转换为 Python 字符串。"""
+    for start in range(0, snapshot.count(), 256):
+        _check(cancelled)
+        yield from snapshot.lines(start, 256)
 
 
 def _check(cancelled: Callable[[], bool]) -> None:

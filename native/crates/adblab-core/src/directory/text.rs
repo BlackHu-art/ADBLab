@@ -1,4 +1,4 @@
-//! 目录字段的字符规则固定到 Python 3.11，独立于宿主系统和编译器的 Unicode 升级。
+//! 共享字符规则固定到 Python 3.11，独立于宿主系统和编译器的 Unicode 升级。
 
 use super::unicode14::*;
 use std::borrow::Cow;
@@ -32,6 +32,47 @@ fn cased_neighbor(mut chars: impl Iterator<Item = char>) -> bool {
         .is_some_and(|c| contains(CASED, c))
 }
 
+fn single(spans: &[(u32, u32, u32, i32)], n: u32) -> Option<u32> {
+    let index = spans.partition_point(|&(_, end, _, _)| end < n);
+    let &(start, _, step, delta) = spans.get(index)?;
+    (n >= start && (n - start) % step == 0).then(|| n.wrapping_add_signed(delta))
+}
+
+pub(crate) fn word(c: char) -> bool {
+    if c.is_ascii() {
+        c == '_' || c.is_ascii_alphanumeric()
+    } else {
+        contains(ALNUM, c)
+    }
+}
+
+/// 对应 Python 3.11 的 re.IGNORECASE。代理码点保持自身，不能转换为替换字符。
+pub(crate) fn literal(n: u32) -> u32 {
+    if n <= 127 {
+        (n as u8).to_ascii_lowercase() as u32
+    } else {
+        single(LITERAL, n).unwrap_or(n)
+    }
+}
+
+/// 每个原字符最多展开为三个码点。多码点展开仍然属于同一原文范围。
+pub(crate) fn folded(n: u32) -> impl Iterator<Item = u32> {
+    let mut out = [n, 0, 0];
+    let mut len = 1;
+    if n <= 127 {
+        out[0] = (n as u8).to_ascii_lowercase() as u32;
+    } else if let Some(mapped) = single(FOLD, n) {
+        out[0] = mapped;
+    } else if let Ok(i) = FOLD_MULTI.binary_search_by_key(&n, |&(key, _)| key) {
+        len = 0;
+        for c in FOLD_MULTI[i].1.chars() {
+            out[len] = c as u32;
+            len += 1;
+        }
+    }
+    out.into_iter().take(len)
+}
+
 fn mapped(input: &str, case: Case) -> String {
     let (spans, multi) = match case {
         Case::Lower => (LOWER, LOWER_MULTI),
@@ -58,14 +99,7 @@ fn mapped(input: &str, case: Case) -> String {
             continue;
         }
         let n = c as u32;
-        let index = spans.partition_point(|&(_, end, _, _)| end < n);
-        let mapped = spans.get(index).and_then(|&(start, _, step, offset)| {
-            if n < start || (n - start) % step != 0 {
-                return None;
-            }
-            char::from_u32(n.wrapping_add_signed(offset))
-        });
-        if let Some(mapped) = mapped {
+        if let Some(mapped) = single(spans, n).and_then(char::from_u32) {
             out.push(mapped);
         } else if let Ok(i) = multi.binary_search_by_key(&n, |&(key, _)| key) {
             out.push_str(multi[i].1);
