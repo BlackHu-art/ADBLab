@@ -55,7 +55,7 @@ iPhone 和 iPad，提供设备发现、投屏和实时日志。主入口为
 
 | 类别 | 技术 | 证据 |
 | --- | --- | --- |
-| 语言 | Python 负责应用和业务流程，必需的 Rust API 14 扩展管理目录快照、日志记录和搜索，解析应用及权限、进程表、性能采样和帧时间，计算性能曲线及 Excel 数据，设备端应用元数据和图标 helper 使用 Java | [计算边界](ARCHITECTURE.md#原生计算边界)、[Cargo 工作区](../../native/Cargo.toml)、`tools/app_icons/Main.java` |
+| 语言 | Python 负责应用和业务流程，必需的 Rust API 15 扩展管理目录快照、日志记录和搜索，解析应用清单、焦点、APK 与权限、进程表，计算跨轮采样、帧时间、性能曲线及 Excel 数据，设备端应用元数据和图标 helper 使用 Java | [计算边界](ARCHITECTURE.md#原生计算边界)、[Cargo 工作区](../../native/Cargo.toml)、`tools/app_icons/Main.java` |
 | GUI | PySide6 提供 Qt 组件与线程模型；通用控件、导航和主题使用 PySide6-Fluent-Widgets | `requirements.txt`、`gui/`、`models/adb_model.py` |
 | 配置与构建 | 运行配置使用 JSON 和 PyYAML，工具与构建还使用 TOML、PowerShell 和 Bash | `core/settings_manager.py`、`models/device_store.py`、`pyproject.toml`、`.github/workflows/Build-exe.yaml` |
 | 外部命令 | ADB、scrcpy、libimobiledevice、AAPT2/aapt、Java | `core/exec.py`、`core/adb_bridge.py`、`utils/apk_tools.py`、`services/remote/`、`models/adb_testing.py` |

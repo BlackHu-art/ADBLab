@@ -53,7 +53,7 @@ flowchart LR
     Service -->|曲线解析、目录解析与排序、日志头| Compute["core.native_backend"]
     GUI -->|会话日志缓存、查找与正文定位| Compute
     MP -->|汇总工作簿| Compute
-    Compute -->|API 14 校验通过| Binding["PyO3 参数与结果转换"]
+    Compute -->|API 15 校验通过| Binding["PyO3 参数与结果转换"]
     Binding --> Kernel["adblab-core 纯计算"]
     Compute -->|缺失或不兼容| Failure["提示重建或重装，终止当前业务入口"]
     GUI --> Store["设置 / 设备元数据 / 测试结果库 / 日志"]
@@ -64,7 +64,7 @@ flowchart LR
 
 ## 原生计算边界
 
-[适配器](../../core/native_backend.py)要求 [API 14](../architecture/adr/0015-native-response-snapshots.md)，按进程缓存当前解释器或当前应用包里的扩展。`API_VERSION` 由加载器定义，[构建时](../../native/crates/adblab-python/build.rs)读入同一字面量。正常启动只检查来源、API、构建标识和必需方法及包快照字段。`check_backend()` 在完整自检时另外执行采样归属、流量、应用详情与权限、进程冲突、有效帧、曲线、查找、报告、目录和日志样本。源码同 API 的过期安装由[原生构建脚本](../../scripts/build_native.py)比对源码、目标与构建标识。
+[适配器](../../core/native_backend.py)要求 [API 15](../architecture/adr/0016-native-application-sampling.md)，按进程缓存当前解释器或当前应用包里的扩展。`API_VERSION` 由加载器定义，[构建时](../../native/crates/adblab-python/build.rs)读入同一字面量。正常启动只检查来源、API、构建标识和必需方法及包快照字段。`check_backend()` 在完整自检时另外执行应用清单、前台焦点、APK 摘要、连续采样、流量、应用详情与权限、进程冲突、有效帧、曲线、查找、报告、目录和日志样本。源码同 API 的过期安装由[原生构建脚本](../../scripts/build_native.py)比对源码、目标与构建标识。
 
 [主窗口](../../main.py)与 MobilePerf 采集进程分别校验，不共享解析状态。失败时主入口先保存故障阶段，提供重建或重装提示，命令行子进程通过管道返回错误而不弹窗。帮助、独立启动图和工具启动器不触发业务初始化。安装方法见[构建指南](../guides/BUILD_AND_RUN.md#rust-计算扩展)。
 
@@ -78,9 +78,11 @@ flowchart LR
 | [日志页面](../../gui/features/logcat/search.py) | `LogStore` 按记录 ID 管理历史、视图、命中索引和只读 `LogSnapshot` | 会话归属、绘制、选区、导出任务和文件写入 |
 | [任务与诊断正文](../../services/tasks/result_search.py) | `ResultQuery.scan` 交付原文半开区间，`result_selection` 换算段落和 UTF-16 | 分片调度、回绕、预览、高亮与取消 |
 | [进程表](../../native/crates/adblab-core/src/metrics/process.rs) | `SampleMetrics.process_rows` 校验整表，`process_candidates` 同时返回投影前识别的冲突 PID | 指定设备和用户、判定唯一性、决定能否继续读取进程状态 |
-| [帧时间](../../native/crates/adblab-core/src/metrics/gfxinfo.rs) | `SampleMetrics.gfxinfo_frames` 核对唯一目标窗口、数据段与表头，返回已完成帧、有效空表或缺样 | 选择焦点窗口、查询刷新周期、处理停止及维护采样水位 |
+| [帧时间](../../native/crates/adblab-core/src/metrics/gfxinfo.rs) | `frame_batch` 整理本轮新增帧，交付候选水位、FPS 和卡顿数。`gfxinfo_frames` 仍可查询原始有效帧 | 复查焦点与停止，按窗口提交水位及样本 |
 | [整份采样](../../native/crates/adblab-core/src/metrics/snapshot.rs) | `top_sample`、`device_meminfo`、`process_meminfo` 分别核对整份输入，交付整机字段、目标读数或对应明细 | 选定采集目标，轮次、时间戳、采样文件、进程控制 |
 | [流量快照](../../native/crates/adblab-core/src/metrics/traffic.rs) | `uid_traffic` 和 `device_traffic` 分别解析 UID 计数和网卡计数 | 选择版本路径、复核包归属、管理连续样本和计数基线 |
+| [应用清单](../../native/crates/adblab-core/src/package/installed.rs) | `InstalledApps.scan` 和 `finish` 分步校验并合并包与状态。`PackageSnapshot.focus` 评估前台证据，`badging` 解析独立 APK 字段 | 选择用户、分步发令、取消、决定可信目标和交付结果 |
+| [内存采样](../../native/crates/adblab-core/src/metrics/meminfo.rs) | `memory_sample` 按目标给出内存列、下一轮 PID、变更行和变化下标 | 保存本次采集的基线、写文件、合并异常日志拉取 |
 | [包查询](../../services/apps/queries.py) | `PackageSnapshot.sections` 拆分闭合片段，`parse` 核对活动包、版本、用户和按需读取的[权限](../../native/crates/adblab-core/src/package/permissions.rs) | 发送命令及标记、管理超时和取消、判定补查资格、复核设备和操作权限 |
 | [采样计算](../../native/crates/adblab-core/src/metrics/sample.rs) | `SampleMetrics` 计算 CPU、PSS、FD、线程、帧时和流量差值 | 采集时机、PID 和用户归属、命令、计数器基线、输出文件 |
 | [采集子进程](../../mobileperf/android/excel_stream.py) | `ReportReader` 输出类型化行 XML、系列、图表缓存和链接关系 | 文件、句柄、工作表登记、样式、封装、校验和发布 |

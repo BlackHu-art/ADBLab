@@ -50,7 +50,14 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 
 <a id="api-13-交付与复验"></a>
 
-## API 14 交付与复验
+<a id="api-14-交付与复验"></a>
+
+## API 15 交付与复验
+
+[第十一阶段验收](../reviews/2026-12-31-rust-stage-11-acceptance.md)区分主机计算、模拟往返和实际系统运行。
+厂商窗口名、同一 Vsync 的多条有效记录和并发 helper 的设备负载仍缺实机证据。
+出现焦点冲突时不会自动选取历史活动。帧时间冲突按缺样处理。首屏图标的本轮身份无法核对时保留占位。
+合成 iOS 长日志的最长绘制间隔仍会超过一帧。
 
 [第十阶段验收](../reviews/2026-12-31-rust-stage-10-acceptance.md)记录主机和覆盖范围。
 [第九阶段](../reviews/2026-12-31-rust-stage-9-acceptance.md)的数据仅用于追溯。
