@@ -47,7 +47,7 @@ class NativeBackend:
     result_selection: Callable[[str, str], tuple[int, int]]
 
 
-API_VERSION = 12
+API_VERSION = 13
 
 
 class NativeLoadError(RuntimeError):
@@ -127,8 +127,8 @@ def _resolve(mode: str, *, module_root: Path | None = None) -> NativeBackend:
             )),
             (native.ReportReader, ("feed", "is_number", "summary")),
             (native.SampleMetrics, (
-                "process_rows", "cpu", "memory", "status", "frames", "legacy_fps",
-                "device_delta", "uid_delta",
+                "process_rows", "process_candidates", "gfxinfo_frames", "cpu", "memory",
+                "status", "frames", "legacy_fps", "device_delta", "uid_delta",
             )),
             (native.LogSnapshot, ("count", "lines")),
             (native.ResultQuery, ("scan",)),
@@ -170,6 +170,15 @@ def check_backend(*, module_root: Path | None = None) -> str:
     )
     if candidates != [("u0_a1", 2, 0, "", "app")]:
         raise RuntimeError("原生进程表解析异常")
+    if backend.samples.process_candidates(
+        "PID USER COMMAND\n2 u0_a1 app -v\n2 u10_a1 other", ["app"]
+    ) != (candidates, [2]):
+        raise RuntimeError("原生进程身份冲突检查异常")
+    if backend.samples.gfxinfo_frames(
+        "Window: app/.Main\n---PROFILEDATA---\nFlags,IntendedVsync,Vsync,FrameCompleted\n"
+        "0,1000000000,1001000000,1015000000\n---PROFILEDATA---", "app/.Main"
+    ) != [[1.0, 1.001, 1.015]]:
+        raise RuntimeError("原生窗口帧时间解析异常")
     # 小上限下越过多次归并，确认加载的扩展使用原始样本区间。
     if (backend.samples.status("Pid: 1\nFDSize: 0") != (True, 1, 0, None)
             or backend.samples.frames([1., 1.5], 0.1) != (2, 1)

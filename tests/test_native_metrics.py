@@ -38,10 +38,34 @@ def test_native_process_rows_filter_only_after_validating_the_snapshot(rust):
     assert "SECRET" not in str(failure.value)
 
 
+@pytest.mark.parametrize("count", [1, 16, 128])
+def test_sample_process_candidates_keep_conflicts_without_exposing_foreign_rows(rust, count):
+    source = ("PID USER COMMAND\n17 u0_a1 other\n19 u0_a1 app\n17 u0_a1 app\n"
+              "19 u10_a1 app\n21 u0_a1 unrelated\n21 root another\n17 u0_a1 app\n")
+    names = ["app", *(f"missing{i}" for i in range(count - 1))]
+    rows, conflicts = rust.samples.process_candidates(source, names)
+    assert rows == rust.samples.process_rows(source, names)
+    assert [row[1] for row in rows] == [19, 17, 19, 17]
+    assert conflicts == [17, 19]
+    assert rust.samples.process_candidates(source, []) == ([], [])
+    with pytest.raises(ValueError, match="第 9 行"):
+        rust.samples.process_candidates(source + "broken\n", names)
+
+
+def test_native_frame_profile_matches_only_one_closed_section(rust):
+    parse = rust.samples.gfxinfo_frames
+    data = ("Window: app/.Main\n---PROFILEDATA---\nVsync,Flags,FrameCompleted,IntendedVsync,\n"
+            "1_001_000_000,０,1015000000,+1000000000,\n---PROFILEDATA---\n")
+    assert parse(data, "app/.Main") == [[1.0, 1.001, 1.015]]
+    assert parse(data + data, "app/.Main") is None
+    assert parse(data.replace("Window:", "Window: other/"), "app/.Main") is None
+    assert parse(data.rsplit("---PROFILEDATA---", 1)[0], "app/.Main") is None
+
+
 @pytest.mark.parametrize("mode", [None, "auto", "rust"])
 @pytest.mark.parametrize("broken", [
     "missing", "version", "method", "reader", "build", "store", "query", "snapshot",
-    "sample", "process", "report",
+    "sample", "process", "candidates", "profile", "report",
 ])
 def test_missing_or_incompatible_extension_always_rejected(monkeypatch, mode, broken):
     import _adblab_native as native
@@ -57,13 +81,17 @@ def test_missing_or_incompatible_extension_always_rejected(monkeypatch, mode, br
         monkeypatch.setattr(native, "API_VERSION", native_backend.API_VERSION - 1)
     elif broken == "build":
         monkeypatch.setattr(native, "BUILD_ID", "", raising=False)
-    elif broken in ("store", "query", "snapshot", "sample", "process", "report"):
+    elif broken in (
+        "store", "query", "snapshot", "sample", "process", "candidates", "profile", "report",
+    ):
         cls, method = {
             "store": (native.LogStore, "append"),
             "query": (native.ResultQuery, "scan"),
             "snapshot": (native.LogSnapshot, "lines"),
             "sample": (native.SampleMetrics, "memory"),
             "process": (native.SampleMetrics, "process_rows"),
+            "candidates": (native.SampleMetrics, "process_candidates"),
+            "profile": (native.SampleMetrics, "gfxinfo_frames"),
             "report": (native.ReportReader, "summary"),
         }[broken]
         monkeypatch.setattr(cls, method, None)

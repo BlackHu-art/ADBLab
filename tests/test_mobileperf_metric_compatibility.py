@@ -71,6 +71,40 @@ def test_gfxinfo_matches_whole_window_and_never_combines_other_windows():
     assert _frames(output)[1] == [[1.0, 1.001, 1.015]]
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_gfxinfo_rejects_multiple_matching_windows_even_if_separated(reverse):
+    segments = [
+        _window(OLD_HEADER, OLD_ROW),
+        _window(NEW_HEADER, NEW_ROW, "com.example/.MainPopup"),
+        _window(NEW_HEADER, NEW_ROW.replace("1015000000", "1025000000")),
+    ]
+    if reverse:
+        segments.reverse()
+    assert _frames("".join(segments)) == (None, None)
+
+
+@pytest.mark.parametrize("output", [
+    _window(OLD_HEADER, OLD_ROW).rsplit("---PROFILEDATA---", 1)[0],
+    _window(OLD_HEADER, OLD_ROW).rsplit("---PROFILEDATA---", 1)[0]
+    + _window(NEW_HEADER, NEW_ROW, "com.example/.Other"),
+    _window(OLD_HEADER, OLD_ROW) + _window(NEW_HEADER, NEW_ROW).split("\n", 1)[1],
+    _window(OLD_HEADER + "Vsync", OLD_ROW + "1001000000"),
+], ids=["truncated", "before-another-window", "two-profiles", "duplicate-column"])
+def test_gfxinfo_requires_one_complete_unambiguous_profile(output):
+    assert _frames(output) == (None, None)
+
+
+@pytest.mark.parametrize("newline", ["\r", "\r\n", "\n", "\x85", "\u2028"])
+def test_gfxinfo_preserves_splitlines_and_decimal_fields(newline):
+    output = _window(
+        " FrameCompleted ,Vsync,Flags,IntendedVsync",
+        "1_015_000_000, +1001000000 ,0,1000000000",
+    )
+    assert _frames(output.replace("\n", newline)) == (
+        0.016666666, [[1.0, 1.001, 1.015]],
+    )
+
+
 def test_gfxinfo_initial_inner_activity_keeps_literal_window_name(monkeypatch, tmp_path):
     component = "com.example/.Main$Inner"
     commands = []
@@ -301,6 +335,34 @@ def test_fps_stop_does_not_submit_followup_queries(stop_at):
     collector._collector_thread()
     stages = ["sdk", "latency", "gfxinfo"]
     assert calls == stages[:stages.index(stop_at) + 1]
+
+
+@pytest.mark.parametrize("next_window", [None, "com.example/.Other"])
+def test_fps_lost_focus_during_gfxinfo_discards_the_late_frames(next_window):
+    """窗口已失效时不能把晚到的帧交给原生解析器或记入新窗口。"""
+    def reply(cmd):
+        if "gfxinfo" not in cmd:
+            return "16666666\n"
+        collector.focus_window = next_window
+        return _window(NEW_HEADER, NEW_ROW) + _window(NEW_HEADER, NEW_ROW, "com.example/.Other")
+
+    adb = SimpleNamespace(get_sdk_version=lambda: 34, run_shell_cmd=reply)
+    collector = SurfaceStatsCollector(SimpleNamespace(adb=adb), 1, "com.example", None, 166)
+    collector.focus_window = "com.example/.Main"
+    assert collector._get_surfaceflinger_frame_data() == (None, None)
+
+
+def test_fps_cancelled_during_gfxinfo_discards_the_late_frames():
+    def reply(cmd):
+        if "gfxinfo" not in cmd:
+            return "16666666\n"
+        collector.stop_event.set()
+        return _window(NEW_HEADER, NEW_ROW)
+
+    adb = SimpleNamespace(get_sdk_version=lambda: 34, run_shell_cmd=reply)
+    collector = SurfaceStatsCollector(SimpleNamespace(adb=adb), 1, "com.example", None, 166)
+    collector.focus_window = "com.example/.Main"
+    assert collector._get_surfaceflinger_frame_data() == (None, None)
 
 
 @pytest.mark.parametrize("first,second", [

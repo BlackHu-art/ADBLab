@@ -1,10 +1,16 @@
 //! 按 CSV 逻辑记录解析 MobilePerf 历史，按原始采样区间作有界峰谷归并。
 
+pub mod gfxinfo;
 pub mod process;
 pub mod sample;
 mod time;
 
 use crate::csv;
+
+// 对齐 Python splitlines 的分隔符，状态与帧采样均忽略空行。
+const LINE_BREAKS: [char; 10] = [
+    '\n', '\r', '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}', '\u{2029}',
+];
 
 type Point = (f64, f64);
 

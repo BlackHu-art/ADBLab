@@ -32,6 +32,7 @@ class LogcatMonitor(Monitor):
         self.running = False  # 标记 logcat 是否已经启动。
         self.launchtime = LaunchTime(self.device_id, self.package or "")
         self.exception_log_list = []
+        self._default_exception_words = False
         self.start_time = None
 
         self.append_log_line_num = 0
@@ -76,7 +77,9 @@ class LogcatMonitor(Monitor):
         pass
 
     def set_exception_list(self, exception_log_list):
-        self.exception_log_list = exception_log_list
+        """配置只保存词列表。仅完整默认值兼容 Android 大小写，自定义词仍精确匹配。"""
+        self.exception_log_list = list(exception_log_list)
+        self._default_exception_words = self.exception_log_list == ["fatal exception", "has died"]
 
     def add_log_handle(self, handle):
         """添加实时日志处理器，每产生一条日志就调用一次。"""
@@ -90,11 +93,15 @@ class LogcatMonitor(Monitor):
         """匹配最新日志中的异常关键字，并保存异常文本和旧进程堆栈。"""
 
         # 同一行可命中多个重叠关键词，只保存一次，避免阻塞 reader 的堆栈查询重复执行。
-        if not any(tag and tag in log_line for tag in self.exception_log_list):
+        text = log_line.lower() if self._default_exception_words else log_line
+        if not any(tag and tag in text for tag in self.exception_log_list):
             return
         directory = RuntimeData.package_save_path
         pid = RuntimeData.old_pid
-        if not directory or self._run_event is not RuntimeData.exit_event:
+        if (
+            not directory or self._run_event is not RuntimeData.exit_event
+            or self._run_event.is_set() or getattr(self._adb, "_logcat_running", None) is False
+        ):
             return
         with open(os.path.join(directory, "exception.log"), "a", encoding="utf-8") as output:
             output.write(log_line + "\n")

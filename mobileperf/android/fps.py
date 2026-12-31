@@ -307,7 +307,8 @@ class SurfaceStatsCollector:
         timestamps = []
         nanoseconds_per_second = 1e9
         pending_fence_timestamp = (1 << 63) - 1
-        if not self.focus_window or self.stop_event.is_set():
+        window = self.focus_window
+        if not window or self.stop_event.is_set():
             return (None, None)
         results, self._initial_latency = self._initial_latency, None
         sdk = self.device.adb.get_sdk_version()
@@ -315,15 +316,19 @@ class SurfaceStatsCollector:
             return (None, None)
         if results is None:
             results = self._probe_window_latency()
-        if self.stop_event.is_set() or not results or not results[0].isdigit():
+        if (self.stop_event.is_set() or self.focus_window != window
+                or not results or not results[0].isdigit()):
             return (None, None)
         refresh_period = int(results[0]) / nanoseconds_per_second
         if sdk >= 26:
             results = self.device.adb.run_shell_cmd(
                 f"dumpsys gfxinfo {_shq(self.package_name)} framestats"
             )
-            timestamps = self._parse_gfxinfo_frame_data(results)
-            if timestamps is None:
+            # 刷新周期和帧时间必须属于同一窗口。查询或解析期间失焦则本轮缺样。
+            if self.stop_event.is_set() or self.focus_window != window:
+                return (None, None)
+            timestamps = native_backend().samples.gfxinfo_frames(results, window)
+            if timestamps is None or self.stop_event.is_set() or self.focus_window != window:
                 return (None, None)
         else:
             # 未完成帧的 fence 会被 SurfaceFlinger 标记为 INT64_MAX，此处只保留已完成帧。
@@ -338,51 +343,6 @@ class SurfaceStatsCollector:
                 timestamp = [_timestamp / nanoseconds_per_second for _timestamp in timestamp]
                 timestamps.append(timestamp)
         return (refresh_period, timestamps)
-
-    def _parse_gfxinfo_frame_data(self, output):
-        """按目标窗口和表头解析已完成帧；缺少窗口或必要字段时返回不可用。"""
-        in_window = False
-        in_profile = False
-        indices = None
-        timestamps = []
-        has_rows = False
-        required = ("Flags", "IntendedVsync", "Vsync", "FrameCompleted")
-        pending_timestamp = (1 << 63) - 1
-        for line in output.splitlines():
-            text = line.strip()
-            if text.startswith("Window:"):
-                if in_window:
-                    break
-                window = text.removeprefix("Window:").strip()
-                in_window = window == self.focus_window
-                continue
-            if not in_window:
-                continue
-            if text == "---PROFILEDATA---":
-                if in_profile:
-                    break
-                in_profile = True
-                continue
-            if not in_profile or not text:
-                continue
-            fields = [field.strip() for field in text.split(",")]
-            if indices is None:
-                if all(fields.count(name) == 1 for name in required):
-                    indices = [fields.index(name) for name in required]
-                continue
-            has_rows = True
-            try:
-                flags, intended, vsync, completed = [int(fields[index]) for index in indices]
-            except (IndexError, ValueError):
-                continue
-            # 零值、未完成 fence 和逆序时间均不代表可参与 FPS 计算的完成帧。
-            if flags != 0 or not 0 < intended <= vsync <= completed < pending_timestamp:
-                continue
-            timestamps.append([stamp / 1e9 for stamp in (intended, vsync, completed)])
-        # 仅空表表示没有刷新；非空表中没有有效完成帧时，帧率仍未知。
-        if indices is None or (has_rows and not timestamps):
-            return None
-        return timestamps
 
     def _get_surface_stats_legacy(self) -> _SurfaceSample | None:
         """返回 JellyBean 之前兼容路径的 Surface 索引和时间戳。

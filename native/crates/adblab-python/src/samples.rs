@@ -1,12 +1,16 @@
 //! 无状态的单次采样计算。PyO3 边界不持有设备引用或跨采集缓存。
 
-use adblab_core::metrics::{process, sample};
+use adblab_core::metrics::{gfxinfo, process, sample};
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedStr;
 
 #[pyclass(module = "_adblab_native")]
 pub struct SampleMetrics;
+
+fn bad_process_row(line: usize) -> PyErr {
+    PyValueError::new_err(format!("进程表第 {line} 行格式无效"))
+}
 
 #[pymethods]
 impl SampleMetrics {
@@ -19,7 +23,23 @@ impl SampleMetrics {
         names: Option<Vec<String>>,
     ) -> PyResult<Vec<process::Row<'a>>> {
         py.detach(|| process::rows(raw, names.as_deref()))
-            .map_err(|line| PyValueError::new_err(format!("进程表第 {line} 行格式无效")))
+            .map_err(bad_process_row)
+    }
+
+    /// 采样与普通列表分开，冲突证据的生命周期只覆盖本次调用。
+    #[staticmethod]
+    fn process_candidates<'a>(
+        py: Python<'_>,
+        raw: &'a str,
+        names: Vec<String>,
+    ) -> PyResult<(Vec<process::Row<'a>>, Vec<u32>)> {
+        py.detach(|| process::candidates(raw, &names))
+            .map_err(bad_process_row)
+    }
+
+    #[staticmethod]
+    fn gfxinfo_frames(py: Python<'_>, raw: &str, window: &str) -> Option<Vec<[f64; 3]>> {
+        py.detach(|| gfxinfo::frames(raw, window))
     }
 
     #[staticmethod]

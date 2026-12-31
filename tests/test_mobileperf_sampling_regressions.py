@@ -228,6 +228,60 @@ def test_process_status_rejects_ambiguous_pid_without_breaking_multi_pid_queries
     assert len(adb.get_pckinfo_from_ps("app")) == 2
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("uid", ["u0_a1", "u10_a1"])
+def test_conflicting_unselected_name_prevents_status_and_traffic_reads(runtime, reverse, uid):
+    """在投影到目标名称之前识别冲突，不能让非目标行消失后只剩一个假候选。"""
+    from mobileperf.android.process_status import ProcessStatusSampler
+
+    adb = ADB.__new__(ADB)
+    adb._sdk_version = 34
+    lines = ["u0_a1 41 app", f"{uid} 41 other", "u0_a1 43 app:worker", "u0_a1 43 app:worker"]
+    if reverse:
+        lines.reverse()
+    adb.run_shell_cmd = Mock(return_value="USER PID ARGS\n" + "\n".join(lines))
+    assert ProcessStatusSampler(adb, "app", 1).read() is None
+    assert [c.args for c in adb.run_shell_cmd.call_args_list] == [("ps -A",)]
+    collector = TrafficCollecor(SimpleNamespace(adb=adb), ["app", "app:worker"])
+    assert collector._snapshot_pids(float("inf")) == {"app:worker": 43}
+    assert [c.args for c in adb.run_shell_cmd.call_args_list] == [("ps -A",)] * 2
+    assert adb.get_process_pids("app") == [41]
+    assert adb.get_process_pids("app:worker") == [43, 43]
+    assert adb.get_pckinfo_from_ps("app") == [
+        {"uid": "u0_a1", "pid": 41, "ppid": 0, "status": "", "proc_name": "app"},
+    ]
+    adb.run_shell_cmd.return_value += "\nu0_a1 44 app"
+    assert adb.get_pid_from_pck("app") is None
+    adb.run_shell_cmd.return_value = "USER PID ARGS\nu0_a1 41 app\n"
+    assert adb.get_pid_from_pck("app") == 41
+
+
+def test_process_snapshot_without_projection_keeps_the_full_table():
+    """未限定名称时保留冲突两侧，交由完整快照的消费端判断。"""
+    adb = ADB.__new__(ADB)
+    adb._sdk_version = 34
+    adb.run_shell_cmd = Mock(return_value="USER PID ARGS\nu0_a1 41 app\nu0_a1 41 other")
+    rows = adb.list_process(_conflicts=set())
+    assert [(r["pid"], r["proc_name"]) for r in rows] == [(41, "app"), (41, "other")]
+    adb.run_shell_cmd.assert_called_once_with("ps -A")
+
+
+def test_traffic_retains_identity_conflicts_from_full_table_adapters(runtime):
+    class Adapter:
+        def get_sdk_version(self):
+            return 34
+
+        def list_process(self, *, timeout, cancelled):
+            return [
+                {"pid": 41, "uid": "user", "proc_name": "other"},
+                {"pid": 41, "uid": "user", "proc_name": "app"},
+                {"pid": 42, "uid": "user", "proc_name": "app:ok"},
+            ]
+
+    collector = TrafficCollecor(SimpleNamespace(adb=Adapter()), ["app", "app:ok"])
+    assert collector._snapshot_pids(float("inf")) == {"app:ok": 42}
+
+
 def test_traffic_limits_one_ps_to_requested_names_before_resolving_profiles(monkeypatch, runtime):
     from mobileperf.android import trafficstats
 

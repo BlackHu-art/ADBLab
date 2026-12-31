@@ -349,13 +349,17 @@ class TrafficCollecor:
             list_process = getattr(type(adb), "list_process", None)
             if callable(list_process):
                 # 旧适配器可能把额外参数原样发给设备，只对内置解析器限定返回的候选。
-                scope = {"names": list(self.packages)} if list_process is ADB.list_process else {}
+                conflicts: set[int] = set()
+                scope = (
+                    {"names": list(self.packages), "_conflicts": conflicts}
+                    if list_process is ADB.list_process else {}
+                )
                 rows = adb.list_process(
                     timeout=min(10, remaining), cancelled=self._cancelled, **scope,
                 )
                 if self._cancelled():
                     return {}
-                return unique_process_pids(self.packages, rows)
+                return unique_process_pids(self.packages, rows, conflicts=conflicts)
 
             # 兼容仅提供单包查询的旧设备适配器。停止前已完成的列仍按原顺序交付。
             pids = {}

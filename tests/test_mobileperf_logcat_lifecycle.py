@@ -22,6 +22,7 @@ from mobileperf.android.globaldata import RuntimeData
 from mobileperf.android.logcat import LogcatMonitor
 from mobileperf.android.tools import androiddevice
 from mobileperf.android.tools.androiddevice import ADB
+from services.performance.config import MobilePerfRunConfig
 
 
 class _LogcatProcess:
@@ -589,6 +590,153 @@ def test_overlapping_exception_keywords_capture_only_one_stack_per_line(runtime,
     monitor.device.adb._logcat_running = True
     RuntimeData.begin_run()
     assert capture.call_args.kwargs["cancelled"]()
+
+
+@pytest.mark.parametrize("fail_first", [False, True])
+def test_default_exceptions_keep_every_same_second_stack_in_reader(
+    runtime, monkeypatch, fail_first,
+):
+    lines = ["E AndroidRuntime: FATAL EXCEPTION: main", "fatal exception one",
+             "fatal exception two", "Fatal Exception: app HAS DIED", "app HAS DIED", "unrelated"]
+    monitor, process = _build_monitor(monkeypatch, lines)
+    stamp = "2026_12_30_18_10_00"
+    monkeypatch.setattr(logcat_module.TimeUtils, "getCurrentTimeUnderline", lambda: stamp)
+    adb = monitor.device.adb
+    shell = adb.run_shell_cmd
+    queries = []
+
+    def query(command, **kwargs):
+        if command.startswith("debuggerd "):
+            queries.append((command, kwargs["timeout"], threading.current_thread()))
+            return f"stack {len(queries)}"
+        return shell(command, **kwargs)
+
+    def save(path, mode, **kwargs):
+        if fail_first and len(queries) == 1 and Path(path).name.startswith("process_stack_"):
+            raise OSError("full disk")
+        return open(path, mode, **kwargs)
+
+    monkeypatch.setattr(androiddevice, "open", save, raising=False)
+    adb.run_shell_cmd = query
+    RuntimeData.old_pid = 41
+    monitor.set_exception_list(MobilePerfRunConfig().exception_keywords)
+    monitor.add_log_handle(monitor.handle_exception)
+    probe = _LineProbe(len(lines))
+    monitor.add_log_handle(probe)
+    monitor.start(stamp)
+    try:
+        thread = adb._logcat_thread
+        assert probe.done.wait(2)
+    finally:
+        monitor.stop()
+    assert process.stdout.closed and not thread.is_alive() and adb._logcat_handle == [probe]
+    _read_log_content(runtime, lines)
+    assert (runtime / "exception.log").read_text(encoding="utf-8").splitlines() == lines[:-1]
+    assert queries == [("debuggerd -b 41", 2, thread)] * 5
+    files = sorted(runtime.glob("process_stack_*.log"))
+    assert files[0].name == f"process_stack_com.example.app_{stamp}.log"
+    assert [file.read_text(encoding="utf-8") for file in files] == [
+        "stack 1", "stack 2", "stack 3", "stack 4", "stack 5",
+    ][int(fail_first):]
+
+
+def test_custom_exception_list_preserves_exact_case_even_for_one_default_word(runtime, monkeypatch):
+    monitor, _ = _build_monitor(monkeypatch, [])
+    monitor.set_exception_list(["fatal exception", "OnlyMe"])
+    for line in ("FATAL EXCEPTION", "onlyme", "fatal exception OnlyMe", "OnlyMe"):
+        monitor.handle_exception(line)
+    assert (runtime / "exception.log").read_text(encoding="utf-8").splitlines() == [
+        "fatal exception OnlyMe", "OnlyMe",
+    ]
+
+
+@pytest.mark.parametrize("stop", ["monitor", "exit"])
+def test_exception_after_stop_does_not_write_or_query(runtime, monkeypatch, stop):
+    monitor, _ = _build_monitor(monkeypatch, [])
+    RuntimeData.old_pid = 41
+    monitor.set_exception_list(["fatal"])
+    capture = monitor.device.adb.get_process_stack_from_pid = Mock()
+    if stop == "monitor":
+        monitor.stop()
+    else:
+        RuntimeData.exit_event.set()
+    monitor.handle_exception("fatal")
+    capture.assert_not_called()
+    assert not list(runtime.iterdir())
+
+
+@pytest.mark.parametrize("when", ["before", "during", "empty"])
+def test_stack_capture_rejects_cancelled_or_empty_result(runtime, logcat_device, when):
+    adb, _ = logcat_device()
+    cancelled = threading.Event()
+    if when == "before":
+        cancelled.set()
+
+    def query(command, **kwargs):
+        if when == "during":
+            cancelled.set()
+        return "" if when == "empty" else "late stack"
+
+    adb.run_shell_cmd = Mock(side_effect=query)
+    result = adb.get_process_stack_from_pid(41, runtime / "stack.log", cancelled=cancelled.is_set)
+    assert adb.run_shell_cmd.call_count == (0 if when == "before" else 1)
+    assert not result and not list(runtime.iterdir())
+
+
+def test_stack_collision_budget_does_not_repeat_device_query(runtime, logcat_device, monkeypatch):
+    adb, _ = logcat_device()
+    adb.run_shell_cmd = Mock(return_value="new stack")
+    attempts = []
+
+    def occupied(path, mode, **kwargs):
+        assert mode == "x" and len(attempts) < 128
+        attempts.append(Path(path))
+        raise FileExistsError("occupied")
+
+    monkeypatch.setattr(androiddevice, "open", occupied, raising=False)
+    with pytest.raises(FileExistsError):
+        adb.get_process_stack_from_pid(41, runtime / "stack.log")
+    assert 1 < len(attempts) == len(set(attempts))
+    adb.run_shell_cmd.assert_called_once()
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_stack_write_failure_keeps_existing_evidence_and_no_partial(
+    runtime, logcat_device, monkeypatch, replaced,
+):
+    adb, _ = logcat_device()
+    adb.run_shell_cmd = Mock(return_value="new stack")
+    existing = runtime / "stack.log"
+    existing.write_text("first stack", encoding="utf-8")
+
+    def full_disk(path, mode, **kwargs):
+        stream = open(path, mode, **kwargs)
+        write = stream.write
+
+        def fail(text):
+            write(text[:2])
+            if replaced:
+                # 文件关闭后路径可能已属另一份证据，失败收尾不得仅凭路径删除。
+                stream.close()
+                other = runtime / "other.log"
+                other.write_text("other stack", encoding="utf-8")
+                other.replace(path)
+            raise OSError("full disk")
+
+        stream.write = fail
+        return stream
+
+    with monkeypatch.context() as patch:
+        patch.setattr(androiddevice, "open", full_disk, raising=False)
+        with pytest.raises(OSError, match="full disk"):
+            adb.get_process_stack_from_pid(41, existing)
+    expected = ["first stack", "other stack"] if replaced else ["first stack"]
+    assert sorted(file.read_text(encoding="utf-8") for file in runtime.iterdir()) == expected
+    assert existing.read_text(encoding="utf-8") == "first stack"
+    assert adb.get_process_stack_from_pid(41, existing) == "new stack"
+    assert sorted(file.read_text(encoding="utf-8") for file in runtime.iterdir()) == sorted(
+        [*expected, "new stack"],
+    )
 
 
 def test_device_log_text_stays_in_selected_files_not_diagnostics(runtime, monkeypatch):

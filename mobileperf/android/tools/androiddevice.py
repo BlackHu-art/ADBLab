@@ -899,8 +899,9 @@ class ADB:
 
     def get_pid_from_pck(self, package_name, **query_options):
         """查找唯一的同名进程。双开或跨资料无法区分时不向单进程采样器提供 PID。"""
-        rows = self.get_pckinfo_from_ps(package_name, **query_options)
-        return unique_process_pids([package_name], rows).get(package_name)
+        conflicts: set[int] = set()
+        rows = self.get_pckinfo_from_ps(package_name, _conflicts=conflicts, **query_options)
+        return unique_process_pids([package_name], rows, conflicts=conflicts).get(package_name)
 
     def get_pckinfo_from_ps(self, packagename, **query_options):
         """
@@ -911,21 +912,43 @@ class ADB:
         return self.list_process(names=[packagename], **query_options)
 
     def get_process_stack_from_pid(self, pid, save_path, timeout=2, cancelled=None):
+        """仅查询一次设备，在本机独占创建堆栈文件，同秒重名时保留原文件。
+
+        查询和写入均在日志读取线程执行。取消时返回空串，写入失败向回调分发器报错，
+        仅清理本次独占创建的残缺文件，不重放设备命令。
         """
-        :param pid: 目标进程 ID
-        :param save_path: 堆栈文件保存路径
-        :param timeout: 设备侧 debuggerd 查询的超时秒数，超时按失败处理
-        :param cancelled: 可选取消回调，返回 True 时放弃本次查询
-        :return: 无
-        """
-        # debuggerd 的输出重定向由设备端 shell 解释，会把堆栈写到设备侧路径而非本机文件；
-        # 改为捕获 stdout 后由本机写入 save_path。
-        # 该查询可能内联在 logcat reader 线程中执行，必须带上超时和取消边界。
+        if cancelled is not None and cancelled():
+            return ""
         stack = self.run_shell_cmd(f"debuggerd -b {pid}", timeout=timeout, cancelled=cancelled)
-        if stack:
-            with open(save_path, "w+", encoding="utf-8") as f:
-                f.write(stack)
-        return stack
+        if not stack:
+            return stack
+        stem, ext = os.path.splitext(save_path)
+        for index in range(100):
+            if cancelled is not None and cancelled():
+                return ""
+            target = save_path if not index else f"{stem}_{index}{ext}"
+            try:
+                stream = open(target, "x", encoding="utf-8")
+            except FileExistsError:
+                continue
+            incomplete = None
+            try:
+                with stream:
+                    incomplete = os.fstat(stream.fileno())
+                    if cancelled is not None and cancelled():
+                        return ""
+                    stream.write(stack)
+                incomplete = None
+                return stack
+            finally:
+                if incomplete is not None:
+                    # 关闭失败或取消后，原路径可能已被另一份文件占用。
+                    try:
+                        if os.path.samestat(incomplete, os.lstat(target)):
+                            os.unlink(target)
+                    except FileNotFoundError:
+                        pass
+        raise FileExistsError("同秒堆栈文件重名次数已达上限。")
 
     def dumpheap(self, package, save_path):
         """先登记工具独占路径，再生成和拉取；取消或失败保留归属记录供重试。"""
@@ -1066,14 +1089,19 @@ class ADB:
         )
         return packages
 
-    def list_process(self, *, names=None, **query_options):
+    def list_process(self, *, names=None, _conflicts=None, **query_options):
         """按表头识别 Android 与 BusyBox 进程。缺行时不可把剩余的一条当成唯一目标。"""
         command = "ps" if self.get_sdk_version(**query_options) < 26 else "ps -A"
         output = self.run_shell_cmd(command, **query_options)
         if not output:
             return []
         try:
-            rows = native_backend().samples.process_rows(output, names)
+            if _conflicts is None or names is None:
+                rows = native_backend().samples.process_rows(output, names)
+            else:
+                # 采样需要知道被筛掉的其他进程是否使用了同一 PID。
+                rows, conflicts = native_backend().samples.process_candidates(output, names)
+                _conflicts.update(conflicts)
         except ValueError:
             # 残缺快照不能用于判断唯一 PID，也不重发设备命令或记录原文。
             logger.warning("设备进程表格式无效，已忽略本轮进程信息")

@@ -55,10 +55,7 @@ pub fn memory(fields: &[impl AsRef<str>], sum_from: usize) -> (Vec<Option<f64>>,
 pub fn status(raw: &str) -> (bool, Option<u64>, Option<u64>, Option<u64>) {
     let mut fields = [None; 3];
     let mut present = [false; 3];
-    for line in raw.split([
-        '\n', '\r', '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}',
-        '\u{2029}',
-    ]) {
+    for line in raw.split(super::LINE_BREAKS) {
         let (index, raw) = if let Some(value) = line.strip_prefix("Pid:") {
             (0, value)
         } else if let Some(value) = line.strip_prefix("FDSize:") {

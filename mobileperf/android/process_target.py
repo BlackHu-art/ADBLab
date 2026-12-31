@@ -8,21 +8,29 @@ _SAFE_COMPONENT = re.compile(r"[A-Za-z0-9_.]+")
 
 def unique_process_pids(
     packages: Iterable[str], rows: Iterable[Mapping[str, object]],
+    *, conflicts: Iterable[int] = (),
 ) -> dict[str, int]:
     """只返回本轮完整名称和身份唯一的正 PID，不根据行序或不同 ps 方言的列猜测用户。"""
     targets = set(packages)
     matches: dict[str, tuple[int, object] | None] = {}
+    # 受限快照显式携带筛选前的冲突。旧适配器返回全表，也要核对未选中的名称。
+    owners: dict[int, str | None] = dict.fromkeys(conflicts)
     for row in rows:
         name = row.get("proc_name")
-        if not isinstance(name, str) or name not in targets:
-            continue
         pid = row.get("pid")
-        if type(pid) is not int or pid <= 0:
+        if type(pid) is not int or pid <= 0 or not isinstance(name, str):
+            continue
+        if owners.setdefault(pid, name) != name:
+            owners[pid] = None
+        if name not in targets:
             continue
         candidate = (pid, row.get("uid"))
         if matches.setdefault(name, candidate) != candidate:
             matches[name] = None
-    return {name: row[0] for name, row in matches.items() if row is not None}
+    return {
+        name: row[0] for name, row in matches.items()
+        if row is not None and owners[row[0]] == name
+    }
 
 
 def is_safe_process_name(value: str) -> bool:

@@ -4,6 +4,7 @@ import builtins
 import csv
 import errno
 import io
+import json
 import xml.etree.ElementTree as ET
 import zipfile
 from concurrent.futures import CancelledError
@@ -565,6 +566,117 @@ def test_worker_preserves_configured_process_names(monkeypatch, tmp_path, packag
 
     assert worker.packages == package.split(";")
     assert RuntimeData.packages == package.split(";")
+
+
+def test_worker_deduplicates_only_execution_targets_across_runs(monkeypatch, tmp_path):
+    main = "com.example.app"
+    lower, upper, other = (main + suffix for suffix in (":worker", ":Worker", ":other.worker"))
+    configured = [main, main, lower, upper, lower, other, main]
+    config, path, events, checked = _worker_environment(
+        monkeypatch, tmp_path, ";".join(configured),
+    )
+    original = Path(path).read_bytes()
+    execution = startup.MobilePerfAdbExecutor()
+    execution.stop_requested = lambda: True
+    override = [main, upper, upper, main]
+    for targets, expected in ((None, [main, lower, upper, other]), (override, [main, upper])):
+        worker = startup.StartUp(config_path=path, package=targets)
+        assert worker.packages == RuntimeData.packages == expected
+        assert worker.config_dic["package"] == RuntimeData.config_dic["package"] == configured
+        assert worker.run() == 0
+        assert RuntimeData._instance is None
+    assert override == [main, upper, upper, main]
+    assert config.package == ";".join(configured)
+    assert Path(path).read_bytes() == original
+    assert checked == [] and events == ["executor-closed", "executor-closed"]
+
+
+@pytest.mark.parametrize(("sample", "cpu_total", "pss_total"), [
+    ("both", "12", "3"), ("zero", "0", "0"), ("missing", None, None),
+])
+def test_worker_duplicate_targets_reach_collectors_and_report_once(
+    monkeypatch, tmp_path, sample, cpu_total, pss_total,
+):
+    """从实际配置启动一轮采集，再核对设备查询、附件、原始表和汇总表的进程身份。"""
+    from mobileperf.android import meminfos
+
+    targets = ["org.example", "org.example:worker"]
+    config = MobilePerfRunConfig(
+        package="org.example;org.example:worker;org.example", save_path=str(tmp_path),
+        phone_log_paths=[],
+    )
+    cpu = {"both": "41 u0_a1 5 org.example\n43 u0_a1 7 org.example:worker\n",
+           "zero": "41 u0_a1 0 org.example\n", "missing": ""}
+    pss = {"both": "1024K: org.example (pid 41)\n2048K: org.example:worker (pid 43)\n",
+           "zero": "0K: org.example (pid 41)\n", "missing": ""}
+
+    def query(command, **kwargs):
+        if command.startswith("top "):
+            return "PID USER %CPU NAME\n" + cpu[sample]
+        if command == "dumpsys meminfo":
+            return "Total RAM: 4096K\nFree RAM: 1024K\nTotal PSS by process:\n" + pss[sample]
+        if command.startswith("dumpsys meminfo "):
+            return ("** MEMINFO in pid 41 [org.example] **\nTOTAL 1024\n"
+                    "** MEMINFO in pid 43 [org.example:worker] **\nTOTAL 2048\n")
+        return ""
+
+    adb = Mock()
+    adb.is_connected.return_value = True
+    adb.is_app_installed.return_value = True
+    adb.get_sdk_version.return_value = 34
+    adb.run_shell_cmd.side_effect = query
+    for module in (startup, cpu_top, meminfos):
+        monkeypatch.setattr(module, "AndroidDevice", lambda serial: SimpleNamespace(adb=adb))
+    executor = Mock()
+    executor.return_value.stop_requested.return_value = False
+    monkeypatch.setattr(startup, "MobilePerfAdbExecutor", executor)
+    for name in ("TrafficMonitor", "FPSMonitor", "FdMonitor", "ThreadNumMonitor", "LogcatMonitor"):
+        monkeypatch.setattr(startup, name, Mock())
+
+    def collect_once(collector, stamp):
+        collector._stop_event.wait = lambda delay: collector._stop_event.set()
+        if isinstance(collector, cpu_top.CpuCollector):
+            collector._collect_package_cpu_thread(stamp)
+        else:
+            collector._collect_memory_thread(stamp)
+
+    monkeypatch.setattr(cpu_top.CpuCollector, "start", collect_once)
+    monkeypatch.setattr(meminfos.MemInfoPackageCollector, "start", collect_once)
+    worker = startup.StartUp(config_path=config.write_config(tmp_path))
+    startup.ThreadNumMonitor.return_value.start.side_effect = lambda _: RuntimeData.exit_event.set()
+    assert worker.run() == 0
+    assert RuntimeData._instance is None
+    directory, = (tmp_path / targets[0]).iterdir()
+    metadata, = directory.glob("performance_metadata_*.json")
+    assert [row["process"] for row in json.loads(metadata.read_text("utf-8"))["targets"]] == targets
+    assert startup.TrafficMonitor.call_args.args[1] == targets
+    assert [row.args[0] for row in adb.run_shell_cmd.call_args_list
+            if row.args[0].startswith("dumpsys meminfo ")] == [
+        f"dumpsys meminfo '{target}'" for target in targets
+    ]
+    assert [row.args for row in adb.dumpheap.call_args_list] == [
+        (target, str(directory)) for target in targets
+    ]
+    adb.pull_owned_heapdumps.assert_called_once_with(str(directory), targets)
+    assert [row.args[1] for row in adb.cleanup_owned_heapdumps.call_args_list] == [targets, targets]
+
+    with zipfile.ZipFile(next(directory.glob("summary_*.xlsx"))) as archive:
+        index = ET.fromstring(archive.read("xl/workbook.xml")).findall("{*}sheets/{*}sheet")
+        sheets = {sheet.get("name"): ET.fromstring(archive.read(f"xl/worksheets/sheet{i}.xml"))
+                  for i, sheet in enumerate(index, 1)}
+    for name, column, total in (("cpuinfo", "L", cpu_total), ("meminfo", "J", pss_total)):
+        with (directory / f"{name}.csv").open(encoding="utf-8", newline="") as stream:
+            header, row = csv.reader(stream)
+        fields = zip(header, row, strict=True)
+        assert [value for field, value in fields if field == "package"] == targets
+        assert row[-1] == (f"{total}.0" if total is not None else "")
+        assert sheets[name].findtext(f'.//{{*}}c[@r="{column}2"]/{{*}}v') == total
+    for name, target in zip(("pss_org.example", "pss_org.example%3Aworker"), targets, strict=True):
+        with (directory / f"{name}.csv").open(encoding="utf-8", newline="") as stream:
+            header, row = csv.reader(stream)
+        assert header[1] == "package" and row[1] == target
+        assert len(sheets[name].findall("{*}sheetData/{*}row")) == 2
+        assert sheets[name].findtext('.//{*}c[@r="B2"]/{*}is/{*}t') == target
 
 
 @pytest.mark.parametrize("invalid", [

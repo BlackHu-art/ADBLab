@@ -89,11 +89,13 @@ class StartUp:
         RuntimeData.config_dic = self.config_dic
         # 显式参数优先于配置文件，便于上层按采集会话覆盖设备、包名和采样频率。
         self.serialnum = device_id if device_id is not None else self.config_dic["serialnum"]
-        self.packages = package if package is not None else self.config_dic["package"]
-        if not self.packages or any(not is_safe_process_name(p) for p in self.packages):
+        targets = package if package is not None else self.config_dic["package"]
+        if not targets or any(not is_safe_process_name(p) for p in targets):
             raise ValueError("性能采集包含无效的包名或进程名。")
-        if ":" in self.packages[0]:
+        if ":" in targets[0]:
             raise ValueError("性能采集必须将主进程包名放在第一项。")
+        # 仅本轮执行列表按完整进程名保序去重，保留原配置和调用方传入的列表。
+        self.packages = list(dict.fromkeys(targets))
         self.frequency = interval if interval is not None else self.config_dic["frequency"]
         self.timeout = self.config_dic["timeout"]
         self.exceptionlog_list = self.config_dic["exceptionlog"]

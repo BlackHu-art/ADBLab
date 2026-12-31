@@ -1,5 +1,7 @@
 //! 只按 Android 和 BusyBox 的 ps 表头拆列。用户选择和候选唯一性由调用方判定。
 
+use std::collections::{HashMap, HashSet};
+
 /// 用户、PID、PPID、状态和完整进程名，保留输入顺序及同名的所有候选。
 pub type Row<'a> = (&'a str, u32, u32, String, &'a str);
 
@@ -64,6 +66,45 @@ fn number(field: &str) -> Option<u32> {
 
 /// 不把截断或坏行丢掉再判断唯一进程。错误只返回行号，避免附带设备输出。
 pub fn rows<'a>(raw: &'a str, names: Option<&[String]>) -> Result<Vec<Row<'a>>, usize> {
+    parse(raw, names, |_, _, _| {})
+}
+
+/// 只将命中行和冲突 PID 交给采样方。身份借用本轮原文，不复制未选中的状态或跨轮缓存。
+pub fn candidates<'a>(raw: &'a str, names: &[String]) -> Result<(Vec<Row<'a>>, Vec<u32>), usize> {
+    let mut seen = Vec::with_capacity((raw.len() / 48).min(4096));
+    let selected = parse(raw, Some(names), |pid, uid, name| {
+        seen.push((pid, uid, name))
+    })?;
+    let mut conflicts = Vec::new();
+    match selected.as_slice() {
+        [] => {}
+        [(uid, pid, _, _, name)] => {
+            if seen
+                .iter()
+                .any(|&(id, user, cmd)| id == *pid && (user, cmd) != (*uid, *name))
+            {
+                conflicts.push(*pid);
+            }
+        }
+        _ => {
+            let wanted: HashMap<_, _> = selected.iter().map(|r| (r.1, (r.0, r.4))).collect();
+            for (pid, uid, name) in seen {
+                if wanted.get(&pid).is_some_and(|owner| *owner != (uid, name)) {
+                    conflicts.push(pid);
+                }
+            }
+            conflicts.sort_unstable();
+            conflicts.dedup();
+        }
+    }
+    Ok((selected, conflicts))
+}
+
+fn parse<'a>(
+    raw: &'a str,
+    names: Option<&[String]>,
+    mut observe: impl FnMut(u32, &'a str, &'a str),
+) -> Result<Vec<Row<'a>>, usize> {
     let mut lines = raw
         .lines()
         .enumerate()
@@ -72,6 +113,14 @@ pub fn rows<'a>(raw: &'a str, names: Option<&[String]>) -> Result<Vec<Row<'a>>, 
     let cols = Columns::parse(header).ok_or(i + 1)?;
     let mut values = Vec::with_capacity(cols.name + 3);
     let mut matches = Vec::new();
+    // 单目标和少量子进程直接比较，较大的目标集只在本轮建一次索引。
+    let index: Option<HashSet<_>> = names
+        .filter(|targets| targets.len() >= 16)
+        .map(|targets| targets.iter().map(String::as_str).collect());
+    let wanted = |name: &str| match &index {
+        Some(set) => set.contains(name),
+        None => names.is_none_or(|targets| targets.iter().any(|target| target == name)),
+    };
     for (index, line) in lines {
         let error = index + 1;
         values.clear();
@@ -95,9 +144,13 @@ pub fn rows<'a>(raw: &'a str, names: Option<&[String]>) -> Result<Vec<Row<'a>>, 
             status = values[command];
             command += 1;
         }
-        if let Some((&code, modifiers)) = status.as_bytes().split_first()
-            && (!b"RSDTtXZIKWPx?".contains(&code)
-                || !modifiers.iter().all(|ch| b"<NLsl+W".contains(ch)))
+        if status
+            .as_bytes()
+            .split_first()
+            .is_some_and(|(code, modifiers)| {
+                !b"RSDTtXZIKWPx?".contains(code)
+                    || !modifiers.iter().all(|ch| b"<NLsl+W".contains(ch))
+            })
         {
             return Err(error);
         }
@@ -110,7 +163,8 @@ pub fn rows<'a>(raw: &'a str, names: Option<&[String]>) -> Result<Vec<Row<'a>>, 
         if cols.busybox && name.starts_with('{') && name.ends_with('}') {
             name = values.get(command + 1).ok_or(error)?;
         }
-        if names.is_some_and(|targets| !targets.iter().any(|target| target == name)) {
+        observe(pid, values[cols.uid], name);
+        if !wanted(name) {
             continue;
         }
         let mut state = status.to_owned();
@@ -214,5 +268,21 @@ mod tests {
             );
         }
         assert!(rows("PID USER COMMAND\r\n", None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn sampling_checks_pid_owners_on_both_sides_of_the_projection() {
+        let raw = "PID USER COMMAND\n3 u0 other\n3 u0 a\n4 u0 b\n4 u1 b\n\
+                   6 u0 b\n6 u0 b\n7 u0 c\n7 u0 d\n";
+        for missing in [0, 32] {
+            let mut targets = vec!["a".into(), "b".into()];
+            targets.extend((0..missing).map(|i| format!("missing{i}")));
+            let (selected, conflicts) = candidates(raw, &targets).unwrap();
+            assert_eq!(selected, rows(raw, Some(&targets)).unwrap());
+            assert_eq!(conflicts, [3, 4]);
+        }
+        assert_eq!(candidates(raw, &[]), Ok((vec![], vec![])));
+        assert_eq!(candidates(raw, &["a".into()]).unwrap().1, [3]);
+        assert_eq!(candidates(&format!("{raw}bad"), &[]), Err(10));
     }
 }
