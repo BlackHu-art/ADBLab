@@ -44,7 +44,7 @@ PySide6、执行基础设施及业务服务；gui/workers 和 gui/adapters 包�
 [pyproject.toml](../../native/crates/adblab-python/pyproject.toml)，许可见
 [第三方说明](../../THIRD_PARTY_NOTICES.md#rust-计算模块)。Python 侧只有
 [适配器](../../core/native_backend.py)加载扩展，类型边界见[接口声明](../../typings/_adblab_native.pyi)。
-API 13 扩展[进程冲突与帧时间解析](../architecture/adr/0014-native-sample-identity.md)，沿用现有依赖与锁文件。原有文本计算复用[固定字符表](../../scripts/generate_directory_unicode.py)。目录、日志折叠及任务字面匹配以 Python 3.11 生成的数据为准，不依赖目标系统的 Unicode 版本。仅生成工具读取同版 CPython 正则等价类。安装、源码构建标识和四个目标的校验见[Rust 计算扩展](../guides/BUILD_AND_RUN.md#rust-计算扩展)。
+API 14 增加[完整采样响应、包信息及 iOS 日志解析](../architecture/adr/0015-native-response-snapshots.md)，沿用现有依赖与锁文件。原有文本计算复用[固定字符表](../../scripts/generate_directory_unicode.py)。目录、日志折叠及任务字面匹配以 Python 3.11 生成的数据为准，不依赖目标系统的 Unicode 版本。仅生成工具读取同版 CPython 正则等价类。安装、源码构建标识和四个目标的校验见[Rust 计算扩展](../guides/BUILD_AND_RUN.md#rust-计算扩展)。
 
 ## 第三方 Python 依赖
 

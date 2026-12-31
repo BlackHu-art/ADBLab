@@ -48,9 +48,17 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 
 <a id="api-11-离线复现待修项"></a>
 
-## API 13 交付与复验
+<a id="api-13-交付与复验"></a>
 
-[第九阶段验收](../reviews/2026-12-31-rust-stage-9-acceptance.md)记录当前测试条件和对照值。
+## API 14 交付与复验
+
+[第十阶段验收](../reviews/2026-12-31-rust-stage-10-acceptance.md)记录主机和覆盖范围。
+[第九阶段](../reviews/2026-12-31-rust-stage-9-acceptance.md)的数据仅用于追溯。
+实际 Android 厂商输出、工作资料和共享 UID、iOS USB 断连与长日志，以及真机取图耗时仍需现场核对。
+合成回放可以核实数据及命令次数，不能代替设备和传输实测。
+[前后台交付](../reviews/2026-12-31-rust-stage-10-acceptance.md#实时日志交付与容量)仍有长行绘制超时风险。
+应同时核对过载丢弃、积压、最后绘制和阅读位置。iOS 批量入库提速不能代表界面延迟已达标。
+
 原生模块需要按目标架构重建，旧 API 不能与新源码混用。已提交的构建流程尚未覆盖本轮完整的原生构建身份核验，
 需在发布前分别检查 Windows x64、macOS Intel、macOS ARM64 和 Ubuntu x64 的实际冻结包。
 源码自检与交叉类型检查不能证明目标机安装、图形界面、动态依赖或 USB 和无线链路可用。

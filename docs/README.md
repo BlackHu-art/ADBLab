@@ -22,7 +22,7 @@
 | 项目专有术语 | [glossary](project-knowledge/glossary.md) |
 | 环境、运行、翻译资源、打包与版本 | [BUILD_AND_RUN](guides/BUILD_AND_RUN.md) |
 | Rust 必需扩展、PyCharm 启动检查和离线性能对照 | [扩展安装](guides/BUILD_AND_RUN.md#rust-计算扩展) · [对照验证](guides/TESTING_GUIDE.md#计算后端与性能对照) |
-| Rust 接入范围和阶段结果 | [当前计算边界](project-knowledge/ARCHITECTURE.md#原生计算边界) · [第八阶段批次 0–5 验收](reviews/2026-12-30-rust-stage-8-acceptance.md) · [批次 6–7 验收](reviews/2026-12-30-rust-stage-8-batches-6-7-acceptance.md) · [第八阶段实施路线](reviews/2026-12-30-rust-roadmap.md) · [第八阶段初步评审](reviews/2026-12-30-rust-stage-8.md) · [第七阶段实测](memory/2026-12-30/rust-stage-7-acceptance-memory-2026-12-30.md) · [全量门禁](memory/2026-12-30/rust-stage-7-offline-gate-memory-2026-12-30.md) · [第七阶段评审](reviews/2026-12-29-rust-stage-7.md) · [图标和目录基准](memory/2026-12-29/rust-stage-7-review-memory-2026-12-29.md#计时口径) · [第六阶段实测](memory/2026-12-29/rust-stage-6-implementation-memory-2026-12-29.md) |
+| Rust 接入范围和阶段结果 | [第十阶段验收](reviews/2026-12-31-rust-stage-10-acceptance.md) · [当前计算边界](project-knowledge/ARCHITECTURE.md#原生计算边界) · [第八阶段批次 0–5 验收](reviews/2026-12-30-rust-stage-8-acceptance.md) · [批次 6–7 验收](reviews/2026-12-30-rust-stage-8-batches-6-7-acceptance.md) · [第八阶段实施路线](reviews/2026-12-30-rust-roadmap.md) · [第八阶段初步评审](reviews/2026-12-30-rust-stage-8.md) · [第七阶段实测](memory/2026-12-30/rust-stage-7-acceptance-memory-2026-12-30.md) · [全量门禁](memory/2026-12-30/rust-stage-7-offline-gate-memory-2026-12-30.md) · [第七阶段评审](reviews/2026-12-29-rust-stage-7.md) · [图标和目录基准](memory/2026-12-29/rust-stage-7-review-memory-2026-12-29.md#计时口径) · [第六阶段实测](memory/2026-12-29/rust-stage-6-implementation-memory-2026-12-29.md) |
 | ADB 执行环境自动适配与独立快速命令 | [ADB_FAST](guides/ADB_FAST.md) |
 | 实时日志、保存筛选结果和提取设备报告 | [实时日志的保存与设备操作](guides/LOG_EXPORT.md) |
 | iPhone、iPad 的 USB 识别、逐台镜像与实时日志 | [iOS 设备使用指南](guides/IOS_USB_MIRROR.md) |
@@ -66,10 +66,13 @@
 - [0012 性能曲线与 Excel 共用原生 CSV 读取器](architecture/adr/0012-native-metrics-and-report.md)
 - [0013 Android 进程表和用户归属](architecture/adr/0013-native-process-table.md)
 - [0014 采样身份、进程冲突与帧时间](architecture/adr/0014-native-sample-identity.md)
+- [0015 整份响应的归属、计算与交付](architecture/adr/0015-native-response-snapshots.md)
 
 历史阶段与验收索引见 [archive/README](archive/README.md)。
 
 ## 重构设计与验收索引
+
+[第十阶段实现与验收](reviews/2026-12-31-rust-stage-10-acceptance.md)记录 API 14 的完整输入迁移、应用排序、预览、采样回放和代码体积对照。
 
 [第九阶段实现与验收](reviews/2026-12-31-rust-stage-9-acceptance.md)记录 API 13、采样与权限修复、日志跟随、应用图标、文件预览、体积和跨平台边界。
 

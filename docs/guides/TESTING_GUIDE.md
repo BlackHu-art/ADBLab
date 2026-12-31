@@ -120,7 +120,7 @@ Build 和本地 pre-commit 均不运行 pytest。按上述条件选择本地测�
 要覆盖输入反序、未选中包占用同一 PID、重复窗口与未闭合段、焦点变化，分别核对缺样、有效空表和实际命令次数。
 新扩展还需在当前解释器运行[接口用例](../../tests/test_native_metrics.py)，确认旧扩展会被明确拒绝。
 
-API 13 的业务入口要求 Rust，历史 `auto` 和 `rust` 配置都不会自动退回 Python。为复核旧算法，
+API 14 的业务入口要求 Rust，历史 `auto` 和 `rust` 配置都不会自动退回 Python。为复核旧算法，
 在独立目录用对应提交与匹配的 wheel 运行相同样本。保留输入摘要、首轮、原始计时和退出状态。
 不要在日常虚拟环境反复切换 API 版本。以下命令以 macOS 为例，按改动范围选取相关组。
 
@@ -130,6 +130,7 @@ cargo fmt --all --manifest-path native/Cargo.toml --check
 cargo test --locked --manifest-path native/Cargo.toml -p adblab-core
 PYO3_PYTHON="$PWD/.venv/bin/python" cargo clippy --locked --manifest-path native/Cargo.toml --workspace --all-targets -- -D warnings
 .venv/bin/python -m pytest -q tests/test_build_native.py tests/test_native_metrics.py tests/test_gui_bootstrap.py
+.venv/bin/python -m pytest -q tests/test_app_package_details.py tests/test_app_permissions.py tests/test_app_queries.py tests/test_app_manager_worker_users.py tests/test_monkey_preparation.py tests/test_performance_metadata.py tests/test_apk_analysis_results.py
 .venv/bin/python -m pytest -q tests/test_perf_chart_data.py tests/test_performance_result_loading.py
 .venv/bin/python -m pytest -q tests/test_mobileperf_output_integrity.py tests/test_mobileperf_metric_semantics.py tests/test_mobileperf_parsers.py tests/test_model_mobileperf.py::test_mobileperf_excel_truncates_long_csv_sheet_names_for_report
 .venv/bin/python main.py --mobileperf-worker --self-check-report
@@ -137,6 +138,10 @@ PYO3_PYTHON="$PWD/.venv/bin/python" cargo clippy --locked --manifest-path native
 .venv/bin/python -m pytest -q tests/test_directory_snapshot.py tests/test_file_listing_security.py tests/test_file_explorer_population.py tests/test_file_modified_sort.py tests/test_file_explorer_text.py
 QT_QPA_PLATFORM=cocoa .venv/bin/python -m pytest -q tests/test_phase2_live_logcat_gate.py tests/test_ios_live_log_worker.py tests/test_live_logcat_render_batches.py tests/test_log_export_ui.py
 ```
+
+[完整响应](../architecture/adr/0015-native-response-snapshots.md)改动需分别检查未选中行的身份冲突、损坏段边界、未知与零、
+批次闭合、原始用户和取消前后交付。采样结果同时核对实际 CSV、曲线及工作簿。iOS 需核对控制行前缀、
+跨批续行和冻结导出。接口自检只证明计算可用，不计入桌面或真机验收。
 
 缺失扩展、错误架构或版本不符应明确失败。源代码和打包环境分别核对实际导入位置，
 用专用自检验证报告子进程和工作簿。安装器和真实目标系统的验证不可用跨目标静态检查替代。

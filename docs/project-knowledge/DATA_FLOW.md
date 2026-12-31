@@ -24,7 +24,7 @@ related: [BUSINESS_FLOW.md, DEPENDENCY_MAP.md, RISKS_AND_DEBT.md]
 | `WorkspaceRoute` | 首页快捷入口、左侧一级功能导航、设备卡和功能页动作 | section/feature/device 构成稳定语义位置；`payload` 只作为一次性激活参数 | MainFrame 当前导航位置、WorkspaceAreaPage 当前路由、WorkspaceFeatureHost 待恢复路由 | 稳定位置跨页面切换保留但不含 `payload`；等待设备时 `payload` 保留到首次实际激活后消费 |
 | 应用翻译资源 | `resources/i18n/*.qm` 经静态 `translations_rc` 注册 | GUI 启动安装应用翻译器，缺失词条回退源文案 | Qt 资源系统、`QTranslator`、界面显示文案 | 翻译器由 QApplication 持有并保留到事件循环退出；生成与验证见 [构建指南](../guides/BUILD_AND_RUN.md) |
 | Workspace 功能会话 | 分区/功能路由、选中设备、会话代次 | `WorkspaceRoute` 解析；`FeatureSessionRegistry` 以 feature/device/generation 建键并转发生命周期 | MainFrame 子树中的 QWidget、会话 registry | 显式关闭或应用关闭前跨导航保留；旧代次释放后不可复用 |
-| 包/权限/进程信息 | pm/dumpsys/ps 等 ADB 输出 | model 或 services/apps 包信息解析、权限解析服务 | 应用管理 UI、日志、预设 JSON | 查询结果通常只在内存；预设跨会话 |
+| 包/权限/进程信息 | pm/dumpsys/ps 等 ADB 输出 | Python 查询服务和 [Rust 包快照](../../native/crates/adblab-core/src/package.rs)、进程表解析器 | 应用管理 UI、日志、预设 JSON | 查询结果通常只在内存；预设跨会话 |
 | 应用管理用户快照 | 每轮列表 worker 读取的当前 Android 用户及同用户列表结果 | 用户编号与成功列表同代接收；后续 worker 显式携带该编号，详情和权限队列保留同一归属 | 固定设备页面的内存状态；不写配置、不向用户展示设备用户标识 | 刷新开始撤销写入资格，成功快照恢复；用户变化隔离旧选择、缓存和详情，准入规则见 [应用管理流程](BUSINESS_FLOW.md#3-应用管理与安装批次) |
 | 应用权限列表 | 单包 dumpsys 的活动包及可确认的共享 UID 块 | `services/app_permissions.py` 按小节和快照用户解析，统一校验权限标识 | 详情页声明、请求和运行时权限列表；提交时保留原始权限名 | 随详情查询代次更新；未知用户或冲突状态不推断授权 |
 | 应用列表元数据 | 设备端 `app_process` 临时 helper 的 PackageManager；明确不支持时有限 dumpsys 兼容 | `services/app_metadata.py` 校验有界 Base64/UTF-8 JSON；每批最多 30 包；向 GUI 仅交付名称、版本、安装日期和缓存身份摘要 | 应用管理页面的文字缓存与本轮成功集合；不持久化 | 可见文字先于图标；刷新可暂时显示旧文字，但只有本轮成功响应才能标记已验证；用户、版本、更新时间、路径与资源配置参与缓存身份 |
@@ -289,9 +289,12 @@ Auto 持久化的是选择模式，实际系统 pt 只在字体层解析，不�
 - [异常采集](../../mobileperf/android/logcat.py)只对完整的默认词组 `fatal exception` 和 `has died` 忽略大小写。
   配置只保存词列表，显式填写同一列表也适用该规则。其他自定义词仍按原文匹配。
   同秒同名堆栈在本机独占创建，依次尝试原名及 `_1` 至 `_99`。重名不重复查询设备，失败只清理本次新建且仍能确认身份的文件。
+- [同一份响应内的归属](../../native/crates/adblab-core/src/metrics/snapshot.rs)在目标投影前检查所有完整身份，包括未选择的进程和读数损坏的行。
+  同一 PID 对应不同名称或用户时，冲突目标均缺样，独立目标照常计入。各次命令重新判断，不跨响应排斥 PID 复用。
 - [CPU 采集器](../../mobileperf/android/cpu_top.py)按 `top` 表头定位指标，按完整进程名匹配独立记录，
   依照请求顺序输出进程名、PID 和 `pid_cpu%`。短行、缺失进程和非有限 CPU 值不借用其他记录。
-  每行按最近的表头取值，`ARGS` 后续参数不参与进程名匹配。当前配置未携带 Android 用户身份，
+  整机汇总只读表头前的汇总区。每行按最近表头取值，`ARGS`、`CMDLINE` 等列的参数不参与匹配。
+  已识别表头缺少可用名称列时拒绝猜测。无头旧格式仍可读末列，完全相同的 CPU 行只记录一次。当前配置未携带 Android 用户身份，
   同一轮同名进程出现不同 PID、用户列或 CPU 读数时留空。独立的 `:子进程` 仍可参与合计。
   多目标的 `total_pid_cpu%` 只汇总有效值。全部缺样时合计留空，实际测得的零仍写入 CSV 和工作簿。
   创建采集器不发起探测。首轮直接读 `top -b`，仅当设备明确报告不支持 `-b` 时，
@@ -304,16 +307,19 @@ Auto 持久化的是选择模式，实际系统 pt 只在字体层解析，不�
   两个计数均无效时丢弃本次状态。FD 采集器缺失状态时清除本次运行供异常日志使用的旧 PID。
 - [整机内存采集](../../mobileperf/android/meminfos.py)只在 `Total RAM` 有效时写入 `meminfo.csv`。
   `Free RAM` 在字段所在行取值，兼容无缩进、空格和 Tab，缺样留空。进程 PSS 优先限定在
-  `Total PSS by process` 段，兼容无标题的旧格式。单数值和双数值记录均取第一列 PSS，排除 RSS。
+  `Total PSS by process` 段，兼容无标题的旧格式。单数值和双数值记录均取第一列 PSS，排除 RSS 与 OOM 分组。同名重复 PSS 行不累加。
   多目标合计只累加实际命中的进程，全部缺样时留空，真实零保留。单目标不新增合计列。
   队列、CSV、曲线和工作簿沿用同一口径。旧 CSV 中已写入的零保持原值。
-- 同一采集器的 `MemInfoPackage` 单独写入 `pss_*.csv`。只有进程 `TOTAL` 有效且非零才记录样本。
+- 同一采集器的 `MemInfoPackage` 单独写入 `pss_*.csv`。有段头时只采纳唯一匹配的段，损坏段头也会结束上一段。
+  只有进程 `TOTAL` 有效且非零才记录样本。
   `Java Heap`、`Native Heap`、`System` 分别取所在行首个完整数值。缺失或损坏时该列留空，
   实际零参与绘图，后续列和下一行的数值不能补位。文件名和列序沿用原格式。
 - Android 10 以前的 [UID 统计](../../mobileperf/android/trafficstats.py)每次采集重新确认 UID，
-  仅累计该 UID 的 `0x0` 默认标签。UID 缺失、无匹配或计数损坏时跳过本次采样，不建立或覆盖起点。
+  只接受当前包唯一的 `userId`。`appId` 仅可佐证，不能推算工作资料的 UID。仅累计该 UID 的 `0x0` 默认标签。UID 缺失、无匹配或计数损坏时跳过本次采样，不建立或覆盖起点。
   首份完整快照作为本次采集的起点，真实零值有效。计数下降沿用现有非负差值规则。
 - Android 10 及以上的 `traffic.csv` 保留设备接口的接收、发送和总流量增量。
+  支持的 `wlanN`、`rmnetN` 和 `rmnet_dataN` 在一次响应中必须各自唯一，收发计数须为无符号十进制。
+  重复接口或无效计数打断连续区间，下一份有效快照重新建立基线。
   [流量采集器](../../mobileperf/android/trafficstats.py)在取得有效设备快照后按轮查询一次进程表，
   不跨轮复用。查不到唯一 PID、查询失败或被取消时，保留已测设备流量，相关 PID 留空。
   `/proc/<pid>/net/dev` 表示所属网络命名空间的接口统计，不能作为进程独有流量；因此保留
