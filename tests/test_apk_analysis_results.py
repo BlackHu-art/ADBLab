@@ -68,6 +68,31 @@ def test_apk_analysis_failure_without_error_retains_fallback():
     assert len([event for event in events if event.state != "running"]) == 1
 
 
+@pytest.mark.parametrize("output", [
+    "", "warning: no manifest", "warning: package: name='org.foreign'",
+    "package: name=''", "package: name='bad name'", "package: name='org..bad'",
+    "package: name='app'\npackage: name='other'",
+])
+def test_zero_exit_without_unambiguous_package_fails_once(output):
+    controller, events, envelope = _deliver_apk_result({
+        "success": True, "output": output, "stderr": "warning",
+    })
+    controller._handle_async_response("parse_apk_info_async", envelope)
+    result, = [event for event in events if event.state != "running"]
+    assert result.state == "failed"
+    assert "package" in result.message.lower()
+    controller.signals.operation_completed.emit.assert_called_once_with(
+        "apk_info", False, result.message,
+    )
+
+
+def test_apk_analysis_accepts_package_without_optional_fields():
+    output = "warning: optional field unavailable\r\n  package: name='android'\r\n"
+    _, events, _ = _deliver_apk_result({"success": True, "output": output})
+    assert events[-1].state == "succeeded"
+    assert "Package: android" in events[-1].message
+
+
 @pytest.mark.parametrize(("lines", "expected"), [
     ("native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'", "arm64-v8a, armeabi-v7a, x86_64"),
     ("native-code:\t'future-abi' ''\r\n native-code: 'x86'", "future-abi, x86"),

@@ -78,7 +78,13 @@ class ADBAppMixin(ADBAppInstallMixin, ADBAppMonkeyMixin):
         if result.get("success"):
             raw_output = result.get("output", "")
             try:
-                package_name = re.search(r"package: name='(.*?)'", raw_output)
+                # 工具退出码为零也可能只有诊断。只接受独立且唯一的包声明。
+                packages = re.findall(
+                    r"(?m)^[ \t]*package:[ \t]+name='([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)'(?=\s|$)",
+                    raw_output,
+                )
+                if len(packages) != 1:
+                    raise ValueError("Expected one valid package name in APK metadata")
                 version_code = re.search(r"versionCode='(.*?)'", raw_output)
                 version_name = re.search(r"versionName='(.*?)'", raw_output)
                 min_sdk = re.search(r"sdkVersion:'(.*?)'", raw_output)
@@ -100,7 +106,7 @@ class ADBAppMixin(ADBAppInstallMixin, ADBAppMonkeyMixin):
                 formatted = (
                     f"""
     🔹 App: {app_label}
-    📦 Package: {package_name.group(1) if package_name else "N/A"}
+    📦 Package: {packages[0]}
     🔢 Version: {version_name.group(1) if version_name else "N/A"} """
                     f"""(Code: {version_code.group(1) if version_code else "N/A"})
     🎯 SDK: min={min_sdk.group(1) if min_sdk else "N/A"}, """
