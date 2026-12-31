@@ -2,7 +2,7 @@
 
 import threading
 from time import monotonic
-from typing import Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from PySide6.QtCore import QCoreApplication, QThread, Signal
 
@@ -16,11 +16,13 @@ from services.app_permissions import parse_package_permissions
 from services.apps import actions, archives, queries
 from services.apps.package_details import (
     PackageDetail,
-    has_package_detail,
-    package_detail_fields,
+    package_snapshot,
     parse_app_details,
     parse_batch_detail,
 )
+
+if TYPE_CHECKING:
+    from _adblab_native import PackageSnapshot
 
 
 def _translate(text: str) -> str:
@@ -222,8 +224,8 @@ class AppManagerWorker(QThread):
     def _emit_package_detail(self, pkg: str, out: str):
         if self._cancelled():
             return
-        fields = package_detail_fields(pkg, out, user_id=self.user_id)
-        if has_package_detail(fields):
+        fields = package_snapshot(pkg, out, user_id=self.user_id)
+        if fields.code:
             self.app_detail_batch.emit(*parse_batch_detail(pkg, fields))
 
     def _fetch_app_details(self, pkg):
@@ -233,16 +235,19 @@ class AppManagerWorker(QThread):
 
     def _fetch_app_snapshot(self, pkg):
         """详情首载共用同一次设备快照，分别发布既有详情与权限结果。"""
-        out = self._read_package_snapshot(pkg, "details")
+        out = self._read_package_snapshot(pkg, "details", permissions=True)
         if out is not None:
             self._emit_app_details(pkg, out)
             self._emit_permissions(pkg, out)
 
-    def _read_package_snapshot(self, pkg, part: Literal["details", "permissions"]) -> str | None:
+    def _read_package_snapshot(
+        self, pkg, part: Literal["details", "permissions"], *, permissions: bool = False,
+    ) -> "PackageSnapshot | None":
         """查询服务验证成功后先发布用户；后续详情和权限仍各有取消门禁。"""
         try:
-            output = queries.read_package_snapshot(
+            output = queries.read_package_fields(
                 pkg, part, execute=self._adb, cancelled=self._cancelled,
+                user_id=self.user_id, permissions=permissions or part == "permissions",
             )
         except queries.QueryError as error:
             self._report_failure(str(error))
@@ -250,9 +255,9 @@ class AppManagerWorker(QThread):
         if output is None:
             return None
         self.user_context_loaded.emit(self.user_id)
-        return output
+        return output[1]
 
-    def _emit_app_details(self, pkg, out: str) -> None:
+    def _emit_app_details(self, pkg, out: "PackageSnapshot") -> None:
         details = parse_app_details(pkg, out)
         if self._cancelled():
             return
@@ -263,7 +268,7 @@ class AppManagerWorker(QThread):
         if out is not None:
             self._emit_permissions(pkg, out)
 
-    def _emit_permissions(self, pkg: str, out: str) -> None:
+    def _emit_permissions(self, pkg: str, out: "PackageSnapshot") -> None:
         if self.user_id is None:
             return
         declared, requested, runtime = parse_package_permissions(

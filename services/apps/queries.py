@@ -12,16 +12,17 @@ from services.apps.package_details import (
     InstalledApp,
     InvalidDisabledPackages,
     PackageDetail,
-    has_package_detail,
     is_safe_package,
     metadata_packages,
-    package_detail_fields,
+    package_snapshot,
     parse_batch_detail,
     parse_installed_apps,
     split_package_detail_sections,
 )
 
 if TYPE_CHECKING:
+    from _adblab_native import PackageSnapshot
+
     from core.exec import CommandResult
     from services.app_metadata import AppMetadata, MetadataBatch
 
@@ -126,18 +127,28 @@ def load_installed_apps(user_id: int, *, execute: QueryExecutor,
 
 def read_package_snapshot(package: str, part: Literal['details', 'permissions'], *,
                           execute: QueryExecutor, cancelled: Cancelled) -> str | None:
-    """仅目标包的版本可确认快照成功，保留原转储供权限核对共享用户。"""
+    """保留旧调用方读取已验证原文的契约。"""
+    result = read_package_fields(package, part, execute=execute, cancelled=cancelled)
+    return result[0] if result else None
+
+
+def read_package_fields(
+    package: str, part: Literal['details', 'permissions'], *, execute: QueryExecutor,
+    cancelled: Cancelled, user_id: int | None = None, permissions: bool = False,
+) -> tuple[str, PackageSnapshot] | None:
+    """一次命令同时提供原文和只读摘要，只有目标包的版本字段可确认查询成功。"""
     if not is_safe_package(package):
         raise QueryError(f'Invalid package: {package}')
     result = execute('shell', f'dumpsys package {package}', cancellable=True)
     if cancelled():
         return None
-    fields = package_detail_fields(package, result.stdout) if result.success else ''
+    fields = (package_snapshot(package, result.stdout, user_id=user_id, permissions=permissions)
+              if result.success else None)
     if cancelled():
         return None
-    if not has_package_detail(fields):
+    if fields is None or not fields.code:
         raise QueryError(f'Failed to read app {part}; retry after checking the device')
-    return result.stdout
+    return result.stdout, fields
 
 
 def _load_package_details_once(packages: Sequence[str], *, deadline: float,
@@ -166,13 +177,13 @@ def _load_package_details_once(packages: Sequence[str], *, deadline: float,
     for i, package in enumerate(packages):
         if cancelled():
             return []
-        output = package_detail_fields(package, sections.get(i, ''), user_id=expected_user)
-        if has_package_detail(output):
-            # 原发布门禁位于解析前；解析期间到来的取消不撤回本条已准入记录。
-            if not cancelled():
-                on_detail(parse_batch_detail(package, output))
-        elif i not in sections:
+        if i not in sections:
             missing.append(package)
+        else:
+            # 解析前完成准入。解析期间取消仍交付本条，由循环顶部阻止下一条。
+            output = package_snapshot(package, sections[i], user_id=expected_user)
+            if output.code:
+                on_detail(parse_batch_detail(package, output))
         if i % 10 == 0:
             log(f'Details: {i + 1}/{len(packages)}')
     return missing
@@ -208,10 +219,9 @@ def load_package_details(packages: Sequence[str], *, execute: QueryExecutor,
         if not result.success:
             log('Failed to read app details; refresh to retry')
             return
-        output = package_detail_fields(package, result.stdout, user_id=expected_user)
-        if has_package_detail(output):
-            if not cancelled():
-                on_detail(parse_batch_detail(package, output))
+        output = package_snapshot(package, result.stdout, user_id=expected_user)
+        if output.code:
+            on_detail(parse_batch_detail(package, output))
 
 
 def load_metadata_with_fallback(device_id: str, packages: Sequence[str], *,

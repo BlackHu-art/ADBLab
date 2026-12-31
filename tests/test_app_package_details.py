@@ -35,6 +35,33 @@ def test_sections_require_matching_end_and_keep_legacy_marker_rules():
     assert not has_package_detail('versionCode=?')
 
 
+def test_batch_markers_use_shell_line_boundaries_only():
+    payload = "nonLocalizedLabel=Name\x1cversionCode=7\u2028__ADBLAB_PKG_END_0__"
+    out = f"__ADBLAB_PKG_BEGIN_0__\r\n{payload}\r\n"
+    assert split_package_detail_sections(out, 1) == {}
+    assert split_package_detail_sections(out + "__ADBLAB_PKG_END_0__", 1) == {0: payload}
+    assert parse_app_details("org.demo", payload)["Version"] == "? (code ?)"
+
+
+def test_closed_empty_detail_and_unfinished_retry_are_distinct():
+    """已闭合的空结果不触发补查。重复段只采用最后一次完整交付，保留空行和未知标记。"""
+    raw = (
+        "__ADBLAB_PKG_BEGIN_0__\n__ADBLAB_PKG_END_0__\n"
+        "__ADBLAB_PKG_BEGIN_1__\nold\n__ADBLAB_PKG_END_1__\n"
+        "\t__ADBLAB_PKG_BEGIN_1__\r\n新值 \r\n\r\n__ADBLAB_PKG_END_9__\r\n"
+        "__ADBLAB_PKG_END_1__\r\n__ADBLAB_PKG_BEGIN_2__\npartial"
+    )
+    assert split_package_detail_sections(raw, 3) == {0: "", 1: "新值 \n\n__ADBLAB_PKG_END_9__"}
+
+
+@pytest.mark.parametrize("indent", ["  ", "    "])
+def test_field_only_excerpt_restores_indent_only_after_a_package_field(indent):
+    body = f"{indent}versionName=live\n{indent}codePath=/data/base"
+    assert parse_batch_detail("org.demo", "versionCode=7\n" + body)[2] == "live (7)"
+    assert parse_batch_detail("org.demo", "metadata:\n" + body)[2] == ""
+    assert parse_batch_detail("org.demo", "User 10:\n" + body)[2] == ""
+
+
 def test_batch_and_dialog_keep_distinct_label_and_version_defaults():
     output = 'versionCode=7\ncodePath=/data/app/demo  \nnonLocalizedLabel=X\n'
     assert parse_batch_detail('com.example.myAPP', output) == (
@@ -97,6 +124,19 @@ def test_explicit_foreign_package_cannot_supply_even_partial_detail_fields():
     package = "com.example.app"
     assert parse_batch_detail(package, output) == parse_batch_detail(package, "")
     assert parse_app_details(package, output) == parse_app_details(package, "")
+
+
+def test_package_fields_ignore_label_tokens_and_nested_lines():
+    package = "com.example.app"
+    output = (
+        "Package [com.example.app] (a):\n"
+        "    nonLocalizedLabel=Test versionName=beta versionCode=901 targetSdk=1\n"
+        "    metadata:\n      versionCode=96\n      versionName=wrong\n"
+        "    versionCode=7 minSdk=23 targetSdk=35\n    versionName=1.2\tbuild\n"
+    )
+    assert parse_batch_detail(package, output)[2] == "1.2 (7)"
+    details = parse_app_details(package, output)
+    assert (details["Version"], details["Target SDK"]) == ("1.2 (code 7)", "35")
 
 
 @pytest.mark.parametrize("header", ["", "Package [com.example.app] (abc):\n"])

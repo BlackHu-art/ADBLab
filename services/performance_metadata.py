@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from services.apps.package_details import package_snapshot
+
 MAX_METADATA_BYTES = 64 * 1024
 METADATA_SCHEMA_VERSION = 1
 _RUN_ID = re.compile(r"[a-f0-9]{32}")
@@ -67,14 +69,6 @@ def _process(value: object) -> str:
     return value
 
 
-def _version(raw: str) -> tuple[str | None, int | None]:
-    codes = re.findall(r"^\s*versionCode=(\d+)\b", raw, re.MULTILINE)
-    names = re.findall(r"^\s*versionName=([^\r\n]*)", raw, re.MULTILINE)
-    code = int(codes[0]) if len(codes) == 1 and len(codes[0]) <= 20 else None
-    name = _text(names[0]) if len(names) == 1 else None
-    return name, code
-
-
 def _missing(document: dict[str, Any]) -> list[str]:
     missing = [f"device.{key}" for key, value in document["device"].items() if not value]
     for target in document["targets"]:
@@ -117,7 +111,8 @@ def capture_metadata(
     for process in processes:
         package = process.split(":", 1)[0]
         if package not in versions:
-            versions[package] = _version(read(f"dumpsys package {package}"))
+            value, code = package_snapshot(package, read(f"dumpsys package {package}")).metadata
+            versions[package] = _text(value), code
         name, code = versions[package]
         targets.append({"process": process, "package": package,
                         "version_name": name, "version_code": code})

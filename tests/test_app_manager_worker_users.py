@@ -215,9 +215,17 @@ def test_custom_permission_name_reaches_device_as_one_literal_argument(device, p
 
 
 def test_snapshot_permissions_use_the_same_bound_user_as_the_write_target(device, monkeypatch):
+    from core.native_backend import native_backend
     from tests.test_app_permissions import _PACKAGE
 
     execute = module.CommandRunner.run
+    snapshot_type = native_backend().package_snapshot
+    parse = snapshot_type.parse
+    parsed = []
+
+    def count_parse(*args, **kwargs):
+        parsed.append(parse(*args, **kwargs))
+        return parsed[-1]
 
     def snapshot(command, **kwargs):
         if command[3:] == ["shell", "dumpsys package com.example.app"]:
@@ -226,6 +234,7 @@ def test_snapshot_permissions_use_the_same_bound_user_as_the_write_target(device
         return execute(command, **kwargs)
 
     monkeypatch.setattr(module.CommandRunner, "run", snapshot)
+    monkeypatch.setattr(snapshot_type, "parse", staticmethod(count_parse))
     worker = module.AppManagerWorker(
         "synthetic-device", "app_snapshot", user_id=10, package_name="com.example.app",
     )
@@ -234,6 +243,7 @@ def test_snapshot_permissions_use_the_same_bound_user_as_the_write_target(device
     worker.user_context_loaded.connect(users.append)
     worker.run()
     assert users == [10]
+    assert len(parsed) == 1 and (parsed[0].package, parsed[0].user) == ("com.example.app", "10")
     assert len(permissions[0][1]) == 2
     assert permissions[0][2] == [("android.permission.CAMERA", True)]
     assert device.commands == [
@@ -244,6 +254,8 @@ def test_snapshot_permissions_use_the_same_bound_user_as_the_write_target(device
 @pytest.mark.parametrize("operation", ["app_snapshot", "app_details", "permissions"])
 @pytest.mark.parametrize("case", [
     "foreign", "prefix", "hidden", "repeated", "mixed", "reversed", "no-active-version",
+    "label-only", "diagnostic", "damaged-header", "nested-only",
+    "outside-list", "interleaved",
 ])
 def test_wrong_or_conflicting_package_rejects_all_success_signals(monkeypatch, operation, case):
     from tests.test_app_permissions import _PACKAGE
@@ -258,6 +270,12 @@ def test_wrong_or_conflicting_package_rejects_all_success_signals(monkeypatch, o
         "repeated": _PACKAGE + _PACKAGE,
         "mixed": _PACKAGE + excerpt,
         "reversed": foreign + _PACKAGE.removeprefix("Packages:\n"),
+        "label-only": "nonLocalizedLabel=Test versionCode=42",
+        "diagnostic": "Unable to find package: com.example.app\nversionCode=42",
+        "damaged-header": "Package  [org.other] (abc):\n    versionCode=42",
+        "nested-only": "description:\n  versionCode=42",
+        "outside-list": "Packages:\nPackage [com.example.app] (abc):\n  versionCode=42",
+        "interleaved": _PACKAGE + "  Another section:\n" + excerpt,
         "no-active-version": "Inactive section:\n  versionCode=42\n" + _PACKAGE.replace(
             "versionCode=7", "noVersion",
         ),
@@ -577,7 +595,10 @@ def test_list_failure_callback_keeps_original_outer_exception_scope(monkeypatch)
 
 
 @pytest.mark.parametrize('fallback', [False, True])
-def test_detail_parsing_cancellation_keeps_current_delivery_and_stops_next(monkeypatch, fallback):
+@pytest.mark.parametrize('step', ['package_snapshot', 'parse_batch_detail'])
+def test_detail_parsing_cancellation_keeps_current_delivery_and_stops_next(
+    monkeypatch, fallback, step,
+):
     from services.apps import queries
 
     worker = module.AppManagerWorker(
@@ -585,11 +606,13 @@ def test_detail_parsing_cancellation_keeps_current_delivery_and_stops_next(monke
     )
     rows, commands = [], []
     worker.app_detail_batch.connect(lambda *args: rows.append(args))
-    parse = queries.parse_batch_detail
+    parse = getattr(queries, step)
+    accepted = []
 
-    def parse_then_cancel(package, output):
+    def parse_then_cancel(package, output, **kwargs):
+        accepted.append(package)
         worker.abort()
-        return parse(package, output)
+        return parse(package, output, **kwargs)
 
     def execute(*args, **kwargs):
         commands.append(args)
@@ -600,8 +623,9 @@ def test_detail_parsing_cancellation_keeps_current_delivery_and_stops_next(monke
             '__ADBLAB_PKG_BEGIN_1__\nversionName=1.2\nversionCode=7\n__ADBLAB_PKG_END_1__'
         ))
 
-    monkeypatch.setattr(queries, 'parse_batch_detail', parse_then_cancel)
+    monkeypatch.setattr(queries, step, parse_then_cancel)
     monkeypatch.setattr(worker, '_adb', execute)
     worker.run()
+    assert accepted == ['com.one']
     assert rows == [('com.one', 'one', '1.2 (7)', '')]
     assert len(commands) == (2 if fallback else 1)

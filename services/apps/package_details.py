@@ -1,23 +1,22 @@
 """应用列表、详情及批量标记的纯值解析；不执行命令或接触 Qt。"""
 
+from __future__ import annotations
+
 import re
 from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
+from core.native_backend import native_backend
 from utils.adb_values import normalize_android_package
+
+if TYPE_CHECKING:
+    from _adblab_native import PackageSnapshot
 
 InstalledApp = tuple[str, str, str, str]
 PackageDetail = tuple[str, str, str, str]
 AppDetails = dict[str, str]
 
 _PACKAGE_NAME_RE = re.compile(r"^[A-Za-z0-9_.]+$")
-_PACKAGE_HEADER = re.compile(r"Package \[([A-Za-z0-9_.]+)\] \([^()\r\n]+\):")
-_USER_HEADER = re.compile(r"User (0|[1-9][0-9]*):(?: .*)?")
-_DUMP_HEADER = re.compile(
-    r"^[ \t]*(?:Packages[ \t]*:|Package[ \t]*\[|Hidden system packages:|Shared users:)",
-    re.MULTILINE,
-)
-# 仅在当前行提取首尾非空白的多字名称；单字与空值继续沿用各入口的包尾默认值。
-_PACKAGE_LABEL_RE = re.compile(r"nonLocalizedLabel[=:][^\S\r\n]*(\S[^\r\n]*\S)")
 _DETAIL_BEGIN = "__ADBLAB_PKG_BEGIN_{}__"
 _DETAIL_END = "__ADBLAB_PKG_END_{}__"
 
@@ -44,93 +43,24 @@ class InvalidDisabledPackages(ValueError):
     """停用列表损坏时不能据此判定其他应用已启用。"""
 
 
-def package_dump_lines(output: str) -> list[tuple[int, str]]:
-    """保留转储层级，仅按设备协议的 LF 和 CRLF 分行，避免控制字符拆出新权限。"""
-    raw_lines = (line.removesuffix("\r") for line in output.split("\n"))
-    return [(len(line) - len(line.lstrip(" ")), line.lstrip(" "))
-            for line in raw_lines if line.strip()]
-
-
-def active_package_lines(
-    lines: list[tuple[int, str]], package: str | None = None,
-) -> list[tuple[int, str]]:
-    """详情与权限只接受唯一活动包或独立包摘录，不按位置猜测冲突包的身份。"""
-    sections = [index for index, line in enumerate(lines) if line == (0, "Packages:")]
-    if sections:
-        if len(sections) != 1:
-            return []
-        start = sections[0] + 1
-        end = next((index for index in range(start, len(lines)) if lines[index][0] == 0),
-                   len(lines))
-        lines = lines[start:end]
-    if not lines or (header := _PACKAGE_HEADER.fullmatch(lines[0][1])) is None:
-        return []
-    if package is not None and header.group(1) != package:
-        return []
-    for index, (indent, text) in enumerate(lines[1:], 1):
-        if text.startswith("Package ["):
-            return []
-        if indent <= lines[0][0]:
-            return lines[:index]
-    return lines
-
-
-def is_package_user(text: str, user_id: int | None) -> bool:
-    """仅匹配显式绑定的 Android 用户，未绑定时不猜测用户 0。"""
-    match = _USER_HEADER.fullmatch(text)
-    return match is not None and match.group(1) == str(user_id)
-
-
-def package_detail_fields(package: str, output: str, *, user_id: int | None = None) -> str:
-    """限定包级字段和当前用户的安装日期，保留旧设备无段头的单包字段摘录。"""
-    if _DUMP_HEADER.search(output):
-        lines = active_package_lines(package_dump_lines(output), package)[1:]
-    elif re.search(r"^[ \t]*User [0-9]+:", output, re.MULTILINE):
-        lines = package_dump_lines(output)
-    else:
-        return output
-    if not lines:
-        return ""
-    # 单包摘录可能只去掉了包头缩进，以正文的实际层级为准。
-    field_indent = min(indent for indent, _ in lines)
-    fields = []
-    selected_user = False
-    for indent, text in lines:
-        if indent == field_indent:
-            selected_user = is_package_user(text, user_id)
-            if not text.startswith("User "):
-                fields.append(text)
-        elif selected_user and indent == field_indent + 2 and text.startswith("firstInstallTime="):
-            # 新版系统按用户输出安装日期；旧版的包级时间仅在缺少用户字段时兼容。
-            fields.insert(0, text)
-    return "\n".join(fields)
+def package_snapshot(
+    package: str | None, output: str, *, user_id: int | None = None, permissions: bool = False,
+) -> PackageSnapshot:
+    """一次响应只解析一次，权限只对明确请求的用户投影，不缓存设备状态。"""
+    if user_id is not None and (type(user_id) is not int or user_id < 0):
+        raise ValueError("Android 用户编号必须是具体的非负整数")
+    user = str(user_id) if user_id is not None else None
+    return native_backend().package_snapshot.parse(output, package, user, permissions)
 
 
 def split_package_detail_sections(output: str, count: int) -> dict[int, str]:
     """只接纳首尾标记完整的详情，截断尾段留给有剩余预算的兼容查询。"""
-    sections: dict[int, list[str]] = {}
-    complete: dict[int, str] = {}
-    current: int | None = None
-    begin_markers = {_DETAIL_BEGIN.format(i): i for i in range(count)}
-    end_markers = {_DETAIL_END.format(i): i for i in range(count)}
-    for line in output.splitlines():
-        stripped = line.strip()
-        if stripped in begin_markers:
-            current = begin_markers[stripped]
-            sections[current] = []
-            continue
-        if stripped in end_markers:
-            if current is not None and current == end_markers[stripped]:
-                complete[current] = "\n".join(sections[current])
-                current = None
-            continue
-        if current is not None:
-            sections.setdefault(current, []).append(line)
-    return complete
+    markers = [(_DETAIL_BEGIN.format(i), _DETAIL_END.format(i)) for i in range(count)]
+    return dict(native_backend().package_snapshot.sections(output, markers))
 
 
 def has_package_detail(output: str) -> bool:
-    """仅版本字段能区分包详情与返回零退出码的设备诊断。"""
+    """兼容外部调用的宽松文本探测。业务准入只读已核对包归属的快照。"""
     return re.search(r"\bversionCode=\d+", output) is not None
 
 
@@ -165,40 +95,27 @@ def parse_installed_apps(package_output: str, disabled_output: str) -> list[Inst
     return apps
 
 
-def parse_batch_detail(package: str, output: str, *, user_id: int | None = None) -> PackageDetail:
+def parse_batch_detail(
+    package: str, output: str | PackageSnapshot, *, user_id: int | None = None,
+) -> PackageDetail:
     """批量载荷保留原包尾名称、空版本和安装日期默认值。"""
-    output = package_detail_fields(package, output, user_id=user_id)
-    m_label = _PACKAGE_LABEL_RE.search(output)
-    label = m_label.group(1) if m_label else ""
-    m_vn = re.search(r"versionName=([\S]+)", output)
-    m_vc = re.search(r"versionCode=(\d+)", output)
-    vn = m_vn.group(1) if m_vn else ""
-    vc = m_vc.group(1) if m_vc else ""
-    m_it = re.search(r"firstInstallTime=(\d{4}-\d{2}-\d{2})", output)
-    itime = m_it.group(1) if m_it else ""
-    return (package, label or package.split(".")[-1], f"{vn} ({vc})" if vn else "", itime)
+    data = package_snapshot(package, output, user_id=user_id) if isinstance(output, str) else output
+    if data.package != package or (user_id is not None and data.user != str(user_id)):
+        raise ValueError("应用摘要与请求的包或用户不匹配")
+    version = f"{data.version_word} ({data.code})" if data.version_word else ""
+    return package, data.label or package.rsplit(".", 1)[-1], version, data.installed
 
 
-def parse_app_details(package: str, output: str) -> AppDetails:
-    """独立详情固定六个字段；路径保留设备行尾空白。"""
-    output = package_detail_fields(package, output)
-    m_cp = re.search(r"codePath=(.*)", output)
-    m_label = _PACKAGE_LABEL_RE.search(output)
-    m_vn = re.search(r"versionName=([\S]+)", output)
-    m_vc = re.search(r"versionCode=(\d+)", output)
-    m_ms = re.search(r"minSdk=(\d+)", output)
-    m_ts = re.search(r"targetSdk=(\d+)", output)
-    label = m_label.group(1) if m_label else package.split(".")[-1].capitalize()
-    return (
-        {
-            "App Name": label,
-            "Package": package,
-            "Path": m_cp.group(1) if m_cp else "?",
-            "Version": (
-                f"{m_vn.group(1) if m_vn else '?'} (code "
-                f"{m_vc.group(1) if m_vc else '?'})"
-            ),
-            "Min SDK": m_ms.group(1) if m_ms else "?",
-            "Target SDK": m_ts.group(1) if m_ts else "?",
-        }
-    )
+def parse_app_details(package: str, output: str | PackageSnapshot) -> AppDetails:
+    """独立详情固定六个字段，路径保留设备行尾空白。"""
+    data = package_snapshot(package, output) if isinstance(output, str) else output
+    if data.package != package:
+        raise ValueError("应用详情与请求的包不匹配")
+    return {
+        "App Name": data.label or package.rsplit(".", 1)[-1].capitalize(),
+        "Package": package,
+        "Path": data.path if data.path is not None else "?",
+        "Version": f"{data.version_word or '?'} (code {data.code or '?'})",
+        "Min SDK": data.min_sdk or "?",
+        "Target SDK": data.target_sdk or "?",
+    }

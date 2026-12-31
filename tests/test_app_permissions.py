@@ -69,6 +69,15 @@ def test_single_explicit_package_excerpt_is_supported():
     assert _parse(_PACKAGE.removeprefix("Packages:\n")) == _parse(_PACKAGE)
 
 
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_command_trimmed_header_preserves_only_the_package_fields(ending):
+    # 命令返回值会移除首行缩进，其余各层的相对距离不变。
+    excerpt = _PACKAGE.removeprefix("Packages:\n").replace("\n", ending).strip()
+    assert _parse(excerpt) == _parse(_PACKAGE)
+    assert _parse(excerpt, 0)[2] == [("android.permission.CAMERA", False)]
+    assert _parse(excerpt, 12)[2] == []
+
+
 def test_global_permission_definitions_and_hidden_package_are_not_merged():
     output = """Permissions:
   Permission [com.other.permission.GLOBAL] (def456):

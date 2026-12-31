@@ -95,6 +95,30 @@ def test_missing_or_ambiguous_package_version_is_unknown(raw):
     assert document["missing_fields"]
 
 
+@pytest.mark.parametrize(("duplicate", "expected"), [
+    ("versionCode=7", ("live beta", None)),
+    ("versionName=live beta", (None, 7)),
+])
+def test_metadata_requires_single_version_fields_even_if_values_repeat(duplicate, expected):
+    body = "versionCode=7\nversionName=live beta\n" + duplicate
+    doc = _capture(query=lambda _: body, target_processes=["com.example.app"])
+    row = doc["targets"][0]
+    assert (row["version_name"], row["version_code"]) == expected
+
+
+@pytest.mark.parametrize("owner", ["com.example.app", "com.example.other"])
+def test_capture_records_only_the_requested_active_package(owner):
+    block = ("  Package [{}] (a):\n    versionCode=8\n    versionName=live beta\n")
+    raw = "Hidden system packages:\n" + block.format("com.example.app").replace("=8", "=3")
+    raw += "Packages:\n" + block.format(owner)
+    document = _capture(query=lambda cmd: raw if cmd.startswith("dumpsys") else "",
+                        target_processes=["com.example.app"])
+    row, = document["targets"]
+    assert (row["version_name"], row["version_code"]) == (
+        ("live beta", 8) if owner == "com.example.app" else (None, None)
+    )
+
+
 def test_capture_query_failure_keeps_parameters_and_does_not_persist_error_text():
     def failed(_command):
         raise OSError("private-device-id and local path")

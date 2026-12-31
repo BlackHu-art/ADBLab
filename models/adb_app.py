@@ -4,7 +4,6 @@
 """
 
 import os
-import re
 import shlex
 from collections.abc import Callable
 
@@ -14,6 +13,7 @@ from core.adb_query import query_timeout
 from core.exec import CommandRunner
 from core.tasks.cancellation import CancellationError, CancellationToken
 from services.app_data_errors import CLEAR_DATA_PERMISSION_MESSAGE, clear_data_error_code
+from services.apps.package_details import package_snapshot
 from utils.adb_values import normalize_android_package
 from utils.apk_tools import resolve_apk_tool
 
@@ -132,18 +132,15 @@ class ADBApp(ADBModelCore):
                 check_cancelled()
                 if not details.get("success"):
                     raise ValueError(f"第 {index} 台设备无法获取测试包信息，请重试")
-                output = details.get("output", "")
-                if not re.search(r"Package\s+\[" + re.escape(package) + r"\]", output):
+                snapshot = package_snapshot(package, details.get("output", ""))
+                check_cancelled()
+                if snapshot.status != "active":
                     raise ValueError(f"第 {index} 台设备返回的包信息不匹配，请重新获取")
-                info = {"device_ip": device, "package_name": package}
-                for key, pattern in (
-                    ("version_name", r"versionName=(\S+)"),
-                    ("version_code", r"versionCode=(\d+)"),
-                    ("target_sdk", r"targetSdk=(\d+)"),
-                ):
-                    match = re.search(pattern, output)
-                    info[key] = match.group(1) if match else ""
-                packages.append(info)
+                packages.append({
+                    "device_ip": device, "package_name": package,
+                    "version_name": snapshot.version_word, "version_code": snapshot.code,
+                    "target_sdk": snapshot.target_sdk,
+                })
             check_cancelled()
             result.update(success=True, packages=packages)
         except CancellationError:

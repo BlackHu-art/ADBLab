@@ -271,6 +271,31 @@ def _installed_details(version="1.0"):
     ]
 
 
+@pytest.mark.parametrize("case", ["active", "foreign", "repeated"])
+def test_monkey_requires_one_explicit_active_package(qt_application, case):
+    model = ADBApp()
+    installed, active = _installed_details()
+    live = "  " + active["output"].replace("\n  ", "\n    ")
+    old = live.replace("1.0", "old").replace("targetSdk=34", "targetSdk=23")
+    if case == "foreign":
+        live = live.replace("demo", "other")
+    raw = "Hidden system packages:\n" + old + "Packages:\n" + live
+    if case == "repeated":
+        raw += live
+    model._run = Mock(side_effect=[installed, {"success": True, "output": raw}])
+    result = ADBApp.prepare_monkey_targets_async.__wrapped__(
+        model, ["demo-a"], "com.example.demo", "request-a", CancellationToken(),
+    )
+    model.deleteLater()
+    assert model._run.call_count == 2
+    assert result["success"] is (case == "active")
+    if case == "active":
+        item, = result["packages"]
+        assert (item["version_name"], item["version_code"], item["target_sdk"]) == (
+            "1.0", "5", "34",
+        )
+
+
 @pytest.mark.parametrize("fast", [False, True])
 def test_model_collects_each_device_version_and_limits_every_command(
     qt_application, monkeypatch, fast,
