@@ -263,7 +263,10 @@ def parse_preview_version(output: str) -> PreviewVersion | None:
     元数据用于页面会话内的新鲜度检查，不代表文件内容哈希；显式刷新始终失效。
     """
     parts = output.strip().split("|")
-    if len(parts) != 4 or not parts[0].isdigit() or not parts[1].isdigit():
+    # stat 仅输出 ASCII 整数。异常字段不能让缓存复验抛错并悬挂清理任务。
+    if (len(parts) != 4 or not output.isascii()
+            or any(not 1 <= len(p) <= 20 or not p.isdecimal() or int(p) >= 1 << 64
+                   for p in parts[:2])):
         return None
     timestamp = r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.(\d{9}) [+-]\d{4}"
     modified = re.fullmatch(timestamp, parts[2])

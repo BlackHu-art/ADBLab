@@ -490,6 +490,37 @@ def test_root_cancel_without_result_still_cleans_owned_original_target(preview_i
     assert not page._view_controller._temporary_files
 
 
+@pytest.mark.parametrize("version", ["²", "3" * 21])
+def test_invalid_stat_size_does_not_block_cache_recheck_or_disposal(
+    preview_io, qt_application, version,
+):
+    page, state = preview_io
+    page._view_file("photo.png", True)
+    _until(qt_application, lambda: _image_visible(page) and not page._workers)
+    page._close_preview()
+    state.version = version + "|" + state.version.split("|", 1)[1]
+    page._view_file("photo.png", True)
+    _until(qt_application, lambda: bool(state.commands) and not page._workers)
+    assert not page._transfers.is_running()
+    assert len(state.pulls) == 2 and _image_visible(page)
+    assert service.parse_preview_version(state.version) is None
+    assert page.request_dispose() and page._disposed
+
+
+def test_preview_terminal_error_releases_own_request(preview_io, qt_application, monkeypatch):
+    page, state = preview_io
+
+    def fail(*_args):
+        raise ValueError("invalid metadata")
+
+    monkeypatch.setattr(page._view_controller, "_pull_ready", fail)
+    page._view_file("photo.png", True)
+    _until(qt_application, lambda: bool(state.pulls) and not page._workers)
+    assert not page._transfers.is_running()
+    assert not page._view_controller._temporary_files
+    assert page.request_dispose() and page._disposed
+
+
 def test_unavailable_metadata_downloads_again(preview_io, qt_application):
     page, state = preview_io
     state.version = "stat: bad format"

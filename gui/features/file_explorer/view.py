@@ -277,8 +277,17 @@ class FileExplorerView:
             if (request.cancelled or not self._frame._can_operate()
                     or not self._frame._preview_request_is_current(request.request_id)):
                 self._finish_request(request)
-            else:
+                return
+            try:
                 continuation(request, worker, result)
+            except Exception:
+                # 终态之后没有线程再替本步骤收尾，归还原请求并由传输协调器记录异常。
+                self._finish_request(request)
+                if self._frame._preview_request_is_current(request.request_id):
+                    self._frame._show_preview_error(
+                        request.name, tr("Unable to prepare image preview"),
+                    )
+                raise
 
         self._frame._transfers.enqueue(worker, preview=True, on_terminal=finished)
 

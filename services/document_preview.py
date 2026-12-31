@@ -84,7 +84,12 @@ def _paragraphs(root: ET.Element) -> Iterator[str]:
         )
 
 
-_CELL = re.compile(r"([A-Z]{1,3})[0-9]+")
+_CELL = re.compile(r"([A-Z]{1,3})([1-9][0-9]{0,6})")
+
+
+def _cell_text(item: ET.Element) -> str:
+    """只读单元格正文和富文本。rPh 中的注音不能作为正文重复显示。"""
+    return "".join(node.text or "" for node in item.findall("t") + item.findall("r/t"))
 
 
 def _sheet(root: ET.Element, strings: list[str]) -> Iterator[str]:
@@ -92,9 +97,17 @@ def _sheet(root: ET.Element, strings: list[str]) -> Iterator[str]:
     for row in root.iter("row"):
         columns: list[str] = []
         size = 0
+        row_id = row.get("r")
         for cell in row.iterfind("c"):
-            address = _CELL.fullmatch(cell.get("r", ""))
-            if address:
+            if len(columns) >= 16_384:
+                raise ValueError("无效列号")
+            if (reference := cell.get("r")) is not None:
+                address = _CELL.fullmatch(reference)
+                if not address or int(address[2]) > 1_048_576:
+                    raise ValueError("无效单元格坐标")
+                if row_id is not None and row_id != address[2]:
+                    raise ValueError("单元格行号与当前行不符")
+                row_id = address[2]
                 column = 0
                 for digit in address[1]:
                     column = column * 26 + ord(digit) - 64
@@ -107,7 +120,7 @@ def _sheet(root: ET.Element, strings: list[str]) -> Iterator[str]:
                     raise ValueError("无效共享文本")
                 value = strings[int(value)]
             elif cell.get("t") == "inlineStr":
-                value = "".join(t.text or "" for t in cell.iter("t"))
+                value = _cell_text(item) if (item := cell.find("is")) is not None else ""
             columns.append(value)
             size += len(value)
             if size > MAX_TEXT:
@@ -139,7 +152,7 @@ def _excerpt(archive: ZipFile, kind: str, cancelled: Callable[[], bool]) -> str:
     strings: list[str] = []
     if kind == "xlsx" and "xl/sharedStrings.xml" in archive.namelist():
         shared = _xml(archive, "xl/sharedStrings.xml", cancelled)
-        strings = ["".join(t.text or "" for t in item.iter("t")) for item in shared.iter("si")]
+        strings = [_cell_text(item) for item in shared.iter("si")]
 
     def include_row(row: ET.Element) -> bool:
         return write(_sheet(row, strings))

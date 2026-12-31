@@ -263,3 +263,26 @@ def test_oversized_and_cancelled_pdf_release_source_before_render(cancel, monkey
     worker.run()
     assert worker.error == ("" if cancel else "size")
     assert worker.source is None and worker.image.isNull() and not worker.text
+
+
+@pytest.mark.parametrize("reference", ["", "A0", "AAAA1", "B1048577", "C2", "a1:Z1"])
+def test_explicit_bad_address_never_shifts_a_cell(reference):
+    from services.document_preview import office_text
+
+    sheet = f'<worksheet><row r="1"><c r="{reference}"><v>1</v></c></row></worksheet>'
+    with pytest.raises(ValueError):
+        office_text(_office({"xl/worksheets/sheet1.xml": sheet}), "xlsx")
+
+
+def test_inline_and_shared_strings_skip_phonetics_and_keep_implicit_cells():
+    from services.document_preview import office_text
+
+    rich = "<r><t>東京</t></r><rPh><t>とうきょう</t></rPh><r><t>市</t></r>"
+    data = _office({
+        "xl/sharedStrings.xml": f"<sst><si>{rich}</si></sst>",
+        "xl/worksheets/sheet1.xml": (
+            '<worksheet><row r="1"><c t="s"><v>0</v></c>'
+            f'<c r="C1" t="inlineStr"><is>{rich}</is></c></row></worksheet>'
+        ),
+    })
+    assert office_text(data, "xlsx") == "東京市\t\t東京市"
