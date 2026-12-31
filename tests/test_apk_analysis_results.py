@@ -72,6 +72,7 @@ def test_apk_analysis_failure_without_error_retains_fallback():
     "", "warning: no manifest", "warning: package: name='org.foreign'",
     "package: name=''", "package: name='bad name'", "package: name='org..bad'",
     "package: name='app'\npackage: name='other'",
+    "package: name='com..bad' versionCode='7'\npackage: name='com.demo' versionCode='42'",
 ])
 def test_zero_exit_without_unambiguous_package_fails_once(output):
     controller, events, envelope = _deliver_apk_result({
@@ -110,6 +111,36 @@ def test_apk_architectures_keep_order_and_one_completion(lines, expected):
     controller.signals.operation_completed.emit.assert_called_once_with(
         "apk_info", True, result.message,
     )
+
+
+def test_apk_fields_are_bound_to_real_badging_records():
+    raw = "\r\n".join([
+        "warning: versionCode='5' versionName='test' sdkVersion:'3'",
+        "package: name='org.example.demo' versionCode='42' versionName='1.0'",
+        "warning: uses-permission: name='not.real'",
+        "warning: uses-feature: name='not.real'",
+        "application-label:'Demo's App'",
+    ])
+    _, events, _ = _deliver_apk_result({"success": True, "output": raw})
+    result = events[-1]
+    assert result.state == "succeeded" and result.items[0].detail == raw
+    for field in ("Version: 1.0 (Code: 42)", "min=N/A", "Permissions: 0 items",
+                  "Features: None", "App: Demo's App"):
+        assert field in result.message
+
+
+def test_apk_label_apostrophe_before_space_preserves_following_fields():
+    raw = "\n".join([
+        "package: name='org.demo' versionName='Kids' edition' versionCode='43'",
+        "application-label:'Kids' edition'",
+        "application: label='Kids' edition' icon='res/mipmap/app.png'",
+    ])
+    _, events, _ = _deliver_apk_result({"success": True, "output": raw})
+    result = events[-1]
+    assert result.state == "succeeded" and result.items[0].detail == raw
+    assert "App: Kids' edition" in result.message
+    assert "Version: Kids' edition (Code: 43)" in result.message
+    assert "Icon: res/mipmap/app.png" in result.message
 
 
 def test_apk_analysis_success_preserves_fields_and_raw_output():

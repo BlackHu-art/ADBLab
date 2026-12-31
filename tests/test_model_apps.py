@@ -557,6 +557,50 @@ def test_extract_package_name_prefers_focus_line_over_other_packages():
     assert extract_package_name(output) == "com.example.app"
 
 
+@pytest.mark.parametrize(("output", "package"), [
+    ("taskId=1: org.old/.A visible=false topActivity=ComponentInfo{org.old/.A}", ""),
+    ("invisible=true topActivity=ComponentInfo{org.old/.A}", ""),
+    ("warning: visible=true topActivity=ComponentInfo{org.old/.A}", ""),
+    ("mCurrentFocus=Window{a u0 state extras org.old/.A}", ""),
+    ("taskId=1: userId=0 visible=true topActivity=ComponentInfo{org.live/.A}\n"
+     "taskId=2: userId=10 visible=true topActivity=ComponentInfo{org.live/.A}", ""),
+    ("mFocusedApp=ActivityRecord{f u0 org.old/.A}\n"
+     "mCurrentFocus=Window{a u0 org.live/.M}", "org.live"),
+    ("mCurrentFocus=Window{a u10 org.live/.M} visible=true", "org.live"),
+    ("ACTIVITY org.live/.Main pid=44 extras={org.old/.Other}", "org.live"),
+    ("mCurrentFocus=Window{a u0 org.live/.M", ""),
+    ("mCurrentFocus=Window{a ufoo org.live/.M}", ""),
+    ("ACTIVITY org.one/.A\nACTIVITY org.two/.B", ""),
+])
+def test_focus_requires_positive_component_evidence(output, package):
+    assert extract_package_name(output) == package
+
+
+def test_focus_conflict_cannot_be_overridden_by_an_old_activity():
+    runner = Mock()
+    runner.run.side_effect = [
+        CommandResult(True, "taskId=1: org.old/.A visible=false "
+                            "topActivity=ComponentInfo{org.old/.A}"),
+        CommandResult(True, "mCurrentFocus=org.one/.A\nmCurrentFocus=org.two/.B"),
+        CommandResult(True, "ACTIVITY org.old/.A"),
+    ]
+    assert not detect_current_package("fixture", runner)["success"]
+    assert 2 <= runner.run.call_count <= 3
+
+
+@pytest.mark.parametrize("order", [False, True])
+def test_split_screen_uses_window_probe_for_ambiguous_stacks(order):
+    runner = Mock()
+    tasks = [f"visible=true topActivity=ComponentInfo{{{pkg}/.A}}"
+             for pkg in ("org.one", "org.two")]
+    runner.run.side_effect = [
+        CommandResult(True, "\n".join(tasks[::-1] if order else tasks)),
+        CommandResult(True, "mCurrentFocus=Window{a u0 org.two/.B}"),
+    ]
+    assert detect_current_package("fixture", runner)["package_name"] == "org.two"
+    assert runner.run.call_count == 2
+
+
 def test_extract_package_name_prefers_visible_top_activity():
     output = (
         "taskId=3: com.android.settings/com.android.settings.Settings "

@@ -125,6 +125,10 @@ def test_list_requires_both_queries_for_one_user(output, expected):
     'java.lang.SecurityException: access denied',
     'SecurityException: denied',
     'Permission Denial: denied',
+    'Permission denied',
+    '/system/bin/sh: pm: inaccessible',
+    'warning:\x0bcom.other',
+    'warning:\u2028com.other',
     "cmd: Can't find service: package",
     '  Security exception: private-path',
 ])
@@ -138,6 +142,26 @@ def test_package_diagnostics_never_become_apps_or_enabled_states(index, diagnost
         q.load_installed_apps(10, execute=execute, cancelled=lambda: False)
     assert diagnostic not in str(error.value)
     assert len(execute.calls) == index + 1
+
+
+@pytest.mark.parametrize('notice', [
+    'java.lang.SecurityException: denied', 'Failure [not permitted]',
+    'permission denied', '/system/bin/sh: command failed',
+])
+def test_detail_diagnostic_invalidates_the_entire_permission_snapshot(notice):
+    raw = f'Package [org.demo] (abc):\n  versionCode=7\n  User 10:\n{notice}\n'
+    execute = Executor(CommandResult(True, raw))
+    with pytest.raises(q.QueryError, match="Failed to read app permissions"):
+        q.read_package_fields('org.demo', 'permissions', execute=execute, cancelled=lambda: False,
+                              user_id=10, permissions=True)
+    assert len(execute.calls) == 1
+
+
+def test_cancel_after_native_scan_stops_before_disabled_query():
+    checks = iter((False, True))
+    execute = Executor(CommandResult(True, 'org.demo'), CommandResult(True, ''))
+    assert q.load_installed_apps(10, execute=execute, cancelled=lambda: next(checks)) is None
+    assert len(execute.calls) == 1
 
 
 def test_package_snapshot_tolerates_text_inside_paths_and_legacy_rows():

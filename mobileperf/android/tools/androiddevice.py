@@ -813,28 +813,12 @@ class ADB:
 
     def get_focus_activity(self):
         """提取焦点组件；兼容可选 Android 用户字段，缺失或畸形时返回空串。"""
-        activity_line = ""
-        dumpsys_result = self.run_shell_cmd("dumpsys window windows")
-        for line in dumpsys_result.splitlines():
-            if "mCurrentFocus" in line:
-                activity_line = line.strip()
-        # 用户字段不是组件名；完整匹配可避免短行或损坏输出被当成有效窗口。
-        match = re.fullmatch(
-            r"mCurrentFocus\s*=\s*Window\{[^\s{}]+\s+"
-            r"(?:u[0-9]+\s+)?([^\s{}/]+/[^\s{}]+)\s*\}",
-            activity_line,
-        )
-        return match.group(1) if match else ""
+        raw = self.run_shell_cmd("dumpsys window windows")
+        return native_backend().package_snapshot.focus(raw, window_only=True)[1]
 
     def get_foreground_process(self):
-        """
-        :return: 当前前台进程名,对get_focus_activity的返回结果加以处理
-        """
-        focus_activity = self.get_focus_activity()
-        if focus_activity:
-            return focus_activity.split("/")[0]
-        else:
-            return ""
+        """无明确焦点时保持空结果，不从其他活动推测进程。"""
+        return self.get_focus_activity().partition("/")[0]
 
     def get_current_activity(self):
         """获取当前activity名"""

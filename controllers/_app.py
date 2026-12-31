@@ -10,6 +10,7 @@ from controllers._app_install import ADBAppInstallMixin
 from controllers._app_monkey import ADBAppMonkeyMixin
 from controllers.signals import ADBControllerSignals
 from core.log_service import LogLevel, LogService
+from core.native_backend import native_backend
 from models.adb_app import ADBApp
 from models.adb_testing import ADBTesting
 from utils.diagnostic_artifacts import diagnostic_log_filename
@@ -78,43 +79,19 @@ class ADBAppMixin(ADBAppInstallMixin, ADBAppMonkeyMixin):
         if result.get("success"):
             raw_output = result.get("output", "")
             try:
-                # 工具退出码为零也可能只有诊断。只接受独立且唯一的包声明。
-                packages = re.findall(
-                    r"(?m)^[ \t]*package:[ \t]+name='([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)'(?=\s|$)",
-                    raw_output,
+                fields, permissions, features, native_code = (
+                    native_backend().package_snapshot.badging(raw_output)
                 )
-                if len(packages) != 1:
-                    raise ValueError("Expected one valid package name in APK metadata")
-                version_code = re.search(r"versionCode='(.*?)'", raw_output)
-                version_name = re.search(r"versionName='(.*?)'", raw_output)
-                min_sdk = re.search(r"sdkVersion:'(.*?)'", raw_output)
-                target_sdk = re.search(r"targetSdkVersion:'(.*?)'", raw_output)
-                compile_sdk = re.search(r"compileSdkVersion='(.*?)'", raw_output)
-                build_version = re.search(r"platformBuildVersionName='(.*?)'", raw_output)
-                label_match = re.search(r"application-label(?:-[\w\-]+)?:'(.*?)'", raw_output)
-                app_label = label_match.group(1) if label_match else "N/A"
-                icon_match = re.search(r"application: label='.*?' icon='(.*?)'", raw_output)
-                icon_path = icon_match.group(1) if icon_match else "N/A"
-                permissions = re.findall(r"uses-permission: name='(.*?)'", raw_output)
-                features = re.findall(r"uses-feature(?:-not-required)?: name='(.*?)'", raw_output)
-                native_code = [
-                    abi.strip()
-                    for line in re.findall(r"(?m)^[ \t]*native-code:([^\r\n]*)", raw_output)
-                    for abi in re.findall(r"'([^']*)'", line)
-                    if abi.strip()
-                ]
+                package, version, code, minimum, target, compile_sdk, build, label, icon = fields
                 formatted = (
                     f"""
-    🔹 App: {app_label}
-    📦 Package: {packages[0]}
-    🔢 Version: {version_name.group(1) if version_name else "N/A"} """
-                    f"""(Code: {version_code.group(1) if version_code else "N/A"})
-    🎯 SDK: min={min_sdk.group(1) if min_sdk else "N/A"}, """
-                    f"""target={target_sdk.group(1) if target_sdk else "N/A"}, """
-                    f"""compile={compile_sdk.group(1) if compile_sdk else "N/A"}
-    🛠️ Build: {build_version.group(1) if build_version else "N/A"}
-    🖼️ Icon: {icon_path}
-    🔐 Permissions: {len(permissions)} items
+    🔹 App: {label}
+    📦 Package: {package}
+    🔢 Version: {version} (Code: {code})
+    🎯 SDK: min={minimum}, target={target}, compile={compile_sdk}
+    🛠️ Build: {build}
+    🖼️ Icon: {icon}
+    🔐 Permissions: {permissions} items
     ⚙️ Features: {", ".join(features) if features else "None"}
     🧬 Architectures: {", ".join(native_code) if native_code else "None"}
     """

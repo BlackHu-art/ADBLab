@@ -6,17 +6,16 @@ import re
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Literal, Protocol
 
+from core.native_backend import native_backend
 from services.apps.package_details import (
     _DETAIL_BEGIN,
     _DETAIL_END,
     InstalledApp,
-    InvalidDisabledPackages,
     PackageDetail,
     is_safe_package,
     metadata_packages,
     package_snapshot,
     parse_batch_detail,
-    parse_installed_apps,
     split_package_detail_sections,
 )
 
@@ -31,13 +30,6 @@ Clock = Callable[[], float]
 QueryBudget = Callable[[], float]
 MetadataLoader = Callable[[str, Sequence[str], Cancelled], 'MetadataBatch']
 
-# 旧 shell 可能把设备端的错误合入成功响应。只检查行首，路径中也可能含有相同文字或等号。
-_PACKAGE_FAILURE = re.compile(
-    r'^[ \t]*(?:error:|failure(?:[ \t:\[]|$)|security[ \t]*exception[ \t]*:'
-    r'|permission denial[ \t]*:|exception occurred while executing'
-    r'|java\.[\w.]+Exception:|(?:cmd|pm|/system/bin/sh):)',
-    re.MULTILINE | re.IGNORECASE | re.ASCII,
-)
 UNKNOWN_USER = '无法确认设备当前用户，请检查设备并刷新应用列表。'
 INVALID_PACKAGE_LIST = 'Failed to list apps: package query failed; refresh to retry'
 DISABLED_QUERY_FAILED = 'Failed to read disabled app states; refresh to retry'
@@ -107,22 +99,23 @@ def load_installed_apps(user_id: int, *, execute: QueryExecutor,
     if not result.success:
         error = str(getattr(result, 'error', '') or '').strip()
         raise QueryError(f"Failed to list apps: {error or 'adb command failed'}")
-    if _PACKAGE_FAILURE.search(result.stdout):
-        raise QueryError(INVALID_PACKAGE_LIST)
+    try:
+        pending = native_backend().installed_apps.scan(result.stdout)
+    except ValueError as exc:
+        raise QueryError(INVALID_PACKAGE_LIST) from exc
+    if cancelled():
+        return None
     disabled = execute('shell', 'pm', 'list', 'packages', '-d', '--user',
                        str(user_id), cancellable=True)
     if cancelled():
         return None
-    if not disabled.success or _PACKAGE_FAILURE.search(disabled.stdout):
+    if not disabled.success:
         raise QueryError(DISABLED_QUERY_FAILED)
-    # 解析后不增加取消检查，adapter 必须先保留 Loaded 日志再按原门禁发布。
+    # 交付者仍在记录读取结果后核对取消和当前会话。
     try:
-        apps = parse_installed_apps(result.stdout, disabled.stdout)
-    except InvalidDisabledPackages as exc:
+        return pending.finish(disabled.stdout)
+    except ValueError as exc:
         raise QueryError(DISABLED_QUERY_FAILED) from exc
-    if not apps and result.stdout.strip():
-        raise QueryError(INVALID_PACKAGE_LIST)
-    return apps
 
 
 def read_package_snapshot(package: str, part: Literal['details', 'permissions'], *,

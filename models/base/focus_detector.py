@@ -1,6 +1,5 @@
 """通过多种 Android 系统输出尽力识别设备当前前台应用。"""
 
-import re
 import shlex
 from collections.abc import Callable
 from time import monotonic
@@ -8,9 +7,7 @@ from typing import Protocol
 
 from core.adb_query import query_timeout
 from core.exec import CommandResult, CommandRunner
-
-_PACKAGE_RE = re.compile(r"([\w.]+(?:\.[\w.]+)+)/")
-_TOP_ACTIVITY_RE = re.compile(r"topActivity=ComponentInfo\{([\w.]+(?:\.[\w.]+)+)/")
+from core.native_backend import native_backend
 
 
 class CommandRunnerLike(Protocol):
@@ -25,29 +22,8 @@ class CommandRunnerLike(Protocol):
 
 
 def extract_package_name(output: str) -> str:
-    """从 activity/window 输出中提取首个可信的前台包名。"""
-    lines = output.splitlines()
-    for line in lines:
-        if "visible=true" not in line or "topActivity=ComponentInfo" not in line:
-            continue
-        match = _TOP_ACTIVITY_RE.search(line)
-        if match:
-            return match.group(1)
-    focused_lines = [
-        line
-        for line in lines
-        if any(
-            token in line
-            for token in ("mCurrentFocus", "mFocusedApp", "mResumedActivity", "topResumedActivity")
-        )
-    ]
-    for line in focused_lines + lines:
-        if "/" not in line:
-            continue
-        match = _PACKAGE_RE.search(line)
-        if match:
-            return match.group(1)
-    return ""
+    """单份响应只有唯一且可信的焦点才提供包名。"""
+    return native_backend().package_snapshot.focus(output)[1]
 
 
 def detect_current_package(
@@ -73,6 +49,8 @@ def detect_current_package(
         ],
         ["adb", "-s", device_ip, "shell", "dumpsys", "activity", "top"],
     ]
+    # 多个可见窗口只允许由更强的证据消歧，不能再退到任意历史活动。
+    conflict = 0
     for command in commands:
         remaining = deadline - monotonic()
         if remaining <= 0 or (cancelled is not None and cancelled()):
@@ -86,7 +64,10 @@ def detect_current_package(
             break
         if not result.success:
             continue
-        package_name = extract_package_name(result.output)
-        if package_name:
+        rank, package_name = native_backend().package_snapshot.focus(result.output)
+        if cancelled is not None and cancelled():
+            break
+        conflict = max(conflict, -rank)
+        if rank > conflict and package_name:
             return {"success": True, "device_ip": device_ip, "package_name": package_name}
     return {"success": False, "device_ip": device_ip, "error": "No focus info found"}

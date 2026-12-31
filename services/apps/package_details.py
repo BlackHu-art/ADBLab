@@ -66,33 +66,11 @@ def has_package_detail(output: str) -> bool:
 
 def parse_installed_apps(package_output: str, disabled_output: str) -> list[InstalledApp]:
     """保留设备原顺序、重复项及路径分类，禁用状态属于同一用户快照。"""
-    disabled = set()
-    for line in disabled_output.splitlines():
-        if not line.strip():
-            continue
-        pkg = line.strip().removeprefix("package:").strip()
-        if not is_installed_package(pkg):
-            raise InvalidDisabledPackages
-        disabled.add(pkg)
-    apps = []
-    for line in package_output.splitlines():
-        # 路径可含等号。诊断行即使以合法包名结尾，也不是设备返回的安装路径。
-        fp, separator, value = line.strip().removeprefix("package:").strip().rpartition("=")
-        pkg = value.strip()
-        if (separator and not fp.startswith("/")) or not is_installed_package(pkg):
-            continue
-        if "/data/app/" in fp:
-            atype = "User"
-        elif "/system/" in fp:
-            atype = "System"
-        elif "/vendor/" in fp:
-            atype = "Vendor"
-        else:
-            atype = "Other"
-        name = pkg.split(".")[-1].replace("_", " ").capitalize()
-        st = "Disabled" if pkg in disabled else "Enabled"
-        apps.append((name, pkg, st, atype))
-    return apps
+    pending = native_backend().installed_apps.scan(package_output)
+    try:
+        return pending.finish(disabled_output)
+    except ValueError as exc:
+        raise InvalidDisabledPackages from exc
 
 
 def parse_batch_detail(

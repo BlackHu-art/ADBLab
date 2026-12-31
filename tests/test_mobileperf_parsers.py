@@ -312,6 +312,18 @@ def test_focus_activity_missing_or_malformed_window_is_unavailable(output):
     assert adb.get_foreground_process() == ""
 
 
+@pytest.mark.parametrize("second", [
+    "u10 com.example/.Main", "u0 com.other/.Main", "u0 com.example/.Dialog",
+])
+def test_foreground_window_rejects_ambiguous_component_or_user(second):
+    adb = ADB.__new__(ADB)
+    lines = ["mCurrentFocus=Window{a u0 com.example/.Main}", f"mCurrentFocus=Window{{b {second}}}"]
+    adb.run_shell_cmd = Mock(side_effect=["\n".join(lines), "\n".join(reversed(lines))])
+    assert adb.get_focus_activity() == ""
+    assert adb.get_foreground_process() == ""
+    assert adb.run_shell_cmd.call_count == 2
+
+
 @pytest.mark.parametrize("user", ["u0", "u10"])
 @pytest.mark.parametrize("has_target", [True, False])
 def test_focus_component_drives_actual_gfxinfo_window_matching(user, has_target):
