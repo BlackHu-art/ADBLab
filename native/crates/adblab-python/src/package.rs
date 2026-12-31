@@ -4,6 +4,25 @@ use adblab_core::package;
 use pyo3::prelude::*;
 use pyo3::types::PyString;
 
+/// 快照仅持有首条响应的包名、分类，不持有权限或设备引用。
+#[pyclass(frozen, module = "_adblab_native")]
+pub struct InstalledApps(package::Installed);
+
+#[pymethods]
+impl InstalledApps {
+    #[staticmethod]
+    fn scan(py: Python<'_>, raw: &str) -> PyResult<Self> {
+        py.detach(|| package::Installed::scan(raw))
+            .map(Self)
+            .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("应用列表响应不完整"))
+    }
+
+    fn finish(&self, py: Python<'_>, raw: &str) -> PyResult<Vec<package::Row<'_>>> {
+        py.detach(|| self.0.finish(raw))
+            .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("停用应用列表无效"))
+    }
+}
+
 type Permissions = (Vec<String>, Vec<String>, Vec<(String, bool)>);
 
 #[pyclass(frozen, get_all, module = "_adblab_native")]
@@ -26,6 +45,21 @@ pub struct PackageSnapshot {
 
 #[pymethods]
 impl PackageSnapshot {
+    #[staticmethod]
+    #[pyo3(signature=(raw, *, window_only=false))]
+    fn focus<'a>(py: Python<'_>, raw: &'a str, window_only: bool) -> (i8, &'a str) {
+        py.detach(|| package::focus(raw, window_only))
+    }
+
+    #[staticmethod]
+    fn badging<'a>(py: Python<'_>, raw: &'a str) -> PyResult<package::Badging<'a>> {
+        py.detach(|| package::badging(raw)).ok_or_else(|| {
+            pyo3::exceptions::PyValueError::new_err(
+                "Expected one valid package name in APK metadata",
+            )
+        })
+    }
+
     #[staticmethod]
     #[pyo3(signature=(raw, package=None, user=None, permissions=false))]
     fn parse(

@@ -4,6 +4,16 @@ use adblab_core::metrics::{gfxinfo, meminfo, process, sample, top, traffic};
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedStr;
+use pyo3::types::{PyFloat, PyList};
+
+type MemorySample<'py> = (
+    [Option<f64>; 3],
+    Bound<'py, PyList>,
+    Option<f64>,
+    Vec<Option<u32>>,
+    Option<Bound<'py, PyList>>,
+    Vec<usize>,
+);
 
 #[pyclass(module = "_adblab_native")]
 pub struct SampleMetrics;
@@ -38,8 +48,23 @@ impl SampleMetrics {
     }
 
     #[staticmethod]
-    fn gfxinfo_frames(py: Python<'_>, raw: &str, window: &str) -> Option<Vec<[f64; 3]>> {
+    #[pyo3(signature=(raw, window))]
+    fn gfxinfo_frames(py: Python<'_>, raw: &str, window: Option<&str>) -> Option<Vec<[f64; 3]>> {
         py.detach(|| gfxinfo::frames(raw, window))
+    }
+
+    #[staticmethod]
+    #[pyo3(signature=(raw, window, previous, baseline, bridge, threshold))]
+    fn frame_batch(
+        py: Python<'_>,
+        raw: &str,
+        window: Option<&str>,
+        previous: f64,
+        baseline: bool,
+        bridge: bool,
+        threshold: f64,
+    ) -> Option<gfxinfo::FrameBatch> {
+        py.detach(|| gfxinfo::batch(raw, window, previous, baseline, bridge, threshold))
     }
 
     #[staticmethod]
@@ -56,6 +81,47 @@ impl SampleMetrics {
     #[staticmethod]
     fn device_meminfo<'a>(py: Python<'_>, raw: &'a str, names: Vec<String>) -> meminfo::Device<'a> {
         py.detach(|| meminfo::device(raw, &names))
+    }
+
+    /// 原始 PID 用于写表，数值身份只由当前采集器带到下一轮。保留 Python 浮点字符串格式。
+    #[staticmethod]
+    #[pyo3(signature=(raw, names, previous))]
+    fn memory_sample<'py>(
+        py: Python<'py>,
+        raw: &str,
+        names: Vec<String>,
+        previous: Option<Vec<Option<u32>>>,
+    ) -> PyResult<MemorySample<'py>> {
+        let (values, pids, total, (next, publish, changes)) = py
+            .detach(|| {
+                let (values, pids, total) = meminfo::device(raw, &names);
+                let state = meminfo::pid_changes(&pids, previous)?;
+                Some((values, pids, total, state))
+            })
+            .ok_or_else(|| PyValueError::new_err("内存采样目标数量或上轮 PID 无效"))?;
+        let fields = PyList::empty(py);
+        let event = publish.then(|| PyList::empty(py));
+        for ((name, pid), value) in names.iter().zip(pids).zip(values.iter().skip(3)) {
+            fields.append(name)?;
+            fields.append(pid)?;
+            if let Some(pss) = value {
+                fields.append(PyFloat::new(py, *pss).str()?)?;
+            } else {
+                fields.append("")?;
+            }
+            if let Some(row) = &event {
+                row.append(name)?;
+                row.append(pid)?;
+            }
+        }
+        Ok((
+            [values[0], values[1], values[2]],
+            fields,
+            total,
+            next,
+            event,
+            changes,
+        ))
     }
 
     #[staticmethod]

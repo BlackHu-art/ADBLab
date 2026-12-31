@@ -50,11 +50,13 @@ class _LogcatOutput(PlainTextEdit):
         self._frame_ref = weakref.ref(frame)
         self.windowed: LogWindow | None = None
         self._full_text_pending = False
+        self.levels = ""
         super().__init__(frame)
         self.verticalScrollBar().valueChanged.connect(self._ensure_viewport)
 
     def clear(self) -> None:
         self.drop_window()
+        self.levels = ""
         super().clear()
 
     def drop_window(self) -> None:

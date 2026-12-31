@@ -67,18 +67,6 @@ class LogWindow:
             ]
         self.size = keep + count
 
-    @staticmethod
-    def display(
-        store: LogStore, start: int, limit: int, budget: int, allow_first: bool,
-    ) -> tuple[int, str]:
-        """按原生行界取一片。非基本平面字符在 Qt 中占两个 UTF-16 单元，必要时收紧预算。"""
-        count, text = store.display(start, limit, budget, allow_first)
-        if count > int(allow_first) and len(text) * 2 >= budget and not text.isascii():
-            extra = len(text.encode("utf-16-le", "surrogatepass")) // 2 - len(text)
-            if extra and len(text) + extra + 1 > budget:
-                return store.display(start, count, max(budget // 2, budget - extra), allow_first)
-        return count, text
-
     def append(self, limit: int, budget: int, allow_first: bool) -> tuple[int, str]:
         """首片按实文预算交付。续片只有在占位段落和完整尾屏都放得下时才跳过中间正文。"""
         start = self.size
@@ -87,16 +75,14 @@ class LogWindow:
             skipped = limit - page_size
             tail = start + skipped
             if skipped + self.store.char_count(tail, page_size) <= budget:
-                count, text = self.display(self.store, tail, page_size, budget - skipped, False)
+                count, text = self.store.display(tail, page_size, budget - skipped, False)
                 if count == page_size:
                     self.sync(0, start, start, limit)
                     self.spans.append((tail, start + limit))
                     # 仅一条空记录时，Qt 不会自动插入首个段落分隔符。
                     blank = start == 1 and self.store.char_count(0, 1) == 1
                     return limit, "\n" * (skipped + int(blank)) + text
-        count, text = self.display(
-            self.store, start, min(limit, 2 * page_size), budget, allow_first,
-        )
+        count, text = self.store.display(start, min(limit, 2 * page_size), budget, allow_first)
         if not count:
             return 0, ""
         self.sync(0, start, start, count)

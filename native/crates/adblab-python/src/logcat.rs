@@ -253,6 +253,10 @@ impl LogStore {
         LogSnapshot(py.detach(|| self.0.export()))
     }
 
+    fn levels(&self, start: usize, count: usize) -> String {
+        self.0.levels(start, count)
+    }
+
     fn char_count(&self, start: usize, count: usize) -> usize {
         self.0.char_count(start, count)
     }

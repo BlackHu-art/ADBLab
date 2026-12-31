@@ -67,6 +67,7 @@ def test_native_frame_profile_matches_only_one_closed_section(rust):
     "missing", "version", "method", "reader", "build", "store", "query", "snapshot",
     "sample", "process", "candidates", "profile", "report", "top", "pss", "detail", "package",
     "uid", "interfaces", "ios", "metadata", "sections",
+    "installed", "focus", "badging", "batch", "pid_events", "levels",
 ])
 def test_missing_or_incompatible_extension_always_rejected(monkeypatch, mode, broken):
     import _adblab_native as native
@@ -85,19 +86,26 @@ def test_missing_or_incompatible_extension_always_rejected(monkeypatch, mode, br
     elif broken in (
         "store", "query", "snapshot", "sample", "process", "candidates", "profile", "report",
         "top", "pss", "detail", "package", "uid", "interfaces", "ios", "metadata", "sections",
+        "installed", "focus", "badging", "batch", "pid_events", "levels",
     ):
         cls, method = {
             "store": (native.LogStore, "append"),
+            "levels": (native.LogStore, "levels"),
             "query": (native.ResultQuery, "scan"),
             "snapshot": (native.LogSnapshot, "lines"),
             "sample": (native.SampleMetrics, "memory"),
             "process": (native.SampleMetrics, "process_rows"),
             "candidates": (native.SampleMetrics, "process_candidates"),
             "profile": (native.SampleMetrics, "gfxinfo_frames"),
+            "batch": (native.SampleMetrics, "frame_batch"),
+            "pid_events": (native.SampleMetrics, "memory_sample"),
             "top": (native.SampleMetrics, "top_sample"),
             "pss": (native.SampleMetrics, "device_meminfo"),
             "detail": (native.SampleMetrics, "process_meminfo"),
             "package": (native.PackageSnapshot, "parse"),
+            "installed": (native.InstalledApps, "finish"),
+            "focus": (native.PackageSnapshot, "focus"),
+            "badging": (native.PackageSnapshot, "badging"),
             "metadata": (native.PackageSnapshot, "metadata"),
             "sections": (native.PackageSnapshot, "sections"),
             "uid": (native.SampleMetrics, "uid_traffic"),
@@ -466,6 +474,20 @@ def _log_counts(rust, lines, query):
         line for line, count in zip(lines, counts, strict=True) if count
     ]
     return counts
+
+
+def test_native_display_uses_qt_units_without_a_second_python_slice(rust):
+    """整行拼接一次完成。文档末尾段落符占一位，孤立代理项不做替换。"""
+    store = rust.log_store(8)
+    lines = ["a", "🌐🌐", "\ud800中", "🌐\n"]
+    store.append([(s, "I", 1) for s in lines], ())
+    for budget, count in [(1, 0), (2, 1), (6, 1), (7, 2), (9, 2), (10, 3), (13, 3), (14, 4)]:
+        expected = "\n".join(lines[:count]).removesuffix("\n")
+        if count == 4:
+            expected += "\u2028"
+        assert store.display(0, 4, budget, False) == (count, expected)
+    assert store.display(1, 2, 1, True) == (1, "🌐🌐")
+    assert store.export_snapshot().lines(0, 4) == lines
 
 
 def test_native_log_prefix_does_not_approximate_casefold_or_split_original_lines(rust):

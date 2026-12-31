@@ -273,6 +273,7 @@ class LiveLogcatStream(QObject):
             return False
         if output.windowed is not None:
             output.windowed.sync(0, visible, 0, 0)
+        output.levels = output.levels[:visible]
         frame._rendered_count = visible
         search.changed(trimmed=True)
         frame._unseen_lines = 0
@@ -1197,6 +1198,7 @@ class LiveLogcatStream(QObject):
             if removed:
                 if output.windowed is not None:
                     output.windowed.sync(removed, previous - removed, 0, 0)
+                output.levels = output.levels[removed:]
                 frame._pending_evicted_visible = max(0, frame._pending_evicted_visible - removed)
                 if frame.follow_action.isChecked():
                     bar.setValue(bar.maximum())
@@ -1337,9 +1339,8 @@ class LiveLogcatStream(QObject):
                 rows = min(pending, 2048 if window.size and not evicted else limit - evicted)
                 count, text = window.append(rows, remaining, not evicted)
             else:
-                count, text = LogWindow.display(
-                    self._frame.entries, self._frame._rendered_count, limit - evicted,
-                    remaining, not evicted,
+                count, text = self._frame.entries.display(
+                    self._frame._rendered_count, limit - evicted, remaining, not evicted,
                 )
             self._frame._rendered_count += count
             history = min(self._rebuild_remaining, count)
@@ -1358,6 +1359,7 @@ class LiveLogcatStream(QObject):
         self._frame._updating_output = True
         try:
             if evicted:
+                output.levels = output.levels[evicted:]
                 cursor = QTextCursor(output.document())
                 cursor.movePosition(QTextCursor.MoveOperation.Start)
                 if evicted >= output.document().blockCount():
@@ -1367,6 +1369,9 @@ class LiveLogcatStream(QObject):
                                         QTextCursor.MoveMode.KeepAnchor, evicted)
                 cursor.removeSelectedText()
             if count:
+                # 编辑块结束前可能预排末屏。只追加本次显示的等级，待淘汰行仍用旧快照。
+                start = self._frame._rendered_count - count
+                output.levels += self._frame.entries.levels(start, count)
                 output.appendPlainText(text)
             if generation != self._render_generation:
                 return

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from _adblab_native import (
         DirectorySnapshot,
+        InstalledApps,
         IOSLogDecoder,
         LogRecord,
         LogStore,
@@ -34,6 +35,7 @@ class NativeBackend:
 
     metric_reader: type[MetricReader]
     samples: type[SampleMetrics]
+    installed_apps: type[InstalledApps]
     package_snapshot: type[PackageSnapshot]
     reduce_extrema: Callable[[list[tuple[float, float]], int], list[tuple[float, float]]]
     log_store: type[LogStore]
@@ -51,7 +53,7 @@ class NativeBackend:
     result_selection: Callable[[str, str], tuple[int, int]]
 
 
-API_VERSION = 14
+API_VERSION = 15
 
 
 class NativeLoadError(RuntimeError):
@@ -106,7 +108,7 @@ def _resolve(mode: str, *, module_root: Path | None = None) -> NativeBackend:
             detail = "动态库不属于当前应用包" if bundle else "动态库不属于当前解释器"
             raise ImportError(detail)
         for name in (
-            "MetricReader", "SampleMetrics", "PackageSnapshot", "reduce_extrema",
+            "MetricReader", "SampleMetrics", "InstalledApps", "PackageSnapshot", "reduce_extrema",
             "LogStore", "LogSnapshot", "IOSLogDecoder", "ResultQuery",
             "android_batch", "android_levels", "result_selection",
             "ReportReader", "DirectorySnapshot", "directory_modified_key",
@@ -127,14 +129,18 @@ def _resolve(mode: str, *, module_root: Path | None = None) -> NativeBackend:
                 "__len__", "__getitem__", "limit", "records", "visible_count", "visible_id",
                 "position", "append", "clear", "resize", "discard_from", "filter", "set_query",
                 "indexing", "total", "index_block", "select", "occurrence", "span", "hit_rows",
-                "highlights", "export_snapshot", "char_count", "display", "sync_display",
+                "highlights", "export_snapshot", "levels", "char_count", "display", "sync_display",
                 "display_text",
             )),
             (native.ReportReader, ("feed", "is_number", "summary")),
-            (native.PackageSnapshot, ("parse", "sections", "is_permission_name")),
+            (native.InstalledApps, ("scan", "finish")),
+            (native.PackageSnapshot, (
+                "parse", "sections", "is_permission_name", "focus", "badging",
+            )),
             (native.SampleMetrics, (
                 "top_sample", "device_meminfo", "process_meminfo", "uid_traffic", "device_traffic",
                 "process_rows", "process_candidates", "gfxinfo_frames", "cpu", "memory",
+                "frame_batch", "memory_sample",
                 "status", "frames", "legacy_fps", "device_delta", "uid_delta",
             )),
             (native.LogSnapshot, ("count", "lines")),
@@ -162,7 +168,8 @@ def _resolve(mode: str, *, module_root: Path | None = None) -> NativeBackend:
         message = f"无法加载 Rust 计算模块 API {API_VERSION}。{detail}。{action}"
         raise NativeLoadError(message) from exc
     return NativeBackend(
-        native.MetricReader, native.SampleMetrics, native.PackageSnapshot, native.reduce_extrema,
+        native.MetricReader, native.SampleMetrics, native.InstalledApps, native.PackageSnapshot,
+        native.reduce_extrema,
         native.LogStore, native.IOSLogDecoder, native.android_levels,
         native.ReportReader, native.DirectorySnapshot,
         native.directory_modified_key, native.directory_size_label, native.directory_extension,
@@ -197,6 +204,14 @@ def check_backend(*, module_root: Path | None = None) -> str:
             != (True, [1, 0, 2, 0, 3, 0, 3])
             or device[1] != [("wlan0", (5, 7))]):
         raise RuntimeError("原生流量快照异常")
+    if (backend.installed_apps.scan("package:/data/app/foo=a.b").finish("a.b")
+            != [("B", "a.b", "Disabled", "User")]
+            or backend.package_snapshot.focus("mCurrentFocus=a.b/.M")[1] != "a.b"
+            or backend.package_snapshot.focus(
+                "mCurrentFocus=Window{a u0 a.b/.M}", window_only=True,
+            ) != (6, "a.b/.M")
+            or backend.package_snapshot.badging("package: name='a.b'")[0][0] != "a.b"):
+        raise RuntimeError("原生应用清单或前台识别异常")
     response = (
         "begin\nPackage [org.demo] (a):\n  versionCode=7\n  User 10:\n"
         "    runtime permissions:\n      demo.CAMERA: granted=false\nend\nbegin\ntruncated"
@@ -213,6 +228,10 @@ def check_backend(*, module_root: Path | None = None) -> str:
         raise RuntimeError("原生窗口帧时间解析异常")
     # 小上限下越过多次归并，确认加载的扩展使用原始样本区间。
     if (backend.samples.status("Pid: 1\nFDSize: 0") != (True, 1, 0, None)
+            or backend.samples.memory_sample("1024K: app (pid 01)", ["app"], [1])[1:]
+            != (["app", "01", "1.0"], 1., [1], None, [])
+            or backend.samples.frame_batch("1 1020000000 3", None, 1., False, True, .166)
+            != ("sample", 1.02, 1, 50, 0)
             or backend.samples.frames([1., 1.5], 0.1) != (2, 1)
             or backend.samples.memory(["128", "384"], 0) != ([0.12, 0.38], 0.5)):
         raise RuntimeError("原生采样指标计算异常")
@@ -262,6 +281,7 @@ def check_backend(*, module_root: Path | None = None) -> str:
             or b"t&amp;" not in batches[0][1][0]
             or sheet.summary()[5:] != ((0, 0, 2, 1), True, True, 1)
             or logs.total() != 3 or logs.select(2) != (1, 0) or logs.span(1, 1) != (4, 5)
+            or logs.levels(1, 2) != "EI"
             or logs.display_text(0, 3) != "ß\n中→s\0S\n"
             or snapshot.count() != 2 or snapshot.lines(0, 2) != ["ß", "中→s\0S"]):
         raise RuntimeError("原生计算模块结果异常")

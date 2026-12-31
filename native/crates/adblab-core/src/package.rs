@@ -1,6 +1,13 @@
 //! 对一份 dumpsys package 只定界一次。摘要借用本轮响应，不保存设备、用户选择或原文。
 
+mod badging;
+mod focus;
+mod installed;
 mod permissions;
+
+pub use badging::{Badging, badging};
+pub use focus::focus;
+pub use installed::{Installed, Row};
 
 use crate::text::{decimal, space};
 pub use permissions::{Permissions, permission_name};
@@ -109,14 +116,7 @@ fn collect_lines(raw: &str) -> Result<Vec<Line<'_>>, &'static str> {
         if text.trim().is_empty() {
             continue;
         }
-        let check = text.trim_start_matches('\t');
-        if check.starts_with("Unable to find package:")
-            || check.starts_with("Permission denied")
-            || check.starts_with("Permission Denial:")
-            || check.starts_with("Error:")
-            || check.starts_with("SecurityException:")
-            || check.starts_with("Exception occurred while executing")
-        {
+        if installed::diagnostic(text) {
             return Err("diagnostic");
         }
         lines.push((line.len() - text.len(), text));

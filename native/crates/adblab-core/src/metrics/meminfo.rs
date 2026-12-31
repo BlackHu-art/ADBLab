@@ -125,6 +125,34 @@ pub fn device<'a>(raw: &'a str, names: &[String]) -> Device<'a> {
     (values, pids, total)
 }
 
+/// 只记录已确认的正 PID。变更列与原始列同序，缺样不能抹去其他轮的有效身份。
+pub type PidChanges = (Vec<Option<u32>>, bool, Vec<usize>);
+
+pub fn pid_changes(pids: &[&str], previous: Option<Vec<Option<u32>>>) -> Option<PidChanges> {
+    let mut publish = previous.is_none();
+    let mut last = previous.unwrap_or_else(|| vec![None; pids.len()]);
+    if last.len() != pids.len() {
+        return None;
+    }
+    let mut changed = Vec::new();
+    for (index, (old, raw)) in last.iter_mut().zip(pids).enumerate() {
+        if old.is_some_and(|value| value == 0 || value > i32::MAX as u32) {
+            return None;
+        }
+        if !raw.is_empty() {
+            let current = Some(pid(raw)?);
+            if current != *old {
+                publish = true;
+                if old.is_some() {
+                    changed.push(index);
+                }
+                *old = current;
+            }
+        }
+    }
+    Some((last, publish, changed))
+}
+
 fn header(line: &str) -> Option<&str> {
     let mut rest = line.trim_start_matches([' ', '\t']).strip_prefix("**")?;
     for word in ["MEMINFO", "in", "pid"] {
@@ -238,6 +266,31 @@ pub fn detail<'a>(raw: &'a str, process: Option<&str>) -> Detail<'a> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pid_transitions_preserve_known_targets_and_ignore_spelling() {
+        let last = vec![Some(43), Some(42)];
+        let (initial, publish, changed) = super::pid_changes(&["41", "42"], None).unwrap();
+        assert!(publish && changed.is_empty());
+        assert_eq!(
+            super::pid_changes(&["43", ""], Some(initial)),
+            Some((last.clone(), true, vec![0]))
+        );
+        assert_eq!(
+            super::pid_changes(&["０４３", "042"], Some(last.clone())),
+            Some((last.clone(), false, vec![]))
+        );
+        assert_eq!(
+            super::pid_changes(&["44", "45"], Some(last)),
+            Some((vec![Some(44), Some(45)], true, vec![0, 1]))
+        );
+        assert_eq!(
+            super::pid_changes(&["42"], Some(vec![None])),
+            Some((vec![Some(42)], true, vec![]))
+        );
+        assert_eq!(super::pid_changes(&["4"], Some(vec![])), None);
+        assert_eq!(super::pid_changes(&["4"], Some(vec![Some(0)])), None);
+    }
+
     use super::*;
 
     #[test]

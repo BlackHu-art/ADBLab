@@ -2524,3 +2524,60 @@ def test_windowed_eviction_freezes_display_and_accessibility_restores_native_tex
         qt_application, lambda: output.windowed is None and not page._line_flush_timer.isActive(),
     )
     assert output.document().toPlainText() == expected
+
+
+@pytest.mark.parametrize("windowed", [False, True])
+def test_ios_masked_sender_uses_committed_levels_during_eviction_and_filtering(
+    qt_application, monkeypatch, windowed,
+):
+    from gui.features.logcat.ios_worker import IOSAppQueryWorker, IOSLogWorker
+
+    monkeypatch.setattr(IOSAppQueryWorker, "start", lambda _: None)
+    monkeypatch.setattr(QAccessible, "isActive", staticmethod(lambda: False))
+    monkeypatch.setattr(LogWindow, "CHAR_LIMIT", 1 if windowed else 2_000_000)
+    identity = "a" * 40
+    page = LiveLogcatPage(device_ip="ios:synthetic", ios_udid=identity)
+    worker = IOSLogWorker(identity)
+    output = page.output
+
+    def color(row):
+        cursor = QTextCursor(output.document().findBlockByNumber(row))
+        output.setTextCursor(cursor)
+        output.ensureCursorVisible()
+        output.viewport().grab()
+        block = output.document().findBlockByNumber(row)
+        span, = block.layout().formats()
+        assert span.length == block.length() - 1
+        return span.format.foreground().color().name()
+
+    try:
+        page.resize(760, 540)
+        page.activate()
+        page.show()
+        page.set_logcat_max_lines(8000)
+        qt_application.processEvents()
+        lines = worker._filtered_batch([
+            (0, f"Dec 7 10:00:01 {identity}[7] <Error>: customer 🌐"),
+            (0, "continuation"),
+        ])
+        assert identity not in repr(lines)
+        stream = page._stream_controller
+        stream._append_lines(lines.lines, lines.ios_processes)
+        stream._append_lines([("ordinary", "I", 42)] * 7998)
+        _finish(page, qt_application)
+        assert (output.windowed is not None) is windowed
+        page.highlighter.set_theme({"E": "#c03050", "I": "#008800", "U": "#cccccc"})
+        assert color(0) == color(1) == "#c03050"
+        stream._append_lines([("new", "W", 7)] * 2)
+        assert page._pending_evicted_visible == 2
+        page.highlighter.set_theme({"E": "#aa0033", "I": "#118811", "W": "#ffee33"})
+        assert color(0) == "#aa0033"
+        _finish(page, qt_application)
+        assert color(0) == "#118811" and color(7999) == "#ffee33"
+        page.level_combo.setCurrentIndex(page.level_combo.findData("W"))
+        _finish(page, qt_application)
+        assert output.blockCount() == 2 and color(0) == "#ffee33"
+        assert page.entries.export_snapshot().lines(0, 2) == ["new", "new"]
+    finally:
+        page.close()
+        qt_application.processEvents()

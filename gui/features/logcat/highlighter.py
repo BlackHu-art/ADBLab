@@ -8,8 +8,6 @@ from PySide6.QtCore import QObject
 from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextBlock, QTextCharFormat, QTextLayout
 from PySide6.QtWidgets import QPlainTextEdit
 
-from core.native_backend import native_backend
-
 from .worker import LogcatWorker
 
 
@@ -58,50 +56,43 @@ class LogcatHighlighter(QSyntaxHighlighter):
         """跟随长日志时在 Qt 第一次排版前提交末屏颜色，同一编辑块内复用字形。"""
         block = view.document().lastBlock()
         rows = min(64, view.viewport().height() // max(1, view.fontMetrics().lineSpacing()) + 4)
-        blocks = []
+        levels = getattr(view, "levels", "")
+        cached = []
+        budget = 64 * 1024
         for _ in range(rows):
             if not block.isValid() or block.userState() == self._revision:
                 break
             if block.length() > 1:
-                blocks.append(block)
+                self._color(block, levels)
+                if block.length() <= budget and not block.layout().cacheEnabled():
+                    block.layout().setCacheEnabled(True)
+                    budget -= block.length()
+                    cached.append(block.blockNumber())
             block = block.previous()
-        self._color(blocks)
-        cached = []
-        budget = 64 * 1024
-        for block in blocks:
-            if block.length() <= budget and not block.layout().cacheEnabled():
-                block.layout().setCacheEnabled(True)
-                budget -= block.length()
-                cached.append(block.blockNumber())
         return cached
 
     def format_visible(self, view: QPlainTextEdit) -> None:
-        """绘制前更新视口内的段落。标记随文本块移动，淘汰前缀后不会串用旧行号。"""
+        """先设颜色再测量行高，避免同一块文字先按默认颜色排版再失效。"""
         block = view.firstVisibleBlock()
         y = view.contentOffset().y()
         bottom = view.viewport().height()
-        blocks = []
+        levels = getattr(view, "levels", "")
         while block.isValid() and y < bottom:
             if block.length() > 1 and block.userState() != self._revision:
-                blocks.append(block)
+                self._color(block, levels)
             y += view.blockBoundingRect(block).height()
             block = block.next()
-        self._color(blocks)
 
-    def _color(self, blocks: list[QTextBlock]) -> None:
-        if not blocks:
-            return
-        if self._parse_level is LogcatWorker._parse_level:
-            levels = native_backend().android_levels([item.text() for item in blocks])
-        else:
-            levels = [self._parse_level(item.text()) for item in blocks]
-        for item, level in zip(blocks, levels, strict=True):
-            span = _LevelRange()
-            span.start = 0
-            span.length = item.length() - 1
-            span.format = self._formats.get(level, self._formats.get("U", self._default))
-            item.layout().setFormats([span])
-            item.setUserState(self._revision)
+    def _color(self, block: QTextBlock, levels: str) -> None:
+        # 只读页以实际交付的等级为准，独立文本框没有采集快照。
+        row = block.blockNumber()
+        level = levels[row] if 0 <= row < len(levels) else self._parse_level(block.text())
+        span = _LevelRange()
+        span.start = 0
+        span.length = block.length() - 1
+        span.format = self._formats.get(level, self._formats.get("U", self._default))
+        block.layout().setFormats([span])
+        block.setUserState(self._revision)
 
     def _level_format(self, text: str) -> QTextCharFormat:
         return self._formats.get(self._parse_level(text), self._formats.get("U", self._default))

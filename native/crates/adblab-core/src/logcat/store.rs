@@ -342,6 +342,16 @@ impl Store {
         )
     }
 
+    /// 只交付本次绘制范围的原始等级。脱敏、续行和分窗显示均不能从正文重新推断等级。
+    pub fn levels(&self, start: usize, count: usize) -> String {
+        self.visible
+            .iter()
+            .skip(start)
+            .take(count)
+            .map(|&id| self.rows[id - self.base].level)
+            .collect()
+    }
+
     pub fn char_count(&self, start: usize, count: usize) -> usize {
         self.visible
             .iter()
@@ -370,6 +380,24 @@ impl Store {
             bytes += row.text.bytes() + 1;
             size += row.chars + 1;
             count += 1;
+        }
+        // 通常一次就能确定行界。仅在非 ASCII 批次可能超出预算时，按 UTF-16
+        // 复核原始记录，避免先建大字符串再跨语言编码、回退行数和重复拼接。
+        if bytes != size && size > budget / 2 && count > usize::from(allow_first) {
+            let mut units = 0;
+            for (n, &i) in self.visible.iter().skip(start).take(count).enumerate() {
+                let row = &self.rows[i - self.base];
+                // 合法 UTF-8 只有四字节序列的首字节不小于 0xf0。
+                let extra = match row.text.as_ref() {
+                    Body::Utf8(s) => s.as_bytes().iter().filter(|&&b| b >= 0xf0).count(),
+                    Body::Points(p) => p.iter().filter(|&&c| c > 0xffff).count(),
+                };
+                units += row.chars + extra + 1;
+                if units > budget && (n != 0 || !allow_first) {
+                    count = n;
+                    break;
+                }
+            }
         }
         // 全文只含一条空行时，appendPlainText 不会自动分段。
         let blank = start == 1 && self.row(0).is_some_and(|r| r.chars == 0);

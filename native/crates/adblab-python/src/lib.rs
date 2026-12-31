@@ -125,6 +125,7 @@ fn _adblab_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<logcat::LogStore>()?;
     module.add_class::<logcat::LogSnapshot>()?;
     module.add_class::<samples::SampleMetrics>()?;
+    module.add_class::<package::InstalledApps>()?;
     module.add_class::<package::PackageSnapshot>()?;
     module.add_class::<MetricReader>()
 }
