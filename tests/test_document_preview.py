@@ -81,6 +81,61 @@ def test_office_excerpt_counts_embedded_breaks_and_truncation_mark():
     assert show("<p>" + "<br/>" * 4096 + "<t>尾</t></p>") == "\n" * 4095 + "…"
 
 
+def test_worksheet_releases_rows_and_still_checks_the_tail(monkeypatch):
+    from services import document_preview as docs
+
+    monkeypatch.setattr(docs, "MAX_LINES", 3)
+    rows = []
+    parse = docs._sheet
+
+    def observe(root, strings):
+        rows.append(root.tag)
+        yield from parse(root, strings)
+
+    monkeypatch.setattr(docs, "_sheet", observe)
+    body = (
+        '<worksheet xmlns="urn:test"><sheetData>'
+        '<row><c r="A1"><v>0</v></c><c r="C1" t="inlineStr"><is><t>X\nY</t></is></c></row>'
+        '<row><c r="B2"><v>7</v></c></row><row/><row/></sheetData>'
+    )
+    tail = " " * 131072 + "</worksheet>"
+
+    def data(suffix):
+        return _office({"xl/worksheets/sheet1.xml": body + suffix})
+
+    assert docs.office_text(data(tail), "xlsx") == "0\t\tX\nY\n\t7…"
+    assert rows == ["row"] * 3
+    for invalid in ("</broken>", "<a>" * 98 + "</a>" * 98 + tail, "<v/>" * 200000 + tail):
+        with pytest.raises(ValueError):
+            docs.office_text(data(invalid), "xlsx")
+    # 只改变尾部空白，XML 仍合法。归档不能因摘录已满而跳过 CRC。
+    corrupt = data(tail).replace(b" </worksheet>", b"\t</worksheet>", 1)
+    with pytest.raises(ValueError):
+        docs.office_text(corrupt, "xlsx")
+    rows.clear()
+    # 第三行在预览达到上限时触发一次检查，后续只剩 XML 尾部可供读取。
+    checks = iter([False, True])
+    with pytest.raises(InterruptedError):
+        docs.office_text(
+            data(tail), "xlsx", cancelled=lambda: len(rows) >= 3 and next(checks),
+        )
+
+
+def test_worksheet_keeps_numeric_sheet_order_and_rejects_bad_visible_values():
+    from services.document_preview import office_text
+
+    def show(cell):
+        return office_text(_office({
+            "xl/worksheets/sheet10.xml": "<worksheet><row><c><v>10</v></c></row></worksheet>",
+            "xl/worksheets/sheet2.xml": f"<worksheet><row>{cell}</row></worksheet>",
+        }), "xlsx")
+
+    assert show('<c r="B1"><v>2</v></c>') == "\t2\n\n10"
+    for bad in ('<c t="s"><v>0</v></c>', '<c r="A1"/><c r="A1"/>', '<c r="XFE1"/>'):
+        with pytest.raises(ValueError):
+            show(bad)
+
+
 @pytest.mark.ui
 def test_read_only_documents_reuse_pdf_bytes_and_drop_them_on_close(
     qt_application, tmp_path, monkeypatch,
