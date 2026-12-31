@@ -4,7 +4,6 @@
 
 import csv
 import os
-import re
 import threading
 import time
 import traceback
@@ -16,59 +15,22 @@ from mobileperf.android.tools.androiddevice import AndroidDevice, _shq, require_
 from mobileperf.common.log import logger
 from mobileperf.common.utils import TimeUtils
 
-_KB_NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
-
 
 class MemInfoPackage:
-    # 损坏的进程头也标志上一段结束，但只有完整身份才能作为目标样本。
-    RE_PROCESS = re.compile(
-        r"^[ \t]*\*\*[ \t]+MEMINFO[ \t]+in[ \t]+pid\b"
-        r"(?:[ \t]+(\d+)[ \t]+\[([^\]\r\n]+)])?[^\n]*",
-        re.MULTILINE,
-    )
-    # 只读取字段所在行的首个完整数值。后续列可能是 RSS，不能跨行或截取损坏的数字。
-    _VALUE = rf"({_KB_NUMBER})(?:[kK]B?)?(?=[ \t\r\n]|$)"
-    RE_TOTAL_PSS = re.compile(r"^[ \t]*TOTAL[ \t]+" + _VALUE, re.MULTILINE)
-    RE_JAVA_HEAP = re.compile(r"^[ \t]*Java Heap:[ \t]*" + _VALUE, re.MULTILINE)
-    RE_Native_HEAP = re.compile(r"^[ \t]*Native Heap:[ \t]*" + _VALUE, re.MULTILINE)
-    RE_System = re.compile(r"^[ \t]*System:[ \t]*" + _VALUE, re.MULTILINE)
+    """一次进程明细，只接受身份唯一的段或无标题的单进程摘录。"""
 
-    pid = 0
-    processName = ""
     datetime = ""
-    totalAllocHeap = 0
 
     def __init__(self, dump, *, process: str | None = None):
         # 保持单独的回车所代表的行边界，避免把下一行数字拼进前一项。
         self.dump = dump.replace("\r\n", "\n").replace("\r", "\n")
-        headers = list(self.RE_PROCESS.finditer(self.dump))
-        if headers:
-            # 同一包可能返回主进程和多个子进程。没有本轮独立的 PID 证据时不能猜测同名段。
-            targets = [i for i, h in enumerate(headers) if process is None or h[2] == process]
-            if len(targets) == 1 and headers[targets[0]][1] is not None:
-                i = targets[0]
-                header = headers[i]
-                self.pid, self.processName = header.groups()
-                end = headers[i + 1].start() if i + 1 < len(headers) else len(self.dump)
-                self.dump = self.dump[header.end():end]
-            else:
-                self.dump = ""
-        self._parse()
-
-    def _parse(self):
-        """在已确认的进程段取数。各项独立缺样，TOTAL 为零时仍不发布采样。"""
-        total = self.RE_TOTAL_PSS.search(self.dump)
-        values = [total[1] if total else ""]
-        for pattern in (self.RE_JAVA_HEAP, self.RE_Native_HEAP, self.RE_System):
-            match = pattern.search(self.dump)
-            values.append(match[1] if match else "")
-        heap = ""
-        if total:
-            fields = self.dump[total.start():].partition("\n")[0].split()
-            if len(fields) >= 4 and re.fullmatch(_KB_NUMBER, fields[-2]):
-                heap = fields[-2]
-        values.append(heap)
-        data, _ = native_backend().samples.memory(values, len(values))
+        pid, self.processName, body, data = native_backend().samples.process_meminfo(
+            self.dump, process,
+        )
+        self.pid = pid or 0
+        if body is not None:
+            self.dump = body
+        # TOTAL 为零时采集器不发布本行，其他字段的真实零仍保留。
         self.totalPSS, self.totalAllocHeap = data[0] or 0, data[4] or 0
         self.javaHeap, self.nativeHeap, self.system = [
             value if value is not None else "" for value in data[1:4]
@@ -82,59 +44,18 @@ class MemInfoDevice:
     ``frameworks/base/core/jni/android_os_Debug.cpp``。
     """
 
-    # 部分系统不缩进或以 Tab 对齐。只在字段所在行取数，空字段不能借用下一行的值。
-    _RAM_VALUE = rf":[ \t]*({_KB_NUMBER})(?=[ \t\r\nKk(]|$)"
-    RE_TOTAL_MEMORY = re.compile(r"^[ \t]*Total RAM" + _RAM_VALUE, re.MULTILINE)
-    RE_FREE_MEMORY = re.compile(r"^[ \t]*Free RAM" + _RAM_VALUE, re.MULTILINE)
-    RE_USED_MEMORY = re.compile(r"^[ \t]*Used RAM" + _RAM_VALUE, re.MULTILINE)
-    RE_PROCESS_MEMORY = re.compile(
-        rf"^\s*(?P<pss>{_KB_NUMBER})\s*(?:K|kB):\s+"
-        rf"(?:{_KB_NUMBER}\s*(?:K|kB):\s+)?"
-        r"(?P<process>\S+)\s+\(pid\s+(?P<pid>\d+)(?:\s|\))"
-    )
-
-    def __init__(self, dump, packages=[]):
-        self.totalmem = 0
-        self.freemem: float | str = ""
-        self.usedmem = 0
+    def __init__(self, dump, packages=()):
         self.datetime = ""
         self.dump = dump.replace("\r\n", "\n").replace("\r", "\n")
         self.packages = packages
         self.package_pid_pss_list = []
-        self.total_pss: float | str = ""
-        self._parse()
-
-    def _parse(self):
-        """解析并保存 Total RAM、Free RAM、Used RAM 及目标进程 PSS。"""
-        raw = []
-        for field in (self.RE_TOTAL_MEMORY, self.RE_FREE_MEMORY, self.RE_USED_MEMORY):
-            match = field.search(self.dump)
-            raw.append(match[1] if match else "")
-        lines = self.dump.splitlines()
-        # 新版先输出 RSS；存在分类标题时只接纳进程 PSS 段，旧版无标题片段仍可解析。
-        in_process_pss = not any(
-            line.strip().startswith(("Total RSS by ", "Total PSS by ")) for line in lines
-        )
-        process_samples = {}
-        for line in lines:
-            if line.strip().endswith(":"):
-                in_process_pss = line.strip() == "Total PSS by process:"
-            if not in_process_pss:
-                continue
-            match = self.RE_PROCESS_MEMORY.match(line)
-            if match:
-                # 从行首读取第一列 PSS，避免双数值格式中的第二列抢先匹配。
-                name = match["process"]
-                process_samples[name] = None if name in process_samples else match
-        targets = [process_samples.get(package) for package in self.packages]
-        raw.extend(item["pss"] if item else "" for item in targets)
-        values, total = native_backend().samples.memory(raw, 3)
+        values, pids, total = native_backend().samples.device_meminfo(self.dump, self.packages)
         self.totalmem, self.usedmem = values[0] or 0, values[2] or 0
         self.freemem = values[1] if values[1] is not None else ""
         self.total_pss = total if total is not None else ""
         logger.debug("整机内存总量 %s，已用 %s，可用 %s", self.totalmem, self.usedmem, self.freemem)
-        for package, item, pss in zip(self.packages, targets, values[3:], strict=True):
-            mem_dic = {"package": package, "pid": item["pid"] if item else "",
+        for package, pid, pss in zip(self.packages, pids, values[3:], strict=True):
+            mem_dic = {"package": package, "pid": pid,
                        "pss": str(pss) if pss is not None else ""}
             self.package_pid_pss_list.append(mem_dic)
             logger.debug(mem_dic)

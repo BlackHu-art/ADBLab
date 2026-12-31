@@ -4,7 +4,6 @@
 
 import csv
 import os
-import re
 import threading
 import time
 import traceback
@@ -27,16 +26,6 @@ class PckCpuinfo:
     ``/proc/<pid>/stat``。
     """
 
-    # Android 8.0 及以上版本可能返回以下表头和汇总格式。
-    # 表头：1:cpu 2:user 3:nice 4:sys 5:idle 6:iow 7:irq 8:sirq 9:host
-    # 汇总：400%cpu 56%user 1%nice 46%sys 285%idle 0%iow 10%irq 2%sirq 0%host
-    # 较旧版本可能返回：User 0%, System 0%, IOW 0%, IRQ 0%
-
-    RE_CPU = re.compile(r"User (\d+)\%\, System (\d+)\%\, IOW (\d+)\%\, IRQ (\d+)\%")
-    RE_CPU_O = re.compile(
-        r"(\d+)\%cpu\s+(\d+)\%user\s+(\d+)\%nice\s+(\d+)\%sys\s+(\d+)\%idle\s+(\d+)\%iow\s+(\d+)\%irq\s+(\d+)\%sirq\s+(\d+)\%host"
-    )
-
     def __init__(self, packages, source, sdkversion):
         """初始化解析器。
 
@@ -56,93 +45,25 @@ class PckCpuinfo:
         # 记录字段包括时间、包名、PID、UID、进程 CPU、调度策略等信息。
         self.package_list = []
 
-        self.system_rate = ""
-        self.user_rate = ""
-        self.nice_rate = ""
-        self.idle_rate = ""
-        self.iow_rate = ""
-        self.irq_rate = ""
-        self._parse_cpu_usage()
-        self._parse_package()
-
-    def _parse_package(self):
-        """一次索引目标行，再按请求顺序生成记录。短行末尾的进程名不属于指标列。"""
-        self._cpu_index, self._uid_index = 2, 8
-        self.has_cpu_header = False
-        targets = set(self.packages)
-        matches: dict[str, tuple[str, str, str] | None] = {}
-        name_index = -1
-        lines = self.source.split("\n") if targets else ()
-        for line in lines:
-            if "PID" in line:
-                # 排序标记也可出现在首列或紧贴 PID，先按同一规则拆列再判断表头。
-                names = self._columns(line)
-                if next(names, None) == "PID":
-                    columns = {name.upper(): i for i, name in enumerate(names, 1)}
-                    self._cpu_index = columns.get("%CPU", columns.get("CPU%", -1))
-                    self.has_cpu_header |= self._cpu_index >= 0
-                    self._uid_index = columns.get("UID", columns.get("USER", -1))
-                    name_index = next((columns[k] for k in ("NAME", "ARGS", "CMD", "COMMAND")
-                                       if k in columns), -1)
-                    continue
-            # ARGS 可包含命令参数。并行的 dumpsys meminfo 包名不能被识别成目标进程。
-            # 无表头和旧系统短行沿用末列进程名，短行末尾不参与指标读取。
-            values = line.split()
-            if len(values) < 2:
-                continue
-            column = name_index if 0 < name_index < len(values) else len(values) - 1
-            package = values[column]
-            if package not in targets:
-                continue
-            pid = values[0]
-            if not pid.isascii() or not pid.isdecimal() or not pid.strip("0"):
-                continue
-            values[column] = ""
-            # 每行按当时的表头取值。没有目标用户身份时，后面的同名进程会使先前的匹配失效。
-            uid = values[self._uid_index] if 0 <= self._uid_index < len(values) else ""
-            cpu = values[self._cpu_index] if 0 <= self._cpu_index < len(values) else ""
-            candidate = (pid, uid, cpu)
-            if matches.setdefault(package, candidate) != candidate:
-                matches[package] = None
-
-        # 身份由本轮表头和目标集合唯一确定，再批量计算有效值和进程合计。
-        rows = [matches.get(package) for package in self.packages]
-        raw = [row[2].removesuffix("%") if row else "" for row in rows]
-        rates = (int(self.user_rate), int(self.system_rate)) if self.user_rate else None
-        device, measured, total = native_backend().samples.cpu(rates, raw)
+        # 原生快照按整表核对 PID 与名称，结果始终按提交的目标顺序交付。
+        rates, columns, device, rows, total = native_backend().samples.top_sample(
+            source, self.packages, sdkversion,
+        )
+        (self.user_rate, self.system_rate, self.nice_rate, self.idle_rate,
+         self.iow_rate, self.irq_rate) = rates
+        self._cpu_index, self._uid_index, self.has_cpu_header = columns
         self.device_cpu_rate = device if device is not None else ""
-        # 没有有效进程时保留旧属性的零值。单项有效但合计溢出时，CSV 该列必须留空。
-        self.total_pid_cpu = total if total is not None else ("" if any(measured) else 0)
+        # 全部缺样沿用旧属性的零，单项有效但合计溢出时留空。
+        self.total_pid_cpu = total if total is not None else ("" if any(r[2] for r in rows) else 0)
         logger.debug("整机 CPU %s，用户 %s，系统 %s", self.device_cpu_rate,
                      self.user_rate, self.system_rate)
-        for package, row, cpu, valid in zip(self.packages, rows, raw, measured, strict=True):
-            self.pid, self.uid, _ = row or ("", "", "")
-            self.pck_cpu_rate = cpu if valid else ""
-            if row and not self.datetime:
+        for package, row in zip(self.packages, rows, strict=True):
+            self.pid, self.uid, self.pck_cpu_rate = row
+            if self.pid and not self.datetime:
                 self.datetime = TimeUtils.getCurrentTime()
             self.package_list.append({
                 "package": package, "pid": self.pid, "pid_cpu": self.pck_cpu_rate, "uid": self.uid,
             })
-
-    def _parse_cpu_usage(self):
-        """根据 Android 版本解析 top 中的整机 CPU 汇总信息。"""
-        if self.sdkversion < 26:  # Android 8.0 之前的输出格式
-            match = self.RE_CPU.search(self.source)
-            if match:
-                self.user_rate = match.group(1)
-                self.system_rate = match.group(2)
-                self.iow_rate = match.group(3)
-                self.irq_rate = match.group(4)
-        else:  # Android 8.0 及以上版本的输出格式
-            # 表头顺序与类定义处保留的 Android 8.0 输出样例一致。
-            match = self.RE_CPU_O.search(self.source)
-            if match:
-                self.user_rate = match.group(2)
-                self.nice_rate = match.group(3)
-                self.system_rate = match.group(4)
-                self.idle_rate = match.group(5)
-                self.iow_rate = match.group(6)
-                self.irq_rate = match.group(7)
 
     def get_cpucol_index(self):
         """返回 CPU 百分比字段在当前 top 输出中的列索引。"""
@@ -304,22 +225,16 @@ class CpuCollector:
                 if cpu_info is None or cpu_info.source == "" or not cpu_info.package_list:
                     logger.debug("cpuinfos, can't get cpu info, continue")
                     continue
-                cpu_row = [
+                cpu_row: list[str | int | float] = [
                     TimeUtils.getCurrentTime(),
                     str(cpu_info.device_cpu_rate),
                     cpu_info.user_rate,
                     cpu_info.system_rate,
                     cpu_info.idle_rate,
                 ]
-                for i in range(0, len(self.packages)):
-                    if len(cpu_info.package_list) == len(self.packages):
-                        cpu_row.extend(
-                            [
-                                cpu_info.package_list[i]["package"],
-                                cpu_info.package_list[i]["pid"],
-                                cpu_info.package_list[i]["pid_cpu"],
-                            ]
-                        )
+                if len(cpu_info.package_list) == len(self.packages):
+                    for row in cpu_info.package_list:
+                        cpu_row.extend((row["package"], row["pid"], row["pid_cpu"]))
                 if len(self.packages) > 1:
                     # 全部缺样时不能画出虚假的零点。真实的 0% 仍参与合计。
                     measured = any(row["pid_cpu"] != "" for row in cpu_info.package_list)

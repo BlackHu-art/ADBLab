@@ -81,6 +81,20 @@ def test_traffic_snapshot_skips_short_malformed_lines():
 
     assert snap.rx_uid_bytes == 50
     assert snap.tx_uid_bytes == 60
+    assert not snap.available
+
+
+def test_traffic_snapshots_keep_exact_large_counters_and_interface_order():
+    maximum = (1 << 64) - 1
+    source = (f"2 lo 0x0 12 0 {maximum} 2 100 3\r\n"
+              "3 wlan0 0x0 12 1 1 4 2 5\n4 wlan0 0x9 12 1 888 1 888 2")
+    snapshot = TrafficSnapshot(source, "app", "12")
+    assert snapshot.available and snapshot.total_uid_bytes == maximum + 103
+    assert snapshot.fg_bytes == 3 and snapshot.bg_bytes == snapshot.lo_uid_bytes == maximum + 100
+    assert snapshot.total_uid_packets == 14
+    device = NetDevInfo(f"rmnet1: {maximum} 0 0 0 0 0 0 0 3\nwlan0: 8 0 0 0 0 0 0 0 5")
+    assert device.available and device.total == maximum + 16
+    assert list(device.interfaces.items()) == [("rmnet1", (maximum, 3)), ("wlan0", (8, 5))]
 
 
 def test_netdev_info_mobile_total_uses_mobile_counters():
@@ -194,6 +208,41 @@ def test_cpu_keeps_the_header_of_each_row_and_rejects_late_duplicates():
         ("", "", ""), ("43", "u0_a1", "7"), ("44", "shell", "13"),
     ]
     assert info.total_pid_cpu == 20
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("owner", ["other", "app:worker"])
+def test_cpu_rejects_conflicting_pid_before_filtering_targets(owner, reverse):
+    rows = ["41 u0_a1 5 app", f"41 u0_a1 95 {owner}", "43 u0_a1 7 app:ok"]
+    if reverse:
+        rows.reverse()
+    info = PckCpuinfo(["app", "app:worker", "app:ok"],
+                      "PID USER %CPU ARGS\n" + "\n".join(rows), 34)
+    assert [(r["pid"], r["uid"], r["pid_cpu"]) for r in info.package_list] == [
+        ("", "", ""), ("", "", ""), ("43", "u0_a1", "7"),
+    ]
+    assert info.total_pid_cpu == 7
+
+
+@pytest.mark.parametrize("column", ["CMDLINE", "COMM", "UNKNOWN"])
+def test_cpu_does_not_guess_a_process_or_summary_from_command_arguments(column):
+    output = (
+        f"PID USER CPU% {column}\n41 shell 95 dumpsys meminfo app\n"
+        "42 shell 2 echo 400%cpu 56%user 1%nice 46%sys 285%idle 0%iow 10%irq 2%sirq 0%host\n"
+    )
+    reading = PckCpuinfo(["app"], output, 34)
+    assert (reading.device_cpu_rate, reading.pid, reading.pck_cpu_rate) == ("", "", "")
+    assert reading.has_cpu_header
+
+
+def test_cpu_invalid_owner_cannot_promote_another_pid_or_erase_an_unrelated_row():
+    output = (
+        "PID USER CPU% CMDLINE\n41 u0 5 app\n４１ shell NaN other\n42 u0 50 app\n"
+        "43 u0 2 ok\n43 u0 2 ok\n43 u0\n0 shell 77 ignored\n"
+    )
+    reading = PckCpuinfo(["app", "ok", "ignored"], output, 34)
+    assert [r["pid"] for r in reading.package_list] == ["", "43", ""]
+    assert reading.total_pid_cpu == 2
 
 
 def test_netdev_info_short_wlan0_line_does_not_crash():

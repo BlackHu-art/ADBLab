@@ -2,7 +2,6 @@
 
 import csv
 import os
-import re
 import subprocess
 import threading
 import time
@@ -21,10 +20,8 @@ class TrafficUtils:
     def getUID(device, pkg):
         """仅接受完整且唯一的 UID，查询失败时不能用空身份匹配计数。"""
         out = device.adb.run_shell_cmd(f"dumpsys package {_shq(pkg)}")
-        if not out or "Unable to find package:" in out or "Permission denied" in out:
-            return None
-        uids = set(re.findall(r"(?m)^[ \t]*userId=([0-9]+)(?=\s|$)", out))
-        return uids.pop() if len(uids) == 1 else None
+        snapshot = native_backend().package_snapshot.parse(out or "", pkg)
+        return snapshot.uid or None
 
     @staticmethod
     def byte2kb(value):
@@ -41,58 +38,12 @@ class TrafficSnapshot:
         self.source = source
         self.uid = uid
         self.packagename = packagename
-        self.rx_uid_bytes = 0  # UID 接收字节数。
-        self.rx_uid_packets = 0  # UID 接收数据包数。
-        self.tx_uid_bytes = 0  # UID 发送字节数。
-        self.tx_uid_packets = 0  # UID 发送数据包数。
-        self.total_uid_bytes = 0  # UID 自设备启动以来的总流量，包含本地流量。
-        self.total_uid_packets = 0
-        self.lo_uid_bytes = 0  # UID 的本地回环流量。
-        self.bg_bytes = 0  # UID 的后台流量。
-        self.fg_bytes = 0  # UID 的前台流量。
-        self.available = self._parse()
-
-    def _parse(self) -> bool:
-        """保留能读出的计数供诊断，只有完整的目标 UID 快照可以作为基线或发布。"""
-        if not self.uid:
-            return False
-        matched = False
-        complete = True
-        for line in self.source.splitlines():
-            fields = line.split(None, 9)
-            if not fields or fields[0] == "idx":
-                continue
-            if len(fields) < 4 or not fields[0].isascii() or not fields[0].isdecimal():
-                complete = False
-                continue
-            # 带非零标签的流量已包含在默认标签中，不能重复累计。
-            if fields[3] != self.uid or fields[2] != "0x0":
-                continue
-            if len(fields) < 9 or fields[4] not in ("0", "1"):
-                complete = False
-                continue
-            counters = fields[5:9]
-            if any(len(v) > 20 or not v.isascii() or not v.isdecimal() for v in counters):
-                complete = False
-                continue
-            rx, rx_packets, tx, tx_packets = map(int, counters)
-            if max(rx, rx_packets, tx, tx_packets) >= 1 << 64:
-                complete = False
-                continue
-            matched = True
-            self.rx_uid_bytes += rx
-            self.rx_uid_packets += rx_packets
-            self.tx_uid_bytes += tx
-            self.tx_uid_packets += tx_packets
-            if fields[1] == "lo":
-                self.lo_uid_bytes += rx + tx
-            if fields[4] == "0":
-                self.bg_bytes += rx + tx
-            else:
-                self.fg_bytes += rx + tx
+        # 只发布完整快照，仍保留可解析的原始计数用于诊断。
+        self.available, fields = native_backend().samples.uid_traffic(source, uid or "")
+        (self.rx_uid_bytes, self.rx_uid_packets, self.tx_uid_bytes, self.tx_uid_packets,
+         self.fg_bytes, self.bg_bytes, self.lo_uid_bytes) = fields
         self.total_uid_bytes = self.tx_uid_bytes + self.rx_uid_bytes
         self.total_uid_packets = self.tx_uid_packets + self.rx_uid_packets
-        return matched and complete
 
     def __repr__(self):
         return (
@@ -115,58 +66,16 @@ class NetDevInfo:
     ``available`` 区分有效零流量与缺失或不完整的受支持接口统计。
     """
 
-    _WIFI_INTERFACE = re.compile(r"wlan[0-9]+")
-    _MOBILE_INTERFACE = re.compile(r"rmnet(?:_data)?[0-9]+")
-
     def __init__(self, source):
         self.source = source
-        self.mobile_total = 0
-        self.mobile_rx = 0
-        self.mobile_tx = 0
-        self.wifi_total = 0
-        self.wifi_rx = 0
-        self.wifi_tx = 0
-        self.total = 0
-        self.rx = 0
-        self.tx = 0
-        self.available = False
-        self.interfaces = {}
-        self._parse()
-
-    def _parse(self):
-        complete = True
-        for line in self.source.splitlines():
-            interface, separator, counters = line.partition(":")
-            if not separator:
-                continue
-            interface = interface.strip()
-            is_wifi = self._WIFI_INTERFACE.fullmatch(interface) is not None
-            if not is_wifi and self._MOBILE_INTERFACE.fullmatch(interface) is None:
-                continue
-            fields = counters.split()
-            try:
-                rx, tx = int(fields[0]), int(fields[8])
-            except (IndexError, ValueError):
-                complete = False
-                continue
-            if rx < 0 or tx < 0:
-                complete = False
-                continue
-            self.available = True
-            self.interfaces[interface] = (rx, tx)
-            if is_wifi:
-                self.wifi_rx += rx
-                self.wifi_tx += tx
-            else:
-                self.mobile_rx += rx
-                self.mobile_tx += tx
+        self.available, rows, totals = native_backend().samples.device_traffic(source)
+        self.interfaces = dict(rows)
+        self.wifi_rx, self.wifi_tx, self.mobile_rx, self.mobile_tx = totals
         self.wifi_total = self.wifi_rx + self.wifi_tx
         self.mobile_total = self.mobile_rx + self.mobile_tx
         self.rx = self.wifi_rx + self.mobile_rx
         self.tx = self.wifi_tx + self.mobile_tx
         self.total = self.rx + self.tx
-        # 设备总量要求所有受支持接口完整，部分统计不能成为后续累计增量的基线。
-        self.available = self.available and complete
 
     def __repr__(self):
         return "NetDevInfo "

@@ -103,6 +103,40 @@ def test_memory_collector_never_borrows_fields_or_pid_from_other_sections(tmp_pa
     assert collector._dumpsys_process_meminfo(package).totalPSS == 1.0
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("other", ["2048K: app:worker", "1,,024K: unselected"])
+def test_device_pss_rejects_pid_collision_even_when_the_counter_is_bad(other, reverse):
+    lines = ["1024K: app (pid 41)", f"{other} (pid ４１)", "3072K: app:ok (pid 43)"]
+    if reverse:
+        lines.reverse()
+    sample = MemInfoDevice("Total PSS by process:\n" + "\n".join(lines),
+                           ["app", "app:worker", "app:ok"])
+    assert [(r["pid"], r["pss"]) for r in sample.package_pid_pss_list] == [
+        ("", ""), ("", ""), ("43", "3.0"),
+    ]
+    assert sample.total_pss == 3
+
+
+def test_device_pss_does_not_promote_a_second_pid_or_accept_zero_as_an_owner():
+    sample = MemInfoDevice(
+        "1024K: app (pid 41)\n1,,024K: app (pid 42)\n2048K: other (pid 0)\n"
+        "１０２４K: live (pid ４３)\n", ["app", "other", "live"],
+    )
+    assert [r["pid"] for r in sample.package_pid_pss_list] == ["", "", "４３"]
+    assert sample.total_pss == 1
+
+
+def test_process_detail_checks_pid_in_its_own_response_only():
+    first = "** MEMINFO in pid 41 [app] **\rTOTAL 1024\r"
+    second = "** MEMINFO in pid 41 [app:worker] **\rTOTAL 2048\r"
+    for name, section, total in (("app", first, 1), ("app:worker", second, 2)):
+        for output in (first + second, second + first):
+            sample = MemInfoPackage(output, process=name)
+            assert (sample.pid, sample.totalPSS, sample.dump) == (0, 0, "")
+        assert MemInfoPackage(section, process=name).totalPSS == total
+    assert MemInfoPackage(first.replace("41", "0"), process="app").totalPSS == 0
+
+
 def test_incomplete_process_header_is_still_a_section_boundary():
     broken = "** MEMINFO in pid ? [other] **\rTOTAL 3072\rJava Heap: 2048\r"
     target = "** MEMINFO in pid 12 [main] **\rTOTAL 1024\r"
@@ -265,6 +299,11 @@ def _legacy_traffic_rows(monkeypatch, tmp_path, snapshots, uid_reply="userId=101
 @pytest.mark.parametrize("reply", [
     "", "Unable to find package: com.example.app", "userId=10123bad",
     "userId=10123\nuserId=10124", "Unable to find package: com.example.app\nuserId=10123",
+    "adb: Permission denied\nuserId=10123",
+    "userId=10123\ncmd: Unable to find package: com.example.app",
+    "Packages:\n  Package [com.example.app.extra] (a):\n    userId=10123",
+    "Hidden system packages:\n  Package [com.example.app] (a):\n    userId=10123",
+    "Package [com.example.app] (a):\n    User 10:\n      userId=10123",
 ])
 def test_legacy_traffic_without_unique_uid_does_not_read_or_publish_counters(
     monkeypatch, tmp_path, reply,
@@ -322,7 +361,16 @@ def test_legacy_traffic_real_zero_gap_and_decrease_keep_initial_field_baselines(
     ]
 
 
+@pytest.mark.parametrize("counter", ["+10", "1_000", "１０", str(1 << 64)])
+def test_device_traffic_rejects_invalid_unsigned_counters(counter):
+    assert not trafficstats.NetDevInfo(f"wlan0: {counter} 0 0 0 0 0 0 0 1").available
+    assert not trafficstats.NetDevInfo(f"rmnet_data0: 0 0 0 0 0 0 0 0 {counter}").available
+
+
 @pytest.mark.parametrize("snapshots, expected", [
+    *[([{"wlan0": (100, 0)}, {"wlan0": (a, 0), " wlan0": (b, 0)},
+        {"wlan0": (110, 0)}, {"wlan0": (111, 0)}],
+       [(0, 0, 0), (0, 0, 0), (1, 1, 0)]) for a, b in [(101, 108), (108, 101)]],
     ([{"wlan0": (1000, 500)}, {"wlan0": (10, 5)}, {"wlan0": (20, 10)}],
      [(0, 0, 0), (0, 0, 0), (15, 10, 5)]),
     ([{"wlan0": (100, 0), "rmnet_data0": (900, 0)}, {"wlan0": (110, 0)},
@@ -338,7 +386,8 @@ def test_legacy_traffic_real_zero_gap_and_decrease_keep_initial_field_baselines(
     ([{"wlan0": (100, 50)}, {"wlan0": (110, 60)}, {"wlan0": (120, 5)},
       {"wlan0": (130, 10)}],
      [(0, 0, 0), (20, 10, 10), (20, 10, 10), (35, 20, 15)]),
-], ids=["counter-reset", "removed-and-returned", "interface-added", "missing-sample",
+], ids=["duplicate", "duplicate-reversed", "counter-reset", "removed-and-returned",
+        "interface-added", "missing-sample",
         "one-counter-reset"])
 def test_device_traffic_accumulates_only_continuous_interface_epochs(
     monkeypatch, tmp_path, snapshots, expected,
