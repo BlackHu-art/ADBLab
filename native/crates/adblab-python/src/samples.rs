@@ -18,6 +18,12 @@ type MemorySample<'py> = (
 #[pyclass(module = "_adblab_native")]
 pub struct SampleMetrics;
 
+#[pyclass(frozen, module = "_adblab_native")]
+pub struct DeviceBaseline(traffic::DeviceBaseline);
+
+#[pyclass(frozen, module = "_adblab_native")]
+pub struct UidBaseline(traffic::UidBaseline);
+
 fn bad_process_row(line: usize) -> PyErr {
     PyValueError::new_err(format!("进程表第 {line} 行格式无效"))
 }
@@ -180,16 +186,26 @@ impl SampleMetrics {
     }
 
     #[staticmethod]
-    fn device_delta(
+    #[pyo3(signature=(raw, previous=None))]
+    fn device_step(
         py: Python<'_>,
-        pairs: Vec<(u128, u128, u128, u128)>,
-    ) -> PyResult<(u128, u128, u128)> {
-        py.detach(|| sample::device_delta(&pairs))
+        raw: &str,
+        previous: Option<&DeviceBaseline>,
+    ) -> PyResult<(DeviceBaseline, Option<[u128; 3]>)> {
+        py.detach(|| traffic::device_step(raw, previous.map(|p| &p.0)))
+            .map(|(state, data)| (DeviceBaseline(state), data))
             .ok_or_else(|| PyOverflowError::new_err("设备流量计数超限"))
     }
 
     #[staticmethod]
-    fn uid_delta(pairs: Vec<(i128, i128)>) -> Vec<u128> {
-        sample::uid_delta(&pairs)
+    #[pyo3(signature=(raw, uid, previous=None))]
+    fn uid_step(
+        py: Python<'_>,
+        raw: &str,
+        uid: &str,
+        previous: Option<&UidBaseline>,
+    ) -> Option<(UidBaseline, Vec<u128>)> {
+        py.detach(|| traffic::uid_step(raw, uid, previous.map(|p| &p.0)))
+            .map(|(state, data)| (UidBaseline(state), data))
     }
 }

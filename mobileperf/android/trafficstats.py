@@ -5,7 +5,6 @@ import os
 import subprocess
 import threading
 import time
-import traceback
 
 from core.native_backend import native_backend
 from mobileperf.android.globaldata import RuntimeData
@@ -94,10 +93,6 @@ class TrafficCollecor:
         self.traffic_queue = traffic_queue
         self.sdk_version = self.device.adb.get_sdk_version()
 
-        # 首轮采样只建立基线，后续结果均计算相对增量。
-        self.traffic_init = True
-        self.traffic_init_dic = {}
-
     def start(self, start_time):
         logger.debug("INFO: TrafficCollecor  start...")
         if self.collect_traffic_thread is not None and self.collect_traffic_thread.is_alive():
@@ -110,22 +105,6 @@ class TrafficCollecor:
             target=self._collect_traffic_thread, args=(start_time,), daemon=True
         )
         self.collect_traffic_thread.start()
-
-    def _cat_traffic_data(self, packagename, uid):
-        out = self.device.adb.run_shell_cmd("cat /proc/net/xt_qtaguid/stats")
-        out = out.replace("\r", "")
-        return TrafficSnapshot(out, packagename, uid)
-
-    def _cat_traffic_device_dev(self):
-        """读取受支持接口的设备快照；非空但无法解析时按失败样本处理。"""
-        out = self.device.adb.run_shell_cmd("cat /proc/net/dev")
-        out = out.replace("\r", "")
-        snapshot = NetDevInfo(out)
-        if out and not snapshot.available:
-            raise RuntimeError(
-                "Device traffic unavailable: missing or incomplete interface counters"
-            )
-        return snapshot
 
     def _collect_traffic_thread(self, start_time):
         # Android 10 之前从 /proc/net/xt_qtaguid/stats 读取 UID 流量。
@@ -148,105 +127,97 @@ class TrafficCollecor:
             self._stop_event.wait(min(max(0.01, delay), remaining))
 
     def get_traffic_with_stats(self):
+        """旧版 Android 按首次完整 UID 计数求差，队列首项仍通知写入方文件位置。"""
+        title = [
+            "datetime", "packagename", "uid", "uid_total(KB)", "uid_total_packets",
+            "rx(KB)", "rx_packets", "tx(KB)", "tx_packets", "fg(KB)", "bg(KB)", "lo(KB)",
+        ]
+        self._collect("traffics_uid.csv", title, by_uid=True)
+
+    def get_traffic_with_dev(self):
+        """Android 10 起同一网络命名空间的字节数不能归属单个进程，保留空列。"""
+        title = ["datetime", "device_total(KB)", "device_receive(KB)", "device_transport(KB)"]
+        for _ in self.packages:
+            title.extend(["package", "pid", "pid_rx(KB)", "pid_tx(KB)", "pid_total(KB)"])
+        if len(self.packages) > 1:
+            title.append("total_proc_traffic(kB)")
+        self._collect("traffic.csv", title, by_uid=False)
+
+    def _collect(self, filename, title, *, by_uid):
+        """基线只归本次采集。两种口径共享文件和节拍，不共享缺样处理或停止时的交付规则。"""
         self._run_event = self._run_event or RuntimeData.exit_event
         if self._cancelled():
             return
         directory = self._result_dir or RuntimeData.require_result_dir()
         end_time = time.time() + self._timeout
-        package = self.packages[0]
-        uid = None
-        self.traffic_init = True
-        self.traffic_init_dic = {}
-        traffic_list_title = (
-            "datetime",
-            "packagename",
-            "uid",
-            "uid_total(KB)",
-            "uid_total_packets",
-            "rx(KB)",
-            "rx_packets",
-            "tx(KB)",
-            "tx_packets",
-            "fg(KB)",
-            "bg(KB)",
-            "lo(KB)",
-        )
-        traffic_file = os.path.join(directory, "traffics_uid.csv")
-        try:
-            with open(traffic_file, "a+") as df:
-                csv.writer(df, lineterminator="\n").writerow(traffic_list_title)
-                if self.traffic_queue:
-                    traffic_file_dic = {"traffic_file": traffic_file}
-                    self.traffic_queue.put(traffic_file_dic)
-        except RuntimeError as e:
-            logger.error(e)
+        path = os.path.join(directory, filename)
+        self._write_row(path, title)
+        if by_uid and self.traffic_queue:
+            self.traffic_queue.put({"traffic_file": path})
 
+        samples = native_backend().samples
+        uid = uid_base = device_base = None
+        kb = TrafficUtils.byte2kb
         while not self._cancelled() and time.time() < end_time:
+            before = time.time()
+            delay = self._interval
             try:
-                before = time.time()
-                if uid is None:
-                    uid = TrafficUtils.getUID(self.device, package)
-                    if self._cancelled() or time.time() >= end_time:
-                        return
+                if by_uid:
+                    package = self.packages[0]
                     if uid is None:
-                        self._wait_for_next_sample(self._interval, end_time)
+                        uid = TrafficUtils.getUID(self.device, package)
+                        if self._cancelled() or time.time() >= end_time:
+                            return
+                        if uid is None:
+                            continue
+                    raw = self.device.adb.run_shell_cmd("cat /proc/net/xt_qtaguid/stats")
+                    if self._cancelled():
+                        return
+                    sample = samples.uid_step(raw or "", uid, uid_base)
+                    if self._cancelled():
+                        return
+                    if sample is None:
                         continue
-                traffic_snapshot = self._cat_traffic_data(package, uid)
-                if self._cancelled():
-                    return
-                if not traffic_snapshot.available:
-                    self._wait_for_next_sample(self._interval, end_time)
-                    continue
-
-                if self.traffic_init:
-                    self.traffic_init_dic = self.get_traffic_init_data(traffic_snapshot)
-                    self.traffic_init = False
-                traffic_snapshot = self.get_data_from_threadstart(traffic_snapshot)
-
-                collection_time = time.time()
-                logger.debug(" collection time in traffic is : " + str(collection_time))
-                traffic_list_temp = [
-                    collection_time,
-                    traffic_snapshot.packagename,
-                    traffic_snapshot.uid,
-                    TrafficUtils.byte2kb(traffic_snapshot.total_uid_bytes),
-                    traffic_snapshot.total_uid_packets,
-                    TrafficUtils.byte2kb(traffic_snapshot.rx_uid_bytes),
-                    traffic_snapshot.rx_uid_packets,
-                    TrafficUtils.byte2kb(traffic_snapshot.tx_uid_bytes),
-                    traffic_snapshot.tx_uid_packets,
-                    TrafficUtils.byte2kb(traffic_snapshot.fg_bytes),
-                    TrafficUtils.byte2kb(traffic_snapshot.bg_bytes),
-                    TrafficUtils.byte2kb(traffic_snapshot.lo_uid_bytes),
-                ]
-                logger.debug(traffic_list_temp)
-                if self.traffic_queue:
-                    self.traffic_queue.put(traffic_list_temp)
-
-                if not self.traffic_queue:  # 无上游消费者时直接写入本地 CSV。
-                    traffic_list_temp[0] = TimeUtils.formatTimeStamp(traffic_list_temp[0])
+                    uid_base, (total, packets, rx, rp, tx, tp, fg, bg, lo) = sample
+                    row = [time.time(), package, uid, kb(total), packets, kb(rx), rp,
+                           kb(tx), tp, kb(fg), kb(bg), kb(lo)]
+                else:
                     try:
-                        with open(traffic_file, "a+", encoding="utf-8") as f:
-                            writer = csv.writer(f, lineterminator="\n")
-                            writer.writerow(traffic_list_temp)
-                    except RuntimeError as e:
-                        logger.error(e)
+                        raw = self.device.adb.run_shell_cmd("cat /proc/net/dev")
+                        device_base, counts = samples.device_step(raw or "", device_base)
+                    except Exception:
+                        # 读取抛错等同缺样。累计字节仍在，不能跨越中断计算下一轮的差值。
+                        device_base, _ = samples.device_step("", device_base)
+                        raise
+                    if counts is None:
+                        continue
+                    row = [time.time(), *map(kb, counts)]
+                    # 数值已取得，PID 补查被取消时保留实值和尚能确定的身份。
+                    pids = self._snapshot_pids(end_time)
+                    for package in self.packages:
+                        row.extend([package, pids.get(package, ""), "", "", ""])
+                    if len(self.packages) > 1:
+                        row.append("")
 
-                after = time.time()
-                time_consume = after - before
-                logger.debug(" -----------traffic timeconsumed: " + str(time_consume))
-                # 扣除命令执行耗时，使采样周期尽量接近配置间隔。
-                delta_inter = self._interval - time_consume
-                self._wait_for_next_sample(delta_inter, end_time)
-            except RuntimeError as e:
-                logger.error(" trafficstats RuntimeError ")
-                logger.error(e)
-                self._wait_for_next_sample(self._interval, end_time)
-            except Exception:
-                logger.error("an exception hanpend in traffic thread , reason unkown! e: ")
-                s = traceback.format_exc()
-                logger.debug(s)
-                self._wait_for_next_sample(self._interval, end_time)
+                if self._run_event is not RuntimeData.exit_event:
+                    return
+                if self.traffic_queue:
+                    self.traffic_queue.put(row)
+                else:
+                    row[0] = TimeUtils.formatTimeStamp(row[0])
+                    self._write_row(path, row)
+                delay -= time.time() - before
+            except (
+                OSError, RuntimeError, ValueError, OverflowError, subprocess.SubprocessError,
+            ) as exc:
+                logger.error("流量采样失败，等待下一轮 %s", type(exc).__name__)
+            finally:
+                self._wait_for_next_sample(delay, end_time)
+
+    @staticmethod
+    def _write_row(path, values):
+        with open(path, "a", encoding="utf-8") as stream:
+            csv.writer(stream, lineterminator="\n").writerow(values)
 
     def _snapshot_pids(self, end_time):
         """一轮流量只读取一份进程列表。无法确定身份时保留已测的设备增量。"""
@@ -282,129 +253,6 @@ class TrafficCollecor:
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             logger.warning("流量采样未能获取进程身份：%s", type(exc).__name__)
             return {}
-
-    def get_traffic_with_dev(self):
-        """采集设备流量；保留 CSV 进程列，但无法可靠归属的字节数写空值。"""
-        self._run_event = self._run_event or RuntimeData.exit_event
-        if self._cancelled():
-            return
-        directory = self._result_dir or RuntimeData.require_result_dir()
-        end_time = time.time() + self._timeout
-        self.traffic_init = True
-        traffic_title = [
-            "datetime",
-            "device_total(KB)",
-            "device_receive(KB)",
-            "device_transport(KB)",
-        ]
-        traffic_file = os.path.join(directory, "traffic.csv")
-        for i in range(0, len(self.packages)):
-            traffic_title.extend(["package", "pid", "pid_rx(KB)", "pid_tx(KB)", "pid_total(KB)"])
-        if len(self.packages) > 1:
-            traffic_title.append("total_proc_traffic(kB)")
-        try:
-            with open(traffic_file, "a+") as df:
-                csv.writer(df, lineterminator="\n").writerow(traffic_title)
-        except RuntimeError as e:
-            logger.error(e)
-        self.device_init_net = None
-        device_grow = NetDevInfo("")
-        while not self._cancelled() and time.time() < end_time:
-            try:
-                before = time.time()
-                logger.debug(
-                    "--------- into _collect_traffic_thread loop thread is : "
-                    + str(threading.current_thread().name)
-                )
-                try:
-                    device_cur_net = self._cat_traffic_device_dev()
-                except Exception:
-                    # 失联或不完整快照使接口连续性未知，恢复后先重建基线。
-                    self.device_init_net = None
-                    raise
-
-                if device_cur_net.source == "" or device_cur_net.source is None:
-                    self.device_init_net = None
-                    self._wait_for_next_sample(self._interval, end_time)
-                    continue
-
-                if self.device_init_net is not None:
-                    increment = self.get_net_from_begin(self.device_init_net, device_cur_net)
-                    device_grow.rx += increment.rx
-                    device_grow.tx += increment.tx
-                    device_grow.total = device_grow.rx + device_grow.tx
-                self.device_init_net = device_cur_net
-                collection_time = time.time()
-                logger.debug(" collection time in traffic is : " + str(collection_time))
-                net_row = [
-                    collection_time,
-                    TrafficUtils.byte2kb(device_grow.total),
-                    TrafficUtils.byte2kb(device_grow.rx),
-                    TrafficUtils.byte2kb(device_grow.tx),
-                ]
-                pids = self._snapshot_pids(end_time)
-                for package in self.packages:
-                    # /proc/<pid>/net/dev 属于网络命名空间，不能作为该进程的流量。
-                    net_row.extend([package, pids.get(package, ""), "", "", ""])
-
-                if len(self.packages) > 1:
-                    net_row.append("")
-
-                if self.traffic_queue:
-                    self.traffic_queue.put(net_row)
-                if not self.traffic_queue:  # 无上游消费者时直接写入本地 CSV。
-                    net_row[0] = TimeUtils.formatTimeStamp(net_row[0])
-                    try:
-                        with open(traffic_file, "a+", encoding="utf-8") as f:
-                            writer = csv.writer(f, lineterminator="\n")
-                            writer.writerow(net_row)
-                    except RuntimeError as e:
-                        logger.error(e)
-                logger.debug(net_row)
-                after = time.time()
-                time_consume = after - before
-                logger.debug(" -----------traffic timeconsumed: " + str(time_consume))
-                # 扣除命令执行耗时，使采样周期尽量接近配置间隔。
-                delta_inter = self._interval - time_consume
-                self._wait_for_next_sample(delta_inter, end_time)
-            except RuntimeError as e:
-                logger.error(" trafficstats RuntimeError ")
-                logger.error(e)
-                self._wait_for_next_sample(self._interval, end_time)
-            except Exception:
-                logger.error("an exception hanpend in traffic thread , reason unkown! e: ")
-                s = traceback.format_exc()
-                logger.debug(s)
-                self._wait_for_next_sample(self._interval, end_time)
-
-    # UID 计数各自保留样本起点，不能与整机逐接口增量混用。
-    _UID_COUNTERS = (
-        ("total", "total_uid_bytes"), ("total_packets", "total_uid_packets"),
-        ("rx", "rx_uid_bytes"), ("rx_packets", "rx_uid_packets"),
-        ("tx", "tx_uid_bytes"), ("tx_packets", "tx_uid_packets"),
-        ("fg", "fg_bytes"), ("bg", "bg_bytes"), ("lo", "lo_uid_bytes"),
-    )
-
-    def get_traffic_init_data(self, traffic_snapshot):
-        data = {key: getattr(traffic_snapshot, attr) for key, attr in self._UID_COUNTERS}
-        return {"package": traffic_snapshot.packagename, **data}
-
-    def get_data_from_threadstart(self, traffic_snapshot):
-        pairs = [(self.traffic_init_dic[key], getattr(traffic_snapshot, attr))
-                 for key, attr in self._UID_COUNTERS]
-        increments = native_backend().samples.uid_delta(pairs)
-        for (_, attr), value in zip(self._UID_COUNTERS, increments, strict=True):
-            setattr(traffic_snapshot, attr, value)
-        return traffic_snapshot
-
-    def get_net_from_begin(self, begin_net_info, current_net_info):
-        """仅对两轮同时存在的接口计算差值，新增接口只建立基线。"""
-        before = begin_net_info.interfaces
-        pairs = [(*before[name], rx, tx) for name, (rx, tx) in current_net_info.interfaces.items()
-                 if name in before]
-        net_info = NetDevInfo("")
-        net_info.rx, net_info.tx, net_info.total = native_backend().samples.device_delta(pairs)
-        return net_info
 
     def stop(self):
         logger.debug("INFO: TrafficCollecor  stop...")

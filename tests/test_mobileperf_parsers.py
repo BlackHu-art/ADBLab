@@ -354,3 +354,13 @@ def test_focus_component_drives_actual_gfxinfo_window_matching(user, has_target)
     result = collector._get_surfaceflinger_frame_data()
 
     assert result == ((0.016666666, [[1.0, 1.001, 1.015]]) if has_target else (None, None))
+
+
+@pytest.mark.parametrize("data", [
+    "note\u2028package:org.example", "package:org.example\nError: bad",
+])
+def test_install_preflight_rejects_diagnostic_package_lists(data):
+    adb = ADB.__new__(ADB)
+    adb.run_shell_cmd = Mock(return_value=data)
+    assert not adb.is_app_installed("org.example")
+    adb.run_shell_cmd.assert_called_once_with("pm list packages")

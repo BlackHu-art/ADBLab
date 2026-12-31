@@ -126,10 +126,10 @@ pub fn device_delta(pairs: &[(u128, u128, u128, u128)]) -> Option<(u128, u128, u
 }
 
 /// UID 累计值相对会话初始值计算，每个字段独立处理回退。
-pub fn uid_delta(pairs: &[(i128, i128)]) -> Vec<u128> {
+pub fn uid_delta(pairs: &[(u128, u128)]) -> Vec<u128> {
     pairs
         .iter()
-        .map(|&(old, new)| if new > old { new.abs_diff(old) } else { 0 })
+        .map(|&(old, new)| new.saturating_sub(old))
         .collect()
 }
 

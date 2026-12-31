@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from _adblab_native import (
+        DeviceListing,
         DirectorySnapshot,
         InstalledApps,
         IOSLogDecoder,
@@ -34,6 +35,7 @@ class NativeBackend:
     """整套接口匹配后才启用原生路径，避免同一进程使用不兼容的计算结果。"""
 
     metric_reader: type[MetricReader]
+    devices: type[DeviceListing]
     samples: type[SampleMetrics]
     installed_apps: type[InstalledApps]
     package_snapshot: type[PackageSnapshot]
@@ -53,7 +55,7 @@ class NativeBackend:
     result_selection: Callable[[str, str], tuple[int, int]]
 
 
-API_VERSION = 15
+API_VERSION = 16
 
 
 class NativeLoadError(RuntimeError):
@@ -108,8 +110,9 @@ def _resolve(mode: str, *, module_root: Path | None = None) -> NativeBackend:
             detail = "动态库不属于当前应用包" if bundle else "动态库不属于当前解释器"
             raise ImportError(detail)
         for name in (
-            "MetricReader", "SampleMetrics", "InstalledApps", "PackageSnapshot", "reduce_extrema",
-            "LogStore", "LogSnapshot", "IOSLogDecoder", "ResultQuery",
+            "DeviceListing", "MetricReader", "SampleMetrics", "InstalledApps",
+            "PackageSnapshot", "reduce_extrema", "LogStore", "LogSnapshot",
+            "IOSLogDecoder", "ResultQuery", "DeviceBaseline", "UidBaseline",
             "android_batch", "android_levels", "result_selection",
             "ReportReader", "DirectorySnapshot", "directory_modified_key",
             "directory_extension", "directory_size_label",
@@ -124,6 +127,9 @@ def _resolve(mode: str, *, module_root: Path | None = None) -> NativeBackend:
             if not callable(getattr(native.DirectorySnapshot, name, None)):
                 raise ImportError(f"原生计算接口缺少 DirectorySnapshot.{name}")
         for component, methods in (
+            (native.DeviceListing, (
+                "parse", "online", "topology", "rows", "ports", "connection", "overview", "wm_size",
+            )),
             (native.IOSLogDecoder, ("header", "feed")),
             (native.LogStore, (
                 "__len__", "__getitem__", "limit", "records", "visible_count", "visible_id",
@@ -133,7 +139,7 @@ def _resolve(mode: str, *, module_root: Path | None = None) -> NativeBackend:
                 "display_text",
             )),
             (native.ReportReader, ("feed", "is_number", "summary")),
-            (native.InstalledApps, ("scan", "finish")),
+            (native.InstalledApps, ("scan", "finish", "names", "paths", "receipt")),
             (native.PackageSnapshot, (
                 "parse", "sections", "is_permission_name", "focus", "badging",
             )),
@@ -141,7 +147,7 @@ def _resolve(mode: str, *, module_root: Path | None = None) -> NativeBackend:
                 "top_sample", "device_meminfo", "process_meminfo", "uid_traffic", "device_traffic",
                 "process_rows", "process_candidates", "gfxinfo_frames", "cpu", "memory",
                 "frame_batch", "memory_sample",
-                "status", "frames", "legacy_fps", "device_delta", "uid_delta",
+                "status", "frames", "legacy_fps", "device_step", "uid_step",
             )),
             (native.LogSnapshot, ("count", "lines")),
             (native.ResultQuery, ("scan",)),
@@ -168,7 +174,8 @@ def _resolve(mode: str, *, module_root: Path | None = None) -> NativeBackend:
         message = f"无法加载 Rust 计算模块 API {API_VERSION}。{detail}。{action}"
         raise NativeLoadError(message) from exc
     return NativeBackend(
-        native.MetricReader, native.SampleMetrics, native.InstalledApps, native.PackageSnapshot,
+        native.MetricReader, native.DeviceListing, native.SampleMetrics,
+        native.InstalledApps, native.PackageSnapshot,
         native.reduce_extrema,
         native.LogStore, native.IOSLogDecoder, native.android_levels,
         native.ReportReader, native.DirectorySnapshot,
@@ -185,6 +192,9 @@ def check_backend(*, module_root: Path | None = None) -> str:
     parser.feed('datatime,window,fps\r\n1970-01-01 00-00-01.000,"first\r')
     consumed = parser.feed('\nsecond","7"', eof=True)
     parser.add_sample(2.0, [8.0])
+    listing = backend.devices.parse("List of devices attached\nsample\tdevice transport_id:1")
+    if listing is None or listing.topology() != [("sample", "transport_id:1")]:
+        raise NativeLoadError("原生设备清单自检失败")
     candidates = backend.samples.process_rows(
         "PID USER COMMAND\n1 shell cat app\n2 u0_a1 app -v", ["app"]
     )
@@ -199,11 +209,20 @@ def check_backend(*, module_root: Path | None = None) -> str:
             or backend.samples.device_meminfo("1024K: app (pid 1)", ["app"])[2] != 1.
             or backend.samples.process_meminfo("TOTAL 512", "app")[3][0] != 0.5):
         raise RuntimeError("原生 CPU 或内存采样归属异常")
+    state, _ = backend.samples.device_step("wlan0: 4 0 0 0 0 0 0 0 5")
+    uid = backend.samples.uid_step("2 lo 0x0 10 1 1 0 2 0", "10")
+    if (backend.samples.device_step("wlan0: 5 0 0 0 0 0 0 0 7", state)[1] != [3, 1, 2]
+            or uid is None or uid[1] != [0] * 9):
+        raise RuntimeError("原生流量增量异常")
     device = backend.samples.device_traffic("wlan0: 5 0 0 0 0 0 0 0 7")
     if (backend.samples.uid_traffic("2 lo 0x0 10 1 1 0 2 0", "10")
             != (True, [1, 0, 2, 0, 3, 0, 3])
             or device[1] != [("wlan0", (5, 7))]):
         raise RuntimeError("原生流量快照异常")
+    if (backend.installed_apps.receipt("clear", "Success", "Failed") != "failed"
+            or backend.installed_apps.names("package:android") != ["android"]
+            or backend.installed_apps.paths("package:/demo/base.apk") != ["/demo/base.apk"]):
+        raise RuntimeError("原生应用回执或包名解析异常")
     if (backend.installed_apps.scan("package:/data/app/foo=a.b").finish("a.b")
             != [("B", "a.b", "Disabled", "User")]
             or backend.package_snapshot.focus("mCurrentFocus=a.b/.M")[1] != "a.b"

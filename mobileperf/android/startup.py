@@ -368,6 +368,9 @@ class StartUp:
         installed = adb.is_app_installed(self.packages[0])
         if self._adb_execution is not None and self._adb_execution.stop_requested():
             return 0
+        if installed is None:
+            logger.error("无法核实设备应用清单，请检查连接及调试授权。")
+            return 1
         if not installed:
             logger.error("未在目标设备上找到待测应用，请检查包名和安装状态。")
             return 1

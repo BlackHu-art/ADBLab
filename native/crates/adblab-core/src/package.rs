@@ -4,6 +4,8 @@ mod badging;
 mod focus;
 mod installed;
 mod permissions;
+mod reply;
+pub use reply::receipt;
 
 pub use badging::{Badging, badging};
 pub use focus::focus;

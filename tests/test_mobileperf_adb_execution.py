@@ -285,7 +285,7 @@ def test_native_file_transfer_requests_isolated_client(adb, monkeypatch):
 def test_native_device_listing_requests_isolation_and_keeps_online_filter(adb, monkeypatch):
     launch = Mock(return_value=subprocess.CompletedProcess(
         ["fake-adb", "devices"], 0,
-        "List of devices attached\na\tdevice\nb\toffline\nc\tunauthorized\n", "",
+        b"List of devices attached\na\tdevice\nb\toffline\nc\tunauthorized\n", b"",
     ))
     monkeypatch.setattr(androiddevice, "run_native", launch, raising=False)
     monkeypatch.setattr(
@@ -295,8 +295,7 @@ def test_native_device_listing_requests_isolation_and_keeps_online_filter(adb, m
 
     assert ADB.list_device() == ["a"]
     launch.assert_called_once_with(
-        ["fake-adb", "devices"], isolate=True, capture_output=True, text=True,
-        encoding="utf-8", errors="ignore", timeout=10,
+        ["fake-adb", "devices"], isolate=True, capture_output=True, timeout=10,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
@@ -915,3 +914,31 @@ def test_cpu_failed_legacy_attempt_keeps_next_tick_in_batch_mode(cpu_query, fail
     assert [call.args[0] for call in query.call_args_list] == [
         _BATCH_TOP, _LEGACY_TOP, _BATCH_TOP,
     ]
+
+
+@pytest.mark.parametrize("reply", [
+    ExecutionResult(b"package:org.example", returncode=1),
+    ExecutionResult(b"", b"package:org.example"),
+    ExecutionResult(b"package:org.example", b"Error: query failed"),
+    ExecutionResult(b"package:org.example\rpackage:org.other"),
+    ExecutionResult(b"package:org.example\xff"),
+    ExecutionResult(kind="timeout"),
+])
+def test_unavailable_app_inventory_does_not_decide_installation(adb, reply):
+    adb._execution = Mock()
+    adb._execution.run.return_value = reply
+    assert adb.is_app_installed("org.example") is None
+    assert adb._execution.run.call_count == 1
+
+
+@pytest.mark.parametrize("reply", [
+    ExecutionResult(stderr=b"List of devices attached\na\tdevice\n"),
+    ExecutionResult(b"List of devices attached\na\tdevice\n", returncode=1),
+    ExecutionResult(b"List of devices attached\na\xff\tdevice\n"),
+])
+def test_device_listing_requires_intact_successful_stdout(adb, monkeypatch, reply):
+    executor = Mock()
+    executor.run.return_value = reply
+    monkeypatch.setattr(RuntimeData, "adb_execution", executor)
+    assert ADB.list_device() == []
+    executor.run.assert_called_once()

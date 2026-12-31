@@ -58,7 +58,7 @@ pub(super) fn diagnostic(raw: &str) -> bool {
 
 fn field(line: &str) -> Option<&str> {
     // 只允许 LF 与 CRLF 分行，禁止诊断正文中意外的分隔字符生成另一条可操作记录。
-    if diagnostic(line)
+    if super::reply::failure(line)
         || line.bytes().any(|b| b < 32 && b != b'\t')
         || (!line.is_ascii() && line.contains(['\u{85}', '\u{2028}', '\u{2029}']))
     {
@@ -72,6 +72,44 @@ pub struct Installed(Vec<(String, &'static str)>);
 pub type Row<'a> = (String, &'a str, &'static str, &'static str);
 
 impl Installed {
+    /// 普通包名清单保留单段名称及顺序。普通坏记录可忽略，诊断行不能变成安装证据。
+    pub fn names(raw: &str) -> Option<Vec<&str>> {
+        let mut names = Vec::with_capacity((raw.len() / 32).min(4096));
+        for line in raw.lines() {
+            field(line)?;
+            if let Some(name) = line
+                .strip_prefix("package:")
+                .filter(|name| package_name(name))
+            {
+                names.push(name);
+            }
+        }
+        Some(names)
+    }
+
+    /// 全部路径通过后才能开始拉取。前缀只消耗一次，保留文件名里的冒号、等号和空格。
+    pub fn paths(raw: &str) -> Option<Vec<&str>> {
+        let mut paths = Vec::new();
+        let mut files = HashSet::new();
+        for line in raw.lines().filter(|s| !s.is_empty()) {
+            field(line)?;
+            let path = line.strip_prefix("package:")?;
+            let relative = path.strip_prefix('/')?;
+            let file = relative.rsplit('/').next()?;
+            if relative.split('/').any(|p| matches!(p, "" | "." | ".."))
+                || path.contains(['\\', '\t'])
+                || !file
+                    .get(file.len().checked_sub(4)?..)?
+                    .eq_ignore_ascii_case(".apk")
+                || !files.insert(file.to_owned())
+            {
+                return None;
+            }
+            paths.push(path);
+        }
+        Some(paths)
+    }
+
     pub fn scan(raw: &str) -> Option<Self> {
         let mut rows = Vec::with_capacity((raw.len() / 64).min(4096));
         for line in raw.lines() {

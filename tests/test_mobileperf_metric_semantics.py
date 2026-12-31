@@ -342,6 +342,16 @@ def test_legacy_traffic_only_first_complete_uid_sample_establishes_baseline(
     assert commands[1:] == ["cat /proc/net/xt_qtaguid/stats"] * 3
 
 
+def test_duplicate_uid_index_skips_only_bad_tick_and_preserves_baseline(monkeypatch, tmp_path):
+    first = "2 wlan0 0x0 10123 0 1024 1 2048 1"
+    rows, _ = _legacy_traffic_rows(monkeypatch, tmp_path, [
+        first, first + "\n" + first, first,
+        first + "\r3 rmnet0 0x0 10123 1 1024 0 0 0",
+        first + "\n2 rmnet0 0x0 10124 1 1024 0 0 0\n2 wlan0 0x1 10123 1 512 0 0 0",
+    ])
+    assert [float(row[3]) for row in rows] == [0, 0, 1, 0]
+
+
 def test_legacy_traffic_real_zero_gap_and_decrease_keep_initial_field_baselines(
     monkeypatch, tmp_path,
 ):
@@ -368,6 +378,12 @@ def test_device_traffic_rejects_invalid_unsigned_counters(counter):
 
 
 @pytest.mark.parametrize("snapshots, expected", [
+    ([{"wlan0": (1, 0)}, "wlan0: 8192 0 0 0 0 0 0 0 0\ncat: /proc/net/dev: Permission denied",
+      {"wlan0": (15, 0)}, {"wlan0": (16, 0)}],
+     [(0, 0, 0), (0, 0, 0), (1, 1, 0)]),
+    (["wlan0: 0 0 0 0 0 0 0 0 0\rrmnet0: 0 0 0 0 0 0 0 0 0",
+      "wlan0: 1024 0 0 0 0 0 0 0 0\rrmnet0: 1024 0 0 0 0 0 0 0 0"],
+     [(0, 0, 0), (2, 2, 0)]),
     *[([{"wlan0": (100, 0)}, {"wlan0": (a, 0), " wlan0": (b, 0)},
         {"wlan0": (110, 0)}, {"wlan0": (111, 0)}],
        [(0, 0, 0), (0, 0, 0), (1, 1, 0)]) for a, b in [(101, 108), (108, 101)]],
@@ -386,7 +402,8 @@ def test_device_traffic_rejects_invalid_unsigned_counters(counter):
     ([{"wlan0": (100, 50)}, {"wlan0": (110, 60)}, {"wlan0": (120, 5)},
       {"wlan0": (130, 10)}],
      [(0, 0, 0), (20, 10, 10), (20, 10, 10), (35, 20, 15)]),
-], ids=["duplicate", "duplicate-reversed", "counter-reset", "removed-and-returned",
+], ids=["mixed-failure", "cr", "duplicate", "duplicate-reversed",
+        "counter-reset", "removed-and-returned",
         "interface-added", "missing-sample",
         "one-counter-reset"])
 def test_device_traffic_accumulates_only_continuous_interface_epochs(
@@ -398,6 +415,8 @@ def test_device_traffic_accumulates_only_continuous_interface_epochs(
     def query(command):
         assert command == "cat /proc/net/dev"
         counters = snapshots[int(clock[0])]
+        if isinstance(counters, str):
+            return counters
         return "".join(
             f"{name}: {rx * 1024} 0 0 0 0 0 0 0 {tx * 1024} 0 0 0 0 0 0 0\n"
             for name, (rx, tx) in counters.items()

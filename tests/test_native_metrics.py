@@ -67,7 +67,7 @@ def test_native_frame_profile_matches_only_one_closed_section(rust):
     "missing", "version", "method", "reader", "build", "store", "query", "snapshot",
     "sample", "process", "candidates", "profile", "report", "top", "pss", "detail", "package",
     "uid", "interfaces", "ios", "metadata", "sections",
-    "installed", "focus", "badging", "batch", "pid_events", "levels",
+    "installed", "focus", "badging", "batch", "pid_events", "levels", "step", "receipt", "devices",
 ])
 def test_missing_or_incompatible_extension_always_rejected(monkeypatch, mode, broken):
     import _adblab_native as native
@@ -86,7 +86,8 @@ def test_missing_or_incompatible_extension_always_rejected(monkeypatch, mode, br
     elif broken in (
         "store", "query", "snapshot", "sample", "process", "candidates", "profile", "report",
         "top", "pss", "detail", "package", "uid", "interfaces", "ios", "metadata", "sections",
-        "installed", "focus", "badging", "batch", "pid_events", "levels",
+        "installed", "focus", "badging", "batch", "pid_events", "levels", "step",
+        "receipt", "devices",
     ):
         cls, method = {
             "store": (native.LogStore, "append"),
@@ -94,6 +95,9 @@ def test_missing_or_incompatible_extension_always_rejected(monkeypatch, mode, br
             "query": (native.ResultQuery, "scan"),
             "snapshot": (native.LogSnapshot, "lines"),
             "sample": (native.SampleMetrics, "memory"),
+            "step": (native.SampleMetrics, "device_step"),
+            "receipt": (native.InstalledApps, "receipt"),
+            "devices": (native.DeviceListing, "parse"),
             "process": (native.SampleMetrics, "process_rows"),
             "candidates": (native.SampleMetrics, "process_candidates"),
             "profile": (native.SampleMetrics, "gfxinfo_frames"),

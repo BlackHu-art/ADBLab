@@ -10,7 +10,9 @@ import threading
 import time
 from typing import Literal, overload
 
+from core.adb_reply import checked_reply, device_listing
 from core.adb_runtime import native_capture
+from core.adb_transport import ExecutionResult
 from core.native_backend import native_backend
 from core.native_process import popen_native, run_native
 from mobileperf.android.adb_execution import MobilePerfAdbExecutor
@@ -150,10 +152,7 @@ class ADB:
         """
         检查设备是否连接上
         """
-        if device_id in ADB.list_device():
-            return True
-        else:
-            return False
+        return device_id in ADB.list_device()
 
     @staticmethod
     def list_device():
@@ -165,39 +164,21 @@ class ADB:
         execution = RuntimeData.adb_execution
         if execution is not None:
             result = execution.run([ADB.get_adb_path(), "devices"], 10)
-            if result.kind != "completed":
-                logger.warning("adb devices failed: status=%s", result.kind)
-                return []
-            raw_result = (result.stdout or result.stderr).decode("utf-8", errors="ignore")
-            returncode = result.returncode
         else:
             proc = run_native(
-                [ADB.get_adb_path(), "devices"],
-                isolate=True,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="ignore",
-                timeout=10,
+                [ADB.get_adb_path(), "devices"], isolate=True, capture_output=True, timeout=10,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-            raw_result = proc.stdout or proc.stderr or ""
-            returncode = proc.returncode
-        result = raw_result.replace("\r", "").splitlines()
-        device_list = []
-        for device in result[1:]:
-            if len(device) <= 1 or "\t" not in device:
-                continue
-            if device.split("\t")[1] == "device":
-                # 只获取连接正常的
-                device_list.append(device.split("\t")[0])
-        logger.debug(
-            "adb devices completed: returncode=%s output_length=%s device_count=%s",
-            returncode,
-            len(raw_result),
-            len(device_list),
-        )
-        return device_list
+            result = ExecutionResult(proc.stdout or b"", proc.stderr or b"", proc.returncode)
+        listing = device_listing(result)
+        if listing is None:
+            logger.warning(
+                "adb devices failed: status=%s returncode=%s", result.kind, result.returncode,
+            )
+            return []
+        devices = listing.online()
+        logger.debug("adb devices completed: device_count=%s", len(devices))
+        return devices
 
     @staticmethod
     def kill_server():
@@ -401,6 +382,15 @@ class ADB:
                     command_verb,
                     returncode,
                 )
+        if command_verb == "shell" and cmdlet[-1] in {
+            "pm list packages", "cat /proc/net/dev", "cat /proc/net/xt_qtaguid/stats",
+        }:
+            if returncode or not out:
+                return ""
+            try:
+                out, _ = checked_reply(out, error or b"", allow_cr=cmdlet[-1].startswith("cat "))
+            except ValueError:
+                return ""
         if not out:  # bytes 空串即取 stderr，避免对非 UTF-8 输出硬解码崩溃
             out = error
         self.after_connect = True
@@ -1052,25 +1042,17 @@ class ADB:
         return bool(self.list_process(names=[process_name]))
 
     def is_app_installed(self, package):
-        """
-        判断app是否安装
-        """
-        if package in self.list_installed_app():
-            return True
-        else:
-            return False
+        """区分清单不可用与确实未安装，避免错误目标进入采集。"""
+        try:
+            packages = self.list_installed_app()
+            return package in packages if packages else None
+        except ValueError:
+            return None
 
     def list_installed_app(self):
-        """只接受完整的 pm 包名记录，保留 android 等合法单段名称。"""
-        lines = (self.run_shell_cmd("pm list packages") or "").splitlines()
-        packages = []
-        for line in lines:
-            prefix, _, name = line.partition(":")
-            if prefix == "package" and re.fullmatch(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*", name):
-                packages.append(name)
-        logger.debug(
-            "已安装应用查询完成：raw_line_count=%s package_count=%s", len(lines), len(packages)
-        )
+        raw = self.run_shell_cmd("pm list packages")
+        packages = native_backend().installed_apps.names(raw or "")
+        logger.debug("已安装应用查询完成 package_count=%s", len(packages))
         return packages
 
     def list_process(self, *, names=None, _conflicts=None, **query_options):

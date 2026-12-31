@@ -424,8 +424,8 @@ def test_traffic_missing_pid_keeps_package_columns_across_process_restart(monkey
     collector = TrafficCollecor(SimpleNamespace(adb=SimpleNamespace(
         get_sdk_version=lambda: 34, get_pid_from_pck=pid,
     )), ["com.example.app"], interval=1, timeout=5, traffic_queue=queue.Queue())
-    collector._cat_traffic_device_dev = lambda: trafficstats.NetDevInfo(
-        "wlan0: 50 0 0 0 0 0 0 0 50 0 0 0 0 0 0 0\n",
+    collector.device.adb.run_shell_cmd = lambda _command: (
+        "wlan0: 50 0 0 0 0 0 0 0 50 0 0 0 0 0 0 0\n"
     )
     original_wait = collector._stop_event.wait
 
@@ -462,8 +462,8 @@ def test_traffic_missing_first_package_keeps_sampling_and_columns(monkeypatch, r
         get_sdk_version=lambda: 34, get_pid_from_pck=pid,
     )), ["com.example.first", "com.example.second"], interval=1, timeout=3,
         traffic_queue=queue.Queue())
-    collector._cat_traffic_device_dev = lambda: trafficstats.NetDevInfo(
-        "wlan0: 50 0 0 0 0 0 0 0 50 0 0 0 0 0 0 0\n",
+    collector.device.adb.run_shell_cmd = lambda _command: (
+        "wlan0: 50 0 0 0 0 0 0 0 50 0 0 0 0 0 0 0\n"
     )
     original_wait = collector._stop_event.wait
 
@@ -544,7 +544,16 @@ def test_legacy_traffic_restarts_with_fresh_uid_and_baseline(monkeypatch, runtim
 
 
 @pytest.mark.parametrize("stage", ["uid", "stats"])
-def test_legacy_traffic_stop_during_read_cannot_publish_or_submit_followup(runtime, stage):
+def test_legacy_traffic_stop_during_read_cannot_publish_or_submit_followup(
+    runtime, stage, monkeypatch,
+):
+    from mobileperf.android import trafficstats
+
+    backend = trafficstats.native_backend()
+    step = Mock(wraps=backend.samples.uid_step)
+    monkeypatch.setattr(trafficstats, "native_backend", lambda: SimpleNamespace(
+        samples=SimpleNamespace(uid_step=step), package_snapshot=backend.package_snapshot,
+    ))
     calls = []
 
     def query(command):
@@ -562,7 +571,7 @@ def test_legacy_traffic_stop_during_read_cannot_publish_or_submit_followup(runti
     collector.get_traffic_with_stats()
     assert len(calls) == (1 if stage == "uid" else 2)
     assert not any(isinstance(item, list) for item in collector.traffic_queue.queue)
-    assert not collector.traffic_init_dic
+    step.assert_not_called()  # 取消发生在建立任何 UID 基线之前。
 
 
 def test_traffic_collector_restarts_with_new_device_baseline(monkeypatch, runtime):
@@ -574,8 +583,8 @@ def test_traffic_collector_restarts_with_new_device_baseline(monkeypatch, runtim
         get_sdk_version=lambda: 34,
         get_pid_from_pck=lambda _package: 42,
     )), ["com.example.app"], interval=1, timeout=2, traffic_queue=queue.Queue())
-    collector._cat_traffic_device_dev = lambda: trafficstats.NetDevInfo(
-        f"wlan0: {int(clock[0] * 500)} 0 0 0 0 0 0 0 {int(clock[0] * 500)} 0 0 0 0 0 0 0\n",
+    collector.device.adb.run_shell_cmd = lambda _command: (
+        f"wlan0: {int(clock[0] * 500)} 0 0 0 0 0 0 0 {int(clock[0] * 500)} 0 0 0 0 0 0 0\n"
     )
     original_wait = collector._stop_event.wait
 
@@ -602,7 +611,7 @@ def test_traffic_repeated_failure_waits_and_remains_cancellable(monkeypatch, run
         get_sdk_version=lambda: 34,
     )), ["com.example.app"], interval=1, timeout=10)
     sample = Mock(side_effect=failure)
-    collector._cat_traffic_device_dev = sample
+    collector.device.adb.run_shell_cmd = sample
     original_wait = collector._stop_event.wait
 
     def wait(seconds):
@@ -749,3 +758,20 @@ def test_memory_samples_keep_pid_identity_across_gaps_and_pull_once_per_cycle(
         rows = [tuple(row[2::2]) for row in list(csv.reader(stream))[1:]]
     assert rows == [pids[0], pids[1], pids[3]]
     assert pulls == [(i, "/data/vendor/tombstones", str(tmp_path)) for i in (2, 4)]
+
+
+def test_traffic_queue_does_not_publish_duplicate_uid_counts(monkeypatch, runtime):
+    from mobileperf.android import trafficstats
+
+    clock = [0.0]
+    monkeypatch.setattr(trafficstats, "time", SimpleNamespace(time=lambda: clock[0]))
+    row = "2 wlan0 0x0 10123 0 1024 1 2048 1"
+    replies = iter(["userId=10123", row, row + "\n" + row, row])
+    collector = TrafficCollecor(SimpleNamespace(adb=SimpleNamespace(
+        get_sdk_version=lambda: 28, run_shell_cmd=lambda _: next(replies),
+    )), ["com.example.app"], interval=1, timeout=3, traffic_queue=queue.Queue())
+    collector._stop_event.wait = lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+    collector.get_traffic_with_stats()
+    header, *samples = collector.traffic_queue.queue
+    assert header["traffic_file"].endswith("traffics_uid.csv")
+    assert [(sample[0], sample[3]) for sample in samples] == [(0, 0), (2, 0)]

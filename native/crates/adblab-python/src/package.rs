@@ -11,6 +11,30 @@ pub struct InstalledApps(package::Installed);
 #[pymethods]
 impl InstalledApps {
     #[staticmethod]
+    fn names<'a>(py: Python<'_>, raw: &'a str) -> PyResult<Vec<&'a str>> {
+        py.detach(|| package::Installed::names(raw))
+            .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("应用包名清单无法确认"))
+    }
+
+    #[staticmethod]
+    fn paths<'a>(py: Python<'_>, raw: &'a str) -> PyResult<Vec<&'a str>> {
+        py.detach(|| package::Installed::paths(raw))
+            .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("APK 路径响应无效"))
+    }
+
+    #[staticmethod]
+    #[pyo3(signature=(action, output, stderr=None, target=None))]
+    fn receipt(
+        py: Python<'_>,
+        action: &str,
+        output: &str,
+        stderr: Option<&str>,
+        target: Option<&str>,
+    ) -> &'static str {
+        py.detach(|| package::receipt(action, output, stderr, target))
+    }
+
+    #[staticmethod]
     fn scan(py: Python<'_>, raw: &str) -> PyResult<Self> {
         py.detach(|| package::Installed::scan(raw))
             .map(Self)
