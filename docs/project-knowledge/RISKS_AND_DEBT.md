@@ -1,6 +1,6 @@
 ---
 status: current
-last_verified: 2026-12-30
+last_verified: 2026-12-31
 owner: 待确认
 related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 ---
@@ -48,6 +48,13 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 
 <a id="api-11-离线复现待修项"></a>
 
+## API 13 交付与复验
+
+[第九阶段验收](../reviews/2026-12-31-rust-stage-9-acceptance.md)记录当前测试条件和对照值。
+原生模块需要按目标架构重建，旧 API 不能与新源码混用。已提交的构建流程尚未覆盖本轮完整的原生构建身份核验，
+需在发布前分别检查 Windows x64、macOS Intel、macOS ARM64 和 Ubuntu x64 的实际冻结包。
+源码自检与交叉类型检查不能证明目标机安装、图形界面、动态依赖或 USB 和无线链路可用。
+
 ## API 12 实机与平台待验项
 
 [原始反例](../reviews/2026-12-30-rust-stage-8-batches-10-12.md)和[批次 10–12 验收](../reviews/2026-12-30-rust-stage-8-batches-10-12-acceptance.md)
@@ -60,6 +67,18 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
   [两次查询](../../services/apps/queries.py)之间保留取消边界，尚不能保证已发出的合并命令在第一段完成后立即停下。
 - **长行和阅读位置，Partial。** iOS 密集长行的最长事件间隔仍有长尾。[文件预览](../../gui/features/file_explorer/page.py)
   对单段极长文本的完整布局和编辑仍可能阻塞。原生读屏、不同平台的等宽字体与复杂文字输入需分别验证。
+
+### API 12 补充反例
+
+[第九阶段复核](../reviews/2026-12-30-rust-stage-9.md)在旧版本的合成样本中确认下列边界。
+第九阶段已修复进程与窗口归属、重复采样、异常文件覆盖、应用快照和换行跟随。过载下仍采用有界等待及显式丢弃计数，尚无实机发生率。
+
+- **进程与证据。** 先按名称过滤会丢掉同一 PID 的异名冲突依据。重复完整进程名可重复汇总并写入报告。
+  同名帧窗口会取到第一段。默认崩溃词可能漏大写，同一秒的堆栈文件可能被覆盖。
+- **应用快照。** 已绑定 Android 用户仍需核对活动包身份。明确返回其他包或带旧字段前缀时，可能交付错误的详情或权限。
+  离线复核只验证读取与信号，未执行设备写入。
+- **跟随和积压。** 仅首屏校准不能覆盖开启换行后的后续追加。Android 高速混合长行可触发在途上限丢弃，
+  需要分别核对已接收、已绘制、过载丢弃和历史淘汰。不能用队列排空证明全部记录已到达。
 
 ## 性能数据完整性
 

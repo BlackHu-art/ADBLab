@@ -65,11 +65,15 @@
 - [0011 每会话日志缓存和任务正文查找](architecture/adr/0011-native-log-and-result-search.md)
 - [0012 性能曲线与 Excel 共用原生 CSV 读取器](architecture/adr/0012-native-metrics-and-report.md)
 - [0013 Android 进程表和用户归属](architecture/adr/0013-native-process-table.md)
+- [0014 采样身份、进程冲突与帧时间](architecture/adr/0014-native-sample-identity.md)
 
 历史阶段与验收索引见 [archive/README](archive/README.md)。
 
 ## 重构设计与验收索引
 
+[第九阶段实现与验收](reviews/2026-12-31-rust-stage-9-acceptance.md)记录 API 13、采样与权限修复、日志跟随、应用图标、文件预览、体积和跨平台边界。
+
+[第九阶段提案](reviews/2026-12-30-rust-stage-9.md)记录 API 12 复核后的采样与应用归属、日志跟随、图标与预览遗留，以及进程、帧时间和日志原型的取舍。
 [第八阶段批次 10–12 验收](reviews/2026-12-30-rust-stage-8-batches-10-12-acceptance.md)记录 API 12、采样与选区修复、桌面响应、体积和各目标的实际验证范围。
 [第八阶段批次 10–12 提案](reviews/2026-12-30-rust-stage-8-batches-10-12.md)列出采样和选区修正、应用冷启动、Rust 解析对照、桌面遗留与跨平台交付条件。
 [第八阶段批次 8–9 验收](reviews/2026-12-30-rust-stage-8-batches-8-9-acceptance.md)汇总 API 11、性能曲线、Excel、预览、截图单列、图标调度与日志专项。
