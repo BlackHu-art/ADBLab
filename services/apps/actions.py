@@ -2,17 +2,16 @@
 
 from __future__ import annotations
 
-import re
 import shlex
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from services.app_data_errors import clear_data_error_code
+from core.exec import CommandResult
+from services.app_data_errors import clear_data_error_code, write_failure
 from services.app_permissions import is_permission_name
 from services.apps.package_details import is_safe_package
 
 if TYPE_CHECKING:
-    from core.exec import CommandResult
     from services.apps.queries import QueryExecutor
 
 
@@ -23,6 +22,20 @@ def command_error(result: CommandResult, fallback: str) -> str:
         return error
     output = str(getattr(result, "output", "") or "").strip()
     return output or fallback
+
+
+def confirmed(
+    action: str, result: CommandResult, package: str | None = None,
+) -> CommandResult:
+    """明确失败、超时或取消保持执行层的结果，已完成的写操作再核对正文。"""
+    if result.success and (issue := write_failure(
+        action, result.output, getattr(result, "reply_stderr", None), package,
+    )):
+        message, unknown = issue
+        if unknown:
+            message = f"设备命令结果待确认。请先检查设备状态，再决定是否重试。\n{message}".strip()
+        return CommandResult(False, error=message, result_unknown=unknown)
+    return result
 
 
 def modify_app(
@@ -50,7 +63,7 @@ def modify_app(
     if not cmd:
         failure(f"Invalid app action: {action}")
         return
-    r = execute(*cmd)
+    r = confirmed(action, execute(*cmd), package)
     log(f"{'OK' if r.success else 'FAIL'}: {action} {package}")
     if r.success:
         completed(action)
@@ -89,7 +102,8 @@ def launch_app(
         "0x10200000",
         "2>&1",
     )
-    if not result.success or re.search(r"(?im)^Error(?:\s|:)", result.output):
+    result = confirmed("launch", result)
+    if not result.success:
         failure(f"Failed to launch {package}: {command_error(result, 'launch command failed')}")
         return
     log(f"Launched {package}")
@@ -110,7 +124,7 @@ def clear_app(
     if not is_safe_package(package):
         failure(f"Invalid package: {package}")
         return
-    r = execute("shell", "pm", "clear", "--user", str(user_id), package)
+    r = confirmed("clear", execute("shell", "pm", "clear", "--user", str(user_id), package))
     if not r.success:
         if clear_data_error_code(r.output, r.error):
             # 用户提示不承诺能绕过系统策略；日志保留已有诊断供任务详情追溯。
@@ -146,7 +160,9 @@ def modify_permission(
         failure("权限标识无效，请刷新应用详情后重试。")
         return
     # 自定义权限允许 $ 等字符；保留名称原值，由 Android shell 的引用保护字面参数。
-    r = execute("shell", "pm", action, "--user", str(user_id), package, shlex.quote(permission))
+    r = confirmed(action, execute(
+        "shell", "pm", action, "--user", str(user_id), package, shlex.quote(permission),
+    ))
     if not r.success:
         failure(
             f"Failed to {action} permission {permission}: "

@@ -578,6 +578,7 @@ def test_backup_cancellation_keeps_phase_specific_feedback(tmp_path, monkeypatch
         (("/app/a.apk", "/app/other.APK"), True),
         (("/app/same.apk", "/other/same.apk"), False),
         (("/app/a.apk", "/app/a.apk"), False),
+        (("/app/a.apk", "/app/missing.apk"), False),
     ],
 )
 def test_backup_apk_count_and_case_rules_are_preserved(tmp_path, paths, expected):
@@ -586,6 +587,8 @@ def test_backup_apk_count_and_case_rules_are_preserved(tmp_path, paths, expected
 
     def execute(*args, **kwargs):
         outcome = original(*args, **kwargs)
+        if args[0] == "pull" and args[1].endswith("missing.apk"):
+            (Path(args[2]) / "missing.apk").unlink()
         if args[0] == "pull" and args[1].endswith("other.APK"):
             nested = Path(args[2]) / "nested"
             nested.mkdir()
@@ -594,7 +597,11 @@ def test_backup_apk_count_and_case_rules_are_preserved(tmp_path, paths, expected
 
     archives.backup_app(PACKAGE, str(tmp_path), 0, **backup_options(events, execute))
     assert (events[-1] == ("done", "backup")) == expected
-    if not expected:
+    if Path(paths[0]).name == Path(paths[1]).name:
+        assert events[-1] == ("failure", f"Backup failed for {PACKAGE}: APK 路径响应无效")
+        assert len(calls) == 1 and calls[0][0][0] == "shell"
+        assert not list(tmp_path.iterdir())
+    elif not expected:
         assert events[-1] == (
             "failure",
             f"Backup failed for {PACKAGE}: expected 2 APKs, found 1 after pull",
@@ -965,3 +972,36 @@ def test_restore_rechecks_cancellation_after_user_confirmation(tmp_path, members
     )
     assert not writes
     assert events[-1] == ("warning", "Restore cancelled: 0 APKs installed, 0 archives completed")
+
+
+@pytest.mark.parametrize("line", [
+    "Error: query failed", "package:relative.apk", "package:/other/base.apk",
+    "package:/app/../other.apk", "package:/other/base.apk\u2028package:/app/ghost.apk",
+])
+def test_backup_validates_entire_path_reply_before_first_pull(tmp_path, line):
+    events, calls = [], []
+
+    def execute(*args):
+        calls.append(args)
+        return response(output=f"package:/app/base.apk\n{line}")
+
+    archives.backup_app(PACKAGE, str(tmp_path), 10, **backup_options(events, execute))
+    assert events[-1][0] == "failure"
+    assert len(calls) == 1 and calls[0][0] == "shell"
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_backup_stops_before_pull_would_overwrite_local_file(tmp_path, monkeypatch):
+    events, calls = [], []
+    execute = puller(calls, ("/app/split.apk", "/app/SPLIT.APK"))
+    exists = os.path.lexists
+
+    def same_local_file(name):
+        if Path(name).name == "SPLIT.APK":
+            return exists(Path(name).with_name("split.apk"))
+        return exists(name)
+
+    monkeypatch.setattr(os.path, "lexists", same_local_file)
+    archives.backup_app(PACKAGE, str(tmp_path), 0, **backup_options(events, execute))
+    assert [args[0] for args, _ in calls] == ["shell", "pull"]
+    assert events[-1][0] == "failure" and not list(tmp_path.glob("*.zip"))

@@ -8,6 +8,7 @@ import shlex
 from decimal import Decimal
 from typing import Any
 
+from services.app_data_errors import confirm_app_write
 from services.intent_request import IntentRequest, broadcast_request, intent_arguments, validate_uri
 from utils.adb_values import (
     normalize_android_package,
@@ -15,7 +16,7 @@ from utils.adb_values import (
     normalize_geo_coordinate,
 )
 
-from .adb_model import async_command
+from .adb_model import app_write_result, async_command
 
 _INTENT_FAILURE = re.compile(
     r"^\s*(?:Error(?:\s+type\s+\d+|:)|Exception(?:\s|:)"
@@ -41,6 +42,19 @@ def _execute_intent(model: Any, device_ip: str, request: IntentRequest) -> dict:
     return result
 
 
+def _package_action(
+    model: Any, device_ip: str, action: str, package: str, permission: str | None = None,
+) -> dict:
+    """保留每条系统命令的作用域。回执必须能确认本次操作和包名。"""
+    args = ["adb", "-s", device_ip, "shell", "pm", action, shlex.quote(package)]
+    fields = {"device_ip": device_ip, "package": package}
+    if permission is not None:
+        args.append(shlex.quote(permission))
+        fields["permission"] = permission
+    kind = "disable" if action == "disable-user" else action
+    return app_write_result(confirm_app_write(model._run(args, **fields), kind, package))
+
+
 class ADBSystemMixin:
     """系统级 ADB 操作 mixin；与 ADBModelCore 组合后提供 _run 执行入口。"""
 
@@ -51,53 +65,25 @@ class ADBSystemMixin:
 
     @async_command
     def grant_permission_async(self, device_ip: str, package: str, permission: str) -> dict:
-        return self._run(
-            [
-                "adb", "-s", device_ip, "shell", "pm", "grant",
-                shlex.quote(package), shlex.quote(permission),
-            ],
-            device_ip=device_ip,
-            package=package,
-            permission=permission,
-        )
+        return _package_action(self, device_ip, "grant", package, permission)
 
     @async_command
     def revoke_permission_async(self, device_ip: str, package: str, permission: str) -> dict:
-        return self._run(
-            [
-                "adb", "-s", device_ip, "shell", "pm", "revoke",
-                shlex.quote(package), shlex.quote(permission),
-            ],
-            device_ip=device_ip,
-            package=package,
-            permission=permission,
-        )
+        return _package_action(self, device_ip, "revoke", package, permission)
 
     # 应用启用与停用
 
     @async_command
     def disable_package_async(self, device_ip: str, package: str) -> dict:
-        return self._run(
-            ["adb", "-s", device_ip, "shell", "pm", "disable", shlex.quote(package)],
-            device_ip=device_ip,
-            package=package,
-        )
+        return _package_action(self, device_ip, "disable", package)
 
     @async_command
     def enable_package_async(self, device_ip: str, package: str) -> dict:
-        return self._run(
-            ["adb", "-s", device_ip, "shell", "pm", "enable", shlex.quote(package)],
-            device_ip=device_ip,
-            package=package,
-        )
+        return _package_action(self, device_ip, "enable", package)
 
     @async_command
     def disable_package_user_async(self, device_ip: str, package: str) -> dict:
-        return self._run(
-            ["adb", "-s", device_ip, "shell", "pm", "disable-user", shlex.quote(package)],
-            device_ip=device_ip,
-            package=package,
-        )
+        return _package_action(self, device_ip, "disable-user", package)
 
     # 广播 Intent
 
@@ -399,10 +385,11 @@ class ADBSystemMixin:
 
     @async_command
     def force_stop_async(self, device_ip: str, package: str) -> dict:
-        return self._run(
+        result = self._run(
             ["adb", "-s", device_ip, "shell", "am", "force-stop", shlex.quote(package)],
             device_ip=device_ip,
         )
+        return app_write_result(confirm_app_write(result, "force_stop", package))
 
     # 快捷设置
 

@@ -19,6 +19,20 @@ from services.tasks.envelope import OperationMetadata, attach_operation_metadata
 from services.tasks.operations import OperationUnitGate
 
 
+def app_write_result(result: dict) -> dict:
+    """写入后没有收到确认时保留原诊断并禁止重放，排队超时则确定没有执行。"""
+    if result.get("result_unknown", result.get("timed_out")):
+        source = (
+            "设备命令超时，结果待确认。请先检查设备状态，再决定是否重试。"
+            if result.get("timed_out")
+            else "设备命令结果待确认。请先检查设备状态，再决定是否重试。"
+        )
+        notice = QCoreApplication.translate("ADBLab", source)
+        result["result_unknown"] = True
+        result["error"] = f"{notice}\n{result.get('error', '')}".strip()
+    return result
+
+
 def _model_is_shutting_down(model) -> bool:
     """兼容轻量测试替身，并统一读取 model 的终态准入栅栏。"""
 
@@ -271,6 +285,8 @@ class ADBModelCore(QObject):
             options["cancel_before_start"] = cancel_before_start
         r = CommandRunner.run(cmd, timeout=timeout, shell=shell, **options)
         if r.success:
+            if isinstance(stderr := getattr(r, "reply_stderr", None), str):
+                extra["_reply_stderr"] = stderr
             return {"success": True, "output": r.output, **extra}
         if r.stale:
             return {"success": False, "stale": True, "error": r.error, **extra}

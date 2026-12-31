@@ -1991,3 +1991,20 @@ def test_logcat_write_failure_keeps_device_identity(monkeypatch):
     assert result["device_ip"] == "device-1"
     assert result["log_path"] == "log.txt"
     assert "disk full" in result["error"]
+
+
+@pytest.mark.parametrize("method, args, message", [
+    ("grant_permission", ("android.permission.CAMERA",), "Error: permission denied"),
+    ("revoke_permission", ("android.permission.CAMERA",), "Security exception: rejected"),
+    ("disable_package", (), "Failure [protected]"),
+    ("disable_package_user", (), "Error: bad user"),
+    ("enable_package", (), "Package other.app new state: enabled"),
+    ("force_stop", (), "Error: permission denied"),
+])
+def test_system_actions_reject_failed_or_wrong_target_receipts(method, args, message):
+    model = SimpleNamespace(_run=Mock(return_value={"success": True, "output": message}))
+    action = getattr(ADBSystemMixin, method + "_async").__wrapped__
+    result = action(model, "test-device", "com.example.app", *args)
+    assert not result["success"] and result["error"]
+    assert "_reply_stderr" not in result
+    model._run.assert_called_once()

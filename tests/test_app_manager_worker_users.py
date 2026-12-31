@@ -519,14 +519,25 @@ def test_list_keeps_loaded_log_when_cancelled_during_parsing(monkeypatch):
     worker.log_message.connect(logs.append)
     worker.apps_loaded.connect(rows.append)
 
-    class CancelDuringSplit(str):
-        def splitlines(self):
-            worker.abort()
-            return super().splitlines()
+    from services.apps import queries
 
+    # 取消发生在原生第二段解析返回时。调用真实解析器，保留已完成的数量日志。
+    scan = queries.native_backend().installed_apps.scan
+
+    def scan_then_cancel(raw):
+        pending = scan(raw)
+
+        def finish(disabled):
+            parsed = pending.finish(disabled)
+            worker.abort()
+            return parsed
+
+        return SimpleNamespace(finish=finish)
+
+    backend = SimpleNamespace(installed_apps=SimpleNamespace(scan=scan_then_cancel))
+    monkeypatch.setattr(queries, 'native_backend', lambda: backend)
     results = iter([
-        SimpleNamespace(success=True, stdout=CancelDuringSplit('package:/data/app/base=com.demo'),
-                        error='', output='', returncode=0, outcome='succeeded', stale=False),
+        CommandResult(True, 'package:/data/app/base=com.demo'),
         CommandResult(True, ''),
     ])
     monkeypatch.setattr(worker, '_adb', lambda *args, **kwargs: next(results))
@@ -629,3 +640,36 @@ def test_detail_parsing_cancellation_keeps_current_delivery_and_stops_next(
     assert accepted == ['com.one']
     assert rows == [('com.one', 'one', '1.2 (7)', '')]
     assert len(commands) == (2 if fallback else 1)
+
+
+@pytest.mark.parametrize("operation,options,output,stderr", [
+    ("clear_app", {}, "Failed", ""),
+    ("clear_app", {}, "Success", "Failure [reason]"),
+    ("modify_app", {"action": "uninstall"}, "Failure [DELETE_FAILED_INTERNAL_ERROR]", ""),
+    ("modify_permission", {"action": "grant", "permission": "android.permission.CAMERA"},
+     "Error: permission denied", ""),
+    ("launch_app", {}, "Security exception: Permission Denial", ""),
+])
+def test_zero_exit_rejection_is_not_a_completed_action(
+    device, monkeypatch, operation, options, output, stderr,
+):
+    from core.exec import ExecutionResult, _normalise_result
+
+    read_user = module.CommandRunner.run
+    writes = []
+
+    def execute(cmd, **kwargs):
+        if cmd[-1] == "get-current-user":
+            return read_user(cmd, **kwargs)
+        writes.append(cmd)
+        return _normalise_result(ExecutionResult(output.encode(), stderr.encode(), 0), 5)
+
+    monkeypatch.setattr(module.CommandRunner, "run", execute)
+    worker = module.AppManagerWorker(
+        "synthetic-device", operation, user_id=10, package_name="com.example.app", **options,
+    )
+    done, feedback = [], []
+    worker.operation_done.connect(done.append)
+    worker.operation_feedback.connect(lambda level, _: feedback.append(level))
+    worker.run()
+    assert len(writes) == 1 and not done and feedback == ["error"]

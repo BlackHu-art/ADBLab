@@ -1286,3 +1286,21 @@ def test_app_detail_last_batch_finishes_status_despite_pending_scroll_timer(deta
     dialog._detail_timer.stop.assert_called_once()
     dialog._detail_timer.start.assert_not_called()
     assert not dialog._has_unloaded_details()
+
+
+def test_restart_rejects_denied_stop_even_with_zero_exit():
+    model = ADBApp()
+    with patch.object(model, "_run", return_value={
+        "success": True, "output": "Error: Permission denied",
+    }) as run:
+        result = ADBApp.restart_app_async.__wrapped__(model, "device-1", "com.example.app", 0)
+    assert not result["success"] and "Permission denied" in result["error"]
+    assert run.call_count == 1 and "force-stop" in run.call_args.args[0]
+
+
+@pytest.mark.parametrize("output,unknown", [("Failure [reason]", False), ("incomplete", True)])
+def test_install_confirmation_controls_retry_eligibility(output, unknown):
+    model = ADBApp()
+    with patch("models.adb_model.CommandRunner.run", return_value=CommandResult(True, output)):
+        result = model.install_apk("device-1", "sample.apk", "sample.apk", 0)
+    assert not result["success"] and bool(result.get("result_unknown")) is unknown

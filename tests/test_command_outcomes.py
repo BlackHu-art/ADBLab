@@ -127,3 +127,80 @@ def test_native_options_reject_shell_before_spawning(monkeypatch, options):
     result = execution.CommandRunner.run(["test-command"], shell=True, **options)
     assert result.outcome == "failed"
     assert "shell" in result.error
+
+
+@pytest.mark.parametrize("program", ["adb", r"C:\tools\adblab-adb.exe", "/tools/selected"])
+@pytest.mark.parametrize("fast", [False, True])
+@pytest.mark.parametrize(("raw", "error", "unknown"), [
+    (ExecutionResult(b"Success\r\n", b"Failure [denied]"), "Failure [denied]", False),
+    (ExecutionResult(b"Suc\xffcess"), "Invalid ADB response", True),
+    (ExecutionResult(b""), "待确认", True),
+])
+def test_write_receipt_preserves_channels_without_replay(
+    monkeypatch, program, fast, raw, error, unknown,
+):
+    from services.apps.actions import confirmed
+
+    calls = []
+
+    def capture(cmd, *args, **kwargs):
+        calls.append(cmd)
+        return raw
+
+    monkeypatch.setattr(execution, "resolve_command", lambda cmd: cmd)
+    runtime = SimpleNamespace(try_run=capture) if fast else None
+    monkeypatch.setattr(execution, "_adb_runtime", runtime)
+    monkeypatch.setattr(execution, "run_native", capture)
+    monkeypatch.setattr(execution, "_adb_path", "/tools/selected")
+    command = [program, "-s", "sample", "shell", "pm", "clear", "org.example"]
+    result = confirmed("clear", execution.CommandRunner.run(command))
+    assert not result.success and result.result_unknown is unknown
+    assert error in result.error
+    assert calls == [command]
+
+
+@pytest.mark.parametrize(("raw", "unknown", "reason"), [
+    (ExecutionResult(b"Package org.demo new state: disabled", b"Error: denied"), False, "denied"),
+    (ExecutionResult(), True, "待确认"),
+])
+def test_system_disable_checks_both_channels_before_result(monkeypatch, raw, unknown, reason):
+    from models.adb_model import ADBModelCore
+    from models.adb_system import ADBSystemMixin
+
+    calls = []
+
+    def capture(command, *_):
+        calls.append(command)
+        return raw
+
+    monkeypatch.setattr(execution, "resolve_command", lambda cmd: cmd)
+    monkeypatch.setattr(execution, "_adb_runtime", SimpleNamespace(try_run=capture))
+    result = ADBSystemMixin.disable_package_async.__wrapped__(
+        ADBModelCore(), "sample", "org.demo",
+    )
+    assert not result["success"] and result["result_unknown"] is unknown
+    assert reason in result["error"] and "_reply_stderr" not in result
+    assert calls == [["adb", "-s", "sample", "shell", "pm", "disable", "org.demo"]]
+
+
+def test_device_list_recovery_keeps_invalid_bytes(monkeypatch):
+    from core import adb_transport
+    from core.adb_reply import device_listing
+
+    monkeypatch.setattr(execution, "local_server_environment", lambda: True)
+    monkeypatch.setattr(execution.time, "sleep", lambda _: None)
+    monkeypatch.setattr(execution, "_launch_command", lambda cmd: cmd)
+    monkeypatch.setattr(adb_transport, "capture", lambda *a, **kw: ExecutionResult(kind="protocol"))
+
+    def retry(command, **options):
+        data = b"List of devices attached\nsam\xffple\tdevice\n"
+        if options.get("text"):
+            text = data.decode(errors=options["errors"])
+            return subprocess.CompletedProcess(command, 0, text, "")
+        return subprocess.CompletedProcess(command, 0, data, b"")
+
+    monkeypatch.setattr(execution, "run_native", retry)
+    result = execution._devices_after_server_protocol_fault(
+        ["adb", "devices"], ExecutionResult(stderr=b"failed to check server version"), 2,
+    )
+    assert result is not None and device_listing(result) is None

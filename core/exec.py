@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from time import perf_counter
 from typing import Any, Literal, Protocol, cast, runtime_checkable
 
+from core.adb_reply import checked_reply, reply_protocol
 from core.adb_runtime import (
     AdbRuntime,
     local_server_environment,
@@ -68,7 +69,17 @@ def adb_runtime() -> AdbRuntime | None:
     return _adb_runtime
 
 
-def _normalise_result(raw: ExecutionResult, timeout: float) -> CommandResult:
+def _captured(proc: subprocess.CompletedProcess) -> ExecutionResult:
+    """协议回执保留原始字节，普通命令继续接受文本模式的标准流。"""
+    def channel(value: bytes | str | None) -> bytes:
+        return value if isinstance(value, bytes) else (value or "").encode()
+
+    return ExecutionResult(channel(proc.stdout), channel(proc.stderr), proc.returncode)
+
+
+def _normalise_result(
+    raw: ExecutionResult, timeout: float, protocol: str | None = None,
+) -> CommandResult:
     unconfirmed_write = raw.diagnostics is not None and raw.diagnostics.unconfirmed_write
     if raw.kind == "timeout":
         return CommandResult(
@@ -79,9 +90,17 @@ def _normalise_result(raw: ExecutionResult, timeout: float) -> CommandResult:
         return CommandResult(success=False, error="Cancelled", outcome="cancelled")
     if raw.kind == "stale":
         return CommandResult(success=False, stale=True, outcome="stale")
-    stdout = raw.stdout.decode("utf-8", errors="ignore").replace("\r\n", "\n").replace("\r", "\n")
-    stderr = raw.stderr.decode("utf-8", errors="ignore").replace("\r\n", "\n").replace("\r", "\n")
-    if raw.kind != "completed":
+    if protocol and raw.kind == "completed" and not raw.returncode:
+        try:
+            stdout, stderr = checked_reply(raw.stdout, raw.stderr, write=protocol == "write")
+        except ValueError as exc:
+            return CommandResult(False, error=str(exc), result_unknown=protocol == "write")
+    else:
+        def text(data: bytes) -> str:
+            return data.decode("utf-8", errors="ignore").replace("\r\n", "\n").replace("\r", "\n")
+
+        stdout, stderr = text(raw.stdout), text(raw.stderr)
+    if raw.kind != "completed" or unconfirmed_write:
         return CommandResult(
             success=False, error=stderr.strip() or "ADB connection failed", outcome="failed",
             result_unknown=unconfirmed_write,
@@ -91,7 +110,10 @@ def _normalise_result(raw: ExecutionResult, timeout: float) -> CommandResult:
             success=False, error=(stderr or stdout).strip(), returncode=raw.returncode,
             outcome="failed",
         )
-    return CommandResult(success=True, output=stdout.strip(), returncode=0, outcome="succeeded")
+    return CommandResult(
+        True, output=stdout.rstrip("\n") if protocol else stdout.strip(), outcome="succeeded",
+        reply_stderr=stderr if protocol in (None, "write") else None,
+    )
 
 
 def resolve_adb_program() -> str | None:
@@ -164,18 +186,11 @@ def _devices_after_server_protocol_fault(
         launched,
         isolate=_is_native_tool(cmd),
         capture_output=True,
-        text=True,
         timeout=remaining,
-        encoding="utf-8",
-        errors="ignore",
         creationflags=CF,
     )
     if retry.returncode == 0:
-        return ExecutionResult(
-            (retry.stdout or "").encode("utf-8"),
-            (retry.stderr or "").encode("utf-8"),
-            0,
-        )
+        return _captured(retry)
     return None
 
 
@@ -207,13 +222,7 @@ def _is_native_tool(command: list[str]) -> bool:
     if not command:
         return False
     program = command[0]
-    if os.path.basename(program).lower() in {
-        "adb", "adb.exe", "adblab-adb.exe", "scrcpy", "scrcpy.exe",
-    }:
-        return True
-    return bool(_adb_path) and os.path.normcase(os.path.abspath(program)) == os.path.normcase(
-        os.path.abspath(_adb_path)
-    )
+    return _is_adb(program) or _program_name(program).lower() in {"scrcpy", "scrcpy.exe"}
 
 
 @runtime_checkable
@@ -252,6 +261,8 @@ class CommandResult:
     stale: bool = False
     outcome: CommandOutcome | None = None
     result_unknown: bool | None = field(default=None, kw_only=True)
+    # None 表示调用者只提供了旧结果，空字符串表示已读取且为空。禁止将原文带入诊断。
+    reply_stderr: str | None = field(default=None, repr=False, compare=False, kw_only=True)
 
     def __post_init__(self) -> None:
         """旧构造只在创建时归一状态，后续诊断文本修改不改变程序判断。"""
@@ -393,13 +404,12 @@ class CommandRunner:
                     )
                 elif cancelled is not None:
                     raw = native_capture(resolved_cmd, remaining, cancelled)
+            protocol = reply_protocol(cmd) if not shell and cmd and _is_adb(cmd[0]) else ""
             if raw is not None:
-                result = _normalise_result(raw, timeout)
+                result = _normalise_result(raw, timeout, protocol)
             else:
                 deadline = time.monotonic() + remaining
-                hold_adb_lock = os.path.basename(resolved_cmd[0]).lower() in {
-                    "adb", "adb.exe", "adblab-adb.exe",
-                }
+                hold_adb_lock = _is_adb(resolved_cmd[0])
                 if hold_adb_lock:
                     acquire_adb_client(deadline, cancel_before_start)
                 try:
@@ -414,16 +424,17 @@ class CommandRunner:
                     run_timeout = deadline - time.monotonic()
                     if run_timeout <= 0:
                         raise AdbClientTimeout
+                    decode = {} if protocol else {
+                        "text": True, "encoding": "utf-8", "errors": "ignore",
+                    }
                     proc = run_native(
                         launched,
                         isolate=native_tool or _is_native_tool(resolved_cmd),
                         capture_output=True,
-                        text=True,
                         shell=shell,
                         timeout=run_timeout,
-                        encoding="utf-8",
-                        errors="ignore",
                         creationflags=CF,
+                        **decode,
                     )
                     if adb_debug.enabled():
                         adb_debug.command(
@@ -431,15 +442,11 @@ class CommandRunner:
                             status="completed",
                             returncode=proc.returncode,
                         )
-                    native_result = ExecutionResult(
-                        (proc.stdout or "").encode("utf-8"),
-                        (proc.stderr or "").encode("utf-8"),
-                        proc.returncode,
-                    )
+                    native_result = _captured(proc)
                     recovered = _devices_after_server_protocol_fault(
                         resolved_cmd, native_result, max(0.0, deadline - time.monotonic()),
                     )
-                    result = _normalise_result(recovered or native_result, timeout)
+                    result = _normalise_result(recovered or native_result, timeout, protocol)
                 finally:
                     if hold_adb_lock:
                         adb_client_lock.release()
@@ -499,9 +506,7 @@ class CommandRunner:
                                 resolved_cmd, remaining, cancelled, stdout_sink=output_file,
                             )
                         else:
-                            hold_adb_lock = os.path.basename(resolved_cmd[0]).lower() in {
-                                "adb", "adb.exe", "adblab-adb.exe",
-                            }
+                            hold_adb_lock = _is_adb(resolved_cmd[0])
                             if hold_adb_lock:
                                 acquire_adb_client(deadline)
                             try:
@@ -598,11 +603,17 @@ def _command_summary(cmd: list[str]) -> str:
 
 
 def _is_adb(program: str) -> bool:
-    return _program_name(program).lower() in {"adb", "adb.exe"}
+    """同一客户端在改名后仍适用回执校验、进程隔离和命令准入。"""
+    if _program_name(program).lower() in {"adb", "adb.exe", "adblab-adb.exe"}:
+        return True
+    selected = _adb_path
+    return selected is not None and os.path.normcase(os.path.abspath(program)) == (
+        os.path.normcase(os.path.abspath(selected))
+    )
 
 
 def _program_name(program: str) -> str:
-    return program.replace("\\", "/").rsplit("/", 1)[-1]
+    return os.fspath(program).replace("\\", "/").rsplit("/", 1)[-1]
 
 
 def _adb_summary(parts: list[str]) -> str:

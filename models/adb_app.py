@@ -11,13 +11,18 @@ from PySide6.QtCore import QCoreApplication
 
 from core.adb_query import query_timeout
 from core.exec import CommandRunner
+from core.native_backend import native_backend
 from core.tasks.cancellation import CancellationError, CancellationToken
-from services.app_data_errors import CLEAR_DATA_PERMISSION_MESSAGE, clear_data_error_code
+from services.app_data_errors import (
+    CLEAR_DATA_PERMISSION_MESSAGE,
+    clear_data_error_code,
+    confirm_app_write,
+)
 from services.apps.package_details import package_snapshot
 from utils.adb_values import normalize_android_package
 from utils.apk_tools import resolve_apk_tool
 
-from .adb_model import ADBModelCore, async_command
+from .adb_model import ADBModelCore, app_write_result, async_command
 from .base.focus_detector import detect_current_package
 
 
@@ -28,20 +33,6 @@ def _write_stop_check(
     if cancelled is None:
         return None
     return lambda: model.is_shutting_down() or cancelled()
-
-
-def _write_result(result: dict) -> dict:
-    """写入后没有收到确认时保留原诊断并禁止重放，排队超时则确定没有执行。"""
-    if result.get("result_unknown", result.get("timed_out")):
-        source = (
-            "设备命令超时，结果待确认。请先检查设备状态，再决定是否重试。"
-            if result.get("timed_out")
-            else "设备命令结果待确认。请先检查设备状态，再决定是否重试。"
-        )
-        notice = QCoreApplication.translate("ADBLab", source)
-        result["result_unknown"] = True
-        result["error"] = f"{notice}\n{result.get('error', '')}".strip()
-    return result
 
 
 class ADBApp(ADBModelCore):
@@ -119,10 +110,7 @@ class ADBApp(ADBModelCore):
                 check_cancelled()
                 if not installed.get("success"):
                     raise ValueError(f"第 {index} 台设备无法查询已安装应用，请检查连接与调试授权")
-                if not any(
-                    line.startswith("package:") and line.removeprefix("package:").strip()
-                    for line in installed["output"].splitlines()
-                ):
+                if not native_backend().installed_apps.paths(installed["output"]):
                     raise ValueError(f"第 {index} 台设备未安装目标应用，请先安装后重试")
                 details = self._run_readonly(
                     ["adb", "-s", device, "shell", "dumpsys", "package", shlex.quote(package)],
@@ -176,7 +164,7 @@ class ADBApp(ADBModelCore):
             operation=operation,
             cancel_before_start=_write_stop_check(self, cancelled),
         )
-        return _write_result(result)
+        return app_write_result(confirm_app_write(result, "install"))
 
     @async_command(long_running=True)
     def install_apk_async(
@@ -205,7 +193,7 @@ class ADBApp(ADBModelCore):
             index=idx,
             cancel_before_start=_write_stop_check(self, cancelled),
         )
-        return _write_result(result)
+        return app_write_result(confirm_app_write(result, "uninstall"))
 
     @async_command
     def uninstall_app_async(
@@ -228,6 +216,7 @@ class ADBApp(ADBModelCore):
             index=idx,
             cancel_before_start=_write_stop_check(self, cancelled),
         )
+        confirm_app_write(result, "clear")
         if not result.get("success") and not (result.get("cancelled") or result.get("stale")):
             error_code = clear_data_error_code(result.get("output", ""), result.get("error", ""))
             if error_code:
@@ -235,7 +224,7 @@ class ADBApp(ADBModelCore):
                 result["user_message"] = QCoreApplication.translate(
                     "ADBLab", CLEAR_DATA_PERMISSION_MESSAGE,
                 )
-        return _write_result(result)
+        return app_write_result(result)
 
     @async_command
     def restart_app_async(
@@ -249,9 +238,9 @@ class ADBApp(ADBModelCore):
             device_ip=device_ip,
             cancel_before_start=stop_requested,
         )
-        if not r1["success"]:
+        if not confirm_app_write(r1, "force_stop")["success"]:
             error = r1.get("error") or "Failed to stop application"
-            return _write_result({
+            return app_write_result({
                 **r1,
                 "success": False,
                 "device_ip": device_ip,
@@ -292,6 +281,7 @@ class ADBApp(ADBModelCore):
         )
         if r2.get("cancelled"):
             return stopped_without_restart()
+        confirm_app_write(r2, "monkey")
         result = {
             **r2,
             "success": r2["success"],
@@ -305,7 +295,7 @@ class ADBApp(ADBModelCore):
         }
         if not r2["success"]:
             result["error"] = r2.get("error") or "Failed to launch application"
-        return _write_result(result)
+        return app_write_result(result)
 
     @async_command
     def get_current_activity_async(
@@ -397,11 +387,10 @@ class ADBApp(ADBModelCore):
         )
         if not r["success"]:
             return {"device_ip": device_ip, "success": False, "message": r["error"], "index": index}
-        packages = [
-            line.replace("package:", "").strip()
-            for line in r["output"].splitlines()
-            if line.startswith("package:")
-        ]
+        try:
+            packages = native_backend().installed_apps.names(r["output"])
+        except ValueError as exc:
+            return {"device_ip": device_ip, "success": False, "message": str(exc), "index": index}
         return {"device_ip": device_ip, "success": True, "packages": packages, "index": index}
 
     @async_command

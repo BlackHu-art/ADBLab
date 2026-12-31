@@ -12,7 +12,8 @@ import zipfile
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
-from services.apps.actions import command_error
+from core.native_backend import native_backend
+from services.apps.actions import command_error, confirmed
 from services.apps.package_details import is_safe_package
 from utils.adb_artifacts import (
     ArtifactError,
@@ -133,11 +134,11 @@ def backup_app(
     if not r.success:
         failure(f"Backup failed for {package}: {command_error(r, 'failed to fetch APK paths')}")
         return
-    paths = [
-        line.replace("package:", "").strip()
-        for line in r.stdout.strip().splitlines()
-        if line.strip()
-    ]
+    try:
+        paths = native_backend().installed_apps.paths(r.stdout)
+    except ValueError as exc:
+        report_failure(exc)
+        return
     if not paths:
         failure(f"No APK for {package}")
         return
@@ -147,6 +148,10 @@ def backup_app(
         pull_results = []
         for path in paths:
             if cancelled():
+                return
+            # 不同名称可能在实际临时卷指向同一文件，避免后一次拉取覆盖已经取得的 APK。
+            if os.path.lexists(os.path.join(tmp, posixpath.basename(path))):
+                report_failure(ArtifactError("APK 路径响应无效"))
                 return
             pull_results.append(execute("pull", path, tmp))
         failed_pulls = [
@@ -260,29 +265,19 @@ def restore_apps(
                 if report_cancelled():
                     return
                 # 用户复核可能阻塞；返回有效身份后还须确认期间没有撤销这次恢复。
-                if is_split:
+                for group in ([apks] if is_split else ([apk] for apk in apks)):
+                    if report_cancelled():
+                        return
                     user_id = confirm_user()
                     if user_id is None or report_cancelled():
                         return
-                    install_result = execute(
-                        "install-multiple", "--user", str(user_id), "-r", *apks, timeout=120
-                    )
-                    if not install_result.success:
-                        raise RuntimeError(command_error(install_result, "install-multiple failed"))
-                    installed += len(apks)
-                else:
-                    for a in apks:
-                        if report_cancelled():
-                            return
-                        user_id = confirm_user()
-                        if user_id is None or report_cancelled():
-                            return
-                        install_result = execute(
-                            "install", "--user", str(user_id), "-r", a, timeout=120
-                        )
-                        if not install_result.success:
-                            raise RuntimeError(command_error(install_result, "install failed"))
-                        installed += 1
+                    verb = "install-multiple" if is_split else "install"
+                    reply = confirmed("install", execute(
+                        verb, "--user", str(user_id), "-r", *group, timeout=120,
+                    ))
+                    if not reply.success:
+                        raise RuntimeError(command_error(reply, f"{verb} failed"))
+                    installed += len(group)
             succeeded += 1
             log(f"Restored ({i + 1}/{len(files)}): {os.path.basename(zp)}")
         except Exception as e:
