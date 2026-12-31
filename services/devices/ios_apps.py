@@ -81,14 +81,19 @@ def list_ios_apps(
         raise IOSAppQueryError("unavailable") from None
     if not isinstance(entries, list):
         raise IOSAppQueryError("unavailable")
-    apps = {}
+    apps: dict[str, IOSApp | None] = {}
     for entry in entries:
         if isinstance(entry, dict):
             app = _app(entry.get("CFBundleDisplayName") or entry.get("CFBundleName"),
                        entry.get("CFBundleIdentifier"), entry.get("CFBundleExecutable"))
             if app:
-                apps[app.bundle_id] = app
-    return tuple(sorted(apps.values(), key=lambda app: (app.name.casefold(), app.bundle_id)))
+                # 同一 Bundle 的进程名有冲突就整批排除，后续重复项不能恢复该映射。
+                prior = apps.get(app.bundle_id, app)
+                apps[app.bundle_id] = (
+                    prior if prior and prior.executable == app.executable else None
+                )
+    valid = (app for app in apps.values() if app is not None)
+    return tuple(sorted(valid, key=lambda app: (app.name.casefold(), app.bundle_id)))
 
 
 def current_ios_app(

@@ -97,3 +97,21 @@ def test_existing_wda_only_reads_and_maps_verified_bundle(monkeypatch, raw, iden
     request.return_value = {"value": {"bundleId": "com.example.other"}}
     with pytest.raises(ios_apps.IOSAppQueryError, match="frontmost_unavailable"):
         ios_apps.current_ios_app(raw)
+
+
+@pytest.mark.parametrize("processes", [
+    ["One", "Two"], ["Two", "One"], ["One", "Two", "One"],
+])
+def test_bundle_conflicts_never_bind_a_log_process(monkeypatch, processes):
+    rows = [{"CFBundleIdentifier": "example.conflict", "CFBundleExecutable": exe}
+            for exe in processes] + plistlib.loads(_catalog().output.encode()) * 2
+    run = Mock(return_value=CommandResult(True, plistlib.dumps(rows).decode()))
+    monkeypatch.setattr(ios_apps.CommandRunner, "run", run)
+    monkeypatch.setattr(ios_apps, "resolve_ios_tool", lambda _: "ideviceinstaller")
+    assert ios_apps.list_ios_apps(DEVICE) == (APP,)
+    monkeypatch.setattr(ios_apps, "developer_worker_command", lambda: None)
+    active = {"value": {"bundleId": "example.conflict"}}
+    monkeypatch.setattr(ios_apps, "wda_request", lambda *_: active)
+    with pytest.raises(ios_apps.IOSAppQueryError, match="frontmost_unavailable"):
+        ios_apps.current_ios_app(DEVICE)
+    assert run.call_count == 2
