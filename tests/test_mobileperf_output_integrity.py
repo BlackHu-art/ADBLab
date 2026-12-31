@@ -940,10 +940,10 @@ def test_child_pss_files_keep_full_identity_and_all_reach_report(monkeypatch, tm
     collector._dumpsys_process_meminfo = lambda package: SimpleNamespace(
         totalPSS=10 + packages.index(package), pid=42, javaHeap=1, nativeHeap=2, system=3,
     )
-    collector._dumpsys_meminfo = lambda: SimpleNamespace(
-        package_pid_pss_list=[{"package": name, "pid": "42", "pss": "10"}
-                              for name in packages],
-        totalmem=1024, freemem=500, total_pss=30,
+    collector._dumpsys_meminfo = lambda previous=None: meminfos.MemInfoDevice(
+        "Total RAM: 1,048,576K\nFree RAM: 512,000K\nTotal PSS by process:\n"
+        + "".join(f"10,240K: {name} (pid {42 + i})\n" for i, name in enumerate(packages)),
+        packages, previous=previous,
     )
     RuntimeData.begin_run()
     RuntimeData.package_save_path = str(tmp_path)

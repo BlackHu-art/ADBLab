@@ -2,7 +2,6 @@
 采集 SurfaceFlinger 或 gfxinfo 帧时间并计算 FPS 与卡顿次数。
 """
 
-import copy
 import csv
 import datetime
 import os
@@ -10,9 +9,8 @@ import queue
 import re
 import threading
 import time
-import traceback
 from collections.abc import Sequence
-from typing import Literal, TypedDict
+from typing import Literal, NamedTuple, TypedDict
 
 from core.native_backend import native_backend
 from mobileperf.android.globaldata import RuntimeData
@@ -29,9 +27,18 @@ class _SurfaceSample(TypedDict):
     timestamp: datetime.datetime
 
 
+class _MeasuredFrame(NamedTuple):
+    """绑定采集时的窗口，延迟写入时不再访问当前焦点。"""
+
+    fps: int
+    jank: int
+    collected: float
+    window: str
+
+
 _FrameTimes = Sequence[Sequence[float]]
 _FrameSample = tuple[float, _FrameTimes, float] | tuple[float, _FrameTimes, float, str | None]
-_QueueItem = _SurfaceSample | _FrameSample | Literal["Stop"]
+_QueueItem = _SurfaceSample | _MeasuredFrame | _FrameSample | Literal["Stop"]
 
 
 class SurfaceStatsCollector:
@@ -46,7 +53,7 @@ class SurfaceStatsCollector:
         self.jank_threshold = jank_threshold / 1000.0  # 内部时间戳以秒为单位。
         self.use_legacy_method = use_legacy
         self.surface_before: _SurfaceSample | None = None
-        self.last_timestamp = 0
+        self.last_timestamp = 0.0
         self.data_queue: queue.Queue[_QueueItem] = queue.Queue(maxsize=1)
         self.stop_event = threading.Event()
         self.collector_thread: threading.Thread | None = None
@@ -142,40 +149,29 @@ class SurfaceStatsCollector:
                     fps = self._legacy_fps(data)
                     if fps is None:
                         continue
-                    logger.debug(f"FPS:{fps:2}")
-                    tmp_list = [data["timestamp"].strftime(TimeUtils.UnderLineFormatter), fps]
-                    try:
-                        with open(fps_file, "a+", encoding="utf-8") as f:
-                            csv.writer(f, lineterminator="\n").writerow(tmp_list)
-                    except RuntimeError as e:
-                        logger.exception(e)
+                    row = [data["timestamp"].strftime(TimeUtils.UnderLineFormatter), fps]
                 else:
-                    refresh_period = data[0]
-                    timestamps = data[1]
-                    collect_time = data[2]
-                    fps, jank = self._calculate_results_new(refresh_period, timestamps)
-                    logger.debug(f"FPS:{fps:2} Jank:{jank}")
-                    # 兼容原三元组；新样本以采集时的窗口为准，避免排队期间焦点切换。
-                    window = data[3] if len(data) == 4 else self.focus_window
-                    fps_list = [collect_time, window, fps, jank]
+                    if isinstance(data, _MeasuredFrame):
+                        fps, jank, collect_time, window = data
+                    else:
+                        # 兼容已排入的三元组和带窗口的四元组，计算规则仍只在原生层。
+                        fps, jank = self._calculate_results_new(data[0], data[1])
+                        collect_time = data[2]
+                        window = data[3] if len(data) == 4 else self.focus_window
                     if self.fps_queue:
-                        self.fps_queue.put(fps_list)
-                    if not self.fps_queue:  # 未提供上报队列时直接保存本地结果。
-                        try:
-                            with open(fps_file, "a+", encoding="utf-8") as f:
-                                tmp_list = copy.deepcopy(fps_list)
-                                tmp_list[0] = TimeUtils.formatTimeStamp(tmp_list[0])
-                                csv.writer(f, lineterminator="\n").writerow(tmp_list)
-                        except RuntimeError as e:
-                            logger.exception(e)
+                        self.fps_queue.put([collect_time, window, fps, jank])
+                        row = None
+                    else:
+                        row = [TimeUtils.formatTimeStamp(collect_time), window, fps, jank]
+                if row is not None:
+                    with open(fps_file, "a+", encoding="utf-8") as stream:
+                        csv.writer(stream, lineterminator="\n").writerow(row)
                 time_consume = time.time() - before
                 delta_inter = self.frequency - time_consume
                 if delta_inter > 0:
                     self.stop_event.wait(delta_inter)
             except Exception:
-                logger.error("an exception hanpend in fps _calculator_thread ,reason unkown!")
-                s = traceback.format_exc()
-                logger.debug(s)
+                logger.exception("帧率样本写入失败")
 
     def _pause_interval(self) -> None:
         """按采样间隔等待；stop_event 置位时立即返回，停止不因此变慢。"""
@@ -204,70 +200,59 @@ class SurfaceStatsCollector:
         常规模式使用 ``dumpsys SurfaceFlinger --latency``。Android 8.0 及以上版本
         改用 ``dumpsys gfxinfo <package> framestats`` 补充帧时间数据。
         """
-        is_first = True
+        bridge = False
         while not self.stop_event.is_set():
+            before = time.monotonic()
             try:
-                before = time.time()
                 if self.use_legacy_method:
                     surface_state = self._get_surface_stats_legacy()
                     if surface_state:
                         self._put_latest(surface_state)
-                    self.stop_event.wait(max(0, self.frequency - (time.time() - before)))
                 else:
-                    timestamps = []
-                    refresh_period, new_timestamps = self._get_surfaceflinger_frame_data()
-                    if refresh_period is None or new_timestamps is None:
-                        if self.stop_event.is_set():
-                            break
-                        if self.use_legacy_method:
-                            continue
-                        # 跨窗口保留去重水位，但不把切换间隔当成新窗口的一帧。
-                        cur_focus_window = self.get_focus_activity()
-                        if self.focus_window != cur_focus_window:
-                            self.focus_window = cur_focus_window
-                            is_first = True
-                        logger.debug("refresh_period is None or timestamps is None")
+                    window = self.focus_window
+                    source = self._window_payload(window)
+                    batch = None
+                    if source is not None:
+                        _, raw, profile = source
+                        batch = native_backend().samples.frame_batch(
+                            raw, profile, self.last_timestamp, self._awaiting_baseline,
+                            bridge, self.jank_threshold,
+                        )
+                    if self.stop_event.is_set():
+                        break
+                    if self.use_legacy_method:
+                        continue
+                    if window != self.focus_window:
+                        bridge = False
                         self._pause_interval()
                         continue
-                    if self._awaiting_baseline:
-                        # 首份有效快照可能含采集开始前的历史帧，不改写设备上的共享统计。
-                        self.last_timestamp = max((frame[1] for frame in new_timestamps), default=0)
+                    if not window or batch is None or batch[0] == "empty":
+                        # 换窗只保留防重水位。缺样不能报 0，同窗有效空表才报 0。
+                        bridge = False
+                        current = self.get_focus_activity()
+                        if self.stop_event.is_set():
+                            break
+                        if self.focus_window == window:
+                            self.focus_window = current
+                        if not window or batch is None or window != self.focus_window:
+                            self._pause_interval()
+                            continue
+                    status, watermark, _, fps, jank = batch
+                    bridge = status == "sample"
+                    if status == "conflict":
+                        logger.warning("新帧同步时间冲突，本轮缺样")
+                        self._pause_interval()
+                        continue
+                    self.last_timestamp = watermark
+                    if status == "baseline":
                         self._awaiting_baseline = False
                         self._pause_interval()
                         continue
-                    # 只保留晚于上次采样点的新帧。
-                    timestamps += [
-                        timestamp
-                        for timestamp in new_timestamps
-                        if timestamp[1] > self.last_timestamp
-                    ]
-                    if len(timestamps):
-                        first_timestamp = [[0, self.last_timestamp, 0]]
-                        if not is_first:
-                            timestamps = first_timestamp + timestamps
-                        self.last_timestamp = timestamps[-1][1]
-                        is_first = False
-                    else:
-                        # 无新帧可能是窗口切换后仍返回旧数据，也可能是界面没有刷新。
-                        is_first = True
-                        if self.stop_event.is_set():
-                            break
-                        cur_focus_window = self.get_focus_activity()
-                        if self.focus_window != cur_focus_window:
-                            self.focus_window = cur_focus_window
-                            self._pause_interval()
-                            continue
-                    logger.debug(timestamps)
-                    self._put_latest((refresh_period, timestamps, time.time(), self.focus_window))
-                    time_consume = time.time() - before
-                    delta_inter = self.frequency - time_consume
-                    if delta_inter > 0:
-                        self.stop_event.wait(delta_inter)
+                    self._put_latest(_MeasuredFrame(fps, jank, time.time(), window))
+                self.stop_event.wait(max(0, self.frequency - (time.monotonic() - before)))
             except Exception:
-                logger.error("an exception hanpend in fps _collector_thread , reason unkown!")
-                s = traceback.format_exc()
-                logger.debug(s)
-                # 畸形帧数据会持续抛异常；没有这次等待就退化成高频空转与日志刷屏。
+                bridge = False
+                logger.exception("采集帧时间失败")
                 self._pause_interval()
         self._put_latest("Stop")
 
@@ -287,62 +272,40 @@ class SurfaceStatsCollector:
             self.use_legacy_method = True
         return lines
 
-    def _get_surfaceflinger_frame_data(self):
-        """返回屏幕刷新周期和已完成帧的时间戳列表。
-
-        返回结构为 ``(refresh_period, [[t1, t2, t3], ...])``；应用提前退出或没有
-        可用数据时返回 ``(None, None)``。
-        """
-        # 命令格式：adb -s <DEVICE_SERIAL> shell dumpsys SurfaceFlinger --latency <WINDOW_NAME>
-        # 第一行是刷新周期，后续每行是同一帧的三个纳秒时间戳，示例：
-        # 16954612
-        # 7657467895508     7657482691352     7657493499756
-        # 7657484466553     7657499645964     7657511077881
-        # 7657500793457     7657516600576     7657527404785
-        # 三列依次表示应用开始绘制、SurfaceFlinger 提交前的垂直同步，以及提交完成时间。
-        # 第一列与第三列之差是帧延迟；跨越刷新周期的数量可按以下公式计算：
-        # 计算公式：ceil((C - A) / refresh-period)
-        # 该值持续增大时表示连续发生卡顿，即使平均 FPS 较高也可能不流畅。
-        refresh_period = None
-        timestamps = []
-        nanoseconds_per_second = 1e9
-        pending_fence_timestamp = (1 << 63) - 1
-        window = self.focus_window
+    def _window_payload(self, window: str | None) -> tuple[float, str, str | None] | None:
+        """读取当前窗口。Android 8 之前使用延迟表，之后由帧表的窗口标记限定数据。"""
         if not window or self.stop_event.is_set():
-            return (None, None)
+            return None
         results, self._initial_latency = self._initial_latency, None
         sdk = self.device.adb.get_sdk_version()
         if self.stop_event.is_set() or sdk <= 0:
-            return (None, None)
+            return None
         if results is None:
             results = self._probe_window_latency()
         if (self.stop_event.is_set() or self.focus_window != window
                 or not results or not results[0].isdigit()):
-            return (None, None)
-        refresh_period = int(results[0]) / nanoseconds_per_second
+            return None
+        refresh_period = int(results[0]) / 1e9
         if sdk >= 26:
-            results = self.device.adb.run_shell_cmd(
-                f"dumpsys gfxinfo {_shq(self.package_name)} framestats"
-            )
-            # 刷新周期和帧时间必须属于同一窗口。查询或解析期间失焦则本轮缺样。
+            cmd = f"dumpsys gfxinfo {_shq(self.package_name)} framestats"
+            raw = self.device.adb.run_shell_cmd(cmd)
             if self.stop_event.is_set() or self.focus_window != window:
-                return (None, None)
-            timestamps = native_backend().samples.gfxinfo_frames(results, window)
-            if timestamps is None or self.stop_event.is_set() or self.focus_window != window:
-                return (None, None)
+                return None
         else:
-            # 未完成帧的 fence 会被 SurfaceFlinger 标记为 INT64_MAX，此处只保留已完成帧。
+            raw = "\n".join(results[1:])
+        return refresh_period, raw, window if sdk >= 26 else None
 
-            for line in results[1:]:
-                fields = line.split()
-                if len(fields) != 3:
-                    continue
-                timestamp = [int(fields[0]), int(fields[1]), int(fields[2])]
-                if timestamp[1] == pending_fence_timestamp:
-                    continue
-                timestamp = [_timestamp / nanoseconds_per_second for _timestamp in timestamp]
-                timestamps.append(timestamp)
-        return (refresh_period, timestamps)
+    def _get_surfaceflinger_frame_data(self):
+        """独立诊断仍按设备原顺序返回秒数帧表，采集线程只请求统计值。"""
+        window = self.focus_window
+        source = self._window_payload(window)
+        if source is None:
+            return None, None
+        period, raw, profile = source
+        frames = native_backend().samples.gfxinfo_frames(raw, profile)
+        if frames is None or self.stop_event.is_set() or self.focus_window != window:
+            return None, None
+        return period, frames
 
     def _get_surface_stats_legacy(self) -> _SurfaceSample | None:
         """返回 JellyBean 之前兼容路径的 Surface 索引和时间戳。

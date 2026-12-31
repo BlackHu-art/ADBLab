@@ -299,7 +299,17 @@ def test_fps_delayed_writer_keeps_window_and_does_not_bridge_activity_switch(tmp
         (0.02, [[1.02, 1.02, 1.02], [10, 10, 10], [10.02, 10.02, 10.02]]),
         (0.02, []),
     ]
-    collector._get_surfaceflinger_frame_data = lambda: samples.pop(0)
+    def read_latency(_command):
+        period, values = samples.pop(0)
+        if period is None:
+            return ""
+        return "20000000\n" + "".join(
+            " ".join(str(round(x * 1e9)) for x in row) + "\n" for row in values
+        )
+
+    collector.device = SimpleNamespace(adb=SimpleNamespace(
+        get_sdk_version=lambda: 25, run_shell_cmd=read_latency,
+    ))
     collector.stop_event.wait = lambda _: None if samples else collector.stop_event.set()
     collector._collector_thread()
     collector._calculator_thread("test-start", str(tmp_path))
@@ -486,3 +496,96 @@ def test_device_traffic_unavailable_interfaces_do_not_write_false_zero_baseline(
     assert len(rows) == 3
     assert rows[1][1:] == ["0.0", "0.0", "0.0"]
     assert rows[2][1:] == ["3.0", "2.0", "1.0"]
+
+
+def test_frame_batches_keep_high_watermark_and_write_sorted_fps_to_csv_and_curve(tmp_path):
+    groups = [[960, 980], [1000, 1020], [1040, 1040, 1060], [1100, 1080], [1100, 1120]]
+    accepted = []
+
+    def query(command):
+        if "gfxinfo" not in command:
+            return "20000000\n"
+        rows = "\n".join(
+            f"0,{t * 1000000},{t * 1000000},{t * 1000000 + 4000000}" for t in groups.pop(0)
+        )
+        return _window("Flags,IntendedVsync,Vsync,FrameCompleted", rows)
+
+    adb = SimpleNamespace(get_sdk_version=lambda: 34, run_shell_cmd=query)
+    collector = SurfaceStatsCollector(SimpleNamespace(adb=adb), 1, "com.example", None, 166)
+    collector.focus_window = "com.example/.Main"
+    collector._awaiting_baseline = True
+    collector.data_queue = queue.Queue()
+
+    def wait(_interval):
+        accepted.append(collector.last_timestamp)
+        if not groups or len(accepted) >= 6:
+            collector.stop_event.set()
+
+    collector.stop_event.wait = wait
+    collector._collector_thread()
+    collector.stop_event.wait = lambda _: True
+    collector._calculator_thread("test-start", str(tmp_path))
+    with (tmp_path / "fps.csv").open(encoding="utf-8") as stream:
+        rows = [(row["fps"], row["jank"]) for row in csv.DictReader(stream)]
+    assert rows == [("50", "0")] * 4
+    assert accepted == [0.98, 1.02, 1.06, 1.1, 1.12]
+    assert [y for x, y in load_result_metrics(str(tmp_path))["fps"].values] == [50] * 4
+
+
+@pytest.mark.parametrize("revoke", ["stop", "refocus"])
+def test_frame_result_revoked_while_native_code_runs_is_not_committed(monkeypatch, revoke):
+    import _adblab_native as native
+
+    adb = SimpleNamespace(
+        get_sdk_version=lambda: 34,
+        run_shell_cmd=lambda c: _window(NEW_HEADER, NEW_ROW) if "gfxinfo" in c else "16666666\n",
+    )
+    collector = SurfaceStatsCollector(SimpleNamespace(adb=adb), 1, "com.example", None, 166)
+    collector.focus_window = "com.example/.Main"
+    collector.data_queue = queue.Queue()
+    collector.stop_event.wait = lambda _: collector.stop_event.set()
+    calls = []
+    batch = native.SampleMetrics.frame_batch
+
+    def finish(*args):
+        result = batch(*args)
+        calls.append(result)
+        if revoke == "stop":
+            collector.stop_event.set()
+        else:
+            collector.focus_window = "com.example/.Second"
+        return result
+
+    monkeypatch.setattr(native.SampleMetrics, "frame_batch", staticmethod(finish))
+    collector._collector_thread()
+    assert calls == [("sample", 1.001, 1, 1, 0)]
+    assert collector.last_timestamp == 0
+    assert list(collector.data_queue.queue) == ["Stop"]
+
+
+def test_frame_conflicts_break_continuity_and_leave_old_watermark(tmp_path):
+    packets = [
+        "1 1000000000 3\n1 1020000000 3",
+        "1 1040000000 3\n2 1040000000 3",
+        "1 1080000000 3",
+    ]
+    adb = SimpleNamespace(
+        get_sdk_version=lambda: 25, run_shell_cmd=lambda _: "20000000\n" + packets.pop(0),
+    )
+    collector = SurfaceStatsCollector(SimpleNamespace(adb=adb), 1, "com.example", None, 166)
+    collector.focus_window = "com.example/.Main"
+    collector.data_queue = queue.Queue()
+    marks = []
+
+    def wait(_seconds):
+        marks.append(collector.last_timestamp)
+        if not packets or len(marks) > 3:
+            collector.stop_event.set()
+
+    collector.stop_event.wait = wait
+    collector._collector_thread()
+    assert marks == [1.02, 1.02, 1.08]
+    collector.stop_event.wait = lambda _: True
+    collector._calculator_thread("test-start", str(tmp_path))
+    with (tmp_path / "fps.csv").open(encoding="utf-8") as stream:
+        assert [row["fps"] for row in csv.DictReader(stream)] == ["50", "1"]

@@ -125,3 +125,50 @@ def test_process_metric_does_not_resample_when_interval_wait_returns_early(
         assert clock[0] == 2
     finally:
         RuntimeData.end_run()
+
+
+@pytest.mark.parametrize("kind", ["fd", "threads"])
+def test_process_metric_repeated_errors_respect_sampling_interval_and_run_owner(
+    monkeypatch, tmp_path, kind,
+):
+    from mobileperf.android import fd, thread_num
+
+    RuntimeData.begin_run()
+    RuntimeData.package_save_path = str(tmp_path)
+    RuntimeData.old_pid = 42
+    module = fd if kind == "fd" else thread_num
+    clock, calls = [0.0], []
+
+    def read(*, timeout, cancelled):
+        calls.append((clock[0], timeout))
+        if len(calls) >= 5:  # 错误路径若忙重试，限制测试次数。
+            collector._stop_event.set()
+        raise RuntimeError("synthetic sampler error")
+
+    monkeypatch.setattr(module, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], time=lambda: clock[0],
+    ))
+    collector_type = (fd.FdInfoPackageCollector if kind == "fd"
+                      else thread_num.ThreadNumPackageCollector)
+    collector = collector_type(
+        None, "com.example.app", interval=1, timeout=2, process_samples=SimpleNamespace(read=read),
+    )
+    waits = []
+
+    def wait(delay):
+        waits.append(delay)
+        clock[0] += delay
+
+    monkeypatch.setattr(collector._stop_event, "wait", wait)
+    try:
+        collect = (collector._collect_fd_thread if kind == "fd"
+                   else collector._collect_thread_num_thread)
+        collect("test-start")
+        assert calls == [(0.0, 2.0), (1.0, 1.0)]
+        assert waits == [1.0, 1.0]
+        assert RuntimeData.old_pid == (None if kind == "fd" else 42)
+        collector.stop()
+        collect("second-start")
+        assert len(calls) == 2
+    finally:
+        RuntimeData.end_run()

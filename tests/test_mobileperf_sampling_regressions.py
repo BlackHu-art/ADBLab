@@ -632,12 +632,13 @@ def test_invalid_system_meminfo_waits_and_dumps_heap_once(monkeypatch, runtime, 
         totalPSS=1, pid=42, javaHeap=1, nativeHeap=1, system=1,
     )
     results = [None, None, SimpleNamespace(
-        package_pid_pss_list=[{"package": "com.example.app", "pid": 42, "pss": 1}],
+        fields=["com.example.app", "42", "1"], next_pids=[42],
+        pid_row=["com.example.app", "42"], changed=[],
         totalmem=4096, freemem=1024, total_pss=1,
     )]
     reads = [0]
 
-    def system_snapshot():
+    def system_snapshot(previous=None):
         reads[0] += 1
         if reads[0] > 8:
             collector._stop_event.set()
@@ -708,3 +709,43 @@ def test_memory_stop_keeps_inflight_sample_in_its_run_without_more_device_work(
     if stop_at == "system":
         with (tmp_path / "meminfo.csv").open(encoding="utf-8") as stream:
             assert [float(row["total_ram(MB)"]) for row in csv.DictReader(stream)] == [4.0]
+
+
+def test_memory_samples_keep_pid_identity_across_gaps_and_pull_once_per_cycle(
+    monkeypatch, tmp_path, runtime,
+):
+    from mobileperf.android import meminfos
+
+    packages = ["com.example", "com.example:worker"]
+    pids = [("41", "42"), ("43", ""), ("43", "42"), ("44", "45"), ("044", "045")]
+    start = "2026_09_29_10_00_00"
+    clock = [meminfos.TimeUtils.getTimeStamp(start, meminfos.TimeUtils.UnderLineFormatter)]
+    rounds = []
+
+    def query(command):
+        if command != "dumpsys meminfo":
+            return ""
+        pair = pids[len(rounds)]
+        rounds.append(pair)
+        data = "".join(
+            f"1,024K: {name} (pid {pid})\n" for name, pid in zip(packages, pair) if pid
+        )
+        return f"Total RAM: 4,194,304K\nFree RAM: 524,288K\nTotal PSS by process:\n{data}"
+
+    pulls = []
+    adb = SimpleNamespace(
+        run_shell_cmd=query, cleanup_owned_heapdumps=Mock(), dumpheap=Mock(),
+        pull_file=lambda src, dst: pulls.append((len(rounds), src, dst)),
+    )
+    collector = MemInfoPackageCollector(SimpleNamespace(adb=adb), packages, interval=1, timeout=40)
+    collector._stop_event.wait = lambda delay: clock.__setitem__(0, clock[0] + delay)
+    RuntimeData.config_dic = {"dumpheap_freq": 3600, "pid_change_focus_package": packages}
+    monkeypatch.setattr(meminfos, "time", SimpleNamespace(time=lambda: clock[0]))
+    collector._collect_memory_thread(start)
+    assert rounds == pids
+    with (tmp_path / "meminfo.csv").open(encoding="utf-8") as stream:
+        assert [tuple(row[4:9:3]) for row in list(csv.reader(stream))[1:]] == pids
+    with (tmp_path / "pid_change.csv").open(encoding="utf-8") as stream:
+        rows = [tuple(row[2::2]) for row in list(csv.reader(stream))[1:]]
+    assert rows == [pids[0], pids[1], pids[3]]
+    assert pulls == [(i, "/data/vendor/tombstones", str(tmp_path)) for i in (2, 4)]

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import os
 import re
 import threading
 import time
@@ -9,6 +11,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from core.native_backend import native_backend
+from mobileperf.android.globaldata import RuntimeData
+from mobileperf.common.log import logger
+from mobileperf.common.utils import TimeUtils
 
 
 @dataclass(frozen=True)
@@ -90,3 +95,82 @@ class ProcessStatusSampler:
             return sample
         finally:
             self._lock.release()
+
+
+class ProcessMetricCollector:
+    """FD 和线程数共享调度规则，各自持有工作线程和停止信号。"""
+
+    def __init__(self, device, package, interval, timeout, process_samples):
+        self.device = device
+        self.packagename = package
+        self._interval = max(0.001, float(interval))
+        self._timeout = timeout
+        self._stop_event = threading.Event()
+        self._run_event = RuntimeData.exit_event
+        self._worker: threading.Thread | None = None
+        self._process_samples = process_samples or ProcessStatusSampler(
+            device.adb, package, self._interval,
+        )
+
+    def _launch(self, target, start_time):
+        if self._worker is not None or self._stop_event.is_set():
+            return
+        self._run_event = RuntimeData.exit_event
+        self._worker = threading.Thread(
+            target=target, args=(start_time, RuntimeData.require_result_dir()), daemon=True,
+        )
+        self._worker.start()
+
+    def stop(self):
+        """停止只影响当前指标，保留尚未退出的线程以便再次等待。"""
+        self._stop_event.set()
+        worker = self._worker
+        if worker is not None:
+            if worker.is_alive():
+                worker.join(timeout=1)
+            if not worker.is_alive():
+                self._worker = None
+
+    def _cancelled(self) -> bool:
+        return (
+            self._stop_event.is_set() or self._run_event.is_set()
+            or self._run_event is not RuntimeData.exit_event
+        )
+
+    def _collect(self, directory, metric, queue, read, clock: Callable[[], float]) -> None:
+        if self._cancelled():
+            return
+        end = clock() + self._timeout
+        column = f"{metric}_num"
+        path = os.path.join(directory or RuntimeData.require_result_dir(), f"{column}.csv")
+        with open(path, "a+", encoding="utf-8") as output:
+            header = ("datatime", "packagename", "pid", column)
+            csv.writer(output, lineterminator="\n").writerow(header)
+        if queue is not None and not self._cancelled():
+            queue.put({f"{metric}_file": path})
+
+        while not self._cancelled():
+            started = clock()
+            if started >= end:
+                return
+            try:
+                sample = read(timeout=min(10, end - started))
+                if self._cancelled():
+                    return
+                if sample:
+                    if queue is not None:
+                        queue.put(sample)
+                    else:
+                        sample[0] = TimeUtils.getCurrentTime()
+                        with open(path, "a+", encoding="utf-8") as output:
+                            csv.writer(output, lineterminator="\n").writerow(sample)
+            except Exception as exc:
+                logger.error("采集 %s 失败，将在下一周期重试（%s）", column, type(exc).__name__)
+
+            # 读取失败、缺样与正常输出使用同一个截止点。提前唤醒不触发额外读取。
+            deadline = min(end, started + self._interval)
+            while not self._cancelled():
+                remaining = deadline - clock()
+                if remaining <= 0:
+                    break
+                self._stop_event.wait(remaining)

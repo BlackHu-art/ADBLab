@@ -421,11 +421,12 @@ def test_other_collector_intervals_are_woken_by_stop(monkeypatch, runtime, kind)
         collector = SurfaceStatsCollector(device, 3, "com.example.app", None, 166)
         collector.focus_window = "test-window"
         if kind == "fps":
-            def frames():
+            def frames(_command):
                 sampled.set()
-                return 1 / 60, [[0.0, 1.0, 1.0]]
+                return "16666666\n0 1000000000 1000000000\n"
 
-            collector._get_surfaceflinger_frame_data = frames
+            device.adb.get_sdk_version.return_value = 25
+            device.adb.run_shell_cmd.side_effect = frames
             worker = threading.Thread(target=collector._collector_thread)
             collector.collector_thread = worker
         else:
@@ -447,10 +448,11 @@ def test_other_collector_intervals_are_woken_by_stop(monkeypatch, runtime, kind)
             totalPSS=1, pid=42, javaHeap=0, nativeHeap=0, system=1,
         )
 
-        def memory():
+        def memory(previous=None):
             sampled.set()
             return SimpleNamespace(
-                package_pid_pss_list=[{"package": "com.example.app", "pid": 42, "pss": 1}],
+                fields=["com.example.app", "42", "1"], next_pids=[42],
+                pid_row=["com.example.app", "42"], changed=[],
                 totalmem=4096, freemem=1024, total_pss=1,
             )
 
