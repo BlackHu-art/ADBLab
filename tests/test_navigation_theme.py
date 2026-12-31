@@ -353,6 +353,8 @@ def test_main_window_theme_switch_preserves_route_session_and_persists_choice(
         frame._open_workspace_feature("apps", "media")
         panel = frame.navigationInterface.panel
         widget = frame._theme_navigation_widget
+        assert panel.displayMode == NavigationDisplayMode.COMPACT
+        panel.menuButton.click()
         wait_until(
             qt_application,
             lambda: panel.displayMode == NavigationDisplayMode.EXPAND

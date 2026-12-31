@@ -191,7 +191,6 @@ class MainFrame(FluentWindow):
     DEVICE_SCAN_DEBOUNCE_MS = 300
     WINDOW_SIZE_SAVE_DEBOUNCE_MS = 350
     WINDOW_SIZE_SAVE_POLL_MS = 50
-    NAVIGATION_EXPAND_BREAKPOINT = 1120
     NAVIGATION_BASE_WIDTH = 152
     NAVIGATION_COMPACT_WIDTH = 42
     BRAND_FONT_SIZE = 12
@@ -263,8 +262,8 @@ class MainFrame(FluentWindow):
         self._workspace_constraint_refresh_timer.timeout.connect(
             self._refresh_workspace_after_responsive_layout
         )
-        # 未手动切换时由窗口宽度决定初始布局，此后以三横线的选择为准。
-        self._navigation_expanded_by_user: bool | None = None
+        # 首帧只显示图标栏，手动展开状态仅在当前窗口内保留。
+        self._navigation_expanded_by_user = False
         self._navigation_width: NavigationWidth | None = None
         self._current_navigation_location: str | WorkspaceRoute | None = None
         self._workspace_navigation_in_progress = False
@@ -1361,7 +1360,7 @@ class MainFrame(FluentWindow):
             panel.collapse()
 
     def _begin_navigation_width_change(self, target: int) -> None:
-        """同一窗口只订阅一次导航动画，自动宽度断点不主动改变窗口大小。"""
+        """同一窗口只订阅一次导航动画，协调手动切换时的可用宽度。"""
         panel = self.navigationInterface.panel
         if self._navigation_width is None:
             self._navigation_width = NavigationWidth(
@@ -1380,13 +1379,11 @@ class MainFrame(FluentWindow):
             self._on_navigation_display_mode_changed(panel.displayMode)
 
     def _sync_navigation_width_mode(self) -> None:
-        """按用户选择或默认断点同步图标栏与常驻展开栏。"""
+        """显示和缩放时保持当前窗口的导航选择。"""
         if not getattr(self, "_layout_ready", False) or self.navigationInterface.isHidden():
             return
         panel = self.navigationInterface.panel
         expanded = self._navigation_expanded_by_user
-        if expanded is None:
-            expanded = self.width() >= self.NAVIGATION_EXPAND_BREAKPOINT
         if panel.expandAni.state() != QAbstractAnimation.State.Stopped:
             self._navigation_layout_timer.start()
             return
@@ -1416,8 +1413,6 @@ class MainFrame(FluentWindow):
             else 0
         )
         self._navigation_reflow_timer.start(delay)
-        # 宽度协调由显示和缩放事件触发；模式通知也会来自用户主动收起，
-        # 若在此重新按宽度展开，宽窗的收起选择会在动画尾沿立即被覆盖。
 
     def _on_navigation_animation_finished(self) -> None:
         """在导航最终宽度提交后刷新当前项位置和响应式布局。"""

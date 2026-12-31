@@ -174,10 +174,12 @@ def test_home_first_paint_uses_final_navigation_and_card_geometry(
     frame.show()
     wait_until(qt_application, lambda: bool(probe.snapshots))
     panel = frame.navigationInterface.panel
-    wide = frame.width() >= frame.NAVIGATION_EXPAND_BREAKPOINT
-    expected_mode = NavigationDisplayMode.EXPAND if wide else NavigationDisplayMode.COMPACT
+    assert probe.snapshots[0][0] == frame.NAVIGATION_COMPACT_WIDTH
+    assert panel.displayMode == NavigationDisplayMode.COMPACT
     wait_until(qt_application, lambda: (
-        panel.displayMode == expected_mode
+        panel.displayMode == NavigationDisplayMode.COMPACT
+        and frame.navigationInterface.width() == frame.NAVIGATION_COMPACT_WIDTH
+        and panel.menuButton.isVisibleTo(frame)
         and not frame._navigation_layout_timer.isActive()
         and not frame._navigation_reflow_timer.isActive()
         and frame.left_panel._responsive_coordinator.diagnostics.stable

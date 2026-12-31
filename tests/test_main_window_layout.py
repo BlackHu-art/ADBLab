@@ -1,3 +1,5 @@
+"""验证主窗口的工作区布局、导航显隐和跨尺寸交互。"""
+
 from __future__ import annotations
 
 import gc
@@ -647,6 +649,8 @@ def test_device_medium_compact_transition_does_not_collapse_wide_right_panel_row
     try:
         frame.resize(1400, 900)
         frame.show()
+        _set_navigation_from_menu(frame, qt_application, expanded=True)
+        frame.resize(1400, 900)
         wait_until(qt_application, lambda: (
             frame.width() == 1400
             and frame.navigationInterface.panel.displayMode == NavigationDisplayMode.EXPAND
@@ -2194,10 +2198,16 @@ def test_navigation_hamburger_replays_click_received_during_collapse(qt_applicat
 
 
 def test_wide_workspace_opens_native_navigation_and_reveals_active_route(qt_application):
-    """宽窗初始展开，投屏归入设备列表，所有入口仍为一级路由。"""
+    """宽窗启动和继续拉宽都保留图标栏，手动展开后所有入口仍为一级路由。"""
     with _sidebar_window(1120) as frame:
         nav = frame.navigationInterface
         panel = nav.panel
+        assert panel.displayMode == NavigationDisplayMode.COMPACT
+        assert nav.width() == frame.NAVIGATION_COMPACT_WIDTH
+        frame.resize(1320, frame.height())
+        wait_until(qt_application, lambda: not frame._navigation_layout_timer.isActive())
+        assert panel.displayMode == NavigationDisplayMode.COMPACT and panel.menuButton.isVisible()
+        _set_navigation_from_menu(frame, qt_application, expanded=True)
         assert panel.displayMode == NavigationDisplayMode.EXPAND
         assert len(frame._workspace_navigation_page_keys) == 3
         assert set(frame._workspace_navigation_keys) == {
@@ -2277,6 +2287,7 @@ def test_short_navigation_scrolls_current_workspace_item_into_view(qt_applicatio
     try:
         frame.show()
         panel = frame.navigationInterface.panel
+        _set_navigation_from_menu(frame, qt_application, expanded=True)
         wait_until(
             qt_application,
             lambda: panel.displayMode == NavigationDisplayMode.EXPAND,
@@ -2333,6 +2344,7 @@ def test_navigation_animation_reflows_system_against_final_viewport(qt_applicati
         frame.show()
         assert frame._open_workspace_feature("system", "overview") is True
         panel = frame.navigationInterface.panel
+        _set_navigation_from_menu(frame, qt_application, expanded=True)
         wait_until(
             qt_application,
             lambda: panel.displayMode == NavigationDisplayMode.EXPAND
@@ -2564,16 +2576,15 @@ def test_windows_apps_page_responsive_groups_fit_at_supported_widths(
         for field in app_panel._monkey_pct_combos.values():
             field.setText("100")
 
-        def snapshot(size: QSize):
+        def snapshot(size: QSize, *, expanded: bool):
+            _set_navigation_from_menu(frame, qt_application, expanded=expanded)
             frame.resize(size)
             qt_application.processEvents()
             navigation = frame.navigationInterface.panel
             expected_mode = (
-                NavigationDisplayMode.EXPAND
-                if size.width() >= frame.NAVIGATION_EXPAND_BREAKPOINT
-                else NavigationDisplayMode.COMPACT
+                NavigationDisplayMode.EXPAND if expanded else NavigationDisplayMode.COMPACT
             )
-            # 主窗先提交导航断点，正文协调器随后才能以最终 viewport 收敛。
+            # 调整窗口后保持手动选择，正文按最终视口收敛。
             wait_until(
                 qt_application,
                 lambda: navigation.displayMode == expected_mode
@@ -2642,9 +2653,9 @@ def test_windows_apps_page_responsive_groups_fit_at_supported_widths(
             )
             return parameter_starts, percentage_starts, flag_starts
 
-        default_starts = snapshot(QSize(1250, 700))
-        minimum_starts = snapshot(QSize(860, 500))
-        restored_starts = snapshot(QSize(1250, 700))
+        default_starts = snapshot(QSize(1250, 700), expanded=True)
+        minimum_starts = snapshot(QSize(860, 500), expanded=False)
+        restored_starts = snapshot(QSize(1250, 700), expanded=True)
 
         # 异常处理标题与三个选项共用一行；完整语义组从标题开始贴齐左边界。
         # 不要求不同分组使用相同列宽，实际包含关系和不重叠断言约束可见结果。

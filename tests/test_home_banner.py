@@ -672,7 +672,7 @@ def test_main_window_settings_default_pattern_follows_home_banner_after_resize(
         frame.resize(width, height)
         settings.ui_size_card.combo_box.setCurrentText(str(font_size))
         assert settings.save_card.titleLabel.font().pointSizeF() == font_size
-        # 跨过导航断点时，动画开始前也会处于停止态。等宽度决策和最终布局提交后再取样。
+        # 等导航宽度、字体和最终布局全部提交后再取样。
         wait_until(qt_application, lambda: (
             not frame._navigation_layout_timer.isActive()
             and frame.navigationInterface.panel.expandAni.state()

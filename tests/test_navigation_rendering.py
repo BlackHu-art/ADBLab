@@ -125,14 +125,9 @@ def test_navigation_collapse_preserves_theme_surface(
     try:
         frame.show()
         frame._on_nav_requested("apps")
-        initial_mode = (
-            NavigationDisplayMode.EXPAND
-            if transition == "resize"
-            else NavigationDisplayMode.COMPACT
-        )
         wait_until(
             qt_application,
-            lambda: panel.displayMode == initial_mode
+            lambda: panel.displayMode == NavigationDisplayMode.COMPACT
             and panel.expandAni.state() == QAbstractAnimation.State.Stopped,
         )
         # 消费首次 show 的延迟材质刷新，再用实色标记裸露的原生材质表面。
@@ -144,16 +139,17 @@ def test_navigation_collapse_preserves_theme_surface(
         background = _navigation_background_pixel(frame)
         assert background.alpha() == 255
 
+        panel.menuButton.click()
+        wait_until(
+            qt_application,
+            lambda: panel.displayMode == NavigationDisplayMode.EXPAND
+            and panel.expandAni.state() == QAbstractAnimation.State.Stopped,
+        )
         if transition == "resize":
             frame.resize(840, 640)
-        else:
-            frame._toggle_navigation_panel()
-            wait_until(
-                qt_application,
-                lambda: panel.displayMode == NavigationDisplayMode.EXPAND
-                and panel.expandAni.state() == QAbstractAnimation.State.Stopped,
-            )
-            frame._toggle_navigation_panel()
+            wait_until(qt_application, lambda: not frame._navigation_layout_timer.isActive())
+            assert panel.displayMode == NavigationDisplayMode.EXPAND
+        panel.menuButton.click()
         wait_until(
             qt_application,
             lambda: panel.displayMode == NavigationDisplayMode.COMPACT
@@ -329,14 +325,17 @@ def test_wide_navigation_manual_collapse_waits_for_user_to_reopen(qt_application
     panel = frame.navigationInterface.panel
     try:
         frame.show()
+        wait_for_stable_geometry(qt_application, (frame, frame._content_surface))
+        stable_size = frame.size()
+        assert stable_size.width() == 1600
+        assert panel.displayMode == NavigationDisplayMode.COMPACT
+        panel.menuButton.click()
         wait_until(
             qt_application,
             lambda: panel.displayMode == NavigationDisplayMode.EXPAND
             and panel.expandAni.state() == QAbstractAnimation.State.Stopped,
         )
         wait_for_stable_geometry(qt_application, (frame, frame._content_surface))
-        stable_size = frame.size()
-        assert stable_size.width() >= frame.NAVIGATION_EXPAND_BREAKPOINT
         # 模拟原生首次显示后尚未消费的宽度协调，不让用户选择被尾沿 timer 覆盖。
         frame._navigation_layout_timer.start(1)
         finished = QSignalSpy(panel.expandAni.finished)

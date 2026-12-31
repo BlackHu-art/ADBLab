@@ -537,10 +537,10 @@ def test_main_window_wires_settings_to_manual_check_without_startup_request(
         wait_until(qt_application, lambda: not isValid(window) and not isValid(manager))
 
 
-@pytest.mark.parametrize("width", [1000, 1280])
+@pytest.mark.parametrize(("width", "expanded"), [(1000, False), (1280, True)])
 @pytest.mark.parametrize("activate", ["mouse", "space"])
 def test_update_check_keeps_focus_and_theme_independent(
-    qt_application, monkeypatch, width, activate,
+    qt_application, monkeypatch, width, expanded, activate,
 ):
     """检查入口禁用时焦点留在更新卡片，不能跳到侧栏后误操作主题。"""
 
@@ -581,8 +581,11 @@ def test_update_check_keeps_focus_and_theme_independent(
         window.navigationInterface.widget("settingsPage").click()
         page = window._settings_page
         panel = window.navigationInterface.panel
+        assert panel.displayMode == NavigationDisplayMode.COMPACT
+        if expanded:
+            panel.menuButton.click()
         expected_mode = (
-            NavigationDisplayMode.COMPACT if width < 1120 else NavigationDisplayMode.EXPAND
+            NavigationDisplayMode.EXPAND if expanded else NavigationDisplayMode.COMPACT
         )
         wait_until(
             qt_application,
@@ -592,7 +595,7 @@ def test_update_check_keeps_focus_and_theme_independent(
         )
         about = page.about_panel
         theme_button = window._theme_navigation_widget
-        assert theme_button.isCompacted == (width < 1120)
+        assert theme_button.isCompacted == (not expanded)
         theme_calls = QSignalSpy(theme_button.clicked)
         original_theme = BaseStyles.current_theme()
         page.ensureWidgetVisible(about.check_update_button, 0, 0)
