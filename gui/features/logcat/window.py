@@ -17,7 +17,7 @@ class LogWindow:
     # 以字符限制 Qt 连续文本的反复扩容。普通日志和依赖原生逐字排版的场景沿用完整文档。
     CHAR_LIMIT = 1_900_000
     PAGE = 128
-    _IOS_TAIL = 48
+    _LONG_TAIL = 48
     _MAX_SPANS = 10
 
     def __init__(self, store: LogStore, rendered: int, page_size: int = PAGE):
@@ -29,7 +29,9 @@ class LogWindow:
         store.sync_display(0, 0, 0, rendered)
 
     @classmethod
-    def begin_if_needed(cls, output, frame, removed_chars: int, budget: int) -> LogWindow | None:
+    def begin_if_needed(
+        cls, output, frame, removed_chars: int, budget: int, *, slow_live: bool = False,
+    ) -> LogWindow | None:
         """旧前缀与逻辑视图对齐后，用本片保留的正文和待绘记录判断是否分窗。"""
         if (output.lineWrapMode() != QPlainTextEdit.LineWrapMode.NoWrap
                 or frame._pending_evicted_visible or not frame._pending_count):
@@ -37,13 +39,23 @@ class LogWindow:
         pending = frame._pending_count
         current = output.document().characterCount() - removed_chars if frame._rendered_count else 0
         chars = frame.entries.char_count(frame._rendered_count, pending)
-        # iOS 连续长行在滚至末尾时还会排版中间整屏。超过一片才提前分窗，短行不受影响。
-        long_ios = frame.ios_udid is not None and chars >= 512 * pending
-        burst = (long_ios and current > 0 and pending > 2 * cls._IOS_TAIL
-                 and chars >= budget and frame.follow_action.isChecked())
+        # 长行连续跨屏时，Qt 可能同步排版中间页。Android 只在上一片已慢且仍跟随时
+        # 复用 iOS 的较小末屏，保留文字预算和原始记录，不改变主动阅读的分窗时机。
+        following = frame.follow_action.isChecked()
+        long_tail = chars >= 512 * pending and (
+            frame.ios_udid is not None or (
+                slow_live and following
+                and not frame.search.query
+                and not output.textCursor().hasSelection()
+            )
+        )
+        page_size = cls._LONG_TAIL if long_tail else cls.PAGE
+        burst = (
+            long_tail and current > 0 and pending > 2 * page_size and chars >= budget and following
+        )
         if (not burst and chars + current < cls.CHAR_LIMIT) or QAccessible.isActive():
             return None
-        return cls(frame.entries, frame._rendered_count, cls._IOS_TAIL if long_ios else cls.PAGE)
+        return cls(frame.entries, frame._rendered_count, page_size)
 
     def sync(self, drop: int, keep: int, start: int, count: int) -> None:
         """与本次文档修改同时推进可复制范围，保留仍在显示的旧行。"""
@@ -128,7 +140,7 @@ class LogWindow:
 
     def trim_before_append(self, cursor: QTextCursor) -> None:
         """跟随时把屏外旧段的回收并入本次编辑，避免追加后立刻让新尾屏排版失效。"""
-        if (self._page_size != self._IOS_TAIL or len(self.spans) <= self._MAX_SPANS
+        if (self._page_size != self._LONG_TAIL or len(self.spans) <= self._MAX_SPANS
                 or cursor.hasSelection()):
             return
         document = cursor.document()

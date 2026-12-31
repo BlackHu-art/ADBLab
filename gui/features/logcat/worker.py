@@ -4,6 +4,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from enum import Enum
@@ -63,6 +64,7 @@ class LogcatWorker(QThread):
     BATCH_INTERVAL_SECONDS = 0.075
     MAX_INFLIGHT_BATCHES = 8
     ACK_GRACE_SECONDS = 0.008
+    _LONG_BATCH_BYTES = 64 * 1024
     PID_REFRESH_SECONDS = 1.0
     PID_PROBE_TIMEOUT_SECONDS = 5
     RAW_QUEUE_SIZE = 2048
@@ -102,6 +104,8 @@ class LogcatWorker(QThread):
         self._pid_thread: threading.Thread | None = None
         self._reader_error: Exception | None = None
         self._inflight_batches = 0
+        # 同一发送者的批次按投递顺序回执。仅保存各批是否占用较多内存，不保留正文。
+        self._inflight_long: deque[bool] = deque()
         self._dropped_lines = 0
         self._capture_connected = self.CONNECT_TIMEOUT is None
         self._readers_ready = False
@@ -199,6 +203,8 @@ class LogcatWorker(QThread):
         with self._batch_lock:
             full = self._inflight_batches >= self.MAX_INFLIGHT_BATCHES
             self._inflight_batches = max(0, self._inflight_batches - 1)
+            if self._inflight_long:
+                self._inflight_long.popleft()
             if full:
                 self._batch_lock.notify()
 
@@ -586,19 +592,22 @@ class LogcatWorker(QThread):
         ios_processes: tuple[str, ...] = (),
         candidate: int | None = None,
     ) -> None:
-        current_generation = self.filter_generation
-        emission_generation = current_generation if generation is None else generation
-        if emission_generation != current_generation:
-            return
+        # 用解释器中字符串的实际占用估算页面交接压力，避免为宽字符重新编码或复制整批。
+        long_batch = (
+            self.ACK_GRACE_SECONDS < self.BATCH_INTERVAL_SECONDS
+            and sum(sys.getsizeof(text) for text, _, _ in lines) >= self._LONG_BATCH_BYTES
+        )
         with self._batch_lock:
+            current_generation = self.filter_generation
+            emission_generation = current_generation if generation is None else generation
+            if emission_generation != current_generation:
+                return
             if (self._inflight_batches >= self.MAX_INFLIGHT_BATCHES
                     and not self._dropped_lines and not self.cancel_requested):
                 # 仅首次满载时让出协调线程，给已排队的回执一次机会。超时后持续丢弃至恢复，
-                # 自然结束时的尾批也有同样机会，外部停止则唤醒等待。
+                # 自然结束的短尾批也要等待在途长行。外部停止或筛选切换会唤醒等待。
                 grace = self.ACK_GRACE_SECONDS
-                # 长行排版与关键词高亮可占用数十毫秒。只在首次满载时统计，不拖慢常规投递。
-                if (grace < self.BATCH_INTERVAL_SECONDS
-                        and sum(len(line[0]) for line in lines) >= 64 * 1024):
+                if long_batch or any(self._inflight_long):
                     grace = self.BATCH_INTERVAL_SECONDS
                 self._batch_lock.wait(grace)
                 if emission_generation != self.filter_generation:
@@ -609,6 +618,7 @@ class LogcatWorker(QThread):
             dropped = self._dropped_lines
             self._dropped_lines = 0
             self._inflight_batches += 1
+            self._inflight_long.append(long_batch)
         first_record = None
         if self._readers_ready and self._confirmed_generation != emission_generation:
             # 仅在取得投递配额后确认。iOS 已在解析时剔除无来源的行，Android 兼容格式须从行首匹配。

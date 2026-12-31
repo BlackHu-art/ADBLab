@@ -1387,6 +1387,69 @@ def test_saturated_long_logcat_batch_can_wait_for_a_busy_view(monkeypatch, lengt
     assert worker._inflight_batches == worker.MAX_INFLIGHT_BATCHES
 
 
+@pytest.mark.parametrize("body", ["行" * 1024, "🌐" * 180], ids=["long", "wide"])
+def test_short_final_batch_accounts_for_unacknowledged_long_rows(monkeypatch, body):
+    """已在途的大批仍要交给页面，短尾批与自然结束不能缩短这次满载等待。"""
+    worker = LogcatWorker("target")
+    rows = [(body, "I", 17)] * worker.BATCH_SIZE
+    received, waits = [], []
+    worker.lines_ready.connect(received.append)
+
+    def painting(timeout):
+        waits.append(timeout)
+        if timeout >= .040:
+            worker.acknowledge_batch()
+
+    monkeypatch.setattr(worker._batch_lock, "wait", painting)
+    for _ in range(worker.MAX_INFLIGHT_BATCHES):
+        worker._emit_batch(rows)
+    assert not waits and len(received) == worker.MAX_INFLIGHT_BATCHES
+    worker._stop_event.set()
+    worker._emit_batch([("last", "I", 17)])
+    assert waits == [worker.BATCH_INTERVAL_SECONDS]
+    assert received[-1].lines == (("last", "I", 17),)
+    assert not worker._dropped_lines and worker._inflight_batches == worker.MAX_INFLIGHT_BATCHES
+    for _ in range(worker.MAX_INFLIGHT_BATCHES):
+        worker.acknowledge_batch()
+    assert not worker._inflight_batches
+
+    # 大批已经回执，短批满载应恢复常规等待及原有丢弃语义。
+    for _ in range(worker.MAX_INFLIGHT_BATCHES + 2):
+        worker._emit_batch([("short", "I", 17)])
+    assert waits == [worker.BATCH_INTERVAL_SECONDS, worker.ACK_GRACE_SECONDS]
+    assert worker._dropped_lines == 2
+
+
+@pytest.mark.parametrize("action", ["stop", "switch"])
+def test_busy_long_batch_wait_is_woken_by_cancellation_or_filter_change(monkeypatch, action):
+    """真实条件变量必须被唤醒，旧筛选的尾批不进入下一代。"""
+    worker = LogcatWorker("target")
+    for _ in range(worker.MAX_INFLIGHT_BATCHES):
+        worker._emit_batch([("x" * 65536, "I", 17)])
+    waiting, wakeups = threading.Event(), []
+    wait = worker._batch_lock.wait
+
+    def observe_wait(timeout):
+        waiting.set()
+        # 记录接口给出的预算，延长模拟等待以区分主动唤醒和超时。
+        wakeups.append((timeout, wait(2)))
+
+    monkeypatch.setattr(worker._batch_lock, "wait", observe_wait)
+    producer = threading.Thread(target=worker._emit_batch, args=([("tail", "I", 17)],))
+    producer.start()
+    try:
+        assert waiting.wait(1)
+        if action == "stop":
+            worker.request_stop()
+        else:
+            assert worker.update_package("com.example.new")
+    finally:
+        producer.join(3)
+    assert not producer.is_alive() and wakeups == [(worker.BATCH_INTERVAL_SECONDS, True)]
+    assert worker._inflight_batches == worker.MAX_INFLIGHT_BATCHES
+    assert worker._dropped_lines == int(action == "stop")
+
+
 def test_logcat_transport_drops_instead_of_growing_unbounded():
     worker = LogcatWorker("target")
     emitted = []

@@ -1492,6 +1492,88 @@ def test_windowed_oversized_record_makes_progress_alone(page, qt_application, mo
     assert page.output.toPlainText() == line + "\ntail"
 
 
+def test_live_long_rows_paint_after_the_batch_and_follow_the_latest_record(
+    page, qt_application, monkeypatch,
+):
+    """跟随长行时不在提交中途同步重绘，也不能误打开由外部暂停的视口。"""
+    monkeypatch.setattr(QAccessible, "isActive", staticmethod(lambda: False))
+    output = page.output
+    painted = []
+    flushing = False
+    original = type(output).paintEvent
+
+    def observe(view, event):
+        original(view, event)
+        if view is output:
+            painted.append((flushing, output.document().lastBlock().text()))
+
+    monkeypatch.setattr(type(output), "paintEvent", observe)
+    page.set_logcat_max_lines(8000)
+    rows = [(str(i) + "行" * 940, "I", 9) for i in range(950)]
+    page._stream_controller._append_lines(rows[:100])
+    _finish(page, qt_application)
+    wait_until(qt_application, lambda: painted and painted[-1][1] == rows[99][0])
+    painted.clear()
+    page._stream_controller._append_lines(rows[100:900])
+    flushing = True
+    page._flush_pending_lines()
+    flushing = False
+    wait_until(qt_application, lambda: painted and painted[-1][1] == rows[899][0])
+    assert not any(during for during, _ in painted)
+    assert output.verticalScrollBar().value() == output.verticalScrollBar().maximum()
+    assert page.cache_ring.value() == 900 and page.cache_ring.updatesEnabled()
+    output.viewport().setUpdatesEnabled(False)
+    page.cache_ring.setUpdatesEnabled(False)
+    try:
+        page._stream_controller._append_lines(rows[900:])
+        page._flush_pending_lines()
+        assert not output.viewport().updatesEnabled()
+        assert page.cache_ring.value() == 950 and not page.cache_ring.updatesEnabled()
+    finally:
+        page.cache_ring.setUpdatesEnabled(True)
+        output.viewport().setUpdatesEnabled(True)
+    wait_until(qt_application, lambda: painted[-1][1] == rows[-1][0])
+    assert output.toPlainText() == "\n".join(line for line, _, _ in rows)
+
+
+@pytest.mark.parametrize("slow,reading", [(False, False), (True, True), (True, False)])
+def test_long_android_burst_after_slow_render_delivers_tail_in_one_slice(
+    page, qt_application, monkeypatch, slow, reading,
+):
+    """慢片后仅跟随长行时提前分窗，首片让出、查找、回看和复制仍按完整原文。"""
+    from gui.features.logcat import stream
+
+    monkeypatch.setattr(QAccessible, "isActive", staticmethod(lambda: False))
+    controller, output = page._stream_controller, page.output
+    rows = [(f"{i:04d} " + "x" * 1024, "I", 17) for i in range(700)]
+    controller._append_lines(rows[:100])
+    with monkeypatch.context() as clock:
+        times = iter([1.0, 1.012 if slow else 1.001])
+        clock.setattr(stream, "perf_counter", lambda: next(times))
+        page._flush_pending_lines()
+    assert 0 < page._rendered_count < 100 and output.windowed is None
+    if reading:
+        page.follow_action.trigger()
+    for start in range(100, len(rows), 100):
+        controller._append_lines(rows[start:start + 100])
+    page._flush_pending_lines()
+    if slow and not reading:
+        assert not page._pending_count and output.windowed is not None
+        assert output.document().lastBlock().text() == rows[-1][0]
+        # 只把末屏的 48 行交给 Qt 排版，其他行保留原段落位置供回看。
+        assert output.document().characterCount() <= 32 * 1024 + 48 * 1030 + len(rows)
+    else:
+        assert page._pending_count and output.windowed is None
+    _finish(page, qt_application)
+    assert output.toPlainText() == "\n".join(row[0] for row in rows)
+    assert controller.visible_lines() == tuple(row[0] for row in rows)
+    page.keyword_input.setText("0251 ")
+    wait_until(qt_application, lambda: not page.search.indexing)
+    assert page.search.total == 1 and output.textCursor().block().text() == rows[251][0]
+    output.selectAll()
+    assert output.createMimeDataFromSelection().text() == output.toPlainText()
+
+
 def test_wrapped_initial_follow_exposes_the_last_display_line(page, qt_application):
     """首次跟随必须等 Qt 完成可见段落排版，滚动值及实际末字符都要到位。"""
     page.wrap_action.trigger()
@@ -1507,6 +1589,142 @@ def test_wrapped_initial_follow_exposes_the_last_display_line(page, qt_applicati
     assert page.follow_action.isChecked() and output.isVisible()
     assert output.cursorRect(cursor).bottom() < output.viewport().height()
     assert output.verticalScrollBar().value() == output.verticalScrollBar().maximum()
+
+
+@pytest.mark.parametrize("count,width,fill", [
+    (16, 350, "x"), (16, 1400, "x"), (16, 350, "汉"), (100, 350, "x"),
+])
+def test_wrapped_follow_exposes_actual_tail_after_each_burst(
+    page, qt_application, count, width, fill,
+):
+    """延迟排版会改变滚动上限。观察视口底部后再读取末字符，避免探针代替页面排版。"""
+    page.wrap_action.trigger()
+    stream, output = page._stream_controller, page.output
+    bar = output.verticalScrollBar()
+    expected = []
+    for index, size in enumerate((width, 1400, 500)):
+        rows = [(f"12-30 11:22:33.444  42  43 I Demo: {index}-{j} " + fill * size, "I", 8)
+                for j in range(count)]
+        expected.extend(row[0] for row in rows)
+        stream._append_lines(rows)
+        _finish(page, qt_application)
+        wait_until(qt_application, lambda: not stream._tail_timer.isActive())
+        qt_application.processEvents()
+        viewport = output.viewport().rect()
+        assert page.follow_action.isChecked() and output.isVisible()
+        assert page._rendered_count == len(expected) and not page._pending_count
+        assert output.toPlainText() == "\n".join(expected)
+        assert output.cursorForPosition(viewport.bottomRight()).blockNumber() == len(expected) - 1
+        cursor = QTextCursor(output.document())
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        assert viewport.contains(output.cursorRect(cursor))
+        assert bar.value() == bar.maximum()
+
+
+@pytest.mark.parametrize("action", [
+    "scroll", "reverse", "search", "pause", "deactivate", "clear", "close",
+])
+def test_wrapped_follow_pending_fit_yields_to_new_reading_action(page, qt_application, action):
+    """后续追加排空后，旧校准不能覆盖阅读操作或在离页、清空和关闭后继续。"""
+    page.wrap_action.trigger()
+    stream, output = page._stream_controller, page.output
+    _feed(page, 16, width=350)
+    _finish(page, qt_application)
+    wait_until(qt_application, lambda: not stream._tail_timer.isActive())
+    _feed(page, 16, prefix="later", width=1400)
+    page._flush_pending_lines()
+    assert not page._pending_count and stream._tail_timer.isActive()
+    if action == "scroll":
+        output.verticalScrollBar().setValue(3)
+    elif action == "reverse":
+        cursor = QTextCursor(output.firstVisibleBlock())
+        start = cursor.position()
+        cursor.setPosition(start + 5)
+        cursor.setPosition(start, QTextCursor.MoveMode.KeepAnchor)
+        output.setTextCursor(cursor)
+        assert output.textCursor().anchor() > output.textCursor().position()
+    elif action == "search":
+        page.keyword_input.setText("record 00003")
+        assert output.textCursor().block().text().startswith("record 00003")
+    elif action == "pause":
+        page.follow_action.trigger()
+    elif action == "deactivate":
+        page.deactivate()
+    elif action == "clear":
+        page.clear_action.trigger()
+    else:
+        page.close()
+    assert not stream._tail_timer.isActive()
+    if action != "close":
+        top = output.firstVisibleBlock().blockNumber()
+        cursor = output.textCursor()
+        positions = cursor.anchor(), cursor.position()
+        qt_application.processEvents()
+        assert output.firstVisibleBlock().blockNumber() == top
+        assert (output.textCursor().anchor(), output.textCursor().position()) == positions
+
+
+def test_wrapped_tail_resumes_after_leaving_with_no_new_arrivals(page, qt_application):
+    """离页会撤销旧请求。没有新行触发排版时，返回仍应按当前跟随状态显示末字符。"""
+    page.wrap_action.trigger()
+    stream, output = page._stream_controller, page.output
+    _feed(page, 16, width=1400)
+    page._flush_pending_lines()
+    assert stream._tail_timer.isActive()
+    page.deactivate()
+    page.hide()
+    assert not stream._tail_timer.isActive()
+    page.activate()
+    _finish(page, qt_application)
+    wait_until(qt_application, lambda: not stream._tail_timer.isActive())
+    qt_application.processEvents()
+    cursor = QTextCursor(output.document())
+    cursor.movePosition(QTextCursor.MoveOperation.End)
+    assert page.follow_action.isChecked()
+    assert output.viewport().rect().contains(output.cursorRect(cursor))
+
+
+def test_wrapped_tail_replaces_stale_fit_when_history_rotates(page, qt_application):
+    """头部淘汰必须先撤销旧校准，排空后同一计时器只定位最新保留记录。"""
+    page.wrap_action.trigger()
+    stream, output = page._stream_controller, page.output
+    stream.resize_buffer(24)
+    expected = _feed(page, 24, width=1000)
+    page._flush_pending_lines()
+    timer = stream._tail_timer
+    assert timer.isActive()
+    for prefix in ("next", "last"):
+        rows = _feed(page, 9, prefix=prefix, width=1400)
+        expected = expected[len(rows):] + rows
+        assert not timer.isActive() and page._pending_evicted_visible == len(rows)
+        page._flush_pending_lines()
+        assert stream._tail_timer is timer and timer.isActive()
+    wait_until(qt_application, lambda: not timer.isActive())
+    qt_application.processEvents()
+    assert output.toPlainText() == "\n".join(expected)
+    assert stream.visible_lines() == tuple(expected)
+    cursor = QTextCursor(output.document())
+    cursor.movePosition(QTextCursor.MoveOperation.End)
+    assert output.viewport().rect().contains(output.cursorRect(cursor))
+    assert output.verticalScrollBar().value() == output.verticalScrollBar().maximum()
+
+
+def test_wrapped_tail_fit_remains_bounded_if_viewport_cannot_fit(page, qt_application, monkeypatch):
+    """即使窗口高度暂时不足，末屏对齐也不能在空闲时无限占用事件循环。"""
+    page.wrap_action.trigger()
+    stream, output = page._stream_controller, page.output
+    _feed(page, 16, width=1400)
+    page._flush_pending_lines()
+    attempts = []
+    stream._tail_timer.timeout.connect(lambda: attempts.append(True))
+    cursor_rect = output.cursorRect
+    monkeypatch.setattr(
+        output, "cursorRect", lambda cursor: cursor_rect(cursor).translated(0, output.height()),
+    )
+    wait_until(qt_application, lambda: not stream._tail_timer.isActive() or len(attempts) > 3)
+    assert 1 < len(attempts) <= 3 and not stream._tail_timer.isActive()
+    qt_application.processEvents()
+    assert len(attempts) <= 3
 
 
 @pytest.mark.parametrize("action", ["scroll", "select", "search", "deactivate", "clear"])

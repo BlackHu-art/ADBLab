@@ -212,6 +212,7 @@ class LiveLogcatPage(QWidget):
         if not self._line_flush_timer.isActive():
             self._line_flush_timer.start(0)
         self.show()
+        self._stream_controller._request_tail_fit()
 
     def deactivate(self, _reason: str = "navigation") -> None:
         """暂停批量绘制但继续消费日志，防止切页隐式停止设备进程。"""

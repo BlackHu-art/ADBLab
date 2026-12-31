@@ -607,8 +607,17 @@ def test_logcat_large_output_keeps_workspace_geometry_and_bounded_document(qt_ap
         assert page.output.size() == before_output
         assert len(page.entries) == page.MAX_BUFFER
         assert page.output.document().blockCount() == page.MAX_BUFFER
-        assert page.output.document().firstBlock().text().startswith("record 01000 ")
         assert page.output.document().lastBlock().text().startswith("record 08999 ")
+        # 大文档按可见区域填充。经真实滚动条回读淘汰后的首行，再回到底部校验末行和跟随。
+        bar = page.output.verticalScrollBar()
+        bar.setValue(bar.minimum())
+        wait_until(qt_application, lambda: bool(page.output.document().firstBlock().text()))
+        assert page.output.document().firstBlock().text().startswith("record 01000 ")
+        assert not page.follow_action.isChecked()
+        bar.setValue(bar.maximum())
+        wait_until(qt_application, lambda: bool(page.output.document().lastBlock().text()))
+        assert page.output.document().lastBlock().text().startswith("record 08999 ")
+        assert page.follow_action.isChecked()
         assert page.cache_ring.value() == page.cache_ring.maximum() == page.MAX_BUFFER
         assert "8000 / 8000" in page.cache_ring.toolTip()
         assert page.output.horizontalScrollBar().maximum() > 0
