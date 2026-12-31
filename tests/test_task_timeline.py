@@ -655,6 +655,28 @@ def test_action_card_shows_clock_once_and_adds_duration_on_completion(timeline, 
     assert "本次会话" in page.detail_meta.text()
 
 
+def test_archive_time_is_formatted_once_per_refresh_and_never_shared(timeline, monkeypatch):
+    page, _, _, clock = timeline
+    stamp = clock() + 0.9999998
+    for key in ("first", "second", "third"):
+        page.present_action_result(_result(key, stamp))
+    formatter = Mock(wraps=page._date)
+    monkeypatch.setattr(page, "_date", formatter)
+    page.refresh()
+    assert formatter.call_count == 2
+    assert page.detail_row("action:second").time_hint == (
+        "2026-12-20 10:30:00 → 2026-12-20 10:30:01"
+    )
+    # 模拟下一次刷新时本地时区变化。提示、检索和相对日期同时更新。
+    formatter.side_effect = lambda value: "2026-12-19 23:00:01"
+    page.refresh()
+    assert formatter.call_count == 4
+    row = page.detail_row("action:second")
+    assert row.time_hint == "2026-12-19 23:00:01" and row.day == "昨天"
+    page.search_edit.setText("2026-12-19 23:00:01")
+    assert len(page.table.record_keys) == 3
+
+
 def test_short_output_keeps_compact_gaps_without_resizing_header(timeline, qt_application):
     page, _, _, clock = timeline
     page.present_action_result(replace(_result("quick", clock()), message="完成"))

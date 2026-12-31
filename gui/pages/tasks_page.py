@@ -8,6 +8,7 @@ from collections import Counter, deque
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import date, datetime
+from functools import cache
 from typing import cast
 
 from PySide6.QtCore import QPoint, QSignalBlocker, Qt, QTimer, Signal
@@ -641,7 +642,9 @@ class TaskCenterPage(QWidget):
         entries.extend(self._archive_entries())
         now = time.time()
         today = datetime.fromtimestamp(now).date()
-        entries = self._order_entries([self._dated(item, now, today) for item in entries])
+        # 只在这轮刷新内复用相同起止时间，下一轮仍按当地时区和日期计算。
+        stamp = cache(self._date)
+        entries = self._order_entries([self._dated(item, now, today, stamp) for item in entries])
         self._commit_entries(entries, results)
         self._order_cards()
         self._render()
@@ -1238,7 +1241,9 @@ class TaskCenterPage(QWidget):
         label = source.get(section) or source.get(section.split(".")[0])
         return tr(label) if label else ""
 
-    def _dated(self, entry: _Entry, now: float, today: date) -> _Entry:
+    def _dated(
+        self, entry: _Entry, now: float, today: date, stamp: Callable[[float], str],
+    ) -> _Entry:
         """仅给无墙钟的任务记录首次观察时间，同一会话释放资源时再更新一次。"""
         row = entry.row
         timestamp = row.timestamp
@@ -1248,7 +1253,7 @@ class TaskCenterPage(QWidget):
                 timestamp = old.row.timestamp
             else:
                 timestamp = now
-        full = self._date(timestamp or 0)
+        full = stamp(timestamp or 0)
         day = full[:10]
         if day:
             delta = (today - date.fromisoformat(day)).days
@@ -1256,7 +1261,7 @@ class TaskCenterPage(QWidget):
         # 同秒结束的操作在提示中也只出现一次，跨日则保留两端的日期。
         time_hint = full
         if isinstance(entry.payload, (ActionResult, RunRecord)):
-            start = self._date(entry.payload.started_at)
+            start = stamp(entry.payload.started_at)
             if start and full and start != full:
                 time_hint = f"{start} → {full}"
         row = replace(row, timestamp=timestamp, time_text=full[11:], day=day, time_hint=time_hint)
@@ -1364,7 +1369,7 @@ class TaskCenterPage(QWidget):
     @staticmethod
     def _date(timestamp: float) -> str:
         try:
-            return datetime.fromtimestamp(timestamp).strftime("%Y-%m-%d %H:%M:%S")
+            return datetime.fromtimestamp(timestamp).isoformat(" ", timespec="seconds")
         except (OSError, OverflowError, ValueError):
             return ""
 

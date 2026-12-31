@@ -48,6 +48,39 @@ def test_default_application_sort_uses_name_column(manager_page):
     assert _visible_packages(page) == ["com.example.c", "com.example.a", "com.example.b"]
 
 
+def test_group_sort_survives_filter_recovery_new_rows_and_equal_versions(manager_page):
+    """切换列时同版本保持上次分组顺序，未知值仍按原文比较，勾选不随行号移动。"""
+    page = manager_page
+    page.proxy.setSourceModel(page.model)
+    page.tree.sortByColumn(5, Qt.SortOrder.AscendingOrder)
+    page._populate([
+        ("Z", "pkg.1", "Enabled", "Vendor"),
+        ("C", "pkg.2", "Disabled", "Zoo"),
+        ("A", "pkg.3", "Enabled", "System"),
+        ("D", "pkg.4", "Disabled", "Alpha"),
+        ("E", "pkg.5", "Enabled", "Other"),
+        ("B", "pkg.6", "Enabled", "User"),
+    ])
+    page.model.item(2, 0).setCheckState(Qt.CheckState.Checked)
+    page.search_input.setText("pkg.2")
+    page._filter()
+    assert _visible_packages(page) == ["pkg.2"]
+    page.search_input.clear()
+    page._filter()
+    grouped = ["pkg.6", "pkg.3", "pkg.1", "pkg.5", "pkg.4", "pkg.2"]
+    assert _visible_packages(page) == grouped
+    page.tree.sortByColumn(3, Qt.SortOrder.AscendingOrder)
+    assert _visible_packages(page) == grouped
+    page.model.item(2, 3).setText("3")
+    assert _visible_packages(page)[-1] == "pkg.3"
+    page.tree.sortByColumn(4, Qt.SortOrder.AscendingOrder)
+    page.model.item(2, 4).setText("Unknown")
+    assert _visible_packages(page)[-1] == "pkg.3"
+    page.tree.sortByColumn(1, Qt.SortOrder.AscendingOrder)
+    assert _visible_packages(page)[0] == "pkg.3"
+    assert page.selected_packages == {"pkg.3"}
+
+
 @pytest.mark.parametrize("column", [1, 2, 4, 5])
 @pytest.mark.parametrize("order", [Qt.SortOrder.AscendingOrder, Qt.SortOrder.DescendingOrder])
 @pytest.mark.parametrize("gesture", ["click", "double_click"])

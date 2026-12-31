@@ -4,7 +4,15 @@ import logging
 from collections.abc import Callable
 from typing import cast
 
-from PySide6.QtCore import QSize, QSortFilterProxyModel, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QAbstractItemModel,
+    QSignalBlocker,
+    QSize,
+    QSortFilterProxyModel,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtWidgets import QSizePolicy, QSplitter, QVBoxLayout, QWidget
 from qfluentwidgets import CaptionLabel
 
@@ -85,16 +93,53 @@ class AppSortProxy(QSortFilterProxyModel):
                 return True
         return False
 
-    def lessThan(self, left, right):
-        col = left.column()
-        order = self.STATUS_ORDER if col == 4 else self.TYPE_ORDER if col == 5 else None
-        if order is not None:
-            # 未知业务值在升序中排到已知值之后，同组仍沿用 Qt 的文本比较。
-            left_order = order.get(left.data(), len(order))
-            right_order = order.get(right.data(), len(order))
-            if left_order != right_order:
-                return left_order < right_order
-        return super().lessThan(left, right)
+    # 仅在用户选择状态或类型列时生成排序键。名称、版本异步回填仍用原始显示值。
+    _GROUP_ROLE = Qt.ItemDataRole.UserRole + 128
+    _GROUPS = {4: STATUS_ORDER, 5: TYPE_ORDER}
+
+    def setSourceModel(self, sourceModel: QAbstractItemModel) -> None:
+        previous = self.sourceModel()
+        if previous is sourceModel:
+            return
+        if previous is not None:
+            previous.rowsInserted.disconnect(self._inserted)
+            previous.dataChanged.disconnect(self._changed)
+        if sourceModel is not None:
+            # 先于代理的动态排序处理新行，列中只存比较键，不改状态原文和翻译。
+            sourceModel.rowsInserted.connect(self._inserted)
+            sourceModel.dataChanged.connect(self._changed)
+            self._cache_group(sourceModel, self.sortColumn(), 0, sourceModel.rowCount())
+        super().setSourceModel(sourceModel)
+
+    def _inserted(self, _parent, first, last) -> None:
+        self._cache_group(self.sourceModel(), self.sortColumn(), first, last + 1)
+
+    def _changed(self, first, last, _roles) -> None:
+        column = self.sortColumn()
+        if column in self._GROUPS and first.column() <= column <= last.column():
+            self._cache_group(self.sourceModel(), column, first.row(), last.row() + 1)
+
+    def _cache_group(self, model, column, first, stop) -> None:
+        ranks = self._GROUPS.get(column)
+        if ranks is None:
+            return
+        # 私有比较键随原始的插入或字段变更通知一起生效，禁止递归发出 dataChanged。
+        with QSignalBlocker(model):
+            for row in range(first, stop):
+                index = model.index(row, column)
+                value = index.data()
+                model.setData(index, f"{ranks.get(value, len(ranks))}{value}", self._GROUP_ROLE)
+
+    def sort(self, column: int, order=Qt.SortOrder.AscendingOrder) -> None:
+        # 切换角色会立即重排。过渡时让普通列的分组键为空，避免按旧列字母序打乱平局。
+        if column in self._GROUPS:
+            model = self.sourceModel()
+            if model is not None and self.sortColumn() != column:
+                self._cache_group(model, column, 0, model.rowCount())
+            self.setSortRole(self._GROUP_ROLE)
+        super().sort(column, order)
+        if column not in self._GROUPS:
+            self.setSortRole(Qt.ItemDataRole.DisplayRole)
 
 
 # ── 主应用管理页面 ────────────────────────────────────────────────────────
