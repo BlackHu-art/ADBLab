@@ -43,7 +43,16 @@ related: [BUSINESS_FLOW.md, DEPENDENCY_MAP.md, RISKS_AND_DEBT.md]
 
 ## 设备发现与元数据流
 
+[ADB 回执](../../core/adb_reply.py)从单次命令获取原始证据，严格校验后按用途交付。
+[设备清单](../../native/crates/adblab-core/src/adb.rs)接受合法标题和扩展列，拒绝冲突状态、传输身份或损坏编码。
+失败保留上次可信列表并阻止依赖新快照的操作，只有完整空表才能清空。扫描恢复后即使名单相同也重发。
+[运行时](../../core/adb_runtime.py)在锁外解析，在锁内复核代次后提交。`observe_devices` 兼容无标题的显式观察。
+设备概览的六项基本属性按原槽位读取，空值不借用下一行。
+
 ### 设备目录与 Apple USB
+
+[iOS 应用清单](../../services/devices/ios_apps.py)以 bundle 和可执行文件共同校验进程归属。
+同一 bundle 存在不同可执行文件时不作为当前应用的唯一映射，后续重复记录不能解除冲突。
 
 `IOSDiscoveryMonitor` 串行启动扫描，合并重复的手动刷新。每轮先枚举 USB 名单，最多并行查询三台设备，
 重新确认信任、名称、机型和系统版本。名单完整后，有受信任设备且信息变化时先交付基础快照，
@@ -319,11 +328,12 @@ Auto 持久化的是选择模式，实际系统 pt 只在字体层解析，不�
   `Java Heap`、`Native Heap`、`System` 分别取所在行首个完整数值。缺失或损坏时该列留空，
   实际零参与绘图，后续列和下一行的数值不能补位。文件名和列序沿用原格式。
 - Android 10 以前的 [UID 统计](../../mobileperf/android/trafficstats.py)每次采集重新确认 UID，
-  只接受当前包唯一的 `userId`。`appId` 仅可佐证，不能推算工作资料的 UID。仅累计该 UID 的 `0x0` 默认标签。UID 缺失、无匹配或计数损坏时跳过本次采样，不建立或覆盖起点。
+  只接受当前包唯一的 `userId`。`appId` 仅可佐证，不能推算工作资料的 UID。仅累计该 UID 的 `0x0` 默认标签。UID 缺失、无匹配、目标索引重复或计数损坏时跳过本次采样，不建立或覆盖起点。
   首份完整快照作为本次采集的起点，真实零值有效。计数下降沿用现有非负差值规则。
 - Android 10 及以上的 `traffic.csv` 保留设备接口的接收、发送和总流量增量。
   支持的 `wlanN`、`rmnetN` 和 `rmnet_dataN` 在一次响应中必须各自唯一，收发计数须为无符号十进制。
-  重复接口或无效计数打断连续区间，下一份有效快照重新建立基线。
+  [采样内核](../../native/crates/adblab-core/src/metrics/traffic.rs)的 `device_step` 在重复接口、夹带诊断或无效计数时保留累计值，打断连续区间，下一份有效快照重新建立基线。
+  `uid_step` 和 `device_step` 的状态由不同采集轮次独立持有，不在设备间共享。
   [流量采集器](../../mobileperf/android/trafficstats.py)在取得有效设备快照后按轮查询一次进程表，
   不跨轮复用。查不到唯一 PID、查询失败或被取消时，保留已测设备流量，相关 PID 留空。
   `/proc/<pid>/net/dev` 表示所属网络命名空间的接口统计，不能作为进程独有流量；因此保留

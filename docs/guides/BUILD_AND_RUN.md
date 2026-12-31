@@ -52,9 +52,9 @@ PyCharm 等 IDE 执行 `pip install -r requirements.txt` 时会报 `No module na
 
 ### Rust 计算扩展
 
-主窗口和 MobilePerf 需要 [API 15](../architecture/adr/0016-native-application-sampling.md)。在项目根目录使用 PyCharm 运行配置中选中的同一 Python 3.11 虚拟环境。安装 Python 依赖后，选择本地构建或安装已经核验的同版制品。运行已打包应用不需要 Rust 工具链。
+主窗口和 MobilePerf 需要 [API 16](../architecture/adr/0017-native-adb-replies.md)。在项目根目录使用 PyCharm 运行配置中选中的同一 Python 3.11 虚拟环境。安装 Python 依赖后，选择本地构建或安装已经核验的同版制品。运行已打包应用不需要 Rust 工具链。
 
-升级到 API 15 时，先退出载入旧扩展的程序和 PyCharm 控制台，再用相同解释器执行下方命令。API 14 缺少应用清单、焦点、帧批次与跨轮 PID 等接口。
+升级到 API 16 时，先退出载入旧扩展的程序和 PyCharm 控制台，再用相同解释器执行下方命令。API 15 缺少设备清单、应用回执和跨轮流量基线接口。只更新 Python 源码会在启动时被版本校验拦下。
 
 [构建脚本](../../scripts/build_native.py)自举仅依赖标准库。构建使用 Rust、Cargo 1.91.1 和 [maturin 1.17.3](../../native/crates/adblab-python/pyproject.toml)。工作区使用 2024 edition，声明的最低 Rust 版本为 1.85，复现构建以锁定版本为准。Windows x64 需要 MSVC C++ 工具和 Windows SDK，macOS 需要 Xcode Command Line Tools，Ubuntu x64 需要本地链接工具。macOS arm64 与 Intel 分开构建，保留 `strip = "none"`，避免损坏 LINKEDIT。准备工具链可参考 [Rust 安装说明](https://rust-lang.github.io/rustup/installation/other.html)。
 
@@ -90,7 +90,7 @@ if ($LASTEXITCODE) { throw "Native extension setup failed" }
 python scripts/check_build_artifacts.py frozen --executable <实际入口> --timeout 60 --report-backend default
 ```
 
-`default` 清除继承的模式覆盖，按默认配置执行资源、计算、worker 帮助、UTF-8 错误管道及独立[报告](../../mobileperf/android/report_check.py)验证。`rust` 显式指定原生后端，两个入口均走 API 15 的同一套计算。自检应实际生成并读回临时 XLSX，核对缓存里的缺样、零和正常值。Windows 无控制台主入口按退出码判断，报告子进程仍要在管道中返回 `mobileperf-report: rust ok`。`--self-check packaging` 成功时含 `OK runtime:compute-rust`、`OK runtime:pdf-preview` 和 `OK resource:native-license`。PDF 检查会在内存中渲染双页、返回第一页并确认损坏文档被拒绝。平台进度见[风险账本](../project-knowledge/RISKS_AND_DEBT.md)。
+`default` 清除继承的模式覆盖，按默认配置执行资源、计算、worker 帮助、UTF-8 错误管道及独立[报告](../../mobileperf/android/report_check.py)验证。`rust` 显式指定原生后端，两个入口均走 API 16 的同一套计算。自检应实际生成并读回临时 XLSX，核对缓存里的缺样、零和正常值。Windows 无控制台主入口按退出码判断，报告子进程仍要在管道中返回 `mobileperf-report: rust ok`。`--self-check packaging` 成功时含 `OK runtime:compute-rust`、`OK runtime:pdf-preview` 和 `OK resource:native-license`。PDF 检查会在内存中渲染双页、返回第一页并确认损坏文档被拒绝。平台进度见[风险账本](../project-knowledge/RISKS_AND_DEBT.md)。
 
 ### PyCharm 导入与解释器
 

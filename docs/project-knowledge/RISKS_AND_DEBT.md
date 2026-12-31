@@ -52,6 +52,13 @@ related: [ARCHITECTURE.md, MODULE_MAP.md, DATA_FLOW.md, UI_IMPLEMENTATION.md]
 
 <a id="api-14-交付与复验"></a>
 
+## API 16 交付与复验
+
+[第十二阶段验收](../reviews/2026-12-31-rust-stage-12-acceptance.md)覆盖 macOS arm64 源码、离屏控件、模拟回执和离线报告。
+其它架构的交叉检查不覆盖 Windows MSVC 动态加载、原生 Intel 桌面、Ubuntu 22.04 / 24.04 运行库或安装产物。
+待实测厂商应用回显、真实断连和工作资料切换、设备 UID 与网卡计数、iOS 日志应用及原生预览关闭。
+陌生写回执保持待确认。不得以自动重试确认结果。新接口与重建步骤见[构建指南](../guides/BUILD_AND_RUN.md#rust-计算扩展)。
+
 ## API 15 交付与复验
 
 [第十一阶段验收](../reviews/2026-12-31-rust-stage-11-acceptance.md)区分主机计算、模拟往返和实际系统运行。

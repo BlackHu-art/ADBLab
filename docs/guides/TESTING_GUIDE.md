@@ -120,7 +120,7 @@ Build 和本地 pre-commit 均不运行 pytest。按上述条件选择本地测�
 要覆盖输入反序、未选中包占用同一 PID、重复窗口与未闭合段、焦点变化，分别核对缺样、有效空表和实际命令次数。
 新扩展还需在当前解释器运行[接口用例](../../tests/test_native_metrics.py)，确认旧扩展会被明确拒绝。
 
-API 15 的业务入口要求 Rust，历史 `auto` 和 `rust` 配置都不会自动退回 Python。为复核旧算法，
+API 16 的业务入口要求 Rust，历史 `auto` 和 `rust` 配置都不会自动退回 Python。为复核旧算法，
 在独立目录用对应提交与匹配的 wheel 运行相同样本。保留输入摘要、首轮、原始计时和退出状态。
 不要在日常虚拟环境反复切换 API 版本。以下命令以 macOS 为例，按改动范围选取相关组。
 
@@ -147,6 +147,12 @@ QT_QPA_PLATFORM=cocoa .venv/bin/python -m pytest -q tests/test_phase2_live_logca
 帧重复与窗口切换、PID 暂缺与恢复、失败轮次等待和取消。图标检查两个返回次序与旧用户失效，
 日志检查脱敏后的等级和导出，文本检查原始字节、粘贴、输入法提交与撤销。
 [第十一阶段验收](../reviews/2026-12-31-rust-stage-11-acceptance.md)记录样本与平台边界。
+
+[ADB 回执与流量](../architecture/adr/0017-native-adb-replies.md)改动按入口核对
+[命令双通道](../../tests/test_command_outcomes.py)、[模拟器与设备代次](../../tests/test_adb_runtime.py)、
+[备份](../../tests/test_app_archives.py)和[流量 CSV](../../tests/test_mobileperf_metric_semantics.py)。
+保留空成功、明确拒绝、未确认、取消和不重放对照。变更 ADB 传输文件时检查 scrcpy 独立入口的构建摘要和自检。
+[第十二阶段验收](../reviews/2026-12-31-rust-stage-12-acceptance.md)记录实际范围。
 
 缺失扩展、错误架构或版本不符应明确失败。源代码和打包环境分别核对实际导入位置，
 用专用自检验证报告子进程和工作簿。安装器和真实目标系统的验证不可用跨目标静态检查替代。
