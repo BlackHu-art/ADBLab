@@ -42,7 +42,10 @@ _FRAMEWORK = {
     "android/app/ActivityManager.java": """
         package android.app;
         public final class ActivityManager {
-            public static int getCurrentUser() { return 0; }
+            public static int getCurrentUser() {
+                return "USER_AFTER".equals(System.getProperty("probe.stage"))
+                    && testsupport.Probe.metadataCalls > 1 ? 10 : 0;
+            }
         }
     """,
     "android/app/ActivityThread.java": """
@@ -102,7 +105,10 @@ _FRAMEWORK = {
                 }
                 return info;
             }
-            public CharSequence getApplicationLabel(ApplicationInfo info) { return "App"; }
+            public CharSequence getApplicationLabel(ApplicationInfo info) {
+                if (Probe.metadataCalls > 1) Probe.hit("LABEL_AFTER");
+                return "App";
+            }
             public ApplicationInfo getApplicationInfo(String pkg, int flags)
                     throws NameNotFoundException {
                 if (System.getProperty("probe.fallback", "").equals("forbidden")) {
@@ -324,6 +330,21 @@ def test_identity_change_still_prevents_icon_publication(helper_classes, tmp_pat
     assert lines == ["ERROR\tcom.example.bad\tIDENTITY_CHANGED",
                      "ICON_META\tcom.example.good\te30=\tAQID"]
     assert len(recycled) == 2
+
+
+def test_icon_recheck_does_not_reload_the_display_label(helper_classes, tmp_path):
+    lines, recycled = run_helper(helper_classes, tmp_path, stage="LABEL_AFTER")
+    assert lines == ["ICON_META\tcom.example.bad\te30=\tAQID",
+                     "ICON_META\tcom.example.good\te30=\tAQID"]
+    assert len(recycled) == 2
+
+
+def test_user_change_during_icon_recheck_suppresses_the_pixels(helper_classes, tmp_path):
+    lines, recycled = run_helper(
+        helper_classes, tmp_path, stage="USER_AFTER", packages=("com.example.bad",),
+    )
+    assert lines == ["ERROR\tcom.example.bad\tUSER_CHANGED"]
+    assert len(recycled) == 1
 
 
 def test_missing_package_keeps_existing_error_and_does_not_stop_batch(helper_classes, tmp_path):

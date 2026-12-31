@@ -241,6 +241,118 @@ def test_snapshot_permissions_use_the_same_bound_user_as_the_write_target(device
     ]
 
 
+@pytest.mark.parametrize("operation", ["app_snapshot", "app_details", "permissions"])
+@pytest.mark.parametrize("case", [
+    "foreign", "prefix", "hidden", "repeated", "mixed", "reversed", "no-active-version",
+])
+def test_wrong_or_conflicting_package_rejects_all_success_signals(monkeypatch, operation, case):
+    from tests.test_app_permissions import _PACKAGE
+
+    package = "com.example.app"
+    foreign = _PACKAGE.replace(package, "org.other")
+    excerpt = foreign.removeprefix("Packages:\n")
+    snapshots = {
+        "foreign": foreign,
+        "prefix": _PACKAGE.replace(package, package + ".other"),
+        "hidden": _PACKAGE.replace("Packages:", "Hidden system packages:"),
+        "repeated": _PACKAGE + _PACKAGE,
+        "mixed": _PACKAGE + excerpt,
+        "reversed": foreign + _PACKAGE.removeprefix("Packages:\n"),
+        "no-active-version": "Inactive section:\n  versionCode=42\n" + _PACKAGE.replace(
+            "versionCode=7", "noVersion",
+        ),
+    }
+    worker = module.AppManagerWorker(
+        "synthetic-device", operation, user_id=10, package_name=package,
+    )
+    calls, successes, failures = [], [], []
+
+    def execute(*args, **kwargs):
+        assert kwargs["cancellable"]
+        calls.append(args)
+        return CommandResult(True, "10" if len(calls) == 1 else snapshots[case])
+
+    monkeypatch.setattr(worker, "_adb", execute)
+    worker.user_context_loaded.connect(successes.append)
+    worker.app_details_loaded.connect(successes.append)
+    worker.permissions_loaded.connect(lambda *args: successes.append(args))
+    worker.operation_feedback.connect(lambda *args: failures.append(args))
+    worker.run()
+    assert calls == [("shell", "am", "get-current-user"), ("shell", "dumpsys package " + package)]
+    assert successes == []
+    assert len(failures) == 1 and failures[0][0] == "error"
+
+
+@pytest.mark.parametrize("user,expected", [(0, False), (10, True), (12, None)])
+@pytest.mark.parametrize("shared", [False, True])
+def test_active_snapshot_only_uses_the_bound_users_permissions(monkeypatch, user, expected, shared):
+    from tests.test_app_permissions import _PACKAGE, _SHARED_PACKAGE, _SHARED_STATE
+
+    active = (_SHARED_STATE + _SHARED_PACKAGE.replace(
+        "    userId=", "    versionCode=7\n    userId=",
+    )) if shared else _PACKAGE
+    output = "Inactive section:\n  versionCode=42\n  versionName=old\n" + active
+    output += _PACKAGE.replace("Packages:", "Hidden system packages:").replace("CAMERA", "OLD")
+    worker = module.AppManagerWorker(
+        "synthetic-device", "app_snapshot", user_id=user, package_name="com.example.app",
+    )
+    details, permissions = [], []
+    monkeypatch.setattr(worker, "_read_current_user", lambda: user)
+    monkeypatch.setattr(worker, "_adb", lambda *a, **kw: CommandResult(True, output))
+    worker.app_details_loaded.connect(details.append)
+    worker.permissions_loaded.connect(lambda *args: permissions.append(args))
+    worker.run()
+    assert details[0]["Version"] == "? (code 7)"
+    assert permissions == [(
+        [] if shared else ["com.example.app.permission.CUSTOM"],
+        ["android.permission.CAMERA"] + ([] if shared else ["android.permission.INTERNET"]),
+        [] if expected is None else [("android.permission.CAMERA", expected)],
+    )]
+
+
+@pytest.mark.parametrize("operation", ["load_detail_batch", "load_metadata_batch"])
+@pytest.mark.parametrize("fallback_package", ["com.three", "org.other"])
+def test_batch_skips_closed_mismatch_and_only_retries_the_truncated_package(
+    monkeypatch, operation, fallback_package,
+):
+    from tests.test_app_queries import section
+
+    worker = module.AppManagerWorker(
+        "synthetic-device", operation, user_id=10, packages=["com.one", "com.two", "com.three"],
+    )
+    now, calls, rows = [100.0], [], []
+    monkeypatch.setattr(module, "query_timeout", lambda *_: 5)
+    monkeypatch.setattr(module, "monotonic", lambda: now[0])
+    monkeypatch.setattr(module, "load_app_metadata", lambda *a: SimpleNamespace(
+        records={}, unsupported=True,
+    ))
+    active = (
+        "Packages:\n  Package [com.two] (abc):\n    versionName=new\n    versionCode=7\n"
+        "    User 0:\n      firstInstallTime=2020-01-01\n"
+        "    User 10:\n      firstInstallTime=2026-09-30\n"
+    )
+
+    def execute(*args, timeout, cancellable):
+        assert cancellable
+        calls.append((args, timeout))
+        if len(calls) == 1:
+            now[0] += timeout - 0.5
+            return CommandResult(True, (
+                section(0, active) + "\n" + section(1, active) +
+                "\n__ADBLAB_PKG_BEGIN_2__\nversionCode=42"
+            ))
+        return CommandResult(True, active.replace("com.two", fallback_package))
+
+    monkeypatch.setattr(worker, "_adb", execute)
+    worker.app_detail_batch.connect(lambda *args: rows.append(args))
+    worker.run()
+    assert calls[0][1] == (6 if operation == "load_detail_batch" else 30)
+    assert calls[1:] == [(("shell", "dumpsys package com.three"), 0.5)]
+    assert rows == [("com.two", "two", "new (7)", "2026-09-30")] + (
+        [("com.three", "three", "new (7)", "2026-09-30")] if fallback_package == "com.three" else []
+    )
+
+
 def test_two_device_workers_keep_separate_user_targets(monkeypatch):
     calls = []
     users = {"synthetic-one": 10, "synthetic-two": 11}

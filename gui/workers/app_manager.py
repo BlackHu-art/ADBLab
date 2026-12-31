@@ -16,6 +16,8 @@ from services.app_permissions import parse_package_permissions
 from services.apps import actions, archives, queries
 from services.apps.package_details import (
     PackageDetail,
+    has_package_detail,
+    package_detail_fields,
     parse_app_details,
     parse_batch_detail,
 )
@@ -210,6 +212,7 @@ class AppManagerWorker(QThread):
             packages, deadline=deadline, execute=self._adb, cancelled=self._cancelled,
             query_budget=lambda: query_timeout(self.device_ip, 5), clock=monotonic,
             on_detail=self._publish_package_detail, log=self.log_message.emit,
+            expected_user=self.user_id,
         )
 
     def _publish_package_detail(self, detail: PackageDetail) -> None:
@@ -219,7 +222,9 @@ class AppManagerWorker(QThread):
     def _emit_package_detail(self, pkg: str, out: str):
         if self._cancelled():
             return
-        self.app_detail_batch.emit(*parse_batch_detail(pkg, out))
+        fields = package_detail_fields(pkg, out, user_id=self.user_id)
+        if has_package_detail(fields):
+            self.app_detail_batch.emit(*parse_batch_detail(pkg, fields))
 
     def _fetch_app_details(self, pkg):
         out = self._read_package_snapshot(pkg, "details")
@@ -231,7 +236,7 @@ class AppManagerWorker(QThread):
         out = self._read_package_snapshot(pkg, "details")
         if out is not None:
             self._emit_app_details(pkg, out)
-            self._emit_permissions(out)
+            self._emit_permissions(pkg, out)
 
     def _read_package_snapshot(self, pkg, part: Literal["details", "permissions"]) -> str | None:
         """查询服务验证成功后先发布用户；后续详情和权限仍各有取消门禁。"""
@@ -256,12 +261,14 @@ class AppManagerWorker(QThread):
     def _fetch_permissions(self, pkg):
         out = self._read_package_snapshot(pkg, "permissions")
         if out is not None:
-            self._emit_permissions(out)
+            self._emit_permissions(pkg, out)
 
-    def _emit_permissions(self, out: str) -> None:
+    def _emit_permissions(self, pkg: str, out: str) -> None:
         if self.user_id is None:
             return
-        declared, requested, runtime = parse_package_permissions(out, self.user_id)
+        declared, requested, runtime = parse_package_permissions(
+            out, self.user_id, package_name=pkg,
+        )
         if not self._cancelled():
             self.permissions_loaded.emit(declared, requested, runtime)
 

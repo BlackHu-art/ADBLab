@@ -15,6 +15,7 @@ from services.apps.package_details import (
     has_package_detail,
     is_safe_package,
     metadata_packages,
+    package_detail_fields,
     parse_batch_detail,
     parse_installed_apps,
     split_package_detail_sections,
@@ -125,18 +126,22 @@ def load_installed_apps(user_id: int, *, execute: QueryExecutor,
 
 def read_package_snapshot(package: str, part: Literal['details', 'permissions'], *,
                           execute: QueryExecutor, cancelled: Cancelled) -> str | None:
-    """一次快照供详情和权限共用；命令失败或无版本字段不伪造成功载荷。"""
+    """仅目标包的版本可确认快照成功，保留原转储供权限核对共享用户。"""
     if not is_safe_package(package):
         raise QueryError(f'Invalid package: {package}')
     result = execute('shell', f'dumpsys package {package}', cancellable=True)
     if cancelled():
         return None
-    if not result.success or not has_package_detail(result.stdout):
+    fields = package_detail_fields(package, result.stdout) if result.success else ''
+    if cancelled():
+        return None
+    if not has_package_detail(fields):
         raise QueryError(f'Failed to read app {part}; retry after checking the device')
     return result.stdout
 
 
 def _load_package_details_once(packages: Sequence[str], *, deadline: float,
+                               expected_user: int | None,
                                execute: QueryExecutor, cancelled: Cancelled, clock: Clock,
                                on_detail: Callable[[PackageDetail], None],
                                log: Callable[[str], None]) -> list[str]:
@@ -161,7 +166,7 @@ def _load_package_details_once(packages: Sequence[str], *, deadline: float,
     for i, package in enumerate(packages):
         if cancelled():
             return []
-        output = sections.get(i, '')
+        output = package_detail_fields(package, sections.get(i, ''), user_id=expected_user)
         if has_package_detail(output):
             # 原发布门禁位于解析前；解析期间到来的取消不撤回本条已准入记录。
             if not cancelled():
@@ -176,7 +181,7 @@ def _load_package_details_once(packages: Sequence[str], *, deadline: float,
 def load_package_details(packages: Sequence[str], *, execute: QueryExecutor,
                          cancelled: Cancelled, query_budget: QueryBudget, clock: Clock,
                          on_detail: Callable[[PackageDetail], None], log: Callable[[str], None],
-                         deadline: float | None = None) -> None:
+                         deadline: float | None = None, expected_user: int | None = None) -> None:
     """批量及逐包兼容查询共享截止时间，已完成记录可在取消前逐条交付。"""
     if not packages or cancelled():
         return
@@ -190,7 +195,7 @@ def load_package_details(packages: Sequence[str], *, execute: QueryExecutor,
         return
     remaining_packages = _load_package_details_once(
         safe_packages, deadline=deadline, execute=execute, cancelled=cancelled, clock=clock,
-        on_detail=on_detail, log=log,
+        on_detail=on_detail, log=log, expected_user=expected_user,
     )
     for package in remaining_packages:
         remaining = deadline - clock()
@@ -203,9 +208,10 @@ def load_package_details(packages: Sequence[str], *, execute: QueryExecutor,
         if not result.success:
             log('Failed to read app details; refresh to retry')
             return
-        if has_package_detail(result.stdout):
+        output = package_detail_fields(package, result.stdout, user_id=expected_user)
+        if has_package_detail(output):
             if not cancelled():
-                on_detail(parse_batch_detail(package, result.stdout))
+                on_detail(parse_batch_detail(package, output))
 
 
 def load_metadata_with_fallback(device_id: str, packages: Sequence[str], *,
@@ -230,6 +236,7 @@ def load_metadata_with_fallback(device_id: str, packages: Sequence[str], *,
             load_package_details(
                 packages, deadline=deadline, execute=execute, cancelled=cancelled,
                 query_budget=query_budget, clock=clock, on_detail=on_detail, log=log,
+                expected_user=expected_user,
             )
         return
     for item in result.records.values():

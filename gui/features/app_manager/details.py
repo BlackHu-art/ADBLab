@@ -104,6 +104,8 @@ class AppDetailsPage(QWidget):
         self._permission_batch: tuple[int, str, int, str] | None = None
         self._permission_worker = None
         self._permission_cancelled = False
+        self._permission_revision = 0
+        self._permission_changed = False
         self.load_state = "idle"
         self.setObjectName("appDetailsPage")
         self.setProperty("masterDetailRole", "detail")
@@ -395,8 +397,9 @@ class AppDetailsPage(QWidget):
         return True
 
     def _rp(self):
-        if self._closing:
+        if not self._can_modify_permissions():
             return
+        self._permission_revision += 1
         self._rw(
             "permissions",
             package_name=self.package_name,
@@ -467,6 +470,7 @@ class AppDetailsPage(QWidget):
             self.detail_text.append(f"<b>{html.escape(tr(str(k)))}:</b> {html.escape(str(v))}")
 
     def _op(self, declared, requested, runtime):
+        self._permission_changed = False
         def fill(lw, items, fmt=lambda x: x, *, checkable=True):
             lw.clear()
             for item in items:
@@ -520,6 +524,8 @@ class AppDetailsPage(QWidget):
             )
             return
         self._permission_pending = deque(sel)
+        # 新写入开始后，上一批权限重读的成功和失败都不能再改变本轮页面状态。
+        self._permission_revision += 1
         assert self._android_user_id is not None
         self._permission_batch = (
             self._load_generation, self.package_name, self._android_user_id, action,
@@ -527,6 +533,10 @@ class AppDetailsPage(QWidget):
         self._permission_cancelled = False
         self._sync_operation_controls()
         self._start_next_permission()
+
+    def _permission_written(self, _result: str) -> None:
+        """已确认有写入时，必须等本轮重读交付后才能继续把旧列表当作有效快照。"""
+        self._permission_changed = True
 
     def _cancel_permission_pending(self) -> None:
         """只撤销尚未启动的权限写入，在途 worker 仍由原页面和关闭屏障持有。"""
@@ -557,6 +567,7 @@ class AppDetailsPage(QWidget):
                 user_id=user_id,
                 permission=permission,
                 action=action,
+                operation_done=self._permission_written,
             )
             if self._permission_worker is not None:
                 return
@@ -571,6 +582,27 @@ class AppDetailsPage(QWidget):
         if op == "modify_permission" and not self._can_modify_permissions():
             return None
         generation = self._load_generation if _generation is None else int(_generation)
+        revision = self._permission_revision
+
+        def current():
+            return (
+                generation == self._load_generation and not self._closing
+                and (op != "permissions" or revision == self._permission_revision)
+            )
+
+        def invalidate_permissions():
+            # 重读失败时旧内容仍可供查看，但只能通过完整快照重试恢复写入。
+            self._permission_revision += 1
+            self._loaded_package = ""
+            self._android_user_ready = False
+            self._set_load_state("error", tr("无法加载 {value0} 的{value1}。").format(
+                value0=self.package_name, value1=tr("权限"),
+            ))
+
+        def check_refresh():
+            if current() and self._permission_changed:
+                invalidate_permissions()
+
         signal_handlers = {}
         for signal_name in (
             "app_details_loaded",
@@ -583,8 +615,10 @@ class AppDetailsPage(QWidget):
         kw.setdefault("user_id", self._android_user_id)
 
         def report_start_failure():
-            if generation != self._load_generation or self._closing:
+            if not current():
                 return
+            if op == "permissions":
+                check_refresh()
             message = tr("无法启动应用任务，请重试。")
             self.log_message.emit(message)
             report_feedback(
@@ -604,7 +638,7 @@ class AppDetailsPage(QWidget):
         if op == "app_snapshot":
             def receive_user(user_id):
                 if (
-                    generation == self._load_generation and not self._closing
+                    current()
                     and type(user_id) is int and user_id >= 0
                     and (kw["user_id"] is None or user_id == kw["user_id"])
                 ):
@@ -612,27 +646,33 @@ class AppDetailsPage(QWidget):
 
             w.user_context_loaded.connect(receive_user, Qt.ConnectionType.QueuedConnection)
         for signal_name, handler in signal_handlers.items():
-            def guarded_handler(*args, _handler=handler, _generation=generation):
-                if _generation == self._load_generation and not self._closing:
+            def guarded_handler(*args, _handler=handler):
+                if current():
                     _handler(*args)
 
             getattr(w, signal_name).connect(
                 guarded_handler,
                 Qt.ConnectionType.QueuedConnection,
             )
-        w.log_message.connect(
-            lambda message, value=generation: self._on_worker_log(value, message),
-            Qt.ConnectionType.QueuedConnection,
-        )
+
+        def receive_log(message):
+            if current():
+                self._on_worker_log(generation, message)
+
+        w.log_message.connect(receive_log, Qt.ConnectionType.QueuedConnection)
         if hasattr(w, "operation_feedback"):
-            def feedback(level, message, value=generation):
-                if value == self._load_generation and not self._closing:
+            def feedback(level, message):
+                if current():
+                    if op == "permissions" and level == "error":
+                        invalidate_permissions()
                     report_feedback(
                         self, "apps.manager", tr("应用管理"), message,
                         level=cast(ToastLevel, level), notify=True, target=self.device_ip,
                     )
 
             w.operation_feedback.connect(feedback, Qt.ConnectionType.QueuedConnection)
+        if op == "permissions":
+            w.finished.connect(check_refresh, Qt.ConnectionType.QueuedConnection)
         if _finished_part is not None:
             w.finished.connect(
                 lambda value=generation, part=str(_finished_part): self._on_load_part_finished(
@@ -677,6 +717,7 @@ class AppDetailsPage(QWidget):
 
     def _cancel_current_generation(self) -> None:
         self._cancel_permission_pending()
+        self._permission_changed = False
         self._load_generation += 1
         self._pending_load_parts = set()
         self._pending_reload = False

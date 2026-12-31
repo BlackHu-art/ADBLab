@@ -295,9 +295,7 @@ class AppManagerIcons(QObject):
     def _restore_placeholder(self, package: str) -> None:
         """LRU 淘汰同时归还行项目的真实像素引用，缓存上限覆盖两个持有者。"""
         for item in self.page._views_controller.icon_items(package):
-            item.setIcon(0, self.page._gen_icon(
-                item.text(1), item.data(0, Qt.ItemDataRole.UserRole + 1), 48,
-            ))
+            item.setData(0, Qt.ItemDataRole.DecorationRole, None)
 
     def _viewport_packages(self) -> list[str]:
         packages = []

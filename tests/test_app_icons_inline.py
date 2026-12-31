@@ -90,6 +90,40 @@ def test_unconfirmed_inline_exit_runs_exact_cleanup_without_replaying(inline, mo
     assert calls[1][0] == ["adb", "-s", "synthetic-device", "shell", f"rm -f -- {remote}"]
 
 
+@pytest.mark.parametrize("size", [10684, 16384, 16385])
+def test_cancel_during_helper_preparation_never_dispatches_or_cleans(inline, monkeypatch, size):
+    helper, calls = inline
+    helper.write_bytes(b"x" * size)
+    stop = threading.Event()
+
+    def resolve(_name):
+        stop.set()
+        return str(helper)
+
+    monkeypatch.setattr(app_helper, "resource_path", resolve)
+    assert collect(cancelled=stop.is_set) == []
+    assert stop.is_set()
+    assert calls == []
+
+
+def test_cancel_during_inline_encoding_has_no_remote_side_effects(inline, monkeypatch):
+    _helper, calls = inline
+    stop = threading.Event()
+    encode = base64.b64encode
+
+    def finish_encoding(payload):
+        stop.set()
+        return encode(payload)
+
+    monkeypatch.setattr(app_helper.base64, "b64encode", finish_encoding)
+    result = app_helper.run_app_helper(
+        "synthetic", ["com.example.app"], stop.is_set, metadata=True, output_limit=128,
+    )
+    assert stop.is_set()
+    assert result.error and not result.output
+    assert calls == []
+
+
 def test_inline_cleanup_failure_never_publishes_icon(inline, monkeypatch):
     _helper, calls = inline
 

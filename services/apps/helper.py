@@ -57,6 +57,9 @@ def run_app_helper(
         arguments = "--icons-metadata " + arguments
     if 0 < len(payload) <= _MAX_INLINE_HELPER_BYTES:
         return _run_inline_helper(adb, target, payload, arguments, output_limit, cancelled)
+    # 此处还没有派发传输。进入执行器后即使取消，也不能据此推断远端没有残留。
+    if cancelled():
+        return failure
     results = failure
     try:
         deploy = [*adb, "push", str(helper), remote]
@@ -115,6 +118,8 @@ def _run_inline_helper(
         f"2>/dev/null | head -c {output_limit + 1}"
     )
     cleaned = False
+    if cancelled():
+        return results
     try:
         result = CommandRunner.run(
             [*adb, "shell", "sh", "-c", shlex.quote(script)],

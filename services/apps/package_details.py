@@ -10,6 +10,12 @@ PackageDetail = tuple[str, str, str, str]
 AppDetails = dict[str, str]
 
 _PACKAGE_NAME_RE = re.compile(r"^[A-Za-z0-9_.]+$")
+_PACKAGE_HEADER = re.compile(r"Package \[([A-Za-z0-9_.]+)\] \([^()\r\n]+\):")
+_USER_HEADER = re.compile(r"User (0|[1-9][0-9]*):(?: .*)?")
+_DUMP_HEADER = re.compile(
+    r"^[ \t]*(?:Packages[ \t]*:|Package[ \t]*\[|Hidden system packages:|Shared users:)",
+    re.MULTILINE,
+)
 # 仅在当前行提取首尾非空白的多字名称；单字与空值继续沿用各入口的包尾默认值。
 _PACKAGE_LABEL_RE = re.compile(r"nonLocalizedLabel[=:][^\S\r\n]*(\S[^\r\n]*\S)")
 _DETAIL_BEGIN = "__ADBLAB_PKG_BEGIN_{}__"
@@ -36,6 +42,68 @@ def metadata_packages(packages: Iterable[str]) -> list[str]:
 
 class InvalidDisabledPackages(ValueError):
     """停用列表损坏时不能据此判定其他应用已启用。"""
+
+
+def package_dump_lines(output: str) -> list[tuple[int, str]]:
+    """保留转储层级，仅按设备协议的 LF 和 CRLF 分行，避免控制字符拆出新权限。"""
+    raw_lines = (line.removesuffix("\r") for line in output.split("\n"))
+    return [(len(line) - len(line.lstrip(" ")), line.lstrip(" "))
+            for line in raw_lines if line.strip()]
+
+
+def active_package_lines(
+    lines: list[tuple[int, str]], package: str | None = None,
+) -> list[tuple[int, str]]:
+    """详情与权限只接受唯一活动包或独立包摘录，不按位置猜测冲突包的身份。"""
+    sections = [index for index, line in enumerate(lines) if line == (0, "Packages:")]
+    if sections:
+        if len(sections) != 1:
+            return []
+        start = sections[0] + 1
+        end = next((index for index in range(start, len(lines)) if lines[index][0] == 0),
+                   len(lines))
+        lines = lines[start:end]
+    if not lines or (header := _PACKAGE_HEADER.fullmatch(lines[0][1])) is None:
+        return []
+    if package is not None and header.group(1) != package:
+        return []
+    for index, (indent, text) in enumerate(lines[1:], 1):
+        if text.startswith("Package ["):
+            return []
+        if indent <= lines[0][0]:
+            return lines[:index]
+    return lines
+
+
+def is_package_user(text: str, user_id: int | None) -> bool:
+    """仅匹配显式绑定的 Android 用户，未绑定时不猜测用户 0。"""
+    match = _USER_HEADER.fullmatch(text)
+    return match is not None and match.group(1) == str(user_id)
+
+
+def package_detail_fields(package: str, output: str, *, user_id: int | None = None) -> str:
+    """限定包级字段和当前用户的安装日期，保留旧设备无段头的单包字段摘录。"""
+    if _DUMP_HEADER.search(output):
+        lines = active_package_lines(package_dump_lines(output), package)[1:]
+    elif re.search(r"^[ \t]*User [0-9]+:", output, re.MULTILINE):
+        lines = package_dump_lines(output)
+    else:
+        return output
+    if not lines:
+        return ""
+    # 单包摘录可能只去掉了包头缩进，以正文的实际层级为准。
+    field_indent = min(indent for indent, _ in lines)
+    fields = []
+    selected_user = False
+    for indent, text in lines:
+        if indent == field_indent:
+            selected_user = is_package_user(text, user_id)
+            if not text.startswith("User "):
+                fields.append(text)
+        elif selected_user and indent == field_indent + 2 and text.startswith("firstInstallTime="):
+            # 新版系统按用户输出安装日期；旧版的包级时间仅在缺少用户字段时兼容。
+            fields.insert(0, text)
+    return "\n".join(fields)
 
 
 def split_package_detail_sections(output: str, count: int) -> dict[int, str]:
@@ -97,8 +165,9 @@ def parse_installed_apps(package_output: str, disabled_output: str) -> list[Inst
     return apps
 
 
-def parse_batch_detail(package: str, output: str) -> PackageDetail:
+def parse_batch_detail(package: str, output: str, *, user_id: int | None = None) -> PackageDetail:
     """批量载荷保留原包尾名称、空版本和安装日期默认值。"""
+    output = package_detail_fields(package, output, user_id=user_id)
     m_label = _PACKAGE_LABEL_RE.search(output)
     label = m_label.group(1) if m_label else ""
     m_vn = re.search(r"versionName=([\S]+)", output)
@@ -112,6 +181,7 @@ def parse_batch_detail(package: str, output: str) -> PackageDetail:
 
 def parse_app_details(package: str, output: str) -> AppDetails:
     """独立详情固定六个字段；路径保留设备行尾空白。"""
+    output = package_detail_fields(package, output)
     m_cp = re.search(r"codePath=(.*)", output)
     m_label = _PACKAGE_LABEL_RE.search(output)
     m_vn = re.search(r"versionName=([\S]+)", output)

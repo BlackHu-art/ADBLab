@@ -296,6 +296,16 @@ def test_shared_uid_state_needs_an_explicit_package_reference():
     assert _parse(output) == ([], ["android.permission.CAMERA"], [])
 
 
+@pytest.mark.parametrize("edit", [
+    ("User 10:", "User 11:"),
+    ("userId=1000", "userId=1001"),
+    ("userId=1000", "appId=1001"),
+])
+def test_shared_permissions_require_the_same_package_user_and_application_id(edit):
+    output = _SHARED_PACKAGE.replace(*edit) + _SHARED_STATE
+    assert _parse(output) == ([], ["android.permission.CAMERA"], [])
+
+
 def test_ambiguous_shared_uid_blocks_are_not_merged():
     duplicate = _SHARED_STATE.removeprefix("Shared users:\n")
 

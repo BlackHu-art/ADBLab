@@ -48,6 +48,40 @@ def populate(window, count=1, prefix="example.app", *, metadata_ready=True):
             })
 
 
+def test_offscreen_placeholder_is_painted_on_demand_with_latest_label(
+    page, qt_application, monkeypatch,
+):
+    """建行和后台补名不绘制屏外图标，Qt 直接读取图标时仍有完整像素。"""
+    from gui.features.app_manager import views
+
+    window, workers = page
+    original = views._painted_icon
+    requests = []
+
+    def paint(label, kind, size):
+        requests.append((label, kind, size))
+        return original(label, kind, size)
+
+    monkeypatch.setattr(views, "_painted_icon", paint)
+    window._populate([
+        (f"{i:02d} App", f"example.app{i}", "Enabled", "User") for i in range(80)
+    ])
+    window.icon_list.viewport().repaint()
+    qt_application.processEvents()
+    item = window._detail_icon_by_pkg["example.app79"]
+    assert not window.icon_list.viewport().rect().intersects(window.icon_list.visualItemRect(item))
+    assert ("79", "User", 48) not in requests
+    window._on_metadata({
+        "package": "example.app79", "label": "末屏应用", "version": "1", "installed": "",
+        "fingerprint": "v1",
+    })
+    assert ("末屏", "User", 48) not in requests
+    icon = item.icon(0)
+    assert not icon.isNull()
+    assert icon.pixmap(48).toImage() == original("末屏", "User", 48).pixmap(48).toImage()
+    assert not workers
+
+
 def test_icon_view_fetches_real_image_and_keeps_selection_and_cache(page, qt_application):
     window, workers = page
     assert window.stack.currentWidget() is window.icon_list

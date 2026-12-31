@@ -65,6 +65,52 @@ def test_label_stays_on_its_own_line(label, newline, expected):
     assert details["Version"] == "7.8 (code 42)"
 
 
+@pytest.mark.parametrize("excerpt", [False, True])
+def test_active_package_is_the_only_source_of_detail_fields(excerpt):
+    package = "com.example.app"
+    active = (
+        "  Package [com.example.app] (abc):\r\n"
+        "    codePath=/data/app/current  \r\n    nonLocalizedLabel=Current App\r\n"
+        "    versionName=current\r\n    versionCode=7 minSdk=23 targetSdk=35\r\n"
+        "    firstInstallTime=2026-09-30 12:00\r\n"
+    )
+    old = active.replace("Current", "Old").replace("current", "old").replace("=7", "=42")
+    old = old.replace("=23", "=21").replace("=35", "=31").replace("2026-", "2020-")
+    hidden = "Hidden system packages:\r\n" + old
+    output = active + hidden if excerpt else hidden + "Packages:\r\n" + active
+    assert parse_batch_detail(package, output) == (
+        package, "Current App", "current (7)", "2026-09-30",
+    )
+    assert parse_app_details(package, output) == {
+        "App Name": "Current App", "Package": package, "Path": "/data/app/current  ",
+        "Version": "current (code 7)", "Min SDK": "23", "Target SDK": "35",
+    }
+
+
+def test_explicit_foreign_package_cannot_supply_even_partial_detail_fields():
+    output = (
+        "Packages:\n  Package [com.example.app.extra] (abc):\n"
+        "    codePath=/other\n    nonLocalizedLabel=Wrong App\n"
+        "    versionName=wrong\n    versionCode=42 minSdk=23 targetSdk=35\n"
+        "    firstInstallTime=2026-09-30\n"
+    )
+    package = "com.example.app"
+    assert parse_batch_detail(package, output) == parse_batch_detail(package, "")
+    assert parse_app_details(package, output) == parse_app_details(package, "")
+
+
+@pytest.mark.parametrize("header", ["", "Package [com.example.app] (abc):\n"])
+def test_field_excerpt_uses_the_bound_users_install_date(header):
+    output = header + (
+        "    versionCode=7\n    versionName=new\n"
+        "    User 0:\n      firstInstallTime=2020-01-01\n"
+        "    User 10:\n      firstInstallTime=2026-09-30\n"
+    )
+    package = "com.example.app"
+    assert parse_batch_detail(package, output, user_id=10)[2:] == ("new (7)", "2026-09-30")
+    assert parse_batch_detail(package, output, user_id=12)[2:] == ("new (7)", "")
+
+
 def test_installed_rows_preserve_equals_paths_types_and_disabled_states():
     output = ('package:/data/app/a=b/base.apk=com.demo.my_APP\n'
               'package:/system/a/vendor/base=com.demo.system\n'

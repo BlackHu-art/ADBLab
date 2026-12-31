@@ -130,19 +130,23 @@ public final class Main {
     }
 
     @SuppressWarnings("deprecation")
-    private static JSONObject metadata(PackageManager manager, String pkg, int user) throws Exception {
+    private static JSONObject metadata(PackageManager manager, String pkg, int user,
+            SimpleDateFormat installDate) throws Exception {
         // 直接按包查询，保留禁用应用和没有 launcher 入口的系统组件。
         PackageInfo info = manager.getPackageInfo(pkg, 0);
         long code = Build.VERSION.SDK_INT >= 28
                 ? info.getLongVersionCode() : ((long) info.versionCode & 0xffffffffL);
         JSONObject data = new JSONObject();
         data.put("user", user);
-        data.put("label", manager.getApplicationLabel(info.applicationInfo).toString());
+        // 绘制后只重读身份字段，不能因第二次标签加载失败丢掉已校验的图标。
+        if (installDate != null) {
+            data.put("label", manager.getApplicationLabel(info.applicationInfo).toString());
+        }
         data.put("version_name", info.versionName == null ? "" : info.versionName);
         data.put("version_code", Long.toString(code));
-        // 设备本地日期与 dumpsys 的既有展示一致，不受主机时区影响。
-        data.put("installed", new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT)
-                .format(new Date(info.firstInstallTime)));
+        if (installDate != null) {
+            data.put("installed", installDate.format(new Date(info.firstInstallTime)));
+        }
         data.put("updated", info.lastUpdateTime);
         data.put("source", info.applicationInfo.sourceDir + "\n"
                 + Arrays.toString(info.applicationInfo.splitSourceDirs));
@@ -222,6 +226,7 @@ public final class Main {
             }
             return;
         }
+        SimpleDateFormat installDate = null;
         for (int index = first; index < args.length; index++) {
             String pkg = args[index];
             String stage = "METADATA";
@@ -230,7 +235,12 @@ public final class Main {
                     protocol.println(errorKind + "\t" + pkg + "\tUSER_CHANGED");
                     continue;
                 }
-                JSONObject before = metadata || iconMetadata ? metadata(manager, pkg, user) : null;
+                // 单批单线程复用设备本地日期格式。初始化失败仍按单包元数据错误处理。
+                if ((metadata || iconMetadata) && installDate == null) {
+                    installDate = new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT);
+                }
+                JSONObject before = installDate == null ? null
+                        : metadata(manager, pkg, user, installDate);
                 byte[] record = before == null ? new byte[0] : before.toString().getBytes("UTF-8");
                 byte[] png = new byte[0];
                 if (!metadata) {
@@ -241,7 +251,7 @@ public final class Main {
                 }
                 // 将身份与本次像素绑定；两次独立 helper 调用之间可能发生用户切换或应用更新。
                 stage = "METADATA";
-                JSONObject after = iconMetadata ? metadata(manager, pkg, user) : null;
+                JSONObject after = iconMetadata ? metadata(manager, pkg, user, null) : null;
                 if (currentUser() != user) {
                     protocol.println(errorKind + "\t" + pkg + "\tUSER_CHANGED");
                 } else if (iconMetadata && !sameIdentity(before, after)) {

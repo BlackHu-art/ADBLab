@@ -84,6 +84,18 @@ def _painted_icon(abbreviation: str, atype: str, size: int) -> QIcon:
     return QIcon(pix)
 
 
+class _AppIconItem(QTreeWidgetItem):
+    """仅在 Qt 需要图标时按最新名称绘制占位图，不写回模型或持有页面。"""
+
+    def data(self, column: int, role: int):
+        value = super().data(column, role)
+        if column == 0 and role == Qt.ItemDataRole.DecorationRole and value is None:
+            name = super().data(1, Qt.ItemDataRole.DisplayRole) or ""
+            kind = super().data(0, Qt.ItemDataRole.UserRole + 1)
+            return AppManagerViews._gen_icon(name, kind, 48)
+        return value
+
+
 class AppManagerViews:
     """组合进 AppManagerPage 的视图控制器，通过 ``self._frame`` 访问页面。"""
 
@@ -384,8 +396,7 @@ class AppManagerViews:
             name, pkg, st, at = icon_app
             label, version, _installed = self._frame._detail_cache.get(pkg, (name, "", ""))
             name = label or name
-            item = QTreeWidgetItem(["", name, pkg, ""])
-            item.setIcon(0, self._frame._gen_icon(name, at, 48))
+            item = _AppIconItem(["", name, pkg, ""])
             item.setData(0, Qt.ItemDataRole.UserRole, pkg)
             item.setData(0, Qt.ItemDataRole.UserRole + 1, at)
             item.setData(0, STATUS_ROLE, st)
