@@ -199,7 +199,7 @@ impl Reader {
 
 /// Python 3.11 的 str.strip 还包括四种信息分隔符。数值转换自身不接受这四个字符。
 pub(crate) fn strip(s: &str) -> &str {
-    s.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}'))
+    s.trim_matches(crate::text::space)
 }
 
 /// 接受十进制 Unicode 数字和数字间的下划线，缺失与非有限值均不构成有效采样。

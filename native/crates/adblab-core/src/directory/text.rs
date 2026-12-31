@@ -3,6 +3,11 @@
 use super::unicode14::*;
 use std::borrow::Cow;
 
+/// Python 的空白还包含四种信息分隔符。按行读取协议时另行限定换行字符。
+pub fn space(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{1c}'..='\u{1f}')
+}
+
 pub fn decimal(c: char) -> Option<u32> {
     if c.is_ascii() {
         return c.to_digit(10);

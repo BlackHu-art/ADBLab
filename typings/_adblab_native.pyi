@@ -1,7 +1,7 @@
 """必需原生计算扩展的 Python 边界。"""
 
 from collections.abc import Callable
-from typing import overload
+from typing import Final, overload
 
 API_VERSION: int
 BUILD_ID: str
@@ -60,6 +60,14 @@ class ResultQuery:
     def __init__(self, query: str) -> None: ...
     def scan(self, block: str, start: int) -> tuple[int, int] | None: ...
 
+class IOSLogDecoder:
+    def __init__(self, mask: str) -> None: ...
+    @staticmethod
+    def header(line: str) -> tuple[str, str]: ...
+    def feed(
+        self, queued: list[tuple[int, str]], generation: int, requested: str, connected: bool,
+    ) -> tuple[list[LogRecord], list[str], bool, tuple[int, str] | None]: ...
+
 class LogSnapshot:
     def count(self) -> int: ...
     def lines(self, start: int, count: int) -> list[str]: ...
@@ -116,7 +124,46 @@ class MetricReader:
     def add_sample(self, stamp: float, values: list[float | None]) -> None: ...
     def take(self, eof: bool, origin: float = ...) -> list[list[tuple[float, float]]]: ...
 
+class PackageSnapshot:
+    status: Final[str]
+    package: Final[str | None]
+    user: Final[str | None]
+    label: Final[str]
+    path: Final[str | None]
+    metadata: Final[tuple[str, int | None]]
+    version_word: Final[str]
+    code: Final[str]
+    min_sdk: Final[str]
+    target_sdk: Final[str]
+    installed: Final[str]
+    uid: Final[str]
+    user_present: Final[bool]
+    permissions: Final[tuple[list[str], list[str], list[tuple[str, bool]]] | None]
+
+    @staticmethod
+    def parse(
+        raw: str, package: str | None = None, user: str | None = None, permissions: bool = ...,
+    ) -> PackageSnapshot: ...
+    @staticmethod
+    def sections(raw: str, markers: list[tuple[str, str]]) -> list[tuple[int, str]]: ...
+    @staticmethod
+    def is_permission_name(value: str) -> bool: ...
+
 class SampleMetrics:
+    @staticmethod
+    def top_sample(
+        raw: str, names: list[str] | tuple[str, ...], sdk: int,
+    ) -> tuple[
+        list[str], tuple[int, int, bool], int | None, list[tuple[str, str, str]], float | None,
+    ]: ...
+    @staticmethod
+    def device_meminfo(
+        raw: str, names: list[str] | tuple[str, ...],
+    ) -> tuple[list[float | None], list[str], float | None]: ...
+    @staticmethod
+    def process_meminfo(
+        raw: str, process: str | None = None,
+    ) -> tuple[str, str, str | None, list[float | None]]: ...
     @staticmethod
     def process_rows(
         raw: str, names: list[str] | None = None,
@@ -139,6 +186,12 @@ class SampleMetrics:
     def frames(times: list[float], threshold: float) -> tuple[int, int]: ...
     @staticmethod
     def legacy_fps(frames: int, seconds: float) -> int | None: ...
+    @staticmethod
+    def uid_traffic(raw: str, uid: str) -> tuple[bool, list[int]]: ...
+    @staticmethod
+    def device_traffic(
+        raw: str,
+    ) -> tuple[bool, list[tuple[str, tuple[int, int]]], list[int]]: ...
     @staticmethod
     def device_delta(pairs: list[tuple[int, int, int, int]]) -> tuple[int, int, int]: ...
     @staticmethod

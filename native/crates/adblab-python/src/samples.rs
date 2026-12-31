@@ -1,6 +1,6 @@
 //! 无状态的单次采样计算。PyO3 边界不持有设备引用或跨采集缓存。
 
-use adblab_core::metrics::{gfxinfo, process, sample};
+use adblab_core::metrics::{gfxinfo, meminfo, process, sample, top, traffic};
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedStr;
@@ -43,6 +43,32 @@ impl SampleMetrics {
     }
 
     #[staticmethod]
+    fn top_sample<'a>(
+        py: Python<'_>,
+        raw: &'a str,
+        names: Vec<String>,
+        sdk: i32,
+    ) -> PyResult<top::Sample<'a>> {
+        py.detach(|| top::sample(raw, &names, sdk))
+            .ok_or_else(|| PyOverflowError::new_err("整机 CPU 计数超限"))
+    }
+
+    #[staticmethod]
+    fn device_meminfo<'a>(py: Python<'_>, raw: &'a str, names: Vec<String>) -> meminfo::Device<'a> {
+        py.detach(|| meminfo::device(raw, &names))
+    }
+
+    #[staticmethod]
+    #[pyo3(signature=(raw, process=None))]
+    fn process_meminfo<'a>(
+        py: Python<'_>,
+        raw: &'a str,
+        process: Option<&str>,
+    ) -> meminfo::Detail<'a> {
+        py.detach(|| meminfo::detail(raw, process))
+    }
+
+    #[staticmethod]
     fn cpu(
         py: Python<'_>,
         device: Option<(u128, u128)>,
@@ -75,6 +101,16 @@ impl SampleMetrics {
     #[staticmethod]
     fn legacy_fps(frames: i128, seconds: f64) -> Option<u8> {
         sample::legacy_fps(frames, seconds)
+    }
+
+    #[staticmethod]
+    fn uid_traffic(py: Python<'_>, raw: &str, uid: &str) -> (bool, [u128; 7]) {
+        py.detach(|| traffic::uid(raw, uid))
+    }
+
+    #[staticmethod]
+    fn device_traffic<'a>(py: Python<'_>, raw: &'a str) -> traffic::Device<'a> {
+        py.detach(|| traffic::device(raw))
     }
 
     #[staticmethod]

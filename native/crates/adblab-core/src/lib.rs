@@ -6,6 +6,7 @@ mod csv;
 pub mod directory;
 pub mod logcat;
 pub mod metrics;
+pub mod package;
 pub mod report;
 pub mod search;
 

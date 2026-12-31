@@ -65,7 +65,8 @@ def test_native_frame_profile_matches_only_one_closed_section(rust):
 @pytest.mark.parametrize("mode", [None, "auto", "rust"])
 @pytest.mark.parametrize("broken", [
     "missing", "version", "method", "reader", "build", "store", "query", "snapshot",
-    "sample", "process", "candidates", "profile", "report",
+    "sample", "process", "candidates", "profile", "report", "top", "pss", "detail", "package",
+    "uid", "interfaces", "ios", "metadata", "sections",
 ])
 def test_missing_or_incompatible_extension_always_rejected(monkeypatch, mode, broken):
     import _adblab_native as native
@@ -83,6 +84,7 @@ def test_missing_or_incompatible_extension_always_rejected(monkeypatch, mode, br
         monkeypatch.setattr(native, "BUILD_ID", "", raising=False)
     elif broken in (
         "store", "query", "snapshot", "sample", "process", "candidates", "profile", "report",
+        "top", "pss", "detail", "package", "uid", "interfaces", "ios", "metadata", "sections",
     ):
         cls, method = {
             "store": (native.LogStore, "append"),
@@ -92,6 +94,15 @@ def test_missing_or_incompatible_extension_always_rejected(monkeypatch, mode, br
             "process": (native.SampleMetrics, "process_rows"),
             "candidates": (native.SampleMetrics, "process_candidates"),
             "profile": (native.SampleMetrics, "gfxinfo_frames"),
+            "top": (native.SampleMetrics, "top_sample"),
+            "pss": (native.SampleMetrics, "device_meminfo"),
+            "detail": (native.SampleMetrics, "process_meminfo"),
+            "package": (native.PackageSnapshot, "parse"),
+            "metadata": (native.PackageSnapshot, "metadata"),
+            "sections": (native.PackageSnapshot, "sections"),
+            "uid": (native.SampleMetrics, "uid_traffic"),
+            "interfaces": (native.SampleMetrics, "device_traffic"),
+            "ios": (native.IOSLogDecoder, "feed"),
             "report": (native.ReportReader, "summary"),
         }[broken]
         monkeypatch.setattr(cls, method, None)
@@ -1050,7 +1061,10 @@ def test_pyo3_registration_and_stub_signatures_match():
             expected.add(node.name)
             cls = getattr(native, node.name)
             methods = [item for item in node.body if isinstance(item, ast.FunctionDef)]
-            assert {item.name for item in methods if item.name != "__init__"} == {
+            fields = {item.target.id for item in node.body
+                      if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)}
+            assert all(inspect.isgetsetdescriptor(vars(cls)[field]) for field in fields)
+            assert {item.name for item in methods if item.name != "__init__"} | fields == {
                 key for key in vars(cls)
                 if not key.startswith("_") or key in ("__len__", "__getitem__")
             }

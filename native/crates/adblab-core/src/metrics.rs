@@ -1,9 +1,13 @@
 //! 按 CSV 逻辑记录解析 MobilePerf 历史，按原始采样区间作有界峰谷归并。
 
 pub mod gfxinfo;
+pub mod meminfo;
 pub mod process;
 pub mod sample;
+mod snapshot;
 mod time;
+pub mod top;
+pub mod traffic;
 
 use crate::csv;
 

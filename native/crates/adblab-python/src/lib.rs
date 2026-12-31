@@ -1,7 +1,9 @@
 //! PyO3 只传递成批文本和有界计算结果。旧逐行取消回调不跨调用持有。
 
 mod directory;
+mod ios;
 mod logcat;
+mod package;
 mod report;
 mod samples;
 mod text;
@@ -119,8 +121,10 @@ fn _adblab_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(logcat::android_batch, module)?)?;
     module.add_class::<report::ReportReader>()?;
     module.add_function(wrap_pyfunction!(logcat::android_levels, module)?)?;
+    module.add_class::<ios::IOSLogDecoder>()?;
     module.add_class::<logcat::LogStore>()?;
     module.add_class::<logcat::LogSnapshot>()?;
     module.add_class::<samples::SampleMetrics>()?;
+    module.add_class::<package::PackageSnapshot>()?;
     module.add_class::<MetricReader>()
 }

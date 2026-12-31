@@ -1,5 +1,6 @@
 //! Android 日志识别与批次准入。只处理调用方给出的代次及 PID 快照，不访问设备。
 
+pub mod ios;
 mod store;
 use crate::search::Body;
 use crate::text::{decimal, word};
