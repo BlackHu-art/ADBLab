@@ -30,6 +30,9 @@ class PreviewImageCache:
             PreviewIdentity, tuple[PreviewVersion, QImage, QSize]
         ] = OrderedDict()
 
+    def __contains__(self, key: PreviewIdentity) -> bool:
+        return key in self._images
+
     def get(self, key: PreviewIdentity, version: PreviewVersion | None) -> QImage:
         """仅返回此次设备查询已验证的版本，淘汰相同路径的旧内容。"""
         cached = self._images.get(key)

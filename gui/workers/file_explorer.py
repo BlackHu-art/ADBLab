@@ -185,6 +185,8 @@ class TransferWorker(QThread):
         self.cwd = cwd or os.getcwd()
         self.download_batch: DownloadBatch | None = None
         self.download_file_only = False
+        self.verify_preview = False
+        self.preview_version: explorer_service.PreviewVersion | None = None
         self._proc = None
         self._process_key = f"transfer_{id(self)}"
         self._process_runner = ProcessRunner()
@@ -230,11 +232,11 @@ class TransferWorker(QThread):
                 if len(self.args) != 3:
                     raise ValueError("Invalid download arguments")
                 destination = os.path.join(self.cwd, self.args[2])
-                SafeFileDownload(
+                self.preview_version = SafeFileDownload(
                     self.device_ip, self._aborted.is_set, self.progress.emit,
                 ).download(
                     self.args[1], destination, batch=self.download_batch,
-                    file_only=self.download_file_only,
+                    file_only=self.download_file_only, verify_preview=self.verify_preview,
                 )
                 if not self._aborted.is_set():
                     self.result_ready.emit("OK", False, self.args[2])

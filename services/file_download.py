@@ -14,7 +14,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core.exec import CommandRunner
-from services.file_explorer import shell_quote
+from services.file_explorer import (
+    PreviewVersion,
+    parse_preview_version,
+    preview_version_command,
+    shell_quote,
+)
 from utils.adb_artifacts import ArtifactError, publish_new_file
 
 # 每个设备页面有自己的队列。同一原文件的多个名字共享发布权，只在登记时持锁。
@@ -191,8 +196,8 @@ class SafeFileDownload:
 
     def download(
         self, remote: str, destination: str, *, batch: DownloadBatch | None = None,
-        file_only: bool = False,
-    ) -> None:
+        file_only: bool = False, verify_preview: bool = False,
+    ) -> PreviewVersion | None:
         """阻塞下载到精确目标；既有目录合并，同名文件会被原子替换。
 
         destination 不附加设备 basename；取消或失败不发布半成品。必须在后台线程调用，
@@ -210,8 +215,8 @@ class SafeFileDownload:
             target = batch.target(path, self.cancelled)
         if file_only:
             target.check()
-            self._copy_file(shell_quote(remote), target)
-            return
+            stat = preview_version_command(remote) if verify_preview else ""
+            return self._copy_file(shell_quote(remote), target, stat)
         with tempfile.TemporaryDirectory(prefix="adblab-pull-") as temporary:
             self._copy(remote, target, Path(temporary) / "metadata", frozenset())
 
@@ -262,15 +267,43 @@ class SafeFileDownload:
             return
         self._copy_file(quoted, target)
 
-    def _copy_file(self, quoted: str, target: _DownloadTarget) -> None:
+    @staticmethod
+    def _preview_version(path: Path, marker: bytes) -> PreviewVersion | None:
+        """只在随机结束标记已确认后剥离元数据。版本不可用时仍可显示，禁止缓存。"""
+        with path.open("r+b") as stream:
+            start = max(0, stream.seek(0, os.SEEK_END) - 512)
+            stream.seek(start)
+            tail, found, raw = stream.read().rpartition(marker)
+            if not found:
+                raise OSError("设备未返回完整文件。")
+            length = start + len(tail)
+            stream.truncate(length)
+        version = parse_preview_version(raw.decode("ascii", errors="replace"))
+        return version if version and version.size == length else None
+
+    def _copy_file(
+        self, quoted: str, target: _DownloadTarget, stat_command: str = "",
+    ) -> PreviewVersion | None:
         """同一条设备命令核对文件类型、读取正文和确认结束。两种入口共用发布约束。"""
         descriptor, temporary = tempfile.mkstemp(prefix=".adblab-pull-", dir=target.path.parent)
         try:
             os.close(descriptor)
-            self._capture(f"[ -f {quoted} ] && cat -- {quoted}", Path(temporary), timeout=3600)
+            command = f"[ -f {quoted} ] && cat -- {quoted}"
+            marker = ""
+            if stat_command:
+                # 缺少 stat 的旧设备仍能打开图片。捕获其标准输出，避免诊断混入图片字节。
+                marker = f"ADBLAB_PREVIEW_{uuid.uuid4().hex}"
+                stat = f"$({stat_command} 2>/dev/null)"
+                command = (
+                    f"before={stat} || before=; {command} && {{ after={stat} || after=; "
+                    f'[ "$before" = "$after" ] || before=; printf "%s%s" {marker} "$before"; }}'
+                )
+            self._capture(command, Path(temporary), timeout=3600)
+            version = self._preview_version(Path(temporary), marker.encode()) if marker else None
             if self.cancelled():
                 raise InterruptedError("下载已取消")
             target.publish(temporary, self.cancelled)
             self.progress("文件下载完成")
+            return version
         finally:
             Path(temporary).unlink(missing_ok=True)

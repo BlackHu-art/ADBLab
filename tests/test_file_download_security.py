@@ -586,3 +586,50 @@ def test_macos_recursive_download_rejects_aliases_before_replacing_files(
         )
     assert original.read_bytes() == b"original"
     assert progress == []
+
+
+@pytest.mark.parametrize("metadata", ["stable", "changed", "wrong_size", "missing"])
+def test_preview_captures_original_bytes_and_file_version_together(
+    tmp_path, shell_device, monkeypatch, metadata,
+):
+    from services import file_download
+
+    payload = b"binary\0ADBLAB_PREVIEW_fake|not-a-version\xff\r\n"
+    remote = tmp_path / "sample ' \u03a9.dat"
+    remote.write_bytes(payload)
+    destination = tmp_path / "preview"
+    version = (f"{len(payload)}|3|2026-09-13 12:30:00.123456789 +0800|"
+               "2026-09-13 12:30:00.234567891 +0800")
+    # 同一 shell 中先后两次获取版本，第二次可观察到不同的结果。
+    if metadata == "missing":
+        command = "false"
+    elif metadata == "changed":
+        command = f"if [ -n \"$before\" ]; then echo 'changed'; else echo '{version}'; fi"
+    else:
+        reported = version if metadata == "stable" else "123|" + version.split("|", 1)[1]
+        command = f"echo '{reported}'"
+    monkeypatch.setattr(file_download, "preview_version_command", lambda _: command)
+    download = SafeFileDownload("synthetic-device", lambda: False, lambda _: None)
+    result = download.download(str(remote), str(destination), file_only=True, verify_preview=True)
+    assert len(shell_device) == 1
+    expected = file_download.parse_preview_version(version) if metadata == "stable" else None
+    assert result == expected
+    assert destination.read_bytes() == payload
+    assert not list(tmp_path.glob(".adblab-pull-*"))
+
+
+def test_preview_incomplete_version_trailer_never_overwrites_previous_file(tmp_path, monkeypatch):
+    destination = tmp_path / "preview"
+    destination.write_bytes(b"old")
+
+    def truncated(cmd, output_path, **kwargs):
+        marker = re.search(r"ADBLAB_PULL_END_[a-f0-9]+", cmd[-1])[0].encode()
+        Path(output_path).write_bytes(b"no-version-field" + marker)
+        return CommandResult(success=True)
+
+    monkeypatch.setattr("services.file_download.CommandRunner.run_to_file", truncated)
+    download = SafeFileDownload("synthetic-device", lambda: False, lambda _: pytest.fail("发布"))
+    with pytest.raises(OSError, match="完整文件"):
+        download.download("/photo.png", str(destination), file_only=True, verify_preview=True)
+    assert destination.read_bytes() == b"old"
+    assert not list(tmp_path.glob(".adblab-pull-*"))

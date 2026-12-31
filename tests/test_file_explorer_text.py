@@ -1589,6 +1589,7 @@ def test_long_paragraph_shows_a_read_only_prefix_before_full_editing(qt_applicat
         assert not page.preview_save_device_btn.isEnabled()
         wait_until(qt_application, lambda: not edit.isReadOnly())
         assert edit.preview_text() == text + "\nend" and edit.blockCount() == 2
+        assert edit.document().firstBlock().layout().cacheEnabled()
         assert page._preview_bytes() == payload and not edit.document().isUndoAvailable()
         if not text.isascii():
             assert edit.document().defaultFont() == normal
@@ -1597,6 +1598,8 @@ def test_long_paragraph_shows_a_read_only_prefix_before_full_editing(qt_applicat
         assert edit.preview_text() == "中文e\u0301🌐" + text + "\nend"
         edit.undo()
         assert page._preview_bytes() == payload
+        page._close_preview()
+        assert edit.document().isEmpty() and not edit.document().isUndoAvailable()
     finally:
         page.close()
 
@@ -1635,3 +1638,97 @@ def test_large_text_preview_only_saves_complete_original_and_cancels_old_slices(
         assert page._preview_bytes() == b"latest\r\n"
     finally:
         page.close()
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("marker", ["\ufdd0", "\ufdd1"])
+def test_preview_frame_characters_preserve_selection_save_receipt_and_undo(
+    text_page, local_copy, qt_application, marker,
+):
+    from PySide6.QtGui import QTextCursor
+
+    from tests.ui_geometry_helpers import wait_until
+
+    page, _, writes, replies, _ = text_page
+    payload = f"\ufeff🌐a{marker}b\u2028c\u00a0\r\n".encode()
+    page._show_text_viewer("note.txt", payload, False, "/folder/note.txt")
+    editor = page.preview_text_edit
+    cursor = editor.textCursor()
+    cursor.setPosition(2)
+    cursor.setPosition(5, QTextCursor.MoveMode.KeepAnchor)
+    editor.setTextCursor(cursor)
+    assert editor.createMimeDataFromSelection().text() == f"a{marker}b"
+    cursor.setPosition(0)
+    editor.setTextCursor(cursor)
+    editor.insertPlainText("X")
+    expected = payload[:3] + b"X" + payload[3:]
+    assert page._preview_bytes() == expected
+    page._save_preview_as()
+    wait_until(qt_application, lambda: not page._workers)
+    assert local_copy.read_bytes() == expected
+    replies.append(("OK", False))
+    page._save_preview_to_device()
+    wait_until(qt_application, lambda: not page._ops_controller.saving)
+    assert writes == [("original-device", "/folder/note.txt", False, expected)]
+    editor.undo()
+    assert editor.document().isModified() and page._preview_bytes() == payload
+    editor.redo()
+    assert not editor.document().isModified() and page._preview_bytes() == expected
+
+
+@pytest.mark.ui
+def test_paste_and_keyboard_do_not_duplicate_or_reassign_frame_markers(text_page, qt_application):
+    from PySide6.QtCore import QMimeData, Qt
+    from PySide6.QtGui import QInputMethodEvent, QTextCursor
+    from PySide6.QtTest import QTest
+
+    page, _, _, _, _ = text_page
+    editor = page.preview_text_edit
+    page._show_text_viewer("note.txt", b"a", False, "/folder/note.txt")
+    mime = QMimeData()
+    mime.setText("\ufdd0\ufdd1")
+    editor.moveCursor(QTextCursor.MoveOperation.End)
+    editor.insertFromMimeData(mime)
+    assert page._preview_bytes() == "a\ufdd0\ufdd1".encode()
+    QTest.keyClick(editor, Qt.Key.Key_Home)
+    QTest.keyClick(editor, Qt.Key.Key_End)
+    QTest.keyClick(editor, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+    QTest.keyClick(editor, Qt.Key.Key_Return)
+    event = QInputMethodEvent()
+    event.setCommitString("汉🌐")
+    qt_application.sendEvent(editor, event)
+    expected = "a\ufdd0\ufdd1\u2028\n汉🌐"
+    assert editor.preview_text() == expected
+    cursor = editor.textCursor()
+    cursor.setPosition(1)
+    cursor.setPosition(2, QTextCursor.MoveMode.KeepAnchor)
+    editor.setTextCursor(cursor)
+    editor.insertPlainText("\n")
+    assert editor.preview_text() == expected.replace("\ufdd0", "\n")
+    editor.undo()
+    assert editor.preview_text() == expected
+    editor.moveCursor(QTextCursor.MoveOperation.End)
+    event = QInputMethodEvent()
+    event.setCommitString("甲\ufdd1乙\n丙")
+    qt_application.sendEvent(editor, event)
+    assert editor.preview_text() == expected + "甲\ufdd1乙\n丙"
+    editor.undo()
+    assert page._preview_bytes() == expected.encode()
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("sep", ["\ufdd0", "\ufdd1", "\u2029"])
+def test_preview_dense_separators_obey_inclusive_first_block_budget(text_page, qt_application, sep):
+    from tests.ui_geometry_helpers import wait_until
+
+    page, _, _, _, _ = text_page
+    content = (sep * 8192).encode()
+    page._show_text_viewer("note.txt", content, False, "/folder/note.txt")
+    edit = page.preview_text_edit
+    assert 1 < edit.blockCount() <= 2048
+    assert edit.isReadOnly() and page._preview_bytes() is None
+    wait_until(qt_application, lambda: not edit.isReadOnly())
+    assert edit.blockCount() == 8193 and page._preview_bytes() == content
+    edit.insertPlainText("X")
+    normalized = "\n" if sep == "\u2029" else sep
+    assert page._preview_bytes() == ("X" + normalized * 8192).encode()

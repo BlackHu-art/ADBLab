@@ -1,11 +1,21 @@
 """提供设备文件浏览、传输、编辑和管理页。"""
 
+import re
 import weakref
 from contextlib import contextmanager
 from dataclasses import replace
 
 from PySide6.QtCore import QItemSelectionModel, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QFont, QFontInfo, QPainter, QTextCursor, QTextOption
+from PySide6.QtGui import (
+    QAction,
+    QFont,
+    QFontInfo,
+    QPainter,
+    QTextCharFormat,
+    QTextCursor,
+    QTextFormat,
+    QTextOption,
+)
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
@@ -80,6 +90,8 @@ class _PreviewTextEdit(PlainTextEdit):
 
     _submitted_revision: int | None = None
     _normal_font: QFont | None = None
+    _marked = False
+    _separator = QTextFormat.Property.UserProperty
 
     def set_preview_font(self, font: QFont) -> None:
         """切换字体时以当前主题为准，勿在下次输入时还原旧字号。"""
@@ -107,21 +119,78 @@ class _PreviewTextEdit(PlainTextEdit):
 
     def restore_shaping(self, start: int, _removed: int, added: int) -> None:
         """键入或粘贴非 ASCII 时恢复正常排版，只检查变更区间。"""
+        document = self.document()
+        end = min(start + added, document.characterCount() - 1)
+        # 超长段首次排版前启用 Qt 自带字形缓存。粘贴换行会把原长段的尾部移入新块。
+        if (self.wordWrapMode() == QTextOption.WrapMode.WrapAnywhere
+                and 32768 <= document.characterCount() <= 2 * 1024 * 1024 + 4096):
+            for pos in {start, end}:
+                block = document.findBlock(pos)
+                if block.isValid() and block.length() >= 32768:
+                    block.layout().setCacheEnabled(True)
         if self._normal_font is None or not added or self.isReadOnly():
             return
-        document = self.document()
         cursor = QTextCursor(document)
         cursor.setPosition(start)
-        end = min(start + added, document.characterCount() - 1)
         cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
         # selectedText 用段落符表示回车。与保存时的文本语义统一，避免跨行粘贴触发全文重排。
         if not cursor.selectedText().replace("\u2029", "\n").isascii():
             font, self._normal_font = self._normal_font, None
             document.setDefaultFont(font)
 
-    def preview_text(self) -> str:
-        """Qt 的普通文本接口会把不换行空格替换为空格。只还原段落边界。"""
-        return self.document().toRawText().replace("\u2029", "\n")
+    def _insert(self, cursor: QTextCursor, text: str) -> None:
+        """Qt 将两个帧界符吞成段落。用分隔符自身的格式保存来源，随选择、撤销和重做移动。"""
+        if "\ufdd0" not in text and "\ufdd1" not in text:
+            cursor.insertText(text, QTextCharFormat())
+            return
+        self._marked = True
+        cursor.beginEditBlock()
+        try:
+            for run in re.finditer(r"\ufdd0+|\ufdd1+|[^\ufdd0\ufdd1]+", text):
+                part = run[0]
+                fmt = QTextCharFormat()
+                if part[0] in "\ufdd0\ufdd1":
+                    fmt.setProperty(self._separator, ord(part[0]))
+                    part = "\n" * len(part)
+                cursor.insertText(part, fmt)
+        finally:
+            cursor.endEditBlock()
+
+    def load_part(self, text: str, first: bool) -> None:
+        if first:
+            self._marked = False
+            if "\ufdd0" not in text and "\ufdd1" not in text:
+                self.setPlainText(text)
+                return
+            self.clear()
+        cursor = QTextCursor(self.document())
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        self._insert(cursor, text)
+        if first:
+            self.document().clearUndoRedoStacks()
+            self.moveCursor(QTextCursor.MoveOperation.Start)
+
+    def preview_text(self, selection: QTextCursor | None = None) -> str:
+        """普通文本会替换不换行空格。仅还原真实段落边界和明确标记的两类帧界符。"""
+        raw = selection.selectedText() if selection else self.document().toRawText()
+        if not self._marked:
+            return raw.replace("\u2029", "\n")
+        block = self.document().findBlock(selection.selectionStart() if selection else 0)
+        first, *parts = raw.split("\u2029")
+        result = [first]
+        for part in parts:
+            block = block.next()
+            code = block.charFormat().property(self._separator)
+            result.extend((chr(code) if code in (0xFDD0, 0xFDD1) else "\n", part))
+        return "".join(result)
+
+    def createMimeDataFromSelection(self):
+        data = super().createMimeDataFromSelection()
+        if self._marked:
+            data.text()  # 兑现 Qt 的延迟选区后再用保真文本替换。
+            data.clear()
+            data.setText(self.preview_text(self.textCursor()))
+        return data
 
     def mark_submission(self, revision: int) -> None:
         self._submitted_revision = revision
@@ -144,6 +213,11 @@ class _PreviewTextEdit(PlainTextEdit):
                 self._submitted_revision = revision
 
     def keyPressEvent(self, event):
+        if (self._marked and not self.isReadOnly()
+                and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                and event.modifiers() == Qt.KeyboardModifier.NoModifier):
+            self.insertPlainText("\n")
+            return
         if (self._submitted_revision is None
                 or (event.text() < " "
                     and event.key() not in (Qt.Key.Key_Backspace, Qt.Key.Key_Delete))
@@ -153,18 +227,48 @@ class _PreviewTextEdit(PlainTextEdit):
             super().keyPressEvent(event)
 
     def inputMethodEvent(self, event):
-        if not event.commitString():
+        text = event.commitString()
+        if not text or self.isReadOnly():
             return super().inputMethodEvent(event)
         with self._separate_input():
-            super().inputMethodEvent(event)
+            if not self._marked and "\ufdd0" not in text and "\ufdd1" not in text:
+                return super().inputMethodEvent(event)
+            separators = re.findall(r"\r\n|[\r\n\u2029\ufdd0\ufdd1]", text)
+            if not separators:
+                return super().inputMethodEvent(event)
+            # 替换范围和预编辑仍由 Qt 处理，标记只作用于本次提交的分隔符。
+            group = self.textCursor()
+            group.beginEditBlock()
+            try:
+                super().inputMethodEvent(event)
+                cursor = self.textCursor()
+                self._marked = True
+                for ch in reversed(separators):
+                    fmt = QTextCharFormat()
+                    if ch in ("\ufdd0", "\ufdd1"):
+                        fmt.setProperty(self._separator, ord(ch))
+                    cursor.setBlockCharFormat(fmt)
+                    cursor.movePosition(QTextCursor.MoveOperation.PreviousBlock)
+            finally:
+                group.endEditBlock()
 
     def insertFromMimeData(self, source):
+        if source.hasText():
+            text = source.text()
+            if self._marked or "\ufdd0" in text or "\ufdd1" in text:
+                self.insertPlainText(text)
+                return
         with self._separate_input():
             super().insertFromMimeData(source)
 
     def insertPlainText(self, text: str) -> None:
         with self._separate_input():
-            super().insertPlainText(text)
+            if self._marked or "\ufdd0" in text or "\ufdd1" in text:
+                cursor = self.textCursor()
+                self._insert(cursor, text)
+                self.setTextCursor(cursor)
+            else:
+                super().insertPlainText(text)
 
 
 class _FileExplorerStatusLabel(CaptionLabel):
@@ -712,7 +816,7 @@ class FileExplorerPage(QWidget):
         editable = editable and source.editable
         if (len(source.raw) <= 512 * 1024 and not large_line
                 and self._paragraphs(content, 0, len(content)) <= 4800):
-            edit.setPlainText(content)
+            edit.load_part(content, True)
             self._finish_text_preview(source, editable)
         else:
             edit.setReadOnly(True)
@@ -737,7 +841,8 @@ class FileExplorerPage(QWidget):
     def _paragraphs(text: str, start: int, end: int) -> int:
         """限制单批布局的段落数，CRLF 只计一次。"""
         return (text.count("\n", start, end) + text.count("\r", start, end)
-                - text.count("\r\n", start, end) + text.count("\u2029", start, end))
+                - text.count("\r\n", start, end) + text.count("\u2029", start, end)
+                + text.count("\ufdd0", start, end) + text.count("\ufdd1", start, end))
 
     def _append_preview_text(self) -> None:
         if self._pending_text is None:
@@ -754,7 +859,7 @@ class FileExplorerPage(QWidget):
         end = min(len(content), start + limit)
         # 优先在自然段末尾切片。遇到巨大的单行先给出前屏，避免逐次追加重排同一行。
         if end < len(content):
-            breaks = "\n\r\u2029"
+            breaks = "\n\r\u2029\ufdd0\ufdd1"
             line = max(content.rfind(char, start, end) for char in breaks)
             if line >= start:
                 end = line + 1
@@ -762,17 +867,12 @@ class FileExplorerPage(QWidget):
                 tail = min((i for char in breaks if (i := content.find(char, end)) >= 0),
                            default=len(content) - 1)
                 end = tail + 1
-        budget = 4800 if start else 2048
+        budget = 4800 if start else 2047  # 第一片还包含末尾空段。
         while end - start > budget and self._paragraphs(content, start, end) > budget:
             end = start + (end - start) // 2
         if content[end - 1:end + 1] == "\r\n":
             end += 1
-        if not start:
-            self.preview_text_edit.setPlainText(content[:end])
-        else:
-            cursor = QTextCursor(self.preview_text_edit.document())
-            cursor.movePosition(QTextCursor.MoveOperation.End)
-            cursor.insertText(content[start:end])
+        self.preview_text_edit.load_part(content[start:end], not start)
         if self._pending_text is None or not self._preview_request_is_current(request_id):
             return
         if end < len(content):
@@ -893,6 +993,7 @@ class FileExplorerPage(QWidget):
         self._preview_name = ""
         self._preview_full_path = ""
         self._preview_text_source = None
+        self.preview_text_edit.clear()
         self.preview_title.setText(tr("Preview"))
         self.preview_stack.setCurrentWidget(self.preview_empty_page)
         self._sync_preview_layout()

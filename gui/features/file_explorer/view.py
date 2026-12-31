@@ -238,7 +238,10 @@ class FileExplorerView:
             request_id, name, identity, self._frame._transfers.hold_cleanup(),
         )
         self._request = request
-        self._enqueue_stage(request, lambda: self._version_worker(request), self._version_ready)
+        if identity[2] or identity in self._cache:
+            self._enqueue_stage(request, lambda: self._version_worker(request), self._version_ready)
+        else:
+            self._prepare_pull(request)
 
     def _version_worker(self, request: _ImageRequest):
         return self._frame._run_adb(
@@ -292,6 +295,9 @@ class FileExplorerView:
             )
             self._finish_request(request)
             return
+        self._prepare_pull(request)
+
+    def _prepare_pull(self, request: _ImageRequest) -> None:
         try:
             descriptor, path = tempfile.mkstemp(
                 prefix="adblab-preview-", suffix=os.path.splitext(request.name)[1],
@@ -335,18 +341,22 @@ class FileExplorerView:
             )
             if worker is not None:
                 worker.download_file_only = True
+                worker.verify_preview = not request.identity[2]
             return worker
 
         self._enqueue_stage(request, create, self._pull_ready)
 
-    def _pull_ready(self, request: _ImageRequest, _worker, result: list) -> None:
+    def _pull_ready(self, request: _ImageRequest, worker, result: list) -> None:
         if len(result) < 2 or result[1]:
             self._frame._show_preview_error(
                 request.name, result[0] if result else tr("Unable to pull image"),
             )
             self._finish_request(request)
             return
-        if request.version is None:
+        if not request.identity[2]:
+            request.version = worker.preview_version
+            self._start_decode(request)
+        elif request.version is None:
             self._start_decode(request)
         else:
             self._enqueue_stage(

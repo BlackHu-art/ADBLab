@@ -324,7 +324,13 @@ def preview_io(qt_application, tmp_path, monkeypatch, request):
                     process.stopped.set()
                     return CommandResult(success=False, error="Cancelled")
                 assert time.monotonic() < deadline
-        Path(output_path).write_bytes(state.content + marker)
+        version = re.search(r"ADBLAB_PREVIEW_[a-f0-9]+", cmd[-1])
+        trailer = b""
+        if version:
+            assert cmd[-1].count("stat -c") == 2 and cmd[-1].count("-L --") == 2
+            assert cmd[-1].index("stat -c") < cmd[-1].index("cat --") < cmd[-1].rindex("stat -c")
+            trailer = version[0].encode() + state.version.encode()
+        Path(output_path).write_bytes(state.content + trailer + marker)
         return CommandResult(success=True)
 
     def run(cmd, *, timeout=30, cancelled=None, **kwargs):
@@ -400,7 +406,8 @@ def test_image_preview_checks_file_type_in_the_only_content_request(
     assert "[ -f " in read and " ] && cat -- " in read and "ADBLAB_PULL_END_" in read
     assert "find " not in read and "readlink" not in read
     assert ("adblab-preview-" in read) is root
-    assert sum("stat -c" in command[-1] for command in state.commands) == 2
+    assert sum(command[-1].count("stat -c") for command in state.commands + state.pulls) == 2
+    assert sum("stat -c" in command[-1] for command in state.commands) == (2 if root else 0)
     assert len(state.pulls) == len(state.decodes) == 1
 
 
@@ -413,7 +420,8 @@ def test_reopening_same_remote_image_reuses_download_and_decode(preview_io, qt_a
     _until(qt_application, lambda: _image_visible(page) and not page._workers)
     assert len(state.pulls) == 1
     assert len(state.decodes) == 1
-    assert sum("stat -c" in command[-1] for command in state.commands) == 3
+    assert sum(command[-1].count("stat -c") for command in state.commands + state.pulls) == 3
+    assert sum("stat -c" in command[-1] for command in state.commands) == 1
 
     state.version = state.version.replace("123456789", "123456790")
     page._close_preview()
