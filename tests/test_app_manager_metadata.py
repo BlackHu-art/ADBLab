@@ -985,3 +985,51 @@ def test_final_app_selection_precedes_background_names(metadata_page, qt_applica
     assert not workers[2]._app_background_details
     assert workers[2].packages == page._visible_detail_packages()
     assert all(pkg.startswith("example.app19") for pkg in workers[2].packages)
+
+
+@pytest.mark.parametrize("image_first", [True, False])
+def test_cold_icons_wait_for_matching_name_and_version(metadata_page, qt_application, image_first):
+    """已确认用户的冷首屏可交叠读取，两种到达顺序均不得显示另一版本的图标。"""
+    page, workers = metadata_page
+    refresh(page, workers, apps(2))
+    wait_until(qt_application, lambda: len(workers) >= 2)
+    icons = page._icons_controller
+    icons._load_visible()
+    assert [w.operation for w in workers] == ["load_apps", "load_metadata_batch", "load_icon_batch"]
+    _, names, pixels = workers
+    assert names.running and pixels.running and names.user_id == pixels.user_id == 0
+    assert pixels.packages == names.packages == icons._viewport_packages()
+    same, changed = names.packages
+    pixels.icon_identities.update({same: "a" * 64, changed: "b" * 64})
+    if image_first:
+        images(pixels)
+        wait_until(qt_application, lambda: not icons.busy)
+        assert not icons.cache and not icons.failures
+    metadata(names, fingerprints={same: "a" * 64, changed: "c" * 64})
+    wait_until(qt_application, lambda: not page._detail_worker_running)
+    assert page._app_labels[changed] == f"真实名称 {changed}"
+    if not image_first:
+        assert not icons.cache
+        images(pixels)
+    wait_until(qt_application, lambda: not icons.busy)
+    assert set(icons.cache) == icons._verified == {same}
+    assert icons.failures == {changed}
+    icons._load_visible()
+    assert len(workers) == 3
+
+
+def test_cold_icon_unconfirmed_bytes_discarded_on_user_switch(metadata_page, qt_application):
+    page, workers = metadata_page
+    refresh(page, workers, apps())
+    wait_until(qt_application, lambda: len(workers) >= 2)
+    icons = page._icons_controller
+    icons._load_visible()
+    assert len(workers) == 3
+    _, names, pixels = workers
+    package = names.packages[0]
+    pixels.icon_identities[package] = "a" * 64
+    images(pixels)
+    wait_until(qt_application, lambda: not icons.busy)
+    page._accept_android_user(10)
+    icons.validate_metadata(package, "a" * 64)
+    assert not icons.cache and not icons.failures and not icons._verified

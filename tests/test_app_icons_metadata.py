@@ -50,6 +50,18 @@ def collect(packages=None, *, expected=None, cancelled=lambda: False):
     return events
 
 
+@pytest.mark.parametrize("duplicate", [b'"user":0', b'"updated":123', b'"version_name":"old"'])
+def test_duplicate_metadata_rejected_by_both_protocols(duplicate):
+    package = "com.example.app"
+    _, _, encoded, image = verified_line().split("\t")
+    payload = base64.b64encode(b"{" + duplicate + b"," + base64.b64decode(encoded)[1:]).decode()
+    assert not app_metadata._parse_output(f"META\t{package}\t{payload}", [package]).records
+    data, error = app_icons._parse_output(
+        f"ICON_META\t{package}\t{payload}\t{image}", [package], {package: fingerprint()}, 10,
+    )[package]
+    assert not data and error
+
+
 def test_matching_render_identity_delivers_png_with_one_cleaned_shell(transport):
     _helper, calls, _outputs = transport
     assert collect(expected={"com.example.app": fingerprint()}) == [
@@ -179,3 +191,25 @@ def test_invalid_expected_user_never_deploys_helper(transport, invalid_user):
         lambda *event: events.append(event), expected_user_id=invalid_user,
     )
     assert not calls and events and not events[0][1] and events[0][2]
+
+
+def test_cold_batch_records_only_cleaned_matching_user_pixels(transport):
+    _, calls, outputs = transport
+    package = "com.example.app"
+    for response, user, valid in [
+        (verified_line() + app_helper._CLEANED, 10, True),
+        (verified_line() + app_helper._CLEANED, 0, False),
+        (verified_line(), 10, False),
+    ]:
+        calls.clear()
+        outputs[:] = [CommandResult(True, response), CommandResult(False, "")]
+        observed, events = {}, []
+        app_icons.load_app_icons(
+            "synthetic-device", [package], lambda: False,
+            lambda *event: events.append((event, observed.copy())),
+            expected_user_id=user, observed_fingerprints=observed,
+        )
+        (name, image, error), identities = events[0]
+        assert name == package and bool(image) == valid and bool(error) != valid
+        assert identities == ({package: fingerprint()} if valid else {})
+        assert len(calls) == (1 if app_helper._CLEANED in response else 2)

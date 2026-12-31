@@ -8,6 +8,7 @@ from PySide6.QtCore import QBuffer, QElapsedTimer, QEvent, QIODevice, QObject, Q
 from PySide6.QtGui import QIcon, QImage, QImageReader, QPixmap
 
 from core.startup_diagnostics import record_ui_phase
+from gui.dialogs.lifecycle import is_qobject_alive
 from gui.i18n import tr
 from gui.styles.fluent import _fluent_scroll_delegate
 from services.app_icons import MAX_PNG_BYTES
@@ -79,6 +80,8 @@ class AppManagerIcons(QObject):
         self._cancelled = False
         self._resume_names = False
         self._epoch = 0
+        self._cold_request = 0
+        self._awaiting_names: dict[str, tuple[bytes, str, str]] = {}
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._load_visible)
@@ -210,6 +213,7 @@ class AppManagerIcons(QObject):
 
     def pause(self) -> None:
         """停止继续加载，已接收的图标保留；在途 worker 由页面原有关闭屏障管理。"""
+        self._awaiting_names.clear()
         self._resume_names = False
         self._moved = False
         self._after_paint = False
@@ -273,6 +277,9 @@ class AppManagerIcons(QObject):
             self._fingerprints[package] = fingerprint
         else:
             self._fingerprints.pop(package, None)
+        pending = self._awaiting_names.pop(package, None)
+        if pending is not None:
+            self._publish(package, *pending)
 
     def decorate(self, package: str) -> None:
         """只更新现有项目的图标与失败提示，保留选择、排序和详情数据。"""
@@ -338,6 +345,7 @@ class AppManagerIcons(QObject):
             self.page._views_controller.update_loaded_summary(loading_icons=waiting)
             return
         if self.page._detail_worker_running:
+            self._overlap_first_screen()
             return
         if self.page._visible_detail_packages():
             # 移动已由图标调度合并，最后一屏不再叠加详情的 120 ms 等待。
@@ -352,6 +360,27 @@ class AppManagerIcons(QObject):
                 self.page._schedule_visible_detail_load(delay_ms=0)
             return
         self._start_batch(packages, prefetch=False)
+
+    def _overlap_first_screen(self) -> None:
+        """仅冷首屏复用已排队的视口检查。先启动名称，列表稳定后才读同批图标。"""
+        page = self.page
+        names = page._detail_worker
+        if (
+            not page._active_load_request or self._cold_request == page._active_load_request
+            or not page._android_user_ready or page._android_user_id is None or page._batch_workers
+            or page._load_refresh_pending or page._load_waiting_for_target
+            or page.search_input.text()
+            or self.cache or self.failures or page._loaded_detail_packages or page._detail_cache
+            or names is None or not is_qobject_alive(names)
+            or names._app_detail_cancelled or names._app_background_details
+            or names._app_load_request_id != page._active_load_request
+            or names.user_id != page._android_user_id or not names.isRunning()
+        ):
+            return
+        packages = self._viewport_packages()[:self.BATCH_SIZE]
+        if packages and page._pending_detail_packages.issuperset(packages):
+            self._cold_request = page._active_load_request
+            self._start_batch(packages, prefetch=False, cold=True)
 
     def adjacent_packages(self) -> list[str]:
         """沿浏览方向取相邻一屏，文字补全和图标预读共用筛选后的可见顺序。"""
@@ -387,7 +416,7 @@ class AppManagerIcons(QObject):
         if packages:
             self._start_batch(packages, prefetch=True)
 
-    def _start_batch(self, packages: list[str], *, prefetch: bool) -> None:
+    def _start_batch(self, packages: list[str], *, prefetch: bool, cold: bool = False) -> None:
         expected = {
             package: self._fingerprints[package]
             for package in packages if package in self._fingerprints
@@ -402,6 +431,7 @@ class AppManagerIcons(QObject):
         if worker is None:
             self._settle_batch(replaced=False)
             return
+        worker.icon_identities = {} if cold else None
         worker.setProperty("iconEpoch", self._epoch)
         self._worker = worker
         worker.app_icon_loaded.connect(self._receive, Qt.ConnectionType.QueuedConnection)
@@ -415,12 +445,25 @@ class AppManagerIcons(QObject):
     def _receive(self, package: str, data: bytes, error: str) -> None:
         worker = self.sender()
         if (
-            self.page._closing or worker is None or worker is not self._worker
+            self.page._closing or self._worker is None or worker is not self._worker
             or worker.property("iconEpoch") != self._epoch or package not in self._pending
             or self._cancelled
         ):
             return
         self._pending.discard(package)
+        observed = self._worker.icon_identities
+        identity = observed.get(package, "") if observed is not None else None
+        if observed is not None and package in self.page._pending_detail_packages:
+            self._awaiting_names[package] = (data, error, identity or "")
+            return
+        self._publish(package, data, error, identity)
+        self.decorate(package)
+
+    def _publish(self, package: str, data: bytes, error: str, identity: str | None) -> None:
+        if identity is not None and not error and (
+            not identity or identity != self._fingerprints.get(package)
+        ):
+            error = "应用或设备配置已变化，请刷新应用列表"
         image = QImage() if error else _decode_icon_png(data)
         if image.isNull():
             if self._prefetching:
@@ -434,7 +477,6 @@ class AppManagerIcons(QObject):
                 evicted, _icon = self.cache.popitem(last=False)
                 self._verified.discard(evicted)
                 self._restore_placeholder(evicted)
-        self.decorate(package)
 
     @Slot()
     def _finished(self) -> None:

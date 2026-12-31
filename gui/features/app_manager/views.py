@@ -498,6 +498,7 @@ class AppManagerViews:
         worker = self._frame._detail_worker
         if worker is not None and not getattr(worker, "_app_detail_cancelled", False):
             setattr(worker, "_app_detail_cancelled", True)
+            self._frame._icons_controller.pause()
             worker.abort()
 
     def _on_detail_worker_finished(self, packages=None, request_id=None, worker=None):
@@ -519,6 +520,7 @@ class AppManagerViews:
                 self._frame._failed_detail_packages.update(failed)
                 for package in failed:
                     self._frame._icons_controller.validate_metadata(package, "")
+                    self._frame._icons_controller.decorate(package)
         self._frame._detail_worker = None
         self._frame._detail_worker_running = False
         record_ui_phase("apps.details.finished", count=len(self._frame._loaded_detail_packages))

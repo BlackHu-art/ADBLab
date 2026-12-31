@@ -55,6 +55,7 @@ class AppManagerWorker(QThread):
         self.operation = operation
         self.user_id = user_id
         self.kwargs = kwargs
+        self.icon_identities: dict[str, str] | None = None
         self._aborted = threading.Event()
         self.operation_done.connect(self._report_success)
 
@@ -179,6 +180,8 @@ class AppManagerWorker(QThread):
     def _load_icon_batch(self):
         """把页面已验证的身份交给服务核对，禁止将另一版本的像素记入当前缓存。"""
         options = {}
+        if self.icon_identities is not None:
+            options["observed_fingerprints"] = self.icon_identities
         if "expected_fingerprints" in self.kwargs:
             options["expected_fingerprints"] = self.kwargs["expected_fingerprints"]
         if self.user_id is not None:

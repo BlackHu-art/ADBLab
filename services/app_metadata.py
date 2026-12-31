@@ -43,6 +43,13 @@ class MetadataBatch:
     unsupported: bool = False
 
 
+def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("元数据字段重复")
+    return fields
+
+
 def _decode_record(package: str, encoded: str) -> AppMetadata:
     """限制编码、UTF-8 和字段大小；日期由设备按本地时区生成，不由主机换算。"""
     if len(encoded) > _MAX_ENCODED_BYTES:
@@ -50,7 +57,8 @@ def _decode_record(package: str, encoded: str) -> AppMetadata:
     raw = base64.b64decode(encoded, validate=True)
     if len(raw) > _MAX_RECORD_BYTES:
         raise ValueError("元数据过大")
-    fields = json.loads(raw.decode("utf-8"))
+    # 保留对象的键值对，避免重复身份键在字典中被最后一次赋值掩盖。
+    fields = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
     if not isinstance(fields, dict) or set(fields) != _FIELDS:
         raise ValueError("元数据字段无效")
     for key in ("user", "updated"):

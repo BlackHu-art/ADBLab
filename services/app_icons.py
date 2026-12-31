@@ -103,6 +103,7 @@ def _decode_png(encoded: str) -> bytes:
 def _parse_output(
     output: str, packages: Sequence[str], expected_fingerprints: Mapping[str, str] | None = None,
     expected_user_id: int | None = None,
+    observed_fingerprints: dict[str, str] | None = None,
 ) -> dict[str, tuple[bytes, str]]:
     """只接受本批包名的一次结果；协议损坏不会退化为任意设备输出展示。"""
     failure = {package: (b"", "设备图标响应无效") for package in packages}
@@ -111,6 +112,7 @@ def _parse_output(
     if len(output) > limit or not output.isascii():
         return failure
     results: dict[str, tuple[bytes, str]] = {}
+    identities: dict[str, str] = {}
     for line in output.splitlines():
         parts = line.split("\t")
         if len(parts) not in {3, 4}:
@@ -138,6 +140,7 @@ def _parse_output(
             elif kind != "ICON" or len(parts) != 3:
                 return failure
             try:
+                identity = ""
                 if verified:
                     metadata = _decode_record(package, parts[2])
                     if expected_user_id is not None and metadata.user_id != expected_user_id:
@@ -147,10 +150,16 @@ def _parse_output(
                     if expected and metadata.fingerprint != expected:
                         results[package] = (b"", _ERRORS["IDENTITY_CHANGED"])
                         continue
+                    identity = metadata.fingerprint
                 results[package] = (_decode_png(parts[-1]), "")
+                if observed_fingerprints is not None and identity:
+                    identities[package] = identity
             except (ValueError, UnicodeError, binascii.Error, RecursionError,
                     zlib.error, struct.error):
                 results[package] = (b"", "应用图标数据无效")
+    # 整批协议、清理和图片均已核验。首次发信号前移交身份，此后后台不再写入。
+    if observed_fingerprints is not None:
+        observed_fingerprints.update(identities)
     return {package: results.get(package, failure[package]) for package in packages}
 
 
@@ -162,6 +171,7 @@ def load_app_icons(
     *,
     expected_fingerprints: Mapping[str, str] | None = None,
     expected_user_id: int | None = None,
+    observed_fingerprints: dict[str, str] | None = None,
 ) -> None:
     """在 worker 中读取最多 12 个图标，逐包回报结果；取消不再投递，但仍清理远端文件。
 
@@ -212,7 +222,8 @@ def load_app_icons(
             safe.remove(package)
     if safe and not cancelled():
         results.update(_load_batch(
-            device_id, safe, cancelled, fingerprints or None, expected_user_id,
+            device_id, safe, cancelled, fingerprints or None,
+            expected_user_id, observed_fingerprints,
         ))
     for package in requested:
         if cancelled():
@@ -225,6 +236,7 @@ def _load_batch(
     device_id: str, packages: list[str], cancelled: Callable[[], bool],
     expected_fingerprints: Mapping[str, str] | None = None,
     expected_user_id: int | None = None,
+    observed_fingerprints: dict[str, str] | None = None,
 ) -> dict[str, tuple[bytes, str]]:
     verified = bool(expected_fingerprints) or expected_user_id is not None
     limit = _MAX_ICON_METADATA_OUTPUT_BYTES if verified else _MAX_OUTPUT_BYTES
@@ -238,4 +250,6 @@ def _load_batch(
         }
         error = errors.get(result.error, "应用图标读取失败")
         return {package: (b"", error) for package in packages}
-    return _parse_output(result.output, packages, expected_fingerprints, expected_user_id)
+    return _parse_output(
+        result.output, packages, expected_fingerprints, expected_user_id, observed_fingerprints,
+    )
