@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from core.native_backend import native_backend
 from gui.features.logcat import ios_worker
 from gui.features.logcat.ios_worker import IOSLogWorker, ios_log_process
 from gui.features.logcat.worker import LogcatTerminationKind
@@ -64,6 +65,48 @@ def test_continuation_cannot_borrow_a_header_from_an_old_filter():
     assert worker._filtered_line("old continuation", 1) is None
     assert worker._filtered_line(FIRST, 1)
     assert worker._filtered_line("new continuation", 1)[0].endswith("new continuation")
+
+
+@pytest.mark.parametrize("identity", [UDID, "d" * 40])
+def test_ios_native_batch_preserves_raw_rows_and_masks_before_export(identity):
+    worker = IOSLogWorker(identity)
+    other = IOSLogWorker("f" * 40)
+    head = "Dec\x1c７ 10:00:00 App 名(Kit)[９９９９９９９９９９] <Odd>:"
+    raw = head + " 🔋\ud801"
+    compact = identity.replace("-", "").upper()
+    batch = worker._filtered_batch([
+        (0, raw), (0, f"?\ud802? {compact}/{identity}"), (0, f"[connected:{identity}]"),
+        (0, "orphan"), (0, SECOND.replace("Other", identity)),
+    ])
+    assert batch.lines == (
+        (raw, "U", 9999999999), (head + " ?\ud802? [UDID]/[UDID]", "U", 9999999999),
+        (SECOND.replace("Other", "[UDID]"), "I", 7),
+    )
+    assert batch.lines[0][0] is raw
+    assert batch.ios_processes == ("App 名", "App 名", "")
+    assert [ios_log_process(s) for s, _, _ in batch.lines] == list(batch.ios_processes)
+    assert other._filtered_line("not my continuation", 0) is None
+    store = native_backend().log_store(3)
+    store.append(batch.lines, batch.ios_processes)
+    frozen = store.export_snapshot()
+    store.clear()
+    assert frozen.lines(0, 3) == [row[0] for row in batch.lines]
+
+
+def test_ios_old_batch_is_not_published_if_filter_changes_during_native_parse(monkeypatch):
+    worker = IOSLogWorker(UDID)
+    decoder = worker._decoder
+
+    def change(*args):
+        result = decoder.feed(*args)
+        assert worker.update_package("Other")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "_decoder", SimpleNamespace(feed=change))
+        assert not list(worker._filtered_batches([(0, FIRST)]))
+    assert worker._filtered_line("old continuation", 1) is None
+    assert worker._filtered_line(SECOND, 1) == (SECOND, "I", 7)
 
 
 def test_ios_history_reuses_masked_senders_until_their_entries_leave(qt_application, monkeypatch):
