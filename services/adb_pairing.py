@@ -18,6 +18,7 @@ from typing import Literal, Protocol
 import segno
 
 from core.exec import CommandResult, CommandRunner
+from core.native_backend import native_backend
 from utils.adb_targets import normalize_adb_connect_target
 
 PairingMode = Literal["qr", "manual", "continue"]
@@ -568,9 +569,5 @@ class _PairingSession:
 def _online_devices(result: CommandResult) -> set[str]:
     if not result.success:
         return set()
-    devices = set()
-    for line in result.output.splitlines():
-        columns = line.split()
-        if len(columns) >= 2 and columns[1] == "device":
-            devices.add(columns[0])
-    return devices
+    listing = native_backend().devices.parse(result.output)
+    return set(listing.online()) if listing is not None else set()

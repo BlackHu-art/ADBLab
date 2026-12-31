@@ -8,9 +8,10 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import BinaryIO
+from typing import TYPE_CHECKING, BinaryIO
 
 from core.adb_discovery import recover_local_emulators
+from core.adb_reply import device_listing
 from core.adb_transport import (
     CancelCheck,
     CommandCancelled,
@@ -20,6 +21,7 @@ from core.adb_transport import (
     adb_client_lock,
     capture,
 )
+from core.native_backend import native_backend
 from core.native_process import (
     NativeCommandScope,
     close_native_pipes,
@@ -33,6 +35,9 @@ from core.native_process import (
     wait_for_native_cleanup as wait_for_native_cleanup,
 )
 from utils import adb_debug
+
+if TYPE_CHECKING:
+    from _adblab_native import DeviceListing
 
 
 def native_capture(
@@ -402,21 +407,18 @@ class AdbRuntime:
             return None
         return socket_elapsed + 0.02 < elapsed * 0.8
 
-    @staticmethod
-    def _valid_listing(result: ExecutionResult) -> bool:
-        """原生列表须真正成功；不同采样时刻的设备集合允许正常变化。"""
-        return (
-            result.kind == "completed" and result.returncode == 0
-            and result.stdout.lstrip().startswith(b"List of devices attached")
-        )
+    def _listed_topology(self, listing: DeviceListing | None) -> dict[str, str] | None:
+        """只投影本实例关注的在线设备，锁外解析，提交时另验代次。"""
+        return dict(listing.topology(self._probe_serial)) if listing is not None else None
 
     def _current(self, state: _BackendState, epoch: int, serial: str | None = None) -> bool:
-        """持锁验证结果归属；状态替换、失效和关闭均拒绝晚到结果。"""
+        """持锁验证结果归属。服务端切换、状态失效和关闭后，旧直连快照不可提交。"""
         return (
             not self._closed
             and not self._draining
             and (self._host if serial is None else self._shell.get(serial)) is state
             and state.epoch == epoch
+            and (serial is not None or local_server_environment())
         )
 
     def _invalidate(self, state: _BackendState) -> None:
@@ -578,30 +580,36 @@ class AdbRuntime:
                         self._current(host, host_epoch) and generation == self._generation
                     ),
                 )
-            if self._probe_serial is None and self._valid_listing(listing):
+            initial = device_listing(listing)
+            if self._probe_serial is None and initial is not None:
                 def discovery_cancelled() -> bool:
                     with self._condition:
                         return (
                             stop() or revision != self._probe_revision
                             or not self._current(host, host_epoch)
                             or generation != self._generation
-                            or not local_server_environment()
                         )
 
                 # ADB 启动后不会全量重扫新模拟器；只补登记本机监听端口，保留共享服务。
-                listing = recover_local_emulators(
-                    listing, timeout=self.SOCKET_TIMEOUT,
+                recovered = recover_local_emulators(
+                    listing, initial=initial, timeout=self.SOCKET_TIMEOUT,
                     cancelled=discovery_cancelled, diagnostic=self._diagnostic,
                 )
+                # 原响应复用已解析的快照，只有新的回复才需要重验，不能沿用旧目标。
+                if recovered is not listing:
+                    listing = recovered
+                    initial = device_listing(listing)
+            topology = self._listed_topology(initial)
             with self._condition:
-                if not self._current(host, host_epoch) or generation != self._generation:
+                if (not self._current(host, host_epoch) or generation != self._generation
+                        or revision != self._probe_revision or stop()):
                     return
                 host.checked = True
-                if listing.kind != "completed":
+                if topology is None:
                     self._invalidate(host)
                     status = "unavailable" if self._server_needs_start(listing) else listing.kind
-                    self._status = f"host_{status}"
-                    self._diagnostic(f"ADB capability devices status={listing.kind}")
+                    self._status = "host_protocol" if status == "completed" else f"host_{status}"
+                    self._diagnostic(f"ADB capability devices status={self._status}")
                     return
                 restored = not host.available and host.preference is not None
                 host.available = True
@@ -609,7 +617,7 @@ class AdbRuntime:
                 self._discovering = False
                 host.next_check = time.monotonic() + self.CHECK_INTERVAL
                 self._condition.notify_all()
-                self.observe_devices(listing.stdout.decode("utf-8", errors="ignore"))
+                self._accept_topology(topology)
             if restored:
                 self._diagnostic(
                     f"ADB recovery devices fast={self._selected(host)} benchmark=cached"
@@ -789,7 +797,7 @@ class AdbRuntime:
                     continue
                 selected = (
                     self._prefer_socket(baseline, native_elapsed, socket_elapsed)
-                    if baseline.kind == "timeout" or self._valid_listing(baseline) else None
+                    if baseline.kind == "timeout" or device_listing(baseline) is not None else None
                 )
                 if selected is False:
                     with self._condition:
@@ -805,17 +813,18 @@ class AdbRuntime:
                     warm_elapsed = time.monotonic() - started
                     if warm.kind == "cancelled":
                         continue
+                    topology = self._listed_topology(device_listing(warm))
                     selected = (
                         self._prefer_socket(baseline, native_elapsed, warm_elapsed)
-                        if self._valid_listing(warm) else None
+                        if topology is not None else None
                     )
                     with self._condition:
                         if not self._current(host, host_epoch):
                             return
                         if sample_generation != self._generation:
                             selected = None
-                        elif self._valid_listing(warm):
-                            self.observe_devices(warm.stdout.decode("utf-8", errors="ignore"))
+                        elif topology is not None:
+                            self._accept_topology(topology)
                         if sample_generation != self._generation:
                             selected = None
                     self._diagnostic(
@@ -905,17 +914,11 @@ class AdbRuntime:
 
     def observe_devices(self, output: str) -> None:
         """按在线设备和 transport_id 更新代次；同数量替换和离线恢复也使能力失效。"""
-        topology = {}
-        for line in output.splitlines():
-            parts = line.split()
-            if (
-                len(parts) >= 2
-                and parts[1] == "device"
-                and (self._probe_serial is None or parts[0] == self._probe_serial)
-            ):
-                topology[parts[0]] = next(
-                    (p for p in parts[2:] if p.startswith("transport_id:")), ""
-                )
+        listing = native_backend().devices.parse(output, require_header=False)
+        if (topology := self._listed_topology(listing)) is not None:
+            self._accept_topology(topology)
+
+    def _accept_topology(self, topology: dict[str, str]) -> None:
         with self._condition:
             if self._closed or self._draining:
                 return
@@ -1262,11 +1265,12 @@ class AdbRuntime:
                 result.kind == "timeout" and result.diagnostics is not None
                 and result.diagnostics.stage == "connect"
             )
-            failed = result.kind in {"unavailable", "protocol", "transport"} or preconnect_timeout
+            listing = command == "devices" and result.kind == "completed" and not result.returncode
+            topology = self._listed_topology(device_listing(result)) if listing else None
             with self._condition:
                 current = (
                     self._current(host, host_epoch)
-                    and self._current(state, epoch, serial)
+                    and (state is host or self._current(state, epoch, serial))
                     and (command != "devices" or generation == self._generation)
                 )
                 if (
@@ -1275,15 +1279,17 @@ class AdbRuntime:
                 ):
                     # 设备列表和目录都是连接快照，不能把旧连接的数据交给新连接。
                     return ExecutionResult(kind="stale")
+                if listing and topology is None:
+                    result = ExecutionResult(kind="protocol")
+                failed = preconnect_timeout or result.kind in {
+                    "unavailable", "protocol", "transport",
+                }
                 if current and failed:
                     self._invalidate(state)
                     status = "unavailable" if preconnect_timeout else result.kind
                     self._status = f"host_{status}" if state is host else "shell_unavailable"
-                elif (
-                    current and result.kind == "completed"
-                    and command == "devices" and args == ["-l"]
-                ):
-                    self.observe_devices(result.stdout.decode("utf-8", errors="ignore"))
+                elif current and topology is not None and args == ["-l"]:
+                    self._accept_topology(topology)
             if failed:
                 if not current:
                     return result

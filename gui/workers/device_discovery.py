@@ -7,6 +7,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QThread, Signal
 
+from core.adb_reply import checked_reply
 from core.adb_runtime import local_server_environment
 from core.adb_transport import CommandCancelled, acquire_adb_client
 from core.exec import CommandRunner, ProcessRunner, adb_client_lock, adb_runtime
@@ -172,9 +173,6 @@ class _ScanThread(QThread):
                 ["adb", "devices"],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="ignore",
             )
         except Exception:
             return None
@@ -192,7 +190,9 @@ class _ScanThread(QThread):
                         continue
                     completed = True
                     if proc.returncode == 0:
-                        return stdout
+                        return checked_reply(stdout, stderr or b"")[0]
+                    if isinstance(stderr, bytes):
+                        stderr = stderr.decode("utf-8", errors="replace")
                     if (stderr and "failed to check server version" in stderr
                             and local_server_environment() and not self._stop_flag):
                         from core.adb_transport import capture
@@ -205,7 +205,7 @@ class _ScanThread(QThread):
                             timeout=remaining, cancelled=lambda: self._stop_flag,
                         )
                         if listed.kind == "completed" and listed.returncode == 0:
-                            return listed.stdout.decode("utf-8", errors="ignore")
+                            return checked_reply(listed.stdout, listed.stderr)[0]
                     return None
                 return None
             finally:

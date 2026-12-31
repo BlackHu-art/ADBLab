@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import os
-import re
 import time
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import psutil
 
+from core.adb_reply import device_listing
 from core.adb_transport import (
     CancelCheck,
     CommandCancelled,
@@ -17,8 +18,8 @@ from core.adb_transport import (
     capture,
 )
 
-_EMULATOR_SERIAL = re.compile(rb"emulator-([0-9]+)")
-_LOCAL_TCP_SERIAL = re.compile(rb"(?:127\.0\.0\.1|localhost|\[::1\]):([0-9]+)")
+if TYPE_CHECKING:
+    from _adblab_native import DeviceListing
 
 
 def _listening_emulator_ports() -> set[int]:
@@ -35,36 +36,11 @@ def _listening_emulator_ports() -> set[int]:
     return ports
 
 
-def _valid_listing(listing: ExecutionResult) -> bool:
-    """只有完整成功的设备列表可以作为补注册和最终返回的依据。"""
-    lines = listing.stdout.lstrip().splitlines()
-    return (
-        listing.kind == "completed" and listing.returncode == 0
-        and bool(lines) and lines[0] == b"List of devices attached"
-    )
-
-
-def _listed_ports(listing: ExecutionResult, *, settled_only: bool = False) -> set[int]:
-    """初始去重接受任何状态；补注册后的确认仅接受在线或等待用户授权的稳定状态。"""
-    ports: set[int] = set()
-    for line in listing.stdout.splitlines():
-        fields = line.split()
-        if len(fields) < 2 or (settled_only and fields[1] not in {b"device", b"unauthorized"}):
-            continue
-        emulator = _EMULATOR_SERIAL.fullmatch(fields[0])
-        if emulator is not None:
-            ports.add(int(emulator[1]) + 1)
-        else:
-            local_tcp = _LOCAL_TCP_SERIAL.fullmatch(fields[0])
-            if local_tcp is not None:
-                ports.add(int(local_tcp[1]))
-    return ports
-
-
 def recover_local_emulators(
     listing: ExecutionResult,
     *,
     timeout: float,
+    initial: DeviceListing | None = None,
     cancelled: CancelCheck | None = None,
     diagnostic: Callable[[str], None] = lambda _message: None,
 ) -> ExecutionResult:
@@ -82,10 +58,12 @@ def recover_local_emulators(
 
     if stopped():
         return ExecutionResult(kind="cancelled")
-    if not _valid_listing(listing) or os.environ.get("ADBHOST") or time.monotonic() >= deadline:
+    if initial is None:
+        initial = device_listing(listing)
+    if initial is None or os.environ.get("ADBHOST") or time.monotonic() >= deadline:
         return listing
     try:
-        ports = _listening_emulator_ports() - _listed_ports(listing)
+        ports = _listening_emulator_ports().difference(initial.ports(False))
     except (psutil.Error, OSError):
         diagnostic("ADB emulator discovery status=listener_snapshot_failed")
         return ExecutionResult(kind="cancelled") if stopped() else listing
@@ -125,10 +103,10 @@ def recover_local_emulators(
         )
         if stopped() or checked.kind == "cancelled":
             return ExecutionResult(kind="cancelled")
-        if _valid_listing(checked):
+        if (verified := device_listing(checked)) is not None:
             listing = checked
             # 新 transport 先显示 offline 时继续等握手，避免当前刷新过早返回空在线列表。
-            notified.difference_update(_listed_ports(checked, settled_only=True))
+            notified.difference_update(verified.ports(True))
         elif not verification_failed:
             diagnostic("ADB emulator discovery status=verification_failed")
             verification_failed = True

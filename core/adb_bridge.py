@@ -19,6 +19,7 @@ from core.exec import (
     require_adb_program,
 )
 from core.exec import resolve_adb_program as adb_path
+from core.native_backend import native_backend
 from utils.adb_resolver import FrozenAdbClient, freeze_adb_client
 
 
@@ -408,5 +409,5 @@ class ADBBridge:
         result = CommandRunner.run([path, "devices"], timeout=15)
         if not result.success:
             return []
-        out = result.output
-        return [line.split("\t") for line in out.strip().splitlines()[1:] if line.strip()]
+        listing = native_backend().devices.parse(result.output)
+        return listing.rows() if listing is not None else []

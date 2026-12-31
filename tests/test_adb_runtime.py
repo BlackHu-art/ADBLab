@@ -44,7 +44,11 @@ def test_health_check_discovers_late_emulator_without_restarting_server(
             return ExecutionResult(recovered if state.registered else initial)
         return PROBE
 
-    def recover(listing, *, timeout, cancelled, diagnostic):
+    def recover(listing, *, initial, timeout, cancelled, diagnostic):
+        expected = ["fake-device"] if already_connected else []
+        if state.registered:
+            expected.append("emulator-5554")
+        assert initial.online() == expected
         assert 0 < timeout <= 1.0 and not cancelled()
         state.recoveries += 1
         if state.started:
@@ -2161,3 +2165,87 @@ def test_completed_shell_result_survives_device_reconnection(backend, monkeypatc
     assert runtime.snapshot().fast_shell_devices == 1
     assert business_calls == [["business"]]
     assert len(native) == 3
+
+
+@pytest.mark.parametrize("reply", [
+    ExecutionResult(b"List of devices attached corrupted\nfake-device\tdevice\n"),
+    ExecutionResult(LISTING + b"error: device offline\n"),
+    ExecutionResult(LISTING + b"fake-device\tunauthorized\n"),
+    ExecutionResult(LISTING + b"fake-device\tdevice transport_id:2\n"),
+    ExecutionResult(b"List of devices attached\nfa\xffke-device\tdevice\n"),
+    ExecutionResult(LISTING, returncode=1),
+    ExecutionResult(LISTING, b"error: server unavailable"),
+])
+def test_invalid_initial_listing_never_admits_shell(backend, monkeypatch, reply):
+    runtime, _, native, _ = backend
+    calls = []
+    monkeypatch.setattr(module, "capture", lambda kind, *a, **kw: calls.append(kind) or reply)
+    monkeypatch.setattr(module, "recover_local_emulators", lambda listing, **kw: listing)
+    assert runtime.start() and runtime.wait(2)
+    assert not runtime.snapshot().available
+    assert not runtime._topology and not runtime._shell
+    assert "shell" not in calls and not native
+
+
+def test_invalid_business_listing_preserves_last_valid_topology(backend, monkeypatch):
+    runtime, _, _, _ = backend
+    prepare(runtime)
+    prior = runtime._topology.copy()
+    assert prior == {"fake-device": "transport_id:1"}
+    monkeypatch.setattr(module, "capture", lambda *a, **kw: ExecutionResult(
+        b"List of devices attached\nerror: device offline\n"
+    ))
+    result = runtime.try_run([ADB, "devices", "-l"], 2)
+    assert result is not None and result.kind != "completed"
+    assert runtime._topology == prior
+    runtime.observe_devices("other-device\tdevice transport_id:7\n")
+    assert runtime._topology == {"other-device": "transport_id:7"}
+    runtime.observe_devices("error: device offline")
+    assert runtime._topology == {"other-device": "transport_id:7"}
+
+
+def test_late_malformed_devices_result_cannot_invalidate_new_topology(backend, monkeypatch):
+    runtime, _, _, _ = backend
+    prepare(runtime)
+
+    def late(*_args, **_kwargs):
+        runtime.observe_devices("other-device\tdevice transport_id:7\n")
+        return ExecutionResult(b"List of devices attached\nerror: device offline\n")
+
+    monkeypatch.setattr(module, "capture", late)
+    result = runtime.try_run([ADB, "devices", "-l"], 2)
+    assert result is not None and result.kind == "stale"
+    assert runtime._topology == {"other-device": "transport_id:7"}
+
+
+@pytest.mark.parametrize("warm", [False, True])
+def test_server_change_during_devices_read_never_adopts_previous_server(backend, monkeypatch, warm):
+    runtime, clock, _, _ = backend
+    reads = []
+
+    def capture(command, _args, **_kwargs):
+        if command != "devices":
+            return PROBE
+        reads.append(command)
+        if warm and len(reads) == 1:
+            clock[0] += 0.9
+            return ExecutionResult(LISTING)
+        monkeypatch.setenv("ADB_SERVER_SOCKET", "tcp:elsewhere:5037")
+        return ExecutionResult(b"List of devices attached\nold-server\tdevice transport_id:2\n")
+
+    if warm:
+        def native(cmd, _timeout, _cancelled, *, command_scope=None):
+            clock[0] += 0.2
+            return PROBE if "shell" in cmd else ExecutionResult(LISTING)
+
+        monkeypatch.setattr(module, "native_capture", native)
+        monkeypatch.setattr(module, "capture", capture)
+        assert runtime.start() and runtime.wait(2)
+        assert len(reads) == 2
+    else:
+        prepare(runtime)
+        monkeypatch.setattr(module, "capture", capture)
+        reply = runtime.try_run([ADB, "devices", "-l"], 2)
+        assert reply is not None and reply.kind == "stale"
+        assert len(reads) == 1
+    assert runtime._topology == {"fake-device": "transport_id:1"}

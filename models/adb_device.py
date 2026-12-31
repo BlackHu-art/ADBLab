@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable
 
 from core.exec import CommandResult, CommandRunner
+from core.native_backend import native_backend
 from core.native_process import NativeCommandScope
 
 from .adb_model import ADBModelCore, async_command
@@ -65,12 +66,11 @@ def parse_device_overview(output: str) -> dict[str, str]:
 
 
 def parse_connected_devices(output: str) -> list[str]:
-    devices = []
-    for line in output.splitlines():
-        parts = line.split()
-        if len(parts) >= 2 and parts[1] == "device":
-            devices.append(parts[0])
-    return devices
+    """完整清单才可替换旧设备。只有含有效标题的空表可以清空视图。"""
+    listing = native_backend().devices.parse(output)
+    if listing is None:
+        raise ValueError("Invalid ADB device list")
+    return listing.online()
 
 
 def parse_labeled_sections(
@@ -158,7 +158,9 @@ class ADBDevice(ADBModelCore):
         """关闭时停止自有连接客户端；服务端可能已接受请求，不重放或回滚。"""
         r = self._run_connection("connect", ip_address)
         result = {
-            "success": r.success,
+            "success": r.success and bool(
+                native_backend().devices.connection("connect", ip_address, r.output),
+            ),
             "device_ip": ip_address,
             "output": r.output if r.success else "",
             "error": "" if r.success else r.error,
@@ -178,7 +180,10 @@ class ADBDevice(ADBModelCore):
             }
         if not r["success"]:
             return {**r, "devices": []}
-        return {"success": True, "devices": parse_connected_devices(r["output"])}
+        try:
+            return {"success": True, "devices": parse_connected_devices(r["output"])}
+        except ValueError as exc:
+            return {"success": False, "error": str(exc), "devices": []}
 
     @async_command
     def disconnect_device_async(self, device: str) -> dict:
@@ -187,7 +192,9 @@ class ADBDevice(ADBModelCore):
         result = {
             "device_ip": device,
             "raw_result": r.output if r.success else r.error,
-            "success": r.success and "disconnected" in r.output.lower(),
+            "success": r.success and bool(
+                native_backend().devices.connection("disconnect", device, r.output),
+            ),
         }
         if r.cancelled:
             result["cancelled"] = True
@@ -197,7 +204,7 @@ class ADBDevice(ADBModelCore):
     def restart_device_async(self, device: str) -> dict:
         """提交设备重启；命令成功不代表设备已上线，超时无法确认是否已提交。"""
         r = self._run(["adb", "-s", device, "get-state"])
-        if not r["success"] or "device" not in r.get("output", ""):
+        if not r["success"] or r.get("output", "").strip() != "device":
             return {
                 "device_ip": device,
                 "success": False,

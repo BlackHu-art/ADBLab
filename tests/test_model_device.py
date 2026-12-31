@@ -303,6 +303,15 @@ def test_get_devices_basic_info_falls_back_to_individual_props():
     ]
 
 
+@pytest.mark.parametrize("reply", ["error: device offline", "no devices", "device\nError: offline"])
+def test_restart_requires_exact_online_state(reply):
+    model = ADBDevice()
+    with patch.object(model, "_run", return_value={"success": True, "output": reply}) as run:
+        result = ADBDevice.restart_device_async.__wrapped__(model, "device-1")
+    assert not result["success"]
+    assert run.call_count == 1 and run.call_args.args[0][-1] == "get-state"
+
+
 def test_restart_device_reports_abnormal_status():
     model = ADBDevice()
     with patch.object(model, "_run") as run:
@@ -375,3 +384,32 @@ def test_restart_device_reports_other_reboot_failure():
     assert result["success"] is False
     assert result["requires_refresh"] is False
     assert "adb died" in result["error"]
+
+
+@pytest.mark.parametrize("action, target, output, confirmed", [
+    ("connect", "192.0.2.1:5555", "connected to 192.0.2.2:5555", False),
+    ("connect", "192.0.2.1", "already connected to 192.0.2.1:5555", True),
+    ("connect", "[::1]:5555", "connected to [0:0:0:0:0:0:0:1]:5555", True),
+    ("connect", "[::1]:5555", "connected to [::1]:5556", False),
+    ("disconnect", "192.0.2.1:5555", "not disconnected", False),
+    ("disconnect", "192.0.2.1:5555", "disconnected 192.0.2.1:5555", True),
+    ("disconnect", "192.0.2.1:5555", "disconnected 192.0.2.2:5555", False),
+])
+def test_connection_matches_requested_endpoint(action, target, output, confirmed):
+    model = ADBDevice()
+    with patch.object(model, "_run_connection", return_value=CommandResult(True, output)) as run:
+        callback = getattr(ADBDevice, action + "_device_async")
+        result = callback.__wrapped__(model, target)
+    assert result["success"] is confirmed
+    run.assert_called_once_with(action, target)
+
+
+def test_bad_list_is_not_an_empty_snapshot_or_a_pairing_target():
+    from services.adb_pairing import _online_devices
+
+    model = ADBDevice()
+    reply = CommandResult(True, "List of devices attached\nerror: device offline")
+    with patch("models.adb_device.CommandRunner.run", return_value=reply):
+        result = ADBDevice.get_connected_devices_async.__wrapped__(model)
+    assert not result["success"] and result["devices"] == []
+    assert _online_devices(reply) == set()

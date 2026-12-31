@@ -813,6 +813,8 @@ def test_connect_device_carries_request_identity_and_normalized_target():
           "connected to 192.0.2.1:5555"}, True),
         ({"success": False, "error": "connected but transport rejected"}, False),
         ({"success": True, "output": "not connected to 192.0.2.1:5555"}, False),
+        ({"success": True, "output": "connected to 192.0.2.2:5555"}, False),
+        ({"success": True, "output": "connected to 192.0.2.1:5555\nerror: device offline"}, False),
         ({"success": True, "cancelled": True, "output": "connected to 192.0.2.1:5555"}, False),
         ({"success": False, "error": "private device/path detail"}, False),
     ],

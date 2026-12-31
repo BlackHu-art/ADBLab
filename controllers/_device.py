@@ -13,6 +13,7 @@ from PySide6.QtCore import QTimer
 from controllers._base import _ADBControllerBase
 from controllers.signals import ADBControllerSignals
 from core.log_service import LogService
+from core.native_backend import native_backend
 from models.adb_advanced import ADBAdvanced
 from models.adb_device import ADBDevice
 from models.device_store import DeviceStore
@@ -83,24 +84,18 @@ class ADBDeviceMixin(_ADBControllerBase):
         payload = result if isinstance(result, dict) else {}
         request_id = payload.get("_connection_request", "")
         ip = payload.get("device_ip", "")
-        lines = str(payload.get("output") or "").strip().lower().splitlines()
-        success_line = next((
-            line.strip() for line in lines
-            if line.strip().startswith(("connected to ", "already connected to "))
-        ), "")
-        # 失败文本也可能包含 connected；命令失败或取消优先于输出中的成功词。
-        connected = bool(
-            ip and payload.get("success") and not payload.get("cancelled")
-            and success_line
-        )
-        if connected:
+        reply = None
+        if ip and payload.get("success") and not payload.get("cancelled"):
+            output = str(payload.get("output") or "")
+            reply = native_backend().devices.connection("connect", ip, output)
+        if reply:
             message = (
-                f"{ip} is already connected" if success_line.startswith("already connected to ")
+                f"{ip} is already connected" if reply == "already"
                 else f"Successfully connected to {ip}"
             )
         else:
             message = "Connection cancelled" if payload.get("cancelled") else "Connection failed"
-        self._complete_connection(request_id, connected, message, device_ip=ip)
+        self._complete_connection(request_id, bool(reply), message, device_ip=ip)
 
     def _complete_connection(
         self, request_id: str, success: bool, message: str, *, device_ip: str = "",
