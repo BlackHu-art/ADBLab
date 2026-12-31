@@ -413,3 +413,38 @@ def test_bad_list_is_not_an_empty_snapshot_or_a_pairing_target():
         result = ADBDevice.get_connected_devices_async.__wrapped__(model)
     assert not result["success"] and result["devices"] == []
     assert _online_devices(reply) == set()
+
+
+def test_overview_and_input_share_effective_dimensions_and_preserve_empty_slots():
+    from core.adb_dimensions import parse_wm_size
+
+    screen = "\r\n".join([
+        "Override size: 720x1280", "Physical size: 1080x1920",
+        "Override density: 300", "Physical density: 440",
+        "ignored Override size: 1x2", "Override size: 0x0",
+    ])
+    output = "\r\n".join([
+        OVERVIEW_MARKERS["BASIC"], "", "Brand", "", "34", "arm64", "",
+        OVERVIEW_MARKERS["SCREEN"], screen,
+        OVERVIEW_MARKERS["MEMORY"], "MemTotal:", "1048576 kB", "MemAvailable: 1048576 kB",
+        OVERVIEW_MARKERS["BATTERY"], "level: 1", "scale: 8", "status: 3",
+    ])
+    info = parse_device_overview(output)
+    assert info["Model"] == "" and info["Brand"] == "Brand" and info["SDK Version"] == "34"
+    assert "Total Memory" not in info and info["Available Memory"] == "1.0 GiB"
+    assert info["Resolution"] == " × ".join(parse_wm_size(screen)) == "720 × 1280"
+    assert info["Density"] == "300 dpi"
+    assert info["Battery Level"] == "12%" and info["Battery Status"] == "使用电池"
+
+
+def test_unmarked_basic_query_preserves_missing_first_property(monkeypatch):
+    from types import SimpleNamespace
+
+    from core import exec as execution
+    from core.adb_transport import ExecutionResult
+
+    result = ExecutionResult(b"\r\nDemo\r\n14\r\n34\r\narm64\r\nboard\r\n")
+    monkeypatch.setattr(execution, "resolve_command", lambda cmd: cmd)
+    monkeypatch.setattr(execution, "_adb_runtime", SimpleNamespace(try_run=lambda *a: result))
+    fields = ADBDevice.get_devices_basic_info("test")
+    assert fields["Model"] == "" and fields["Brand"] == "Demo" and fields["Hardware"] == "board"

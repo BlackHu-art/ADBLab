@@ -3,7 +3,6 @@
 本模块只依赖核心 adb_model，避免模型之间形成循环依赖。
 """
 
-import re
 import threading
 import time
 from collections.abc import Callable
@@ -31,35 +30,23 @@ OVERVIEW_MARKERS = {
 def parse_device_overview(output: str) -> dict[str, str]:
     """解析概览只读快照；仅接受有明确单位和有效范围的属性，不保存原始诊断输出。"""
 
-    sections = parse_labeled_sections(output, OVERVIEW_MARKERS, preserve_empty_lines=True)
-    values = sections["BASIC"].splitlines()
-    info = {
-        label: values[index].strip() if index < len(values) else ""
-        for index, label in enumerate(BASIC_PROP_FIELDS)
-    }
-    for source, target in (("MemTotal", "Total Memory"), ("MemAvailable", "Available Memory")):
-        match = re.search(rf"(?m)^{source}:\s*(\d+)\s+kB\s*$", sections["MEMORY"])
-        if match:
-            info[target] = f"{int(match[1]) / (1024 * 1024):.1f} GiB"
-    for line in sections["STORAGE"].splitlines():
-        match = re.match(r"^\S+\s+(\d+)\s+(\d+)\s+(\d+)\s+\d+%\s+\S+", line.strip())
-        if match:
-            total, used, available = map(int, match.groups())
-            if total > 0 and used <= total and available <= total:
-                info["Storage Total"] = f"{total / (1024 * 1024):.1f} GiB"
-                info["Storage Available"] = f"{available / (1024 * 1024):.1f} GiB"
-    dimensions = re.findall(r"(?:Physical|Override) size:\s*(\d+)x(\d+)", sections["SCREEN"])
-    if dimensions and all(int(value) > 0 for value in dimensions[-1]):
-        info["Resolution"] = " × ".join(dimensions[-1])
-    density = re.findall(r"(?:Physical|Override) density:\s*(\d+)", sections["SCREEN"])
-    if density and int(density[-1]) > 0:
-        info["Density"] = f"{density[-1]} dpi"
-    battery = dict(re.findall(r"(?m)^\s*(level|scale|status):\s*(\d+)\s*$", sections["BATTERY"]))
-    level, scale = int(battery.get("level", "-1")), int(battery.get("scale", "0"))
-    if scale > 0 and 0 <= level <= scale:
+    basic, sizes, dimensions, density, battery, status_code = native_backend().devices.overview(
+        output, list(OVERVIEW_MARKERS.values()),
+    )
+    info = dict(zip(BASIC_PROP_FIELDS, basic, strict=True))
+    labels = ("Total Memory", "Available Memory", "Storage Total", "Storage Available")
+    for label, size in zip(labels, sizes, strict=True):
+        if size is not None:
+            info[label] = f"{size / (1024 * 1024):.1f} GiB"
+    if dimensions:
+        info["Resolution"] = " × ".join(dimensions)
+    if density:
+        info["Density"] = f"{density} dpi"
+    if battery:
+        level, scale = battery
         info["Battery Level"] = f"{round(level * 100 / scale)}%"
     statuses = {"2": "充电中", "3": "使用电池", "4": "未充电", "5": "已充满"}
-    status = statuses.get(battery.get("status", ""))
+    status = statuses.get(status_code or "")
     if status:
         info["Battery Status"] = status
     return info
