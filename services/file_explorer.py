@@ -276,8 +276,8 @@ def parse_preview_version(output: str) -> PreviewVersion | None:
 
 
 def preview_version_command(path: str) -> str:
-    """读取原始字节数、inode 和两个精细时间，不通过 ls 的展示字段判断版本。"""
-    return f"stat -c '%s|%i|%y|%z' -- {shell_quote(path)}"
+    """与图片读取一样跟随链接，按目标文件的字节数、inode 和精细时间判断版本。"""
+    return f"stat -c '%s|%i|%y|%z' -L -- {shell_quote(path)}"
 
 
 def safe_name(name: str) -> bool:

@@ -191,11 +191,13 @@ class SafeFileDownload:
 
     def download(
         self, remote: str, destination: str, *, batch: DownloadBatch | None = None,
+        file_only: bool = False,
     ) -> None:
         """阻塞下载到精确目标；既有目录合并，同名文件会被原子替换。
 
         destination 不附加设备 basename；取消或失败不发布半成品。必须在后台线程调用，
-        目录批量下载入口不会再次确认同名覆盖。
+        目录批量下载入口不会再次确认同名覆盖。仅文件的预览直接在读取时检查普通文件，
+        即使目标已变成目录也不枚举其子项。
         """
         if not remote.startswith("/") or any(char in remote for char in "\0\r\n"):
             raise ArtifactError("设备路径无效，请刷新文件列表。")
@@ -206,6 +208,10 @@ class SafeFileDownload:
             target = _prepare_targets(path.parent, [path.name], self.cancelled)[path.name]
         else:
             target = batch.target(path, self.cancelled)
+        if file_only:
+            target.check()
+            self._copy_file(shell_quote(remote), target)
+            return
         with tempfile.TemporaryDirectory(prefix="adblab-pull-") as temporary:
             self._copy(remote, target, Path(temporary) / "metadata", frozenset())
 
@@ -254,6 +260,10 @@ class SafeFileDownload:
             for name, local in children.items():
                 self._copy(posixpath.join(remote, name), local, metadata, ancestors | {canonical})
             return
+        self._copy_file(quoted, target)
+
+    def _copy_file(self, quoted: str, target: _DownloadTarget) -> None:
+        """同一条设备命令核对文件类型、读取正文和确认结束。两种入口共用发布约束。"""
         descriptor, temporary = tempfile.mkstemp(prefix=".adblab-pull-", dir=target.path.parent)
         try:
             os.close(descriptor)

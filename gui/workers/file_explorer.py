@@ -184,6 +184,7 @@ class TransferWorker(QThread):
         self.args = args
         self.cwd = cwd or os.getcwd()
         self.download_batch: DownloadBatch | None = None
+        self.download_file_only = False
         self._proc = None
         self._process_key = f"transfer_{id(self)}"
         self._process_runner = ProcessRunner()
@@ -231,7 +232,10 @@ class TransferWorker(QThread):
                 destination = os.path.join(self.cwd, self.args[2])
                 SafeFileDownload(
                     self.device_ip, self._aborted.is_set, self.progress.emit,
-                ).download(self.args[1], destination, batch=self.download_batch)
+                ).download(
+                    self.args[1], destination, batch=self.download_batch,
+                    file_only=self.download_file_only,
+                )
                 if not self._aborted.is_set():
                     self.result_ready.emit("OK", False, self.args[2])
                 return

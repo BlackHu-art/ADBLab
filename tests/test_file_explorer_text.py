@@ -1519,6 +1519,53 @@ def test_first_input_after_submission_keeps_undo_boundary(text_page, qt_applicat
 
 
 @pytest.mark.ui
+@pytest.mark.parametrize("action", ["enter", "paste", "ime", "mixed", "complex"])
+def test_ascii_preview_paragraph_breaks_preserve_layout_until_complex_input(
+    text_page, qt_application, action,
+):
+    """Qt 段落符不需要整形，真实非 ASCII 输入仍恢复原字体。"""
+    from PySide6.QtCore import QMimeData, Qt
+    from PySide6.QtGui import QFont, QFontDatabase, QFontInfo, QInputMethodEvent
+    from PySide6.QtTest import QTest
+
+    from tests.ui_geometry_helpers import wait_until
+
+    page, _, writes, *_ = text_page
+    edit = page.preview_text_edit
+    if not QFontInfo(edit.document().defaultFont()).fixedPitch():
+        # 某些离屏平台会把通用 monospace 别名解析成比例字体。
+        family = next(name for name in QFontDatabase.families() if QFontDatabase.isFixedPitch(name))
+        edit.set_preview_font(QFont(family))
+    normal = edit.document().defaultFont()
+    bom = b"\xef\xbb\xbf"
+    body = b"x" * (24 * 1024) + b"\r\nend"
+    page._begin_preview_request("single.txt")
+    page._show_text_viewer("single.txt", bom + body, False, "/single.txt")
+    wait_until(qt_application, lambda: not edit.isReadOnly())
+    simple = edit.document().defaultFont()
+    assert simple.styleStrategy() & QFont.StyleStrategy.PreferNoShaping
+    if action == "enter":
+        inserted = "\n"
+        QTest.keyClick(edit, Qt.Key.Key_Return)
+    elif action == "ime":
+        inserted = "中文"
+        event = QInputMethodEvent()
+        event.setCommitString(inserted)
+        qt_application.sendEvent(edit, event)
+    else:
+        inserted = {"paste": "a\nb", "mixed": "a\n🌐", "complex": "e\u0301العربية"}[action]
+        source = QMimeData()
+        source.setText(inserted)
+        edit.insertFromMimeData(source)
+    assert edit.document().defaultFont() == (simple if inserted.isascii() else normal)
+    assert edit.blockCount() == 2 + inserted.count("\n")
+    assert page._preview_bytes() == bom + inserted.replace("\n", "\r\n").encode() + body
+    edit.undo()
+    assert page._preview_bytes() == bom + body and not edit.document().isModified()
+    assert not writes
+
+
+@pytest.mark.ui
 @pytest.mark.parametrize("unit", ["abc123", "中文e\u0301🌐"])
 def test_long_paragraph_shows_a_read_only_prefix_before_full_editing(qt_application, unit):
     """极长首段提前显示，后续输入复杂文字不能沿用简单字形或改变正文。"""

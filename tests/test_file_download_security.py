@@ -1,3 +1,5 @@
+"""验证设备文件下载的路径约束、内容完整性和失败清理。"""
+
 import os
 import re
 import subprocess
@@ -301,6 +303,37 @@ def shell_device(monkeypatch):
     return calls
 
 
+def test_regular_only_preview_rejects_a_directory_without_listing_it(tmp_path, shell_device):
+    remote = tmp_path / "now a directory.png"
+    remote.mkdir()
+    (remote / "child").write_bytes(b"data")
+    destination = tmp_path / "preview"
+    destination.write_bytes(b"existing")
+    download = SafeFileDownload("synthetic-device", lambda: False, lambda _: pytest.fail("发布"))
+    with pytest.raises(OSError, match="设备下载失败"):
+        download.download(str(remote), str(destination), file_only=True)
+    assert len(shell_device) == 1 and "find " not in shell_device[0]
+    assert destination.read_bytes() == b"existing"
+    assert not list(tmp_path.glob(".adblab-pull-*"))
+
+
+def test_regular_only_preview_requires_completion_before_publication(tmp_path, monkeypatch):
+    destination = tmp_path / "preview"
+    destination.write_bytes(b"old")
+
+    def truncated(cmd, output_path, **kwargs):
+        assert "[ -f " in cmd[-1] and "ADBLAB_PULL_END_" in cmd[-1]
+        Path(output_path).write_bytes(b"incomplete" * 50)
+        return CommandResult(success=True)
+
+    monkeypatch.setattr("services.file_download.CommandRunner.run_to_file", truncated)
+    download = SafeFileDownload("synthetic-device", lambda: False, lambda _: pytest.fail("发布"))
+    with pytest.raises(OSError, match="完整文件"):
+        download.download("/photo.png", str(destination), file_only=True)
+    assert destination.read_bytes() == b"old"
+    assert not list(tmp_path.glob(".adblab-pull-*"))
+
+
 def test_download_tree_keeps_binary_empty_and_quoted_files(tmp_path, shell_device):
     remote = tmp_path / "device"
     remote.mkdir()
@@ -509,6 +542,11 @@ def test_gui_download_entries_never_submit_untrusted_default_paths(
     if operation == "pull":
         ops._pull_file("../outside")
     elif operation == "save-as":
+        # 对话框打开前按真实页面保存预览身份和文档修订号，取消选择仍不得发起写入。
+        frame._preview_request_id = 1
+        frame._preview_full_path = "/device/note.txt"
+        frame.preview_text_edit = Mock()
+        frame.preview_text_edit.document.return_value.revision.return_value = 3
         ops._save_as("../outside", b"content")
     else:
         ops._pull_selected()

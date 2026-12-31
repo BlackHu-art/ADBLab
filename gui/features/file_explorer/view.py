@@ -328,12 +328,16 @@ class FileExplorerView:
         self._start_pull(request)
 
     def _start_pull(self, request: _ImageRequest) -> None:
-        self._enqueue_stage(
-            request, lambda: self._frame._run_transfer(
+        def create():
+            worker = self._frame._run_transfer(
                 "pull", request.remote_path or request.identity[1], request.temporary_path,
                 _device_ip=request.identity[0],
-            ), self._pull_ready,
-        )
+            )
+            if worker is not None:
+                worker.download_file_only = True
+            return worker
+
+        self._enqueue_stage(request, create, self._pull_ready)
 
     def _pull_ready(self, request: _ImageRequest, _worker, result: list) -> None:
         if len(result) < 2 or result[1]:

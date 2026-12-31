@@ -166,7 +166,7 @@ def test_unverifiable_remote_version_disables_cache(output):
 def test_remote_version_command_quotes_path_as_single_argument():
     command = service.preview_version_command("/sdcard/a 'quote'; $(touch x).png")
     args = shlex.split(command)
-    assert args == ["stat", "-c", "%s|%i|%y|%z", "--", "/sdcard/a 'quote'; $(touch x).png"]
+    assert args == ["stat", "-c", "%s|%i|%y|%z", "-L", "--", "/sdcard/a 'quote'; $(touch x).png"]
 
 
 def _version(size=100):
@@ -292,7 +292,9 @@ def preview_io(qt_application, tmp_path, monkeypatch, request):
     assert image.save(str(source))
     content = source.read_bytes()
     state = SimpleNamespace(
-        pulls=[], commands=[], processes=[], decodes=[], block="", copy_entered=threading.Event(),
+        pulls=[], commands=[], reads=[], processes=[], decodes=[], block="",
+        copy_entered=threading.Event(),
+        content=content, link_version=None,
         release=threading.Event(), cleanup_error=False, version=(
             f"{len(content)}|345|2026-09-13 12:30:00.123456789 +0800|"
             "2026-09-13 12:30:00.234567891 +0800"
@@ -306,6 +308,7 @@ def preview_io(qt_application, tmp_path, monkeypatch, request):
             Path(output_path).write_bytes(b"ADBLAB_LIST_V1\0" + marker)
             return CommandResult(success=True)
         marker = re.search(r"ADBLAB_PULL_END_[a-f0-9]+", cmd[-1])[0].encode()
+        state.reads.append(cmd[-1])
         if "cat --" not in cmd[-1]:
             assert "printf FILE" in cmd[-1]
             Path(output_path).write_bytes(b"FILE" + marker)
@@ -321,13 +324,15 @@ def preview_io(qt_application, tmp_path, monkeypatch, request):
                     process.stopped.set()
                     return CommandResult(success=False, error="Cancelled")
                 assert time.monotonic() < deadline
-        Path(output_path).write_bytes(content + marker)
+        Path(output_path).write_bytes(state.content + marker)
         return CommandResult(success=True)
 
     def run(cmd, *, timeout=30, cancelled=None, **kwargs):
         state.commands.append(tuple(cmd))
         shell = cmd[-1]
         if "stat -c" in shell:
+            if state.link_version is not None and "-L" not in shlex.split(shell):
+                return CommandResult(success=True, output=state.link_version)
             return CommandResult(success=True, output=state.version)
         if "dd if=" in shell:
             state.copy_entered.set()
@@ -383,6 +388,22 @@ def test_scaled_preview_displays_native_dimensions_on_first_read_and_cache(
     assert len(state.decodes) == 1
 
 
+@pytest.mark.parametrize("root", [False, True])
+def test_image_preview_checks_file_type_in_the_only_content_request(
+    preview_io, qt_application, root,
+):
+    page, state = preview_io
+    page.root_cb.setChecked(root)
+    page._view_file("photo.png", True)
+    _until(qt_application, lambda: _image_visible(page) and not page._workers)
+    [read] = state.reads
+    assert "[ -f " in read and " ] && cat -- " in read and "ADBLAB_PULL_END_" in read
+    assert "find " not in read and "readlink" not in read
+    assert ("adblab-preview-" in read) is root
+    assert sum("stat -c" in command[-1] for command in state.commands) == 2
+    assert len(state.pulls) == len(state.decodes) == 1
+
+
 def test_reopening_same_remote_image_reuses_download_and_decode(preview_io, qt_application):
     page, state = preview_io
     page._view_file("photo.png", True)
@@ -400,6 +421,26 @@ def test_reopening_same_remote_image_reuses_download_and_decode(preview_io, qt_a
     _until(qt_application, lambda: _image_visible(page) and not page._workers)
     assert len(state.pulls) == 2
     assert len(state.decodes) == 2
+
+
+def test_linked_image_cache_tracks_target_changes(preview_io, qt_application, tmp_path):
+    """链接自身未变、同名目标被替换，重新打开时不能继续显示旧像素。"""
+    page, state = preview_io
+    state.link_version = state.version.replace("|345|", "|123|")
+    page._view_file("alias.png", True)
+    _until(qt_application, lambda: _image_visible(page) and not page._workers)
+    assert page.preview_image._source_pixmap.toImage().pixelColor(0, 0).name() == "#112233"
+    page._close_preview()
+    replacement = tmp_path / "new.png"
+    image = QImage(24, 16, QImage.Format.Format_RGB32)
+    image.fill(0xFF445566)
+    assert image.save(str(replacement))
+    state.content = replacement.read_bytes()
+    state.version = f"{len(state.content)}|346|" + state.version.split("|", 2)[2]
+    page._view_file("alias.png", True)
+    _until(qt_application, lambda: _image_visible(page) and not page._workers)
+    assert page.preview_image._source_pixmap.toImage().pixelColor(0, 0).name() == "#445566"
+    assert len(state.pulls) == len(state.decodes) == 2
 
 
 def test_repeated_click_joins_pending_preview_and_close_cancels_pull(preview_io, qt_application):

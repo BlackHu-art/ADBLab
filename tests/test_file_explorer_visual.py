@@ -157,7 +157,7 @@ def test_file_context_menu_reaches_transfer_or_inline_preview(
     else:
         assert worker.args[0] == "shell"
         assert shlex.split(worker.args[1]) == [
-            "stat", "-c", "%s|%i|%y|%z", "--", remote_path,
+            "stat", "-c", "%s|%i|%y|%z", "-L", "--", remote_path,
         ]
         # 不支持精细 stat 的设备仍能查看图片，缓存旁路后按真实终态续发下载。
         worker.result_ready.emit("stat: bad format", True)

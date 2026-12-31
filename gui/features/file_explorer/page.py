@@ -114,7 +114,8 @@ class _PreviewTextEdit(PlainTextEdit):
         cursor.setPosition(start)
         end = min(start + added, document.characterCount() - 1)
         cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
-        if not cursor.selectedText().isascii():
+        # selectedText 用段落符表示回车。与保存时的文本语义统一，避免跨行粘贴触发全文重排。
+        if not cursor.selectedText().replace("\u2029", "\n").isascii():
             font, self._normal_font = self._normal_font, None
             document.setDefaultFont(font)
 
